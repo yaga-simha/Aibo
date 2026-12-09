@@ -325,6 +325,62 @@
       "purpose": "Export a human-readable Markdown summary snapshot to data/aibo_snapshot.md.",
       "mutates_db": false,
       "payload_schema": { "body": { "markdown": "optional string" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/research/queue",
+      "purpose": "List queued/running/completed autonomous research jobs, summary counts, unread alerts, worker heartbeats, autopilot config, and Gemini Mac App batch prompt.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "status": "optional", "jobType": "optional", "targetRunner": "gemini_app|antigravity|any", "opportunityId": "optional", "limit": "integer" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/research/queue",
+      "purpose": "Enqueue a research job into SQLite + outbox/ mirror (defaults to gemini_app lane; optional runNow=true to trigger agy immediately).",
+      "mutates_db": true,
+      "payload_schema": { "body": { "jobType": "research_gap|ask_gemini|log_validation_bet|synthesize_thoughts|analyze_patterns|gap_6d_shard|custom", "opportunityId": "optional", "evidenceId": "optional", "targetRunner": "gemini_app|antigravity|any", "runNow": "boolean" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/research/queue/run-now",
+      "purpose": "Trigger non-blocking background agy CLI worker run for eligible Antigravity jobs or a specific jobId (HTTP 202).",
+      "mutates_db": true,
+      "payload_schema": { "body": { "jobId": "optional", "runner": "agy|gemini", "runAutopilot": "boolean" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/research/autopilot",
+      "purpose": "Read active Auto-Pilot & daily quota configuration.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/research/autopilot",
+      "purpose": "Update Auto-Pilot rules, defaultTargetRunner, maxJobsPerDay, maxAntigravityJobsPerDay, and maxChainDepth.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "enabled": "boolean", "defaultTargetRunner": "gemini_app|antigravity|any", "maxJobsPerDay": "integer", "maxAntigravityJobsPerDay": "integer" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/research/autopilot/plan",
+      "purpose": "Preview (dryRun=true) or enqueue Auto-Pilot recommended research jobs within daily caps.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "dryRun": "boolean" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/research/workers",
+      "purpose": "Inspect worker heartbeats and sanitized MCP / sidecar / CLI readiness status.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "POST",
+      "path": "/mcp",
+      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 20 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
+      "mutates_db": true,
+      "payload_schema": { "body": { "jsonrpc": "2.0", "id": "number|string", "method": "initialize|ping|tools/list|tools/call", "params": "object" } }
     }
   ],
   "cliScripts": [
@@ -367,14 +423,46 @@
     {
       "name": "aibo_mcp",
       "path": "scripts/aibo_mcp.py",
-      "purpose": "Minimal stdlib-only stdio JSON-RPC 2.0 MCP server exposing 6 traceable Aibo tools to external agents.",
+      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 20 traceable Aibo queue, consultation, and legacy tools (with SQLite fallback).",
       "default_safety_mode": "stdio JSON-RPC 2.0 bridge (--self-test is read-only/isolated)",
       "mutates_db": false,
       "flags": ["--base-url URL", "--actor ACTOR", "--self-test"],
       "example": "python3 scripts/aibo_mcp.py --self-test"
+    },
+    {
+      "name": "research_worker",
+      "path": "scripts/research_worker.py",
+      "purpose": "Headless zero-token-idle research queue worker invoking official unmodified agy -p (or opt-in gemini -p) with lease heartbeats and stdout JSON fallback.",
+      "default_safety_mode": "--once --runner agy (zero LLM calls when queue empty)",
+      "mutates_db": true,
+      "flags": ["--runner agy|gemini|mock", "--once", "--daemon", "--autopilot", "--job-id ID", "--max-jobs N", "--self-test"],
+      "example": "python3 scripts/research_worker.py --self-test"
+    },
+    {
+      "name": "setup_automation",
+      "path": "scripts/setup_automation.py",
+      "purpose": "Dynamically configures Aibo stdio MCP, Antigravity Scheduled Automation sidecar, and opt-in macOS LaunchAgent with zero hardcoded user paths.",
+      "default_safety_mode": "--status (read-only)",
+      "mutates_db": false,
+      "flags": ["--status", "--install-mcp", "--install-sidecar", "--cron EXPR", "--install-launchd", "--uninstall-launchd"],
+      "example": "python3 scripts/setup_automation.py --status"
     }
   ],
   "mcpTools": [
+    { "name": "aibo_list_research_queue", "mutates_db": false, "purpose": "List queued/running/completed research jobs, summary counts, and autopilot config." },
+    { "name": "aibo_claim_next_research_job", "mutates_db": true, "purpose": "Atomically claim top eligible research job with fencing lease_token and compiled MCP prompt." },
+    { "name": "aibo_heartbeat_research_job", "mutates_db": true, "purpose": "Extend lease and post live progress message on an active research job." },
+    { "name": "aibo_enqueue_research_job", "mutates_db": true, "purpose": "Enqueue a new or follow-up research job into SQLite + outbox/ mirror." },
+    { "name": "aibo_submit_research_result", "mutates_db": true, "purpose": "Validate, Full-Auto-Commit, extract alerts, archive outbox, and optionally chain next gap." },
+    { "name": "aibo_fail_research_job", "mutates_db": true, "purpose": "Mark a claimed job failed or requeue with exponential backoff." },
+    { "name": "aibo_get_self_graph", "mutates_db": false, "purpose": "Mid-research consultation of founder constraints, skills, assets, interests, and anti-goals." },
+    { "name": "aibo_search_workspace", "mutates_db": false, "purpose": "Mid-research full-text search across Thoughts, Ideas, Graveyard, Evidence, Bets, Buyers, and Resources." },
+    { "name": "aibo_get_opportunity_context", "mutates_db": false, "purpose": "Deep mid-research dossier for one opportunity: MCDA, constraints, kill criteria, evidence, bets, links, thoughts, and notes." },
+    { "name": "aibo_get_thoughts", "mutates_db": false, "purpose": "Mid-research read of Thought Inbox." },
+    { "name": "aibo_get_patterns_and_graveyard", "mutates_db": false, "purpose": "Mid-research consultation of Pattern Engine themes, Graveyard kill lessons, and optional 6D gaps." },
+    { "name": "aibo_preview_research_findings", "mutates_db": false, "purpose": "Dry-run schema validation, contradiction detection, and MCDA delta preview before committing." },
+    { "name": "aibo_upsert_evidence_or_bet", "mutates_db": true, "purpose": "Create or update an individual evidence atom, validation bet, cross-link, or note." },
+    { "name": "aibo_ingest_research", "mutates_db": true, "purpose": "Standalone atomic ingestion of a Schema v1.0-v1.3 research payload." },
     { "name": "vos_get_capabilities", "mutates_db": false, "purpose": "Return live /api/capabilities manifest and DB stats." },
     { "name": "vos_query_ideas", "mutates_db": false, "purpose": "Filter ideas by limit_status, review_status, min_raw_score, search, and limit." },
     { "name": "vos_get_idea_dossier", "mutates_db": false, "purpose": "Fetch full Kill-Sheet, economics, provenance, linked entities, and audit notes for an idea." },

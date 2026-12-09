@@ -11,8 +11,12 @@ import argparse
 import hashlib
 import http.server
 import json
+import math
 import os
+import sqlite3
 import sys
+import threading
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -27,14 +31,104 @@ for sub in (APP_DIR, APP_DIR / "research", APP_DIR / "scripts"):
     if str(sub) not in sys.path:
         sys.path.insert(0, str(sub))
 
+import aibo_mcp  # noqa: E402
 import cache_store  # noqa: E402
 import db  # noqa: E402
 import domain_service  # noqa: E402
 import gap_planner  # noqa: E402
 import gemini_bridge  # noqa: E402
+import gemma_preprocessor  # noqa: E402
 import ingest_ideas  # noqa: E402
+import ingest_research  # noqa: E402
 import local_hygiene  # noqa: E402
 import meta_loader  # noqa: E402
+import prompt_templates  # noqa: E402
+import research_queue  # noqa: E402
+import research_worker  # noqa: E402
+import setup_automation  # noqa: E402
+
+_WORKER_RUN_LOCK = threading.Lock()
+_ACTIVE_WORKER_THREAD: threading.Thread | None = None
+
+
+def _trigger_background_worker(
+    *,
+    job_id: str | None = None,
+    runner: str | None = None,
+    run_autopilot: bool = False,
+    max_jobs: int | None = None,
+) -> dict[str, Any]:
+    global _ACTIVE_WORKER_THREAD
+    with _WORKER_RUN_LOCK:
+        if _ACTIVE_WORKER_THREAD is not None and _ACTIVE_WORKER_THREAD.is_alive():
+            return {"ok": True, "started": False, "alreadyRunning": True, "message": "Research worker is already running."}
+        cfg = db.get_autopilot_config()
+        chosen_runner = str(runner or cfg.get("cliRunner") or "agy").strip().lower()
+        if chosen_runner not in ("agy", "gemini", "mock"):
+            chosen_runner = "agy"
+        lim = int(max_jobs or cfg.get("maxJobsPerRun") or 1)
+        model_str = str(cfg.get("model") or "")
+
+        def _run() -> None:
+            try:
+                research_worker.drain_queue_once(
+                    runner=chosen_runner,
+                    worker_id=f"{chosen_runner}-cli-worker",
+                    max_jobs=lim,
+                    job_id=job_id,
+                    allowed_targets=("antigravity", "any") if not job_id else None,
+                    model=model_str,
+                    run_autopilot=run_autopilot,
+                )
+            except Exception:
+                pass
+
+        th = threading.Thread(target=_run, name="aibo-research-worker-bg", daemon=True)
+        _ACTIVE_WORKER_THREAD = th
+        th.start()
+        return {"ok": True, "started": True, "alreadyRunning": False, "runner": chosen_runner, "jobId": job_id or None}
+
+
+def _num_clean(raw: Any) -> int | float:
+    if isinstance(raw, bool):
+        raise ValueError("boolean value is not numeric")
+    f = float(raw)
+    if not math.isfinite(f):
+        raise ValueError("non-finite numeric value")
+    return int(f) if f.is_integer() else f
+
+
+def _parse_constraint_overrides_map(raw_map: dict[str, Any]) -> dict[str, Any]:
+    overrides: dict[str, Any] = {}
+    for key in ("capitalCeiling", "weeklyHoursAvailable", "runwayMonths"):
+        if key in raw_map and raw_map[key] is not None and str(raw_map[key]).strip() != "":
+            overrides[key] = _num_clean(raw_map[key])
+    if "paybackHorizonDays" in raw_map and raw_map["paybackHorizonDays"] is not None and str(raw_map["paybackHorizonDays"]).strip() != "":
+        if isinstance(raw_map["paybackHorizonDays"], bool):
+            raise ValueError("boolean value is not numeric")
+        f = float(raw_map["paybackHorizonDays"])
+        if not math.isfinite(f):
+            raise ValueError("non-finite numeric value")
+        overrides["paybackHorizonDays"] = int(f)
+    if "riskTolerance" in raw_map and raw_map["riskTolerance"] is not None and str(raw_map["riskTolerance"]).strip() != "":
+        overrides["riskTolerance"] = str(raw_map["riskTolerance"]).strip()
+    return overrides
+
+
+def _parse_constraint_overrides(qs: dict[str, list[str]]) -> dict[str, Any] | None:
+    raw_map = {k: vals[0] for k, vals in qs.items() if vals}
+    overrides = _parse_constraint_overrides_map(raw_map)
+    return overrides or None
+
+
+def _parse_constraint_overrides_request(qs: dict[str, list[str]], body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    merged: dict[str, Any] = _parse_constraint_overrides(qs) or {}
+    if isinstance(body, dict) and "constraintOverrides" in body and body["constraintOverrides"] is not None:
+        co = body["constraintOverrides"]
+        if not isinstance(co, dict):
+            raise ValueError("'constraintOverrides' must be a JSON object.")
+        merged.update(_parse_constraint_overrides_map(co))
+    return merged or None
 
 
 def _sha1_etag(payload_bytes: bytes) -> str:
@@ -242,19 +336,17 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
             if path == "/api/decision/state":
-                overrides: dict[str, Any] = {}
-                if "capitalCeiling" in qs:
-                    overrides["capitalCeiling"] = float(qs["capitalCeiling"][0])
-                if "weeklyHoursAvailable" in qs:
-                    overrides["weeklyHoursAvailable"] = float(qs["weeklyHoursAvailable"][0])
-                if "paybackHorizonDays" in qs:
-                    overrides["paybackHorizonDays"] = int(float(qs["paybackHorizonDays"][0]))
-                if "riskTolerance" in qs:
-                    overrides["riskTolerance"] = str(qs["riskTolerance"][0])
-                if "runwayMonths" in qs:
-                    overrides["runwayMonths"] = float(qs["runwayMonths"][0])
-                ds = domain_service.get_decision_state(constraint_overrides=overrides or None)
+                overrides = _parse_constraint_overrides(qs)
+                ds = domain_service.get_decision_state(constraint_overrides=overrides)
                 self._send_json(ds, cache_control="no-cache")
+                return
+
+            if path == "/api/events":
+                self._serve_sse_events()
+                return
+
+            if path == "/api/prompts/templates":
+                self._send_json({"ok": True, "templates": prompt_templates.list_templates()}, cache_control="no-cache")
                 return
 
             if path == "/api/gemini/prompt":
@@ -263,8 +355,19 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     self._send_json({"ok": False, "error": "opportunityId query parameter is required."}, status=400)
                     return
                 ev_id = str((qs.get("evidenceId") or [""])[0] or "").strip() or None
+                p_mode = str((qs.get("mode") or ["research_gap"])[0] or "research_gap").strip()
                 try:
-                    out = gemini_bridge.compile_research_prompt(opp_id, focus_evidence_id=ev_id)
+                    overrides = _parse_constraint_overrides(qs)
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": f"Invalid constraint override parameter: {exc}"}, status=400)
+                    return
+                try:
+                    out = gemini_bridge.compile_research_prompt(
+                        opp_id,
+                        focus_evidence_id=ev_id,
+                        mode=p_mode,
+                        constraint_overrides=overrides,
+                    )
                 except KeyError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=404)
                     return
@@ -296,16 +399,73 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({"ok": True, "links": items}, cache_control="no-cache")
                 return
 
+            if path == "/api/research/queue":
+                st_f = str((qs.get("status") or [""])[0] or "").strip() or None
+                jt_f = str((qs.get("jobType") or qs.get("job_type") or [""])[0] or "").strip() or None
+                tr_f = str((qs.get("targetRunner") or qs.get("target_runner") or [""])[0] or "").strip() or None
+                opp_f = str((qs.get("opportunityId") or qs.get("opportunity_id") or [""])[0] or "").strip() or None
+                lim_f = int((qs.get("limit") or ["100"])[0] or 100)
+                inc_p = str((qs.get("includePrompt") or [""])[0]).lower() in ("1", "true", "yes")
+                jobs = db.list_research_jobs(
+                    status=st_f,
+                    job_type=jt_f,
+                    target_runner=tr_f,
+                    opportunity_id=opp_f,
+                    limit=lim_f,
+                    include_prompt=inc_p,
+                )
+                self._send_json(
+                    {
+                        "ok": True,
+                        "jobs": jobs,
+                        "summary": db.get_research_queue_summary(),
+                        "unreadAlerts": db.list_unread_research_alerts(limit=50),
+                        "workers": db.list_worker_heartbeats(),
+                        "autopilotConfig": db.get_autopilot_config(),
+                        "geminiAppBatchPrompt": research_queue.build_gemini_app_batch_prompt(max_jobs=3),
+                        "outboxDirName": "outbox",
+                    },
+                    cache_control="no-cache",
+                )
+                return
+
+            if path.startswith("/api/research/queue/") and path.count("/") == 4:
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") :]).strip("/")
+                job = db.get_research_job(jid, include_events=True, include_prompt=True)
+                if job is None:
+                    self._send_json({"ok": False, "error": f"Research job '{jid}' not found."}, status=404)
+                    return
+                self._send_json({"ok": True, "job": job}, cache_control="no-cache")
+                return
+
+            if path == "/api/research/autopilot":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "autopilotConfig": db.get_autopilot_config(),
+                        "summary": db.get_research_queue_summary(),
+                    },
+                    cache_control="no-cache",
+                )
+                return
+
+            if path == "/api/research/workers":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "workers": db.list_worker_heartbeats(),
+                        "automation": setup_automation.get_automation_status(),
+                        "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
+                    },
+                    cache_control="no-cache",
+                )
+                return
+
             if path.startswith("/api/ideas/") and path.endswith("/links"):
                 idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
-                lk = db.link_entity(
-                    idea_id=idea_id,
-                    entity_id=str(body.get("entityId") or ""),
-                    relation=str(body.get("relation") or "supplier"),
-                    sequence_step=int(body.get("sequenceStep") or 1),
-                    role_note=str(body.get("roleNote") or ""),
-                )
-                self._send_json({"ok": True, "link": lk})
+                state = db.read_state_readonly()
+                cand = next((c for c in (state.get("candidates") or []) if c.get("id") == idea_id), None)
+                self._send_json({"ok": True, "ideaId": idea_id, "links": (cand.get("linkedEntities") or []) if cand else []})
                 return
 
             if path.startswith("/api/ideas/") and path.endswith("/notes"):
@@ -413,13 +573,6 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({"ok": True, "entity": ent})
                 return
 
-            if path.startswith("/api/ideas/") and path.endswith("/links"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
-                ent_id = str((qs.get("entityId") or [""])[0] or "").strip()
-                ok = db.unlink_entity(idea_id, ent_id)
-                self._send_json({"ok": ok})
-                return
-
             if path == "/api/links":
                 if body.get("sourceId") or body.get("source_id"):
                     res = domain_service.upsert_idea_link(body, actor=actor)
@@ -435,16 +588,73 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     self._send_json({"ok": True, "link": lk})
                 return
 
+            if path == "/api/research/queue":
+                st_f = str((qs.get("status") or [""])[0] or "").strip() or None
+                jt_f = str((qs.get("jobType") or qs.get("job_type") or [""])[0] or "").strip() or None
+                tr_f = str((qs.get("targetRunner") or qs.get("target_runner") or [""])[0] or "").strip() or None
+                opp_f = str((qs.get("opportunityId") or qs.get("opportunity_id") or [""])[0] or "").strip() or None
+                lim_f = int((qs.get("limit") or ["100"])[0] or 100)
+                inc_p = str((qs.get("includePrompt") or [""])[0]).lower() in ("1", "true", "yes")
+                jobs = db.list_research_jobs(
+                    status=st_f,
+                    job_type=jt_f,
+                    target_runner=tr_f,
+                    opportunity_id=opp_f,
+                    limit=lim_f,
+                    include_prompt=inc_p,
+                )
+                self._send_json(
+                    {
+                        "ok": True,
+                        "jobs": jobs,
+                        "summary": db.get_research_queue_summary(),
+                        "unreadAlerts": db.list_unread_research_alerts(limit=50),
+                        "workers": db.list_worker_heartbeats(),
+                        "autopilotConfig": db.get_autopilot_config(),
+                        "geminiAppBatchPrompt": research_queue.build_gemini_app_batch_prompt(max_jobs=3),
+                        "outboxDirName": "outbox",
+                    },
+                    cache_control="no-cache",
+                )
+                return
+
+            if path.startswith("/api/research/queue/") and path.count("/") == 4:
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") :]).strip("/")
+                job = db.get_research_job(jid, include_events=True, include_prompt=True)
+                if job is None:
+                    self._send_json({"ok": False, "error": f"Research job '{jid}' not found."}, status=404)
+                    return
+                self._send_json({"ok": True, "job": job}, cache_control="no-cache")
+                return
+
+            if path == "/api/research/autopilot":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "autopilotConfig": db.get_autopilot_config(),
+                        "summary": db.get_research_queue_summary(),
+                    },
+                    cache_control="no-cache",
+                )
+                return
+
+            if path == "/api/research/workers":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "workers": db.list_worker_heartbeats(),
+                        "automation": setup_automation.get_automation_status(),
+                        "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
+                    },
+                    cache_control="no-cache",
+                )
+                return
+
             if path.startswith("/api/ideas/") and path.endswith("/links"):
                 idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
-                lk = db.link_entity(
-                    idea_id=idea_id,
-                    entity_id=str(body.get("entityId") or ""),
-                    relation=str(body.get("relation") or "supplier"),
-                    sequence_step=int(body.get("sequenceStep") or 1),
-                    role_note=str(body.get("roleNote") or ""),
-                )
-                self._send_json({"ok": True, "link": lk})
+                state = db.read_state_readonly()
+                cand = next((c for c in (state.get("candidates") or []) if c.get("id") == idea_id), None)
+                self._send_json({"ok": True, "ideaId": idea_id, "links": (cand.get("linkedEntities") or []) if cand else []})
                 return
 
             if path.startswith("/api/ideas/") and path.endswith("/notes"):
@@ -567,6 +777,11 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({"ok": True, "selfGraph": saved})
                 return
 
+            if path == "/api/research/autopilot":
+                saved = db.save_autopilot_config(body)
+                self._send_json({"ok": True, "autopilotConfig": saved})
+                return
+
             if path == "/api/decision/opportunities":
                 res = domain_service.upsert_opportunity(body, actor=actor)
                 self._send_json(res)
@@ -644,18 +859,67 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
             if path == "/api/gemini/prompt/thoughts":
                 th_ids = body.get("thoughtIds") if isinstance(body.get("thoughtIds"), list) else None
-                self._send_json(gemini_bridge.compile_thought_synthesis_prompt(thought_ids=th_ids))
+                try:
+                    overrides = _parse_constraint_overrides_request(qs, body)
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": f"Invalid constraint override parameter: {exc}"}, status=400)
+                    return
+                self._send_json(
+                    gemini_bridge.compile_thought_synthesis_prompt(
+                        thought_ids=th_ids,
+                        constraint_overrides=overrides,
+                    )
+                )
                 return
 
             if path == "/api/gemini/prompt/patterns":
                 opp_ids = body.get("opportunityIds") if isinstance(body.get("opportunityIds"), list) else None
-                self._send_json(gemini_bridge.compile_pattern_synthesis_prompt(opportunity_ids=opp_ids))
+                try:
+                    overrides = _parse_constraint_overrides_request(qs, body)
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": f"Invalid constraint override parameter: {exc}"}, status=400)
+                    return
+                self._send_json(
+                    gemini_bridge.compile_pattern_synthesis_prompt(
+                        opportunity_ids=opp_ids,
+                        constraint_overrides=overrides,
+                    )
+                )
                 return
 
             if path == "/api/gemini/preview":
                 raw_text = str(body.get("rawText") if "rawText" in body else json.dumps(body))
                 res = gemini_bridge.preview_gemini_ingestion(raw_text)
                 self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+
+            if path == "/api/gemma/preprocess-ingest":
+                raw_txt = str(body.get("rawText") or "")
+                opp_id = str(body.get("opportunityId") or "").strip() or None
+                ollama_url = str(body.get("ollamaUrl") or local_hygiene.DEFAULT_OLLAMA_URL)
+                mem_prof = str(body.get("profile") or body.get("memoryProfile") or "auto").strip()
+                llm_m = str(body.get("llmModel") or "").strip() or None
+                out = gemma_preprocessor.preprocess_raw_notes(
+                    raw_txt,
+                    opportunity_id=opp_id,
+                    ollama_url=ollama_url,
+                    memory_profile=mem_prof,
+                    llm_model=llm_m,
+                )
+                self._send_json(out)
+                return
+
+            if path == "/api/ingest/research":
+                payload = body.get("rawText") if "rawText" in body else (body.get("payload") if "payload" in body else body)
+                dry_run = bool(body.get("dryRun", False))
+                res = gemini_bridge.ingest_research_payload(
+                    payload,
+                    dry_run=dry_run,
+                    apply_contradiction_flips=bool(body.get("applyContradictionFlips", True)),
+                    create_bets=bool(body.get("createBets", True)),
+                    actor=actor,
+                )
+                self._send_json(res)
                 return
 
             if path == "/api/gemini/commit":
@@ -668,6 +932,128 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                     actor=gem_actor,
                 )
                 self._send_json(res)
+                return
+
+            if path == "/api/research/queue":
+                enq = research_queue.enqueue_job(
+                    job_type=str(body.get("jobType") or body.get("job_type") or "research_gap"),
+                    opportunity_id=str(body.get("opportunityId") or body.get("opportunity_id") or ""),
+                    evidence_id=str(body.get("evidenceId") or body.get("evidence_id") or ""),
+                    thought_ids=body.get("thoughtIds") or body.get("thought_ids"),
+                    opportunity_ids=body.get("opportunityIds") or body.get("opportunity_ids"),
+                    custom_brief=str(body.get("customBrief") or body.get("custom_brief") or ""),
+                    title=str(body.get("title") or ""),
+                    priority=body.get("priority"),
+                    target_runner=body.get("targetRunner") or body.get("target_runner"),
+                    source=str(body.get("source") or "manual"),
+                    parent_job_id=str(body.get("parentJobId") or body.get("parent_job_id") or ""),
+                    actor=actor,
+                    params=body.get("params") if isinstance(body.get("params"), dict) else None,
+                    force=bool(body.get("force", False)),
+                )
+                if body.get("runNow") and enq.get("ok") and enq.get("job"):
+                    enq["workerTrigger"] = _trigger_background_worker(
+                        job_id=enq["job"]["id"],
+                        runner=body.get("cliRunner") or "agy",
+                    )
+                self._send_json(enq, status=200 if enq.get("ok") else 400)
+                return
+
+            if path == "/api/research/queue/run-now":
+                trig = _trigger_background_worker(
+                    job_id=str(body.get("jobId") or body.get("job_id") or "").strip() or None,
+                    runner=str(body.get("runner") or body.get("cliRunner") or "").strip() or None,
+                    run_autopilot=bool(body.get("runAutopilot", False)),
+                    max_jobs=body.get("maxJobs"),
+                )
+                self._send_json(trig, status=202)
+                return
+
+            if path.startswith("/api/research/queue/") and path.endswith("/cancel"):
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") : -len("/cancel")]).strip("/")
+                try:
+                    self._send_json(research_queue.cancel_job(jid, actor=actor))
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return
+
+            if path.startswith("/api/research/queue/") and path.endswith("/retry"):
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") : -len("/retry")]).strip("/")
+                try:
+                    self._send_json(
+                        research_queue.retry_job(
+                            jid,
+                            target_runner=body.get("targetRunner") or body.get("target_runner"),
+                            actor=actor,
+                        )
+                    )
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return
+
+            if path.startswith("/api/research/queue/") and path.endswith("/lane"):
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") : -len("/lane")]).strip("/")
+                try:
+                    self._send_json(
+                        research_queue.update_job_runner(
+                            jid,
+                            target_runner=str(body.get("targetRunner") or body.get("target_runner") or "gemini_app"),
+                            actor=actor,
+                        )
+                    )
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return
+
+            if path.startswith("/api/research/queue/") and path.endswith("/ack-alerts"):
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") : -len("/ack-alerts")]).strip("/")
+                self._send_json(
+                    research_queue.acknowledge_alerts(
+                        job_id=jid,
+                        alert_id=body.get("alertId") or body.get("alert_id"),
+                        actor=actor,
+                    )
+                )
+                return
+
+            if path == "/api/research/alerts/ack-all":
+                self._send_json(research_queue.acknowledge_alerts(actor=actor))
+                return
+
+            if path == "/api/research/autopilot":
+                saved = db.save_autopilot_config(body)
+                self._send_json({"ok": True, "autopilotConfig": saved})
+                return
+
+            if path == "/api/research/autopilot/plan":
+                res = research_queue.plan_autopilot_jobs(dry_run=bool(body.get("dryRun", True)), actor=actor)
+                self._send_json(res)
+                return
+
+            if path == "/mcp":
+                req_token = str(os.environ.get("AIBO_MCP_TOKEN") or "").strip()
+                if req_token:
+                    auth_hdr = str(self.headers.get("Authorization") or "").strip()
+                    if auth_hdr != f"Bearer {req_token}":
+                        self._send_json({"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32001, "message": "Unauthorized: invalid Bearer token"}}, status=401)
+                        return
+                mcp_actor = self._actor_from_req(body, default="antigravity")
+                bridge = aibo_mcp.VentureOSBridge(use_http=False, default_actor=mcp_actor)
+                rpc_resp = aibo_mcp.handle_rpc_message(body, bridge)
+                if rpc_resp is None:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("MCP-Protocol-Version", "2025-03-26")
+                    self.end_headers()
+                    return
+                raw_rpc = json.dumps(rpc_resp, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw_rpc)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("MCP-Protocol-Version", "2025-03-26")
+                self.end_headers()
+                self.wfile.write(raw_rpc)
                 return
 
             self._send_json({"ok": False, "error": f"Unknown POST endpoint: {path}"}, status=404)
@@ -689,6 +1075,11 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
             if path == "/api/decision/self-graph":
                 saved = domain_service.update_self_graph(body, actor=actor)
                 self._send_json({"ok": True, "selfGraph": saved})
+                return
+
+            if path == "/api/research/autopilot":
+                saved = db.save_autopilot_config(body)
+                self._send_json({"ok": True, "autopilotConfig": saved})
                 return
 
             if path.startswith("/api/decision/evidence/"):
@@ -776,13 +1167,6 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({"ok": ok, "deletedId": bid}, status=200 if ok else 404)
                 return
 
-            if path.startswith("/api/ideas/") and path.endswith("/links"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
-                ent_id = str((qs.get("entityId") or [""])[0] or "").strip()
-                ok = db.unlink_entity(idea_id, ent_id)
-                self._send_json({"ok": ok})
-                return
-
             if path == "/api/links":
                 idea_id = str((qs.get("ideaId") or [""])[0] or "").strip()
                 ent_id = str((qs.get("entityId") or [""])[0] or "").strip()
@@ -811,6 +1195,83 @@ class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def __init__(self, server_address: tuple[str, int], RequestHandlerClass: type[http.server.BaseHTTPRequestHandler]) -> None:
+        self.stop_event = threading.Event()
+        super().__init__(server_address, RequestHandlerClass)
+
+    def shutdown(self) -> None:
+        self.stop_event.set()
+        super().shutdown()
+
+
+def _serve_sse_helper(handler: AiboHTTPHandler) -> None:
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+    handler.send_header("Cache-Control", "no-cache")
+    handler.send_header("Connection", "keep-alive")
+    handler.end_headers()
+
+    stop_ev: threading.Event = getattr(handler.server, "stop_event", threading.Event())
+    watch_conn = None
+    try:
+        if db.DB_PATH.exists():
+            watch_conn = sqlite3.connect(f"file:{db.DB_PATH}?mode=ro", uri=True, timeout=2.0, check_same_thread=False)
+        sig = db.get_db_version_token(watch_conn)
+        last_tok = sig["token"]
+        init_line = f"event: connected\ndata: {json.dumps(sig)}\n\n".encode("utf-8")
+        handler.wfile.write(init_line)
+        handler.wfile.flush()
+
+        ticks = 0
+        while not stop_ev.wait(timeout=0.5):
+            if watch_conn is None and db.DB_PATH.exists():
+                try:
+                    watch_conn = sqlite3.connect(f"file:{db.DB_PATH}?mode=ro", uri=True, timeout=2.0, check_same_thread=False)
+                except Exception:
+                    watch_conn = None
+            cur_sig = db.get_db_version_token(watch_conn)
+            if cur_sig["token"] != last_tok:
+                last_tok = cur_sig["token"]
+                msg = f"event: db_changed\ndata: {json.dumps(cur_sig)}\n\n".encode("utf-8")
+                handler.wfile.write(msg)
+                handler.wfile.flush()
+            ticks += 1
+            if ticks % 30 == 0:
+                handler.wfile.write(b": keepalive\n\n")
+                handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        if watch_conn is not None:
+            try:
+                watch_conn.close()
+            except Exception:
+                pass
+
+
+AiboHTTPHandler._serve_sse_events = _serve_sse_helper
+
+
+def start_inbox_watcher(
+    srv: ReusableThreadingHTTPServer,
+    inbox_dir: Path | str | None = None,
+    poll_sec: float = 2.0,
+    actor: str = "gemini",
+) -> threading.Thread:
+    target_dir = Path(inbox_dir) if inbox_dir else (APP_DIR / "inbox")
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    def _loop() -> None:
+        while not srv.stop_event.wait(timeout=max(0.2, float(poll_sec))):
+            try:
+                ingest_research.process_inbox_once(target_dir, actor=actor)
+            except Exception:
+                pass
+
+    th = threading.Thread(target=_loop, name="aibo-inbox-watcher", daemon=True)
+    th.start()
+    return th
+
 
 def create_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ReusableThreadingHTTPServer:
     db.init_db()
@@ -821,9 +1282,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Aibo Entrepreneur Copilot HTTP Server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("VOS_PORT", DEFAULT_PORT)), help=f"Bind port (default: {DEFAULT_PORT})")
+    parser.add_argument("--no-inbox-watcher", action="store_true", help="Disable background ./inbox/ file watcher")
     args = parser.parse_args()
 
     srv = create_server(host=args.host, port=args.port)
+    if not args.no_inbox_watcher:
+        start_inbox_watcher(srv, poll_sec=2.0)
     actual_port = srv.server_address[1]
     print(f"Aibo (Partner #1) running at http://{args.host}:{actual_port}/ (workspaceId={WORKSPACE_ID})")
     try:

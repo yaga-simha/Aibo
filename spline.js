@@ -1,8 +1,15 @@
 (function (root, factory) {
+  const api = factory();
   if (typeof module === "object" && module.exports) {
-    module.exports = factory();
-  } else {
-    root.VentureSpline = factory();
+    module.exports = api;
+  }
+  if (root && typeof root === "object") {
+    root.VentureSpline = api;
+    if (!root.Spline) root.Spline = api;
+  }
+  if (typeof window !== "undefined") {
+    window.VentureSpline = api;
+    if (!window.Spline) window.Spline = api;
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
@@ -103,11 +110,84 @@
   }
 
   /**
-   * Builds a closed area SVG path under the C2 spline down to baselineY.
+   * Converts a sequence of {x, y} points into a Fritsch-Carlson monotone C1 cubic Hermite
+   * spline SVG path. Curves strictly respect adjacent endpoint min/max bounds (zero overshoot).
    */
-  function buildAreaPath(points, baselineY) {
+  function monotoneCubicSplineToSvgPath(points) {
+    if (!points || points.length === 0) return "";
+    if (points.length === 1) {
+      const x0 = Number.isFinite(Number(points[0].x)) ? Number(points[0].x) : 0;
+      const y0 = Number.isFinite(Number(points[0].y)) ? Number(points[0].y) : 0;
+      return `M ${x0.toFixed(2)} ${y0.toFixed(2)}`;
+    }
+    if (points.length === 2) {
+      const x0 = Number.isFinite(Number(points[0].x)) ? Number(points[0].x) : 0;
+      const y0 = Number.isFinite(Number(points[0].y)) ? Number(points[0].y) : 0;
+      const x1 = Number.isFinite(Number(points[1].x)) ? Number(points[1].x) : 0;
+      const y1 = Number.isFinite(Number(points[1].y)) ? Number(points[1].y) : 0;
+      return `M ${x0.toFixed(2)} ${y0.toFixed(2)} L ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+    }
+
+    const n = points.length;
+    const xs = points.map((p) => (Number.isFinite(Number(p.x)) ? Number(p.x) : 0));
+    const ys = points.map((p) => (Number.isFinite(Number(p.y)) ? Number(p.y) : 0));
+
+    const h = new Array(n - 1);
+    const deltas = new Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      h[i] = Math.max(1e-6, xs[i + 1] - xs[i]);
+      deltas[i] = (ys[i + 1] - ys[i]) / h[i];
+    }
+
+    const m = new Array(n).fill(0);
+    m[0] = deltas[0];
+    m[n - 1] = deltas[n - 2];
+    for (let k = 1; k < n - 1; k++) {
+      if (deltas[k - 1] * deltas[k] <= 0) {
+        m[k] = 0;
+      } else {
+        m[k] = 0.5 * (deltas[k - 1] + deltas[k]);
+      }
+    }
+
+    // Fritsch-Carlson monotonicity slope clamping: alpha^2 + beta^2 <= 9
+    for (let k = 0; k < n - 1; k++) {
+      const dk = deltas[k];
+      if (Math.abs(dk) <= 1e-12) {
+        m[k] = 0;
+        m[k + 1] = 0;
+      } else {
+        const alpha = m[k] / dk;
+        const beta = m[k + 1] / dk;
+        const sq = alpha * alpha + beta * beta;
+        if (sq > 9) {
+          const tau = 3 / Math.hypot(alpha, beta);
+          m[k] = tau * alpha * dk;
+          m[k + 1] = tau * beta * dk;
+        }
+      }
+    }
+
+    let d = `M ${xs[0].toFixed(2)} ${ys[0].toFixed(2)}`;
+    for (let i = 0; i < n - 1; i++) {
+      const hi = h[i];
+      const cx1 = xs[i] + hi / 3;
+      const cy1 = ys[i] + (hi / 3) * m[i];
+      const cx2 = xs[i + 1] - hi / 3;
+      const cy2 = ys[i + 1] - (hi / 3) * m[i + 1];
+      d += ` C ${cx1.toFixed(2)} ${cy1.toFixed(2)}, ${cx2.toFixed(2)} ${cy2.toFixed(2)}, ${xs[i + 1].toFixed(2)} ${ys[i + 1].toFixed(2)}`;
+    }
+    return d;
+  }
+
+  /**
+   * Builds a closed area SVG path under the spline down to baselineY.
+   */
+  function buildAreaPath(points, baselineY, options = {}) {
     if (!points || points.length < 2) return "";
-    const line = naturalCubicSplineToSvgPath(points);
+    const line = options && options.natural
+      ? naturalCubicSplineToSvgPath(points)
+      : monotoneCubicSplineToSvgPath(points);
     const first = points[0];
     const last = points[points.length - 1];
     return `${line} L ${last.x.toFixed(2)} ${baselineY.toFixed(2)} L ${first.x.toFixed(2)} ${baselineY.toFixed(2)} Z`;
@@ -169,14 +249,15 @@
 
     const baselineY = options.baselineY ?? 0;
     const durationMs = options.durationMs ?? 480;
+    const splineFn = options.natural ? naturalCubicSplineToSvgPath : monotoneCubicSplineToSvgPath;
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     if (reduced || !fromPoints || fromPoints.length === 0 || typeof requestAnimationFrame !== "function") {
-      pathEl.setAttribute("d", naturalCubicSplineToSvgPath(toPoints));
-      if (areaEl) areaEl.setAttribute("d", buildAreaPath(toPoints, baselineY));
+      pathEl.setAttribute("d", splineFn(toPoints));
+      if (areaEl) areaEl.setAttribute("d", buildAreaPath(toPoints, baselineY, options));
       return;
     }
 
@@ -193,8 +274,8 @@
         y: sp.y + (endPts[i].y - sp.y) * k
       }));
 
-      pathEl.setAttribute("d", naturalCubicSplineToSvgPath(interp));
-      if (areaEl) areaEl.setAttribute("d", buildAreaPath(interp, baselineY));
+      pathEl.setAttribute("d", splineFn(interp));
+      if (areaEl) areaEl.setAttribute("d", buildAreaPath(interp, baselineY, options));
 
       if (rawT < 1) {
         const id = requestAnimationFrame(frame);
@@ -210,6 +291,7 @@
 
   return {
     quinticSmoothstep,
+    monotoneCubicSplineToSvgPath,
     naturalCubicSplineToSvgPath,
     buildAreaPath,
     mapSeriesToPoints,

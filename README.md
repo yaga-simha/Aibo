@@ -16,7 +16,7 @@
 | **Specific Use Case / Workflow** | [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md) | 10 deep end-to-end recipes (UI + API/CLI) from brain dumps to offline privacy mode. |
 | **Architecture & Product Spec** | [SPEC.md](SPEC.md) | System vision, 6-entity data model, Pattern Engine, and non-negotiable invariants. |
 | **Companion Gemini Gem Setup** | [GEMINI_GEM_PROMPT.md](GEMINI_GEM_PROMPT.md) | Paste-ready system prompt + strict v1.0/v1.1 JSON Schema for any business domain. |
-| **AI Coding / Research Agents** | [AGENTS.md](AGENTS.md) · [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) | Complete REST API, SQLite schema, 6 MCP tools, deterministic formulas, and safety checks. |
+| **AI Coding / Research Agents** | [AGENTS.md](AGENTS.md) · [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) | Complete REST API, SQLite schema, 20 MCP tools (stdio + HTTP `/mcp`), Dual-Lane Research Queue, deterministic formulas, and safety checks. |
 | **Batch Research Onboarding** | [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) | Dry-run batch validation, itemized BoM/CapEx standards, and offline Gemma commands. |
 
 ---
@@ -69,12 +69,26 @@ ollama pull gemma4:e4b                      # ~5.5 GB Edge 4B (or gemma3:4b-it-q
 | `meta/*.json`, `meta/schemas/*.json` | Declarative defaults (`USD` `$`), knockouts `K1–K5`, 9-criterion rubric, narrative policy, taxonomy, Gemini v1.0/v1.1 & batch schemas. |
 | `meta_loader.py` & `engine.js` | Parity-locked (`maxDiff: 0`) MCDA (`personal_edge`, `market_pull`, `confidence`, `effort`, `interest_fit`), `VoI` ranking, whole-word `ANTI_GOAL_CONFLICT`, 3-tier break-even. |
 | `db.py` & `domain_service.py` | SQLite WAL persistence (`data/aibo.db`), atomic snapshots, 6-entity coordination, `search_workspace()`, `analyze_patterns()`, Thought promotion, Cross-Links. |
-| `gemini_bridge.py` | Context-In prompt compiler (Gap, Spark Synthesis, Portfolio Patterns), fenced JSON parser, schema validator, contradiction detector, atomic commit. |
-| `server.py` & `cache_store.py` | Stdlib HTTP server (port `8790`), REST endpoints, and 30-min SWR memory/gzip cache. |
+| `gemini_bridge.py` & `research_queue.py` | Context-In prompt compiler (Gap, Spark Synthesis, Portfolio Patterns, Custom), Dual-Lane Research Queue (`gemini_app` outbox/inbox + `antigravity` MCP), Auto-Pilot planner, fenced JSON parser, schema validator, contradiction detector, Full Auto-Commit + alert badges. |
+| `server.py` & `cache_store.py` | Stdlib HTTP server (port `8790`), REST endpoints, Streamable HTTP `POST /mcp`, SSE `/api/events`, background `inbox/` watcher, and 30-min SWR memory/gzip cache. |
 | `scripts/local_hygiene.py`, `scripts/gemma_correlate.py` | Local Ollama Gemma correlation engine & non-destructive audit attachment. |
-| `scripts/aibo_mcp.py` | Stdio JSON-RPC 2.0 MCP server (`vos_get_capabilities`, `vos_query_ideas`, `vos_get_idea_dossier`, `vos_log_belief_update`, `vos_log_buyer_signal`, `vos_get_agent_runs`). |
+| `scripts/aibo_mcp.py` | 20-tool dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) for queue orchestration, mid-research consultation (`aibo_*`), and legacy `vos_*` tools. |
+| `scripts/research_worker.py`, `scripts/setup_automation.py` | Headless `agy -p` / `gemini` / `mock` worker with zero-token idle exit & lease heartbeats; idempotent local MCP + Antigravity Automation sidecar installer. |
 | `research/ingest_ideas.py`, `research/gap_planner.py` | Strict schema batch ingestor & 6D coverage gap prompt planner. |
-| `index.html`, `app.js`, `decision_ui.js`, `knowledge_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js` | Browser workbench (6 primary tabs, 4-tab Help Center, Multi-Track Demo Tour, `⌘K` Command Palette, SVG Constellation Graph, 6D Parallel Axes, 3-Tier Kill-Sheet). |
+| `index.html`, `app.js`, `decision_ui.js`, `knowledge_ui.js`, `queue_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js` | Browser workbench (6 primary tabs + Research Queue & Auto-Pilot view, 1-click enqueue, 4-tab Help Center, Multi-Track Demo Tour, `⌘K` Command Palette, SVG Constellation Graph, 6D Parallel Axes, 3-Tier Kill-Sheet). |
+
+---
+
+## Dual-Lane Autonomous Research Loop
+
+Aibo supports two complementary autonomous research lanes backed by one atomic SQLite queue (`research_jobs`):
+1. **Gemini Mac App Lane (Primary Default — `target_runner: "gemini_app"`):** Every queued job is mirrored to `outbox/pending/<job_id>__<slug>.md` with `outbox/QUEUE_INDEX.md`. Mount the Aibo folder in Gemini Mac App Connected Folders, paste the 1-click **Copy Gemini App Batch Prompt** from the **Queue** view, and let Gemini write results into `inbox/`. Aibo's background watcher (`scripts/ingest_research.py`) automatically commits them via Full Auto-Commit and updates the UI live via SSE.
+2. **Antigravity MCP Lane (Secondary Quota-Protected — `target_runner: "antigravity"` / `"any"`):** Register the local MCP server and Antigravity Scheduled Automation sidecar:
+   ```bash
+   python3 scripts/setup_automation.py --install-mcp --install-sidecar
+   python3 scripts/setup_automation.py --status
+   ```
+   Then enable **`Aibo Research Queue Runner`** in Antigravity's Automations panel (or run a single job on demand via **`⚡ Run with Antigravity`** in the UI or `python3 scripts/research_worker.py --once`).
 
 ---
 
@@ -85,6 +99,8 @@ python3 db.py --verify
 python3 scripts/check_meta_coherence.py
 node tests/test_engine_parity.mjs
 python3 -W default -m unittest discover -s tests -v
+node tests/test_ui_contracts.mjs
 python3 scripts/aibo_mcp.py --self-test
+python3 scripts/research_worker.py --self-test
 ./scripts/verify_and_backup.sh
 ```

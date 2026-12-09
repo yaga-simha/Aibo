@@ -155,6 +155,10 @@ CREATE TABLE IF NOT EXISTS evidence_ledger (
     kill_criterion_index INTEGER NOT NULL DEFAULT -1,
     source_url TEXT NOT NULL DEFAULT '',
     contradicts_id TEXT DEFAULT NULL,
+    stance TEXT NOT NULL DEFAULT 'neutral',
+    commitment_tier TEXT NOT NULL DEFAULT '',
+    bayesian_prior_pct INTEGER DEFAULT NULL,
+    bayesian_posterior_pct INTEGER DEFAULT NULL,
     actor TEXT NOT NULL DEFAULT 'founder',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -319,7 +323,102 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_runs_created ON agent_runs(created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS research_jobs (
+    id TEXT PRIMARY KEY,
+    job_type TEXT NOT NULL DEFAULT 'research_gap',
+    status TEXT NOT NULL DEFAULT 'queued',
+    target_runner TEXT NOT NULL DEFAULT 'gemini_app',
+    priority REAL NOT NULL DEFAULT 50.0,
+    dedup_key TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    opportunity_id TEXT NOT NULL DEFAULT '',
+    evidence_id TEXT NOT NULL DEFAULT '',
+    thought_ids_json TEXT NOT NULL DEFAULT '[]',
+    opportunity_ids_json TEXT NOT NULL DEFAULT '[]',
+    mode TEXT NOT NULL DEFAULT 'research_gap',
+    params_json TEXT NOT NULL DEFAULT '{}',
+    prompt_text TEXT NOT NULL DEFAULT '',
+    outbox_rel_path TEXT NOT NULL DEFAULT '',
+    schema_version TEXT NOT NULL DEFAULT '1.2',
+    source TEXT NOT NULL DEFAULT 'manual',
+    parent_job_id TEXT NOT NULL DEFAULT '',
+    chain_depth INTEGER NOT NULL DEFAULT 0,
+    requested_by TEXT NOT NULL DEFAULT 'founder',
+    claimed_by TEXT NOT NULL DEFAULT '',
+    claimed_actor TEXT NOT NULL DEFAULT '',
+    lease_token TEXT NOT NULL DEFAULT '',
+    lease_expires_at TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_eligible_at TEXT NOT NULL DEFAULT '',
+    result_raw TEXT NOT NULL DEFAULT '',
+    result_payload_json TEXT NOT NULL DEFAULT '{}',
+    commit_summary_json TEXT NOT NULL DEFAULT '{}',
+    alerts_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT '',
+    completed_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_jobs_pick ON research_jobs(status, priority DESC, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_research_jobs_dedup ON research_jobs(dedup_key, status);
+CREATE INDEX IF NOT EXISTS idx_research_jobs_opp ON research_jobs(opportunity_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_research_jobs_runner ON research_jobs(target_runner, status, priority DESC);
+
+CREATE TABLE IF NOT EXISTS research_job_events (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES research_jobs(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'founder',
+    message TEXT NOT NULL DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_job_events_job ON research_job_events(job_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS worker_heartbeats (
+    worker_id TEXT PRIMARY KEY,
+    runner_type TEXT NOT NULL DEFAULT 'agy_cli',
+    actor TEXT NOT NULL DEFAULT 'antigravity',
+    status TEXT NOT NULL DEFAULT 'idle',
+    current_job_id TEXT NOT NULL DEFAULT '',
+    jobs_completed INTEGER NOT NULL DEFAULT 0,
+    jobs_failed INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    last_seen_at TEXT NOT NULL
+);
 """
+
+VALID_TARGET_RUNNERS = ("gemini_app", "antigravity", "any")
+VALID_CLI_RUNNERS = ("agy", "gemini")
+
+DEFAULT_AUTOPILOT_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "defaultTargetRunner": "gemini_app",
+    "cliRunner": "agy",
+    "model": "",
+    "maxJobsPerDay": 12,
+    "maxAntigravityJobsPerDay": 3,
+    "maxJobsPerRun": 1,
+    "maxChainDepth": 2,
+    "cooldownHoursPerTarget": 24,
+    "autoEnqueueTopVoiGaps": True,
+    "topVoiMinScore": 15.0,
+    "topVoiLimit": 3,
+    "autoEnqueueRawThoughts": True,
+    "rawThoughtsMinCount": 3,
+    "autoEnqueuePatternScan": True,
+    "patternScanIntervalHours": 72,
+    "autoChainRecommendedGaps": True,
+    "autoEnqueue6dGaps": False,
+    "syncOutboxMarkdown": True,
+    "leaseTimeoutMinutes": 15,
+}
 
 VALID_BELIEF_SOURCE_TYPES = ("buyer_call", "vendor_rfq", "field_surprise")
 VALID_AGENT_ACTORS = ("founder", "gemini", "antigravity", "local_gemma")
@@ -374,9 +473,47 @@ def get_connection() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False, factory=_AutoCloseConnection)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 10000;")
     conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
+
+
+def get_db_version_token(watch_conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    """Return a lightweight version signature reflecting both SQLite PRAGMA data_version and WAL mtime."""
+    data_ver = 0
+    if watch_conn is not None:
+        try:
+            row = watch_conn.execute("PRAGMA data_version;").fetchone()
+            if row is not None:
+                data_ver = int(row[0])
+        except Exception:
+            data_ver = 0
+    elif DB_PATH.exists():
+        try:
+            with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2.0) as tmp:
+                row = tmp.execute("PRAGMA data_version;").fetchone()
+                if row is not None:
+                    data_ver = int(row[0])
+        except Exception:
+            data_ver = 0
+
+    db_stat = DB_PATH.stat() if DB_PATH.exists() else None
+    wal_path = Path(str(DB_PATH) + "-wal")
+    wal_stat = wal_path.stat() if wal_path.exists() else None
+    db_mtime = int(db_stat.st_mtime_ns) if db_stat else 0
+    db_size = int(db_stat.st_size) if db_stat else 0
+    wal_mtime = int(wal_stat.st_mtime_ns) if wal_stat else 0
+    wal_size = int(wal_stat.st_size) if wal_stat else 0
+    token = f"{data_ver}:{db_mtime}:{db_size}:{wal_mtime}:{wal_size}"
+    return {
+        "token": token,
+        "dataVersion": data_ver,
+        "dbMtimeNs": db_mtime,
+        "walMtimeNs": wal_mtime,
+        "walSize": wal_size,
+    }
 
 
 def _load_seed_from_json(meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -472,6 +609,26 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
         if col_name not in sg_cols:
             conn.execute(f"ALTER TABLE self_graph ADD COLUMN {col_def}")
             added = True
+    ev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(evidence_ledger)").fetchall()}
+    if ev_cols:
+        for col_def, col_name in (
+            ("stance TEXT NOT NULL DEFAULT 'neutral'", "stance"),
+            ("commitment_tier TEXT NOT NULL DEFAULT ''", "commitment_tier"),
+            ("bayesian_prior_pct INTEGER DEFAULT NULL", "bayesian_prior_pct"),
+            ("bayesian_posterior_pct INTEGER DEFAULT NULL", "bayesian_posterior_pct"),
+        ):
+            if col_name not in ev_cols:
+                conn.execute(f"ALTER TABLE evidence_ledger ADD COLUMN {col_def}")
+                added = True
+    rj_cols = {r["name"] for r in conn.execute("PRAGMA table_info(research_jobs)").fetchall()}
+    if rj_cols:
+        for col_def, col_name in (
+            ("target_runner TEXT NOT NULL DEFAULT 'gemini_app'", "target_runner"),
+            ("outbox_rel_path TEXT NOT NULL DEFAULT ''", "outbox_rel_path"),
+        ):
+            if col_name not in rj_cols:
+                conn.execute(f"ALTER TABLE research_jobs ADD COLUMN {col_def}")
+                added = True
     return added
 
 
@@ -1596,6 +1753,11 @@ def _restore_from_snapshot(conn: sqlite3.Connection, snap: dict, meta: dict[str,
     for lk in snap.get("ideaLinks") or []:
         if isinstance(lk, dict) and lk.get("sourceId") and lk.get("targetId"):
             _upsert_idea_link_row(conn, lk, now=now)
+    if isinstance(snap.get("autopilotConfig"), dict):
+        conn.execute(
+            "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('autopilot_config', ?, ?)",
+            (json.dumps(_normalize_autopilot_config(snap["autopilotConfig"]), ensure_ascii=False), now),
+        )
 
 
 def init_db() -> None:
@@ -1727,6 +1889,13 @@ def get_stats() -> dict:
                 "ideaLinksCount": int(conn.execute("SELECT COUNT(*) FROM idea_links").fetchone()[0]) if "idea_links" in tables else 0,
                 "killedOpportunitiesCount": killed_cnt,
                 "provenanceCounts": prov_counts,
+                **(_queue_counts_for_stats(conn) if "research_jobs" in tables else {
+                    "queuedJobsCount": 0,
+                    "runningJobsCount": 0,
+                    "completedJobsCount": 0,
+                    "failedJobsCount": 0,
+                    "unreadAlertsCount": 0,
+                }),
             }
 
 
@@ -2097,10 +2266,15 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
     state["beliefUpdates"] = belief_updates
     state["agentRuns"] = agent_runs
     state["selfGraph"] = _read_self_graph_from_conn(conn, meta=meta)
+    if isinstance(state.get("profile"), dict) and state["selfGraph"].get("capitalCeiling") is not None:
+        state["profile"]["hardCap"] = float(state["selfGraph"]["capitalCeiling"])
     state["evidenceLedger"] = _list_evidence_from_conn(conn) if "evidence_ledger" in tables else []
     state["validationBets"] = _list_validation_bets_from_conn(conn) if "validation_bets" in tables else []
     state["thoughts"] = _list_thoughts_from_conn(conn) if "thoughts" in tables else []
     state["ideaLinks"] = _list_idea_links_from_conn(conn) if "idea_links" in tables else []
+    state["autopilotConfig"] = _read_autopilot_config_from_conn(conn)
+    state["researchQueueSummary"] = _get_research_queue_summary_from_conn(conn)
+    state["unreadResearchAlerts"] = _list_unread_research_alerts_from_conn(conn, limit=50)
     return state
 
 
@@ -3445,6 +3619,19 @@ def _upsert_self_graph_row(
             ts,
         ),
     )
+    # Sync single-source budget ceiling into profile.hardCap in meta_kv
+    prof_row = conn.execute("SELECT value_json FROM meta_kv WHERE key='profile'").fetchone()
+    try:
+        prof_obj = json.loads(prof_row["value_json"]) if prof_row and prof_row["value_json"] else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        prof_obj = {}
+    if not isinstance(prof_obj, dict):
+        prof_obj = {}
+    prof_obj["hardCap"] = cap
+    conn.execute(
+        "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('profile', ?, ?)",
+        (json.dumps(prof_obj, ensure_ascii=False), ts),
+    )
     return _read_self_graph_from_conn(conn, meta=meta)
 
 
@@ -3468,6 +3655,9 @@ def _list_evidence_from_conn(conn: sqlite3.Connection, opportunity_id: str | Non
             opp_ids.insert(0, opp_id)
         if opportunity_id and opportunity_id not in opp_ids and opp_id != opportunity_id:
             continue
+        r_keys = set(r.keys())
+        prior_raw = r["bayesian_prior_pct"] if "bayesian_prior_pct" in r_keys else None
+        post_raw = r["bayesian_posterior_pct"] if "bayesian_posterior_pct" in r_keys else None
         out.append({
             "id": r["id"],
             "opportunityId": opp_id,
@@ -3480,6 +3670,10 @@ def _list_evidence_from_conn(conn: sqlite3.Connection, opportunity_id: str | Non
             "killCriterionIndex": int(r["kill_criterion_index"]),
             "sourceUrl": r["source_url"],
             "contradictsId": r["contradicts_id"],
+            "stance": (str(r["stance"] or "").strip().lower() or "neutral") if "stance" in r_keys else "neutral",
+            "commitmentTier": (str(r["commitment_tier"] or "").strip().lower()) if "commitment_tier" in r_keys else "",
+            "bayesianPriorPct": int(prior_raw) if prior_raw is not None else None,
+            "bayesianPosteriorPct": int(post_raw) if post_raw is not None else None,
             "actor": r["actor"],
             "createdAt": r["created_at"],
             "updatedAt": r["updated_at"],
@@ -3526,6 +3720,23 @@ def _upsert_evidence_row(
     src_url = str(ev.get("sourceUrl") or ev.get("source_url") or "").strip()
     c_id_raw = ev.get("contradictsId") if "contradictsId" in ev else ev.get("contradicts_id")
     c_id = str(c_id_raw).strip() if c_id_raw else None
+    stance_raw = str(ev.get("stance") or "neutral").strip().lower()
+    stance = stance_raw if stance_raw in ("supports", "refutes", "neutral") else "neutral"
+    raw_tier = ev.get("commitmentTier") if ev.get("commitmentTier") is not None else ev.get("commitment_tier")
+    tier_norm = str(raw_tier or "").strip().lower()
+    commitment_tier = tier_norm if tier_norm in ("desk", "opinion", "time", "cash") else ""
+
+    def _opt_pct(camel: str, snake: str) -> int | None:
+        raw = ev.get(camel) if camel in ev else ev.get(snake)
+        if raw is None or raw == "":
+            return None
+        try:
+            return max(0, min(100, int(round(float(raw)))))
+        except (TypeError, ValueError):
+            return None
+
+    bayesian_prior_pct = _opt_pct("bayesianPriorPct", "bayesian_prior_pct")
+    bayesian_posterior_pct = _opt_pct("bayesianPosteriorPct", "bayesian_posterior_pct")
     actor = normalize_actor(ev.get("actor"), default="founder")
     created = str(ev.get("createdAt") or ev.get("created_at") or ts)
 
@@ -3533,8 +3744,9 @@ def _upsert_evidence_row(
         """INSERT INTO evidence_ledger (
             id, opportunity_id, claim, category, confidence, risk_weight,
             evidence_mode, kill_criterion_index, source_url, contradicts_id,
+            stance, commitment_tier, bayesian_prior_pct, bayesian_posterior_pct,
             actor, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             opportunity_id=excluded.opportunity_id,
             claim=excluded.claim,
@@ -3545,9 +3757,31 @@ def _upsert_evidence_row(
             kill_criterion_index=excluded.kill_criterion_index,
             source_url=excluded.source_url,
             contradicts_id=excluded.contradicts_id,
+            stance=excluded.stance,
+            commitment_tier=excluded.commitment_tier,
+            bayesian_prior_pct=excluded.bayesian_prior_pct,
+            bayesian_posterior_pct=excluded.bayesian_posterior_pct,
             actor=excluded.actor,
             updated_at=excluded.updated_at""",
-        (ev_id, opp_id, claim, cat, conf_raw, rw, mode, kc_idx, src_url, c_id, actor, created, ts),
+        (
+            ev_id,
+            opp_id,
+            claim,
+            cat,
+            conf_raw,
+            rw,
+            mode,
+            kc_idx,
+            src_url,
+            c_id,
+            stance,
+            commitment_tier,
+            bayesian_prior_pct,
+            bayesian_posterior_pct,
+            actor,
+            created,
+            ts,
+        ),
     )
 
     conn.execute("DELETE FROM evidence_opportunity_links WHERE evidence_id = ?", (ev_id,))
@@ -3944,6 +4178,507 @@ def delete_idea_link(link_id: str) -> bool:
             return False
 
 
+def _normalize_autopilot_config(raw: Any) -> dict[str, Any]:
+    cfg = dict(DEFAULT_AUTOPILOT_CONFIG)
+    if not isinstance(raw, dict):
+        return cfg
+    if "enabled" in raw:
+        cfg["enabled"] = bool(raw["enabled"])
+    if "defaultTargetRunner" in raw:
+        tr = str(raw["defaultTargetRunner"] or "gemini_app").strip().lower()
+        cfg["defaultTargetRunner"] = tr if tr in VALID_TARGET_RUNNERS else "gemini_app"
+    if "cliRunner" in raw:
+        cr = str(raw["cliRunner"] or "agy").strip().lower()
+        cfg["cliRunner"] = cr if cr in VALID_CLI_RUNNERS else "agy"
+    if "model" in raw:
+        cfg["model"] = str(raw["model"] or "").strip()[:120]
+    for int_k, lo, hi in (
+        ("maxJobsPerDay", 1, 200),
+        ("maxAntigravityJobsPerDay", 0, 100),
+        ("maxJobsPerRun", 1, 10),
+        ("maxChainDepth", 0, 5),
+        ("cooldownHoursPerTarget", 0, 720),
+        ("topVoiLimit", 1, 20),
+        ("rawThoughtsMinCount", 1, 50),
+        ("patternScanIntervalHours", 1, 720),
+        ("leaseTimeoutMinutes", 2, 120),
+    ):
+        if int_k in raw and raw[int_k] is not None:
+            try:
+                cfg[int_k] = max(lo, min(hi, int(round(float(raw[int_k])))))
+            except (TypeError, ValueError):
+                pass
+    if "topVoiMinScore" in raw and raw["topVoiMinScore"] is not None:
+        try:
+            cfg["topVoiMinScore"] = max(0.0, min(1000.0, float(raw["topVoiMinScore"])))
+        except (TypeError, ValueError):
+            pass
+    for bool_k in (
+        "autoEnqueueTopVoiGaps",
+        "autoEnqueueRawThoughts",
+        "autoEnqueuePatternScan",
+        "autoChainRecommendedGaps",
+        "autoEnqueue6dGaps",
+        "syncOutboxMarkdown",
+    ):
+        if bool_k in raw:
+            cfg[bool_k] = bool(raw[bool_k])
+    return cfg
+
+
+def _read_autopilot_config_from_conn(conn: sqlite3.Connection) -> dict[str, Any]:
+    tables = _existing_tables(conn)
+    if "meta_kv" not in tables:
+        return dict(DEFAULT_AUTOPILOT_CONFIG)
+    row = conn.execute("SELECT value_json FROM meta_kv WHERE key = 'autopilot_config'").fetchone()
+    if not row:
+        return dict(DEFAULT_AUTOPILOT_CONFIG)
+    try:
+        return _normalize_autopilot_config(json.loads(row["value_json"]))
+    except (TypeError, json.JSONDecodeError):
+        return dict(DEFAULT_AUTOPILOT_CONFIG)
+
+
+def get_autopilot_config(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    if conn is not None:
+        return _read_autopilot_config_from_conn(conn)
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as own_conn:
+            return _read_autopilot_config_from_conn(own_conn)
+
+
+def save_autopilot_config(patch: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(patch, dict):
+        raise ValueError("Autopilot config patch must be a JSON object.")
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            cur = _read_autopilot_config_from_conn(conn)
+            merged = _normalize_autopilot_config({**cur, **patch})
+            conn.execute(
+                "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('autopilot_config', ?, ?)",
+                (json.dumps(merged, ensure_ascii=False), now),
+            )
+            conn.commit()
+            export_snapshot(conn)
+            return merged
+
+
+def _safe_json_loads(raw: Any, default: Any) -> Any:
+    if raw is None or raw == "":
+        return default
+    try:
+        return json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return default
+
+
+def _row_to_research_job(row: sqlite3.Row, include_prompt: bool = True) -> dict[str, Any]:
+    r_keys = set(row.keys())
+    alerts = _safe_json_loads(row["alerts_json"], [])
+    if not isinstance(alerts, list):
+        alerts = []
+    unread_alerts = [a for a in alerts if isinstance(a, dict) and not a.get("acknowledged")]
+    out: dict[str, Any] = {
+        "id": row["id"],
+        "jobType": str(row["job_type"] or "research_gap"),
+        "status": str(row["status"] or "queued"),
+        "targetRunner": str(row["target_runner"] or "gemini_app") if "target_runner" in r_keys else "gemini_app",
+        "priority": float(row["priority"] if row["priority"] is not None else 50.0),
+        "dedupKey": str(row["dedup_key"] or ""),
+        "title": str(row["title"] or ""),
+        "opportunityId": str(row["opportunity_id"] or ""),
+        "evidenceId": str(row["evidence_id"] or ""),
+        "thoughtIds": _safe_json_loads(row["thought_ids_json"], []),
+        "opportunityIds": _safe_json_loads(row["opportunity_ids_json"], []),
+        "mode": str(row["mode"] or "research_gap"),
+        "params": _safe_json_loads(row["params_json"], {}),
+        "outboxRelPath": str(row["outbox_rel_path"] or "") if "outbox_rel_path" in r_keys else "",
+        "schemaVersion": str(row["schema_version"] or "1.2"),
+        "source": str(row["source"] or "manual"),
+        "parentJobId": str(row["parent_job_id"] or ""),
+        "chainDepth": int(row["chain_depth"] or 0),
+        "requestedBy": str(row["requested_by"] or "founder"),
+        "claimedBy": str(row["claimed_by"] or ""),
+        "claimedActor": str(row["claimed_actor"] or ""),
+        "leaseToken": str(row["lease_token"] or ""),
+        "leaseExpiresAt": str(row["lease_expires_at"] or ""),
+        "attempts": int(row["attempts"] or 0),
+        "maxAttempts": int(row["max_attempts"] or 3),
+        "nextEligibleAt": str(row["next_eligible_at"] or ""),
+        "commitSummary": _safe_json_loads(row["commit_summary_json"], {}),
+        "alerts": alerts,
+        "unreadAlertsCount": len(unread_alerts),
+        "errorMessage": str(row["error_message"] or ""),
+        "createdAt": str(row["created_at"] or ""),
+        "startedAt": str(row["started_at"] or ""),
+        "completedAt": str(row["completed_at"] or ""),
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+    if include_prompt:
+        out["promptText"] = str(row["prompt_text"] or "")
+        out["resultRaw"] = str(row["result_raw"] or "")
+        out["resultPayload"] = _safe_json_loads(row["result_payload_json"], {})
+    return out
+
+
+def _row_to_job_event(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "jobId": row["job_id"],
+        "eventType": str(row["event_type"] or ""),
+        "actor": str(row["actor"] or "founder"),
+        "message": str(row["message"] or ""),
+        "details": _safe_json_loads(row["details_json"], {}),
+        "createdAt": str(row["created_at"] or ""),
+    }
+
+
+def _row_to_worker_heartbeat(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "workerId": row["worker_id"],
+        "runnerType": str(row["runner_type"] or "agy_cli"),
+        "actor": str(row["actor"] or "antigravity"),
+        "status": str(row["status"] or "idle"),
+        "currentJobId": str(row["current_job_id"] or ""),
+        "jobsCompleted": int(row["jobs_completed"] or 0),
+        "jobsFailed": int(row["jobs_failed"] or 0),
+        "lastError": str(row["last_error"] or ""),
+        "meta": _safe_json_loads(row["meta_json"], {}),
+        "lastSeenAt": str(row["last_seen_at"] or ""),
+    }
+
+
+def _list_unread_research_alerts_from_conn(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "research_jobs" not in tables:
+        return []
+    rows = conn.execute(
+        "SELECT id, title, opportunity_id, evidence_id, completed_at, alerts_json FROM research_jobs WHERE alerts_json != '[]' ORDER BY completed_at DESC, updated_at DESC LIMIT 200"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        alerts = _safe_json_loads(r["alerts_json"], [])
+        if not isinstance(alerts, list):
+            continue
+        for al in alerts:
+            if not isinstance(al, dict) or al.get("acknowledged"):
+                continue
+            out.append({
+                **al,
+                "jobId": r["id"],
+                "jobTitle": r["title"],
+                "opportunityId": al.get("opportunityId") or r["opportunity_id"] or "",
+                "evidenceId": al.get("evidenceId") or r["evidence_id"] or "",
+                "completedAt": r["completed_at"] or "",
+            })
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def list_unread_research_alerts(conn: sqlite3.Connection | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    if conn is not None:
+        return _list_unread_research_alerts_from_conn(conn, limit=limit)
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as own_conn:
+            return _list_unread_research_alerts_from_conn(own_conn, limit=limit)
+
+
+def _get_research_queue_summary_from_conn(conn: sqlite3.Connection) -> dict[str, Any]:
+    empty = {
+        "queued": 0,
+        "leased": 0,
+        "running": 0,
+        "completed": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "deadLetter": 0,
+        "active": 0,
+        "unreadAlerts": 0,
+        "highAlerts": 0,
+        "byRunner": {"gemini_app": 0, "antigravity": 0, "any": 0},
+        "todayTotal": 0,
+        "todayAntigravity": 0,
+        "activeByOppId": {},
+        "activeByEvidenceId": {},
+    }
+    tables = _existing_tables(conn)
+    if "research_jobs" not in tables:
+        return empty
+    summary = dict(empty)
+    summary["byRunner"] = {"gemini_app": 0, "antigravity": 0, "any": 0}
+    summary["activeByOppId"] = {}
+    summary["activeByEvidenceId"] = {}
+    key_map = {
+        "queued": "queued",
+        "leased": "leased",
+        "running": "running",
+        "completed": "completed",
+        "failed": "failed",
+        "cancelled": "cancelled",
+        "dead_letter": "deadLetter",
+    }
+    for r in conn.execute("SELECT status, COUNT(*) AS cnt FROM research_jobs GROUP BY status").fetchall():
+        sk = key_map.get(str(r["status"] or "").lower())
+        if sk:
+            summary[sk] = int(r["cnt"] or 0)
+    summary["active"] = summary["queued"] + summary["leased"] + summary["running"]
+
+    for r in conn.execute(
+        "SELECT target_runner, COUNT(*) AS cnt FROM research_jobs WHERE status IN ('queued','leased','running') GROUP BY target_runner"
+    ).fetchall():
+        tr = str(r["target_runner"] or "gemini_app").lower()
+        if tr in summary["byRunner"]:
+            summary["byRunner"][tr] = int(r["cnt"] or 0)
+
+    today_prefix = utc_now_iso()[:10]
+    summary["todayTotal"] = int(
+        conn.execute("SELECT COUNT(*) FROM research_jobs WHERE created_at LIKE ?", (f"{today_prefix}%",)).fetchone()[0]
+    )
+    summary["todayAntigravity"] = int(
+        conn.execute(
+            """SELECT COUNT(*) FROM research_jobs
+               WHERE (claimed_actor = 'antigravity' OR claimed_by LIKE 'antigravity%' OR claimed_by LIKE 'agy%')
+                 AND (started_at LIKE ? OR completed_at LIKE ?)""",
+            (f"{today_prefix}%", f"{today_prefix}%"),
+        ).fetchone()[0]
+    )
+
+    for r in conn.execute(
+        "SELECT id, status, target_runner, opportunity_id, evidence_id FROM research_jobs WHERE status IN ('queued','leased','running')"
+    ).fetchall():
+        info = {"jobId": r["id"], "status": r["status"], "targetRunner": r["target_runner"]}
+        if r["opportunity_id"]:
+            summary["activeByOppId"][r["opportunity_id"]] = info
+        if r["evidence_id"]:
+            summary["activeByEvidenceId"][r["evidence_id"]] = info
+
+    alerts = _list_unread_research_alerts_from_conn(conn, limit=200)
+    summary["unreadAlerts"] = len(alerts)
+    summary["highAlerts"] = sum(1 for a in alerts if str(a.get("severity") or "").lower() == "high")
+    return summary
+
+
+def get_research_queue_summary(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    if conn is not None:
+        return _get_research_queue_summary_from_conn(conn)
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as own_conn:
+            return _get_research_queue_summary_from_conn(own_conn)
+
+
+def _queue_counts_for_stats(conn: sqlite3.Connection) -> dict[str, int]:
+    s = _get_research_queue_summary_from_conn(conn)
+    return {
+        "queuedJobsCount": int(s["queued"]),
+        "runningJobsCount": int(s["leased"] + s["running"]),
+        "completedJobsCount": int(s["completed"]),
+        "failedJobsCount": int(s["failed"] + s["deadLetter"]),
+        "unreadAlertsCount": int(s["unreadAlerts"]),
+    }
+
+
+def list_research_jobs(
+    status: str | None = None,
+    job_type: str | None = None,
+    target_runner: str | None = None,
+    opportunity_id: str | None = None,
+    limit: int = 100,
+    include_prompt: bool = False,
+) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if status:
+                st_low = status.strip().lower()
+                if st_low == "active":
+                    clauses.append("status IN ('queued','leased','running')")
+                elif st_low == "failed_all":
+                    clauses.append("status IN ('failed','dead_letter')")
+                else:
+                    clauses.append("status = ?")
+                    params.append(st_low)
+            if job_type:
+                clauses.append("job_type = ?")
+                params.append(job_type.strip().lower())
+            if target_runner:
+                clauses.append("target_runner = ?")
+                params.append(target_runner.strip().lower())
+            if opportunity_id:
+                clauses.append("opportunity_id = ?")
+                params.append(opportunity_id.strip())
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            lim = max(1, min(500, int(limit or 100)))
+            rows = conn.execute(
+                f"""SELECT * FROM research_jobs {where_sql}
+                    ORDER BY
+                        CASE status
+                            WHEN 'running' THEN 0
+                            WHEN 'leased' THEN 1
+                            WHEN 'queued' THEN 2
+                            WHEN 'failed' THEN 3
+                            WHEN 'dead_letter' THEN 4
+                            WHEN 'completed' THEN 5
+                            ELSE 6
+                        END ASC,
+                        priority DESC,
+                        updated_at DESC
+                    LIMIT ?""",
+                (*params, lim),
+            ).fetchall()
+            return [_row_to_research_job(r, include_prompt=include_prompt) for r in rows]
+
+
+def get_research_job(
+    job_id: str,
+    include_events: bool = True,
+    include_prompt: bool = True,
+) -> dict[str, Any] | None:
+    jid = str(job_id or "").strip()
+    if not jid:
+        return None
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            row = conn.execute("SELECT * FROM research_jobs WHERE id = ?", (jid,)).fetchone()
+            if not row:
+                return None
+            out = _row_to_research_job(row, include_prompt=include_prompt)
+            if include_events:
+                ev_rows = conn.execute(
+                    "SELECT * FROM research_job_events WHERE job_id = ? ORDER BY created_at ASC, rowid ASC",
+                    (jid,),
+                ).fetchall()
+                out["events"] = [_row_to_job_event(er) for er in ev_rows]
+            return out
+
+
+def append_job_event(
+    job_id: str,
+    event_type: str,
+    actor: str = "gemini",
+    message: str = "",
+    details: dict[str, Any] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    eid = f"jev-{uuid.uuid4().hex[:10]}"
+    act = normalize_actor(actor, default="gemini")
+    det_json = json.dumps(details if isinstance(details, dict) else {}, ensure_ascii=False)
+    rec = {
+        "id": eid,
+        "jobId": str(job_id),
+        "eventType": str(event_type or "progress"),
+        "actor": act,
+        "message": str(message or "")[:1000],
+        "details": details if isinstance(details, dict) else {},
+        "createdAt": now,
+    }
+    if conn is not None:
+        conn.execute(
+            """INSERT INTO research_job_events (id, job_id, event_type, actor, message, details_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (eid, rec["jobId"], rec["eventType"], act, rec["message"], det_json, now),
+        )
+        return rec
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as own_conn:
+            own_conn.execute(
+                """INSERT INTO research_job_events (id, job_id, event_type, actor, message, details_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (eid, rec["jobId"], rec["eventType"], act, rec["message"], det_json, now),
+            )
+            own_conn.commit()
+    return rec
+
+
+def upsert_worker_heartbeat(
+    worker_id: str,
+    runner_type: str = "agy_cli",
+    actor: str = "antigravity",
+    status: str = "idle",
+    current_job_id: str = "",
+    inc_completed: int = 0,
+    inc_failed: int = 0,
+    last_error: str = "",
+    meta: dict[str, Any] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    wid = str(worker_id or "agy-cli-worker").strip()[:80]
+    now = utc_now_iso()
+    act = normalize_actor(actor, default="antigravity")
+    meta_json = json.dumps(meta if isinstance(meta, dict) else {}, ensure_ascii=False)
+
+    def _run(c: sqlite3.Connection) -> dict[str, Any]:
+        c.execute(
+            """INSERT INTO worker_heartbeats (
+                   worker_id, runner_type, actor, status, current_job_id,
+                   jobs_completed, jobs_failed, last_error, meta_json, last_seen_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(worker_id) DO UPDATE SET
+                   runner_type=excluded.runner_type,
+                   actor=excluded.actor,
+                   status=excluded.status,
+                   current_job_id=excluded.current_job_id,
+                   jobs_completed=worker_heartbeats.jobs_completed + excluded.jobs_completed,
+                   jobs_failed=worker_heartbeats.jobs_failed + excluded.jobs_failed,
+                   last_error=CASE WHEN excluded.last_error != '' THEN excluded.last_error ELSE worker_heartbeats.last_error END,
+                   meta_json=CASE WHEN excluded.meta_json != '{}' THEN excluded.meta_json ELSE worker_heartbeats.meta_json END,
+                   last_seen_at=excluded.last_seen_at""",
+            (
+                wid,
+                str(runner_type or "agy_cli"),
+                act,
+                str(status or "idle"),
+                str(current_job_id or ""),
+                max(0, int(inc_completed or 0)),
+                max(0, int(inc_failed or 0)),
+                str(last_error or "")[:500],
+                meta_json,
+                now,
+            ),
+        )
+        row = c.execute("SELECT * FROM worker_heartbeats WHERE worker_id = ?", (wid,)).fetchone()
+        return _row_to_worker_heartbeat(row)
+
+    if conn is not None:
+        return _run(conn)
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as own_conn:
+            out = _run(own_conn)
+            own_conn.commit()
+            return out
+
+
+def list_worker_heartbeats() -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            rows = conn.execute("SELECT * FROM worker_heartbeats ORDER BY last_seen_at DESC, worker_id ASC").fetchall()
+            return [_row_to_worker_heartbeat(r) for r in rows]
+
+
+def maybe_periodic_backup(min_interval_sec: int = 3600) -> dict | None:
+    """Create a rolling backup only when the newest backup is older than min_interval_sec."""
+    with _DB_LOCK:
+        if BACKUPS_DIR.is_dir():
+            existing = sorted(BACKUPS_DIR.glob("aibo_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if existing:
+                age = dt.datetime.now().timestamp() - existing[0].stat().st_mtime
+                if age < max(60, int(min_interval_sec)):
+                    return None
+        return backup_db()
+
+
 def reset_to_seed() -> dict[str, Any]:
     with _DB_LOCK:
         init_db()
@@ -3951,6 +4686,9 @@ def reset_to_seed() -> dict[str, Any]:
         with get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             for tbl in (
+                "research_job_events",
+                "research_jobs",
+                "worker_heartbeats",
                 "idea_links",
                 "thoughts",
                 "evidence_opportunity_links",

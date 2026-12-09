@@ -24,11 +24,165 @@
   let activeDrawerOppId = null;
   let lastPreviewToken = null;
   let lastPreviewRawText = "";
+  let _filterUpdateRaf = 0;
+  let showAllNba = false;
+  let stagedPreprocessState = null;
+
+  const OV_AXES_STORAGE_KEY = "aibo_overview_parallel_axes_v1";
+  const DEFAULT_OV_AXIS_KEYS = ["market_pull", "personal_edge", "confidence", "gmPct", "capK", "paybackDays"];
+  const parallelUiState = {
+    activeAxisKeys: null,
+    selectedAxisKey: "market_pull",
+    brushes: {}, // { [axisKey]: { minVal, maxVal, intent: "more" | "avoid" } }
+    focusedOppId: null,
+    showAxesPopover: false,
+    showAllStrands: false,
+    nbaMatchChart: false,
+    lastCtx: null,
+    lastCallbacks: null,
+    lastMeta: null, // { axes, catalogByKey, topY, botY, svgW, svgH, matchedSorted, byId }
+    keysBound: false,
+    dragBound: false
+  };
 
   function _esc(ctx, str) {
     return ctx && typeof ctx.escapeHtml === "function"
       ? ctx.escapeHtml(str)
       : String(str ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  function _notifyToast(msg, tone = "ok") {
+    if (typeof root.VentureToast === "function") {
+      root.VentureToast(msg, tone);
+      return;
+    }
+    if (typeof document === "undefined") return;
+    const host = document.getElementById("aiboToastHost");
+    if (!host) return;
+    const item = document.createElement("div");
+    item.className = `aibo-toast tone-${tone || "ok"}`;
+    item.setAttribute("role", "status");
+    item.textContent = String(msg || "");
+    host.appendChild(item);
+    setTimeout(() => {
+      try {
+        item.remove();
+      } catch (_) {}
+    }, 3000);
+  }
+
+  function _formatCurrencyK(ctx, usd) {
+    const sym = (ctx && ctx.currencySymbol) || "$";
+    const n = Number(usd || 0);
+    if (Math.abs(n) >= 1000) return `${sym}${(n / 1000).toFixed(1)}k`;
+    return `${sym}${Math.round(n)}`;
+  }
+
+  function _formatViolationShort(v) {
+    if (!v) return "Over Limits";
+    switch (v.code) {
+      case "CAPITAL_EXCEEDED": return "Over Budget";
+      case "HOURS_EXCEEDED": return "Over Hours";
+      case "PAYBACK_EXCEEDED": return "Slow Payback";
+      case "RUNWAY_EXCEEDED": return "Beyond Runway";
+      case "RISK_EXCEEDED": return "High Loss Risk";
+      default: return v.label || "Over Limits";
+    }
+  }
+
+  function _formatViolationDetail(ctx, v) {
+    if (!v) return "Exceeds active limits";
+    switch (v.code) {
+      case "CAPITAL_EXCEEDED":
+        return `Over Budget: ${_formatCurrencyK(ctx, v.actual)} > ${_formatCurrencyK(ctx, v.limit)} cap`;
+      case "HOURS_EXCEEDED":
+        return `Over Hours: ${v.actual}h > ${v.limit}h/wk`;
+      case "PAYBACK_EXCEEDED":
+        return `Slow Payback: ${v.actual}d > ${v.limit}d`;
+      case "RUNWAY_EXCEEDED":
+        return `Beyond Runway: ${v.actual}d > ${v.limit}d`;
+      case "RISK_EXCEEDED":
+        return `High Loss Risk: ${_formatCurrencyK(ctx, v.actual)} > ${_formatCurrencyK(ctx, v.limit)}`;
+      default:
+        return v.label || "Exceeds active limits";
+    }
+  }
+
+  function _formatViolations(ctx, violations) {
+    return (violations || []).map((v) => _formatViolationDetail(ctx, v)).join(" · ");
+  }
+
+  const _PRIOR_BY_CONFIDENCE = {
+    Verified: 85,
+    Assumed: 50,
+    Unknown: 35,
+    Contradicted: 20
+  };
+
+  function isFilterDirty(selfGraph) {
+    if (!filterState.initialized) return false;
+    const saved = selfGraph || (root.VentureEngine && root.VentureEngine.getDefaultSelfGraph && root.VentureEngine.getDefaultSelfGraph()) || {};
+    return (
+      Number(filterState.capitalCeiling) !== Number(saved.capitalCeiling ?? 25000) ||
+      Number(filterState.weeklyHoursAvailable) !== Number(saved.weeklyHoursAvailable ?? 20) ||
+      Number(filterState.paybackHorizonDays) !== Number(saved.paybackHorizonDays ?? 60) ||
+      String(filterState.riskTolerance || "balanced") !== String(saved.riskTolerance || "balanced")
+    );
+  }
+
+  function _isFilterDirty(ctx) {
+    return isFilterDirty(ctx && ctx.state && ctx.state.selfGraph);
+  }
+
+  function _syncConstraintSaveButton(ctx) {
+    if (typeof document === "undefined") return;
+    const btn = document.getElementById("cfbSaveSelfGraphBtn");
+    const resetBtn = document.getElementById("cfbResetSelfGraphBtn");
+    const dirty = _isFilterDirty(ctx);
+    if (btn) {
+      btn.textContent = dirty ? "Save *" : "Save";
+      btn.classList.toggle("btn-primary", dirty);
+      btn.classList.toggle("btn-ghost", !dirty);
+      btn.dataset.dirty = dirty ? "1" : "0";
+      btn.title = dirty
+        ? "Unsaved limit changes — click to save to workspace"
+        : "Save current filter limits to My Limits";
+    }
+    if (resetBtn) {
+      resetBtn.hidden = !dirty;
+      resetBtn.classList.toggle("hidden", !dirty);
+      resetBtn.disabled = !dirty;
+    }
+  }
+
+  function _updateMobileToggleSummary(ctx, passCntOverride) {
+    if (typeof document === "undefined") return;
+    const btn = document.getElementById("cfbMobileToggleBtn");
+    const shell = document.getElementById("constraintBarShell");
+    const bar = document.getElementById("constraintFilterBar");
+    if (!btn) return;
+    let passCnt = passCntOverride;
+    if (passCnt === undefined || passCnt === null) {
+      const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
+      passCnt = all.filter((x) => x.constraints.passes).length;
+    }
+    const sym = (ctx && ctx.currencySymbol) || "$";
+    const capNum = Number(filterState.capitalCeiling || 0);
+    const capK = capNum >= 1000
+      ? `${(capNum / 1000).toFixed(capNum % 1000 === 0 ? 0 : 1)}k`
+      : `${Math.round(capNum)}`;
+    const isOpen = Boolean(shell?.classList.contains("is-open") || bar?.classList.contains("is-open"));
+    btn.textContent = `⚙ Filters (${passCnt} Fit · ${sym}${capK} · ${filterState.weeklyHoursAvailable}h/wk) ${isOpen ? "▴" : "▾"}`;
+    btn.setAttribute("aria-expanded", String(isOpen));
+  }
+
+  function _updateOverviewSubtitle(mode) {
+    if (typeof document === "undefined") return;
+    const subEl = document.getElementById("ovMatrixSubtitle");
+    if (!subEl) return;
+    subEl.textContent = mode === "cluster2d"
+      ? "Market Pull (X) vs Personal Edge (Y) · Bubble size = Confidence · Top-right = Prime Wedge · Click any bubble to inspect."
+      : "Higher curves fit stronger · Dashed strands breach active limits · Click any strand for Kill Tree.";
   }
 
   function _effectiveSg(ctx) {
@@ -111,7 +265,9 @@
     const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
     const passCnt = all.filter((x) => x.constraints.passes).length;
     const failCnt = all.length - passCnt;
-    const baseCapMax = Math.max(50000, Math.ceil(Number(sg.capitalCeiling || 25000) / 5000) * 5000);
+    const baseCapMax = Math.max(50000, Math.ceil(Math.max(Number(sg.capitalCeiling || 25000), Number(filterState.capitalCeiling || 0)) / 5000) * 5000);
+    const baseHrsMax = Math.max(60, Math.min(80, Math.ceil(Number(filterState.weeklyHoursAvailable || 20) / 5) * 5));
+    const basePayMax = Math.max(180, Math.ceil(Number(filterState.paybackHorizonDays || 60) / 30) * 30);
 
     host.innerHTML = `
       <div class="cfb-inner">
@@ -121,20 +277,23 @@
           ${failCnt > 0 ? `<span class="mono-tag tag-crimson">${failCnt} ${filterState.violationMode === "hide" ? "HIDDEN" : "DIMMED"}</span>` : ""}
         </div>
 
-        <label class="cfb-slider" title="Maximum upfront capital allocation">
-          <span>Budget <strong class="mono" id="cfbCapVal">${_esc(ctx, ctx.formatCurrency(filterState.capitalCeiling))}</strong></span>
+        <div class="cfb-slider" title="Maximum upfront capital allocation (click number to type exact amount)">
+          <label for="cfbCapRange">Budget</label>
+          <button type="button" class="cfb-val-pill mono" id="cfbCapVal" data-cfb-pill="cap" title="Click to enter exact budget (e.g. $5,000)">${_esc(ctx, ctx.formatCurrency(filterState.capitalCeiling))}</button>
           <input type="range" id="cfbCapRange" min="0" max="${baseCapMax}" step="500" value="${filterState.capitalCeiling}" />
-        </label>
+        </div>
 
-        <label class="cfb-slider" title="Maximum weekly solo hours available">
-          <span>Hours <strong class="mono" id="cfbHrsVal">${filterState.weeklyHoursAvailable}h/wk</strong></span>
-          <input type="range" id="cfbHrsRange" min="5" max="60" step="1" value="${filterState.weeklyHoursAvailable}" />
-        </label>
+        <div class="cfb-slider" title="Maximum weekly solo hours available (click number to type exact hours)">
+          <label for="cfbHrsRange">Hours</label>
+          <button type="button" class="cfb-val-pill mono" id="cfbHrsVal" data-cfb-pill="hrs" title="Click to enter exact hours (e.g. 18h)">${filterState.weeklyHoursAvailable}h/wk</button>
+          <input type="range" id="cfbHrsRange" min="5" max="${baseHrsMax}" step="1" value="${filterState.weeklyHoursAvailable}" />
+        </div>
 
-        <label class="cfb-slider" title="Maximum payback horizon in days">
-          <span>Payback <strong class="mono" id="cfbPayVal">${filterState.paybackHorizonDays}d</strong></span>
-          <input type="range" id="cfbPayRange" min="15" max="180" step="5" value="${filterState.paybackHorizonDays}" />
-        </label>
+        <div class="cfb-slider" title="Maximum payback horizon in days (click number to type exact days)">
+          <label for="cfbPayRange">Payback</label>
+          <button type="button" class="cfb-val-pill mono" id="cfbPayVal" data-cfb-pill="pay" title="Click to enter exact payback days (e.g. 45d)">${filterState.paybackHorizonDays}d</button>
+          <input type="range" id="cfbPayRange" min="15" max="${basePayMax}" step="5" value="${filterState.paybackHorizonDays}" />
+        </div>
 
         <label class="cfb-select">
           <span>Risk</span>
@@ -146,19 +305,48 @@
         </label>
 
         <div class="cfb-actions">
-          <button type="button" class="btn btn-sm ${filterState.violationMode === "dim" ? "btn-primary" : "btn-ghost"}" id="cfbToggleModeBtn" title="Toggle between dimming or hiding opportunities that violate constraints">
+          <button type="button" class="btn btn-sm ${filterState.violationMode === "dim" ? "btn-primary" : "btn-ghost"}" id="cfbToggleModeBtn" title="Toggle between dimming or hiding ideas that exceed your limits">
             ${filterState.violationMode === "dim" ? "Dim" : "Hide"}
           </button>
-          <button type="button" class="btn btn-sm btn-ghost" id="cfbSaveSelfGraphBtn" title="Persist current filter limits as default Self-Graph bounds">Save</button>
+          <button type="button" class="btn btn-sm btn-ghost hidden" id="cfbResetSelfGraphBtn" hidden disabled title="Discard unsaved slider changes and revert to saved limits">Reset</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="cfbSaveSelfGraphBtn" title="Save current filter limits to My Limits">Save</button>
           <button type="button" class="btn btn-sm btn-ghost" id="cfbOpenSelfGraphBtn" title="Edit skills, owned assets, and network leverage">⚙ Limits</button>
         </div>
       </div>
     `;
 
-    const triggerLiveUpdate = () => {
+    _syncConstraintSaveButton(ctx);
+    _updateMobileToggleSummary(ctx, passCnt);
+
+    const mobileToggleBtn = document.getElementById("cfbMobileToggleBtn");
+    if (mobileToggleBtn) {
+      mobileToggleBtn.onclick = () => {
+        const shell = document.getElementById("constraintBarShell");
+        const nextOpen = !(shell?.classList.contains("is-open") || host.classList.contains("is-open"));
+        if (shell) shell.classList.toggle("is-open", nextOpen);
+        host.classList.toggle("is-open", nextOpen);
+        _updateMobileToggleSummary(ctx);
+      };
+    }
+
+    const triggerImmediateUpdate = () => {
+      _syncConstraintSaveButton(ctx);
       if (callbacks && typeof callbacks.onFilterChange === "function") {
         callbacks.onFilterChange();
       }
+      _syncConstraintSaveButton(ctx);
+      _updateMobileToggleSummary(ctx);
+    };
+
+    const scheduleLiveUpdate = () => {
+      _syncConstraintSaveButton(ctx);
+      _updateMobileToggleSummary(ctx);
+      if (_filterUpdateRaf) return;
+      const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+      _filterUpdateRaf = raf(() => {
+        _filterUpdateRaf = 0;
+        triggerImmediateUpdate();
+      });
     };
 
     const capEl = document.getElementById("cfbCapRange");
@@ -166,32 +354,134 @@
     const payEl = document.getElementById("cfbPayRange");
     const riskEl = document.getElementById("cfbRiskSelect");
 
+    const bindEditablePill = (pillId, kind) => {
+      const attach = (pill) => {
+        if (!pill) return;
+        pill.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const curVal = kind === "cap"
+            ? filterState.capitalCeiling
+            : kind === "hrs"
+            ? filterState.weeklyHoursAvailable
+            : filterState.paybackHorizonDays;
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.inputMode = "decimal";
+          inp.className = "cfb-inline-num-input mono";
+          inp.value = String(curVal);
+          inp.setAttribute("aria-label", kind === "cap" ? "Exact budget amount" : kind === "hrs" ? "Exact weekly hours" : "Exact payback days");
+          pill.replaceWith(inp);
+          inp.focus();
+          inp.select();
+
+          let done = false;
+          const restorePill = () => {
+            const nextPill = document.createElement("button");
+            nextPill.type = "button";
+            nextPill.className = "cfb-val-pill mono";
+            nextPill.id = pillId;
+            nextPill.dataset.cfbPill = kind;
+            nextPill.title = pill.title;
+            nextPill.textContent = kind === "cap"
+              ? ctx.formatCurrency(filterState.capitalCeiling)
+              : kind === "hrs"
+              ? `${filterState.weeklyHoursAvailable}h/wk`
+              : `${filterState.paybackHorizonDays}d`;
+            if (inp.parentNode) inp.replaceWith(nextPill);
+            attach(nextPill);
+            return nextPill;
+          };
+
+          const commit = () => {
+            if (done) return;
+            done = true;
+            const cleaned = String(inp.value || "").replace(/[^0-9.-]/g, "").trim();
+            const parsed = cleaned === "" ? NaN : Number(cleaned);
+            if (Number.isFinite(parsed)) {
+              if (kind === "cap" && parsed >= 0) {
+                filterState.capitalCeiling = Math.round(parsed);
+                if (capEl) {
+                  if (filterState.capitalCeiling > Number(capEl.max)) {
+                    capEl.max = String(Math.ceil(filterState.capitalCeiling / 5000) * 5000);
+                  }
+                  capEl.value = String(filterState.capitalCeiling);
+                }
+              } else if (kind === "hrs" && parsed >= 1) {
+                filterState.weeklyHoursAvailable = Math.max(1, Math.min(80, Math.round(parsed)));
+                if (hrsEl) {
+                  if (filterState.weeklyHoursAvailable > Number(hrsEl.max)) {
+                    hrsEl.max = String(filterState.weeklyHoursAvailable);
+                  }
+                  hrsEl.value = String(filterState.weeklyHoursAvailable);
+                }
+              } else if (kind === "pay" && parsed >= 1) {
+                filterState.paybackHorizonDays = Math.max(1, Math.round(parsed));
+                if (payEl) {
+                  if (filterState.paybackHorizonDays > Number(payEl.max)) {
+                    payEl.max = String(Math.ceil(filterState.paybackHorizonDays / 30) * 30);
+                  }
+                  payEl.value = String(filterState.paybackHorizonDays);
+                }
+              }
+            }
+            restorePill();
+            triggerImmediateUpdate();
+          };
+
+          inp.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              done = true;
+              restorePill();
+            }
+          });
+          inp.addEventListener("blur", commit);
+        };
+      };
+      attach(document.getElementById(pillId));
+    };
+
+    bindEditablePill("cfbCapVal", "cap");
+    bindEditablePill("cfbHrsVal", "hrs");
+    bindEditablePill("cfbPayVal", "pay");
+
     capEl?.addEventListener("input", (e) => {
       filterState.capitalCeiling = Number(e.target.value);
       const lbl = document.getElementById("cfbCapVal");
       if (lbl) lbl.textContent = ctx.formatCurrency(filterState.capitalCeiling);
-      triggerLiveUpdate();
+      scheduleLiveUpdate();
     });
     hrsEl?.addEventListener("input", (e) => {
       filterState.weeklyHoursAvailable = Number(e.target.value);
       const lbl = document.getElementById("cfbHrsVal");
       if (lbl) lbl.textContent = `${filterState.weeklyHoursAvailable}h/wk`;
-      triggerLiveUpdate();
+      scheduleLiveUpdate();
     });
     payEl?.addEventListener("input", (e) => {
       filterState.paybackHorizonDays = Number(e.target.value);
       const lbl = document.getElementById("cfbPayVal");
       if (lbl) lbl.textContent = `${filterState.paybackHorizonDays}d`;
-      triggerLiveUpdate();
+      scheduleLiveUpdate();
     });
     riskEl?.addEventListener("change", (e) => {
       filterState.riskTolerance = e.target.value;
-      triggerLiveUpdate();
+      triggerImmediateUpdate();
     });
     document.getElementById("cfbToggleModeBtn")?.addEventListener("click", () => {
       filterState.violationMode = filterState.violationMode === "dim" ? "hide" : "dim";
       renderConstraintFilterBar(ctx, callbacks);
-      triggerLiveUpdate();
+      triggerImmediateUpdate();
+    });
+    document.getElementById("cfbResetSelfGraphBtn")?.addEventListener("click", () => {
+      const saved = (ctx && ctx.state && ctx.state.selfGraph) || (root.VentureEngine && root.VentureEngine.getDefaultSelfGraph && root.VentureEngine.getDefaultSelfGraph());
+      if (saved) syncFilterStateFromSelfGraph(saved);
+      renderConstraintFilterBar(ctx, callbacks);
+      triggerImmediateUpdate();
+      if (!callbacks?.handlesToasts) _notifyToast("Reverted limits to last saved workspace state", "info");
     });
     document.getElementById("cfbSaveSelfGraphBtn")?.addEventListener("click", async () => {
       if (callbacks && typeof callbacks.onSaveSelfGraph === "function") {
@@ -202,6 +492,9 @@
           paybackHorizonDays: filterState.paybackHorizonDays,
           riskTolerance: filterState.riskTolerance
         });
+        _syncConstraintSaveButton(ctx);
+        _updateMobileToggleSummary(ctx);
+        if (!callbacks?.handlesToasts) _notifyToast("Saved limits to workspace", "ok");
       }
     });
     document.getElementById("cfbOpenSelfGraphBtn")?.addEventListener("click", () => {
@@ -214,11 +507,14 @@
     const container = document.getElementById("matrixContainer");
     if (!container) return;
 
-    const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
+    _updateOverviewSubtitle("cluster2d");
+
+    const allWithKilled = _evalAllOpportunities(ctx);
+    const all = allWithKilled.filter((x) => x.status !== "killed");
     const visible = filterState.violationMode === "hide" ? all.filter((x) => x.constraints.passes) : all;
 
     const countTag = document.getElementById("ovMatrixCountTag");
-    if (countTag) countTag.textContent = `// 2×2 DECISION RADAR (${visible.length} ACTIVE)`;
+    if (countTag) countTag.textContent = `// 2D CLUSTER (${visible.length} ACTIVE)`;
 
     const W = 680;
     const H = 376;
@@ -287,7 +583,133 @@
       }
     }
 
-    const nodesSvg = nodes.map((n) => {
+    const hoverBar = document.getElementById("ovMatrixHoverBar");
+    if (hoverBar) {
+      hoverBar.textContent = "HOVER ANY BUBBLE TO INSPECT PULL × EDGE · CLICK TO OPEN KILL TREE";
+    }
+
+    // Greedy 2D candidate placement + collision suppression (zero label/watermark overlaps at 20+ ideas)
+    const watermarkBoxes = [
+      { x1: padL + 4, y1: padT - 20, x2: padL + 184, y2: padT + 4 },
+      { x1: padL + plotW - 194, y1: padT - 20, x2: padL + plotW - 4, y2: padT + 4 },
+      { x1: padL + 4, y1: padT + plotH - 24, x2: padL + 156, y2: padT + plotH },
+      { x1: padL + plotW - 190, y1: padT + plotH - 24, x2: padL + plotW - 4, y2: padT + plotH }
+    ];
+    const minPlotX = padL + 4;
+    const maxPlotX = padL + plotW - 4;
+    const minPlotY = padT + 8;
+    const maxPlotY = padT + plotH - 6;
+
+    const getLblBox = (lx, ly, anchor, boxW) => {
+      const x1 = anchor === "end" ? lx - boxW : anchor === "middle" ? lx - boxW * 0.5 : lx;
+      const x2 = x1 + boxW;
+      const y1 = ly - 10;
+      const y2 = ly + 3;
+      return { x1, y1, x2, y2 };
+    };
+    const boxesOverlap = (a, b, pad = 3) =>
+      a.x1 < b.x2 + pad && a.x2 + pad > b.x1 && a.y1 < b.y2 + pad && a.y2 + pad > b.y1;
+    const boxHitsCircle = (box, cx, cy, cr) => {
+      const nx = Math.max(box.x1, Math.min(box.x2, cx));
+      const ny = Math.max(box.y1, Math.min(box.y2, cy));
+      return Math.hypot(cx - nx, cy - ny) < cr + 2;
+    };
+
+    const sortedNodes = [...nodes].sort((a, b) => {
+      const af = a.item.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
+      const bf = b.item.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
+      if (af !== bf) return bf - af;
+      if (a.dimmed !== b.dimmed) return a.dimmed ? 1 : -1;
+      const sa = Number(a.item.mcda.market_pull || 0) + Number(a.item.mcda.personal_edge || 0) + Number(a.item.mcda.confidence || 0) * 0.5;
+      const sb = Number(b.item.mcda.market_pull || 0) + Number(b.item.mcda.personal_edge || 0) + Number(b.item.mcda.confidence || 0) * 0.5;
+      return sb - sa;
+    });
+
+    const placedBoxes = [];
+    const placedByNode = new Map();
+    const dySteps = [3.5, -10, 16, -22, 28, -34, 40];
+    for (const n of sortedNodes) {
+      const c = n.item.candidate;
+      const shortName = String(c.name || c.title || c.id).slice(0, 18) + (String(c.name || "").length > 18 ? "…" : "");
+      const boxW = Math.max(48, shortName.length * 6.4 + 4);
+      const candidates = [];
+      // Preferred side first
+      const preferLeft = n.px > padL + plotW * 0.62;
+      const sideOrder = preferLeft ? ["end", "start", "middle"] : ["start", "end", "middle"];
+      candidates.push({ lx: n.px, ly: n.py - n.r - 6, anchor: "middle", prio: 1 });
+      candidates.push({ lx: n.px, ly: n.py + n.r + 13, anchor: "middle", prio: 2 });
+      for (const dy of dySteps) {
+        for (const anchor of sideOrder) {
+          const lx = anchor === "start" ? n.px + n.r + 6 : anchor === "end" ? n.px - n.r - 6 : n.px;
+          candidates.push({ lx, ly: n.py + dy, anchor, prio: Math.abs(dy - 3.5) * 0.2 });
+        }
+      }
+      // Wider horizontal reach fallback
+      for (const dy of [-16, 20, -30, 34]) {
+        candidates.push({ lx: n.px + n.r + 18, ly: n.py + dy, anchor: "start", prio: 12 });
+        candidates.push({ lx: n.px - n.r - 18, ly: n.py + dy, anchor: "end", prio: 12 });
+      }
+
+      const tryScore = (cand) => {
+        const box = getLblBox(cand.lx, cand.ly, cand.anchor, boxW);
+        if (box.x1 < minPlotX || box.x2 > maxPlotX || box.y1 < minPlotY || box.y2 > maxPlotY) return null;
+        if (watermarkBoxes.some((wb) => boxesOverlap(box, wb, 2))) return null;
+        if (placedBoxes.some((pb) => boxesOverlap(box, pb, 3))) return null;
+        let circleHits = 0;
+        for (const other of nodes) {
+          if (boxHitsCircle(box, other.px, other.py, other.r)) {
+            circleHits += other === n ? 50 : 12;
+          }
+        }
+        const cx = (box.x1 + box.x2) * 0.5;
+        const cy = (box.y1 + box.y2) * 0.5;
+        const dist = Math.hypot(cx - n.px, cy - n.py);
+        return { ...cand, box, score: circleHits + dist * 0.35 + (cand.prio || 0) };
+      };
+
+      let best = null;
+      for (const cand of candidates) {
+        const res = tryScore(cand);
+        if (res && (!best || res.score < best.score)) best = res;
+      }
+
+      // Plot-wide grid fallback so clustered 20-idea corners fan out into open whitespace cleanly
+      if (!best) {
+        for (let gy = minPlotY + 10; gy <= maxPlotY - 4; gy += 14) {
+          for (let gx = minPlotX; gx <= maxPlotX - boxW; gx += 32) {
+            const res = tryScore({ lx: gx, ly: gy, anchor: "start", prio: 25 });
+            if (res && (!best || res.score < best.score)) best = res;
+          }
+        }
+      }
+
+      if (best) {
+        placedBoxes.push(best.box);
+        const cx = (best.box.x1 + best.box.x2) * 0.5;
+        const cy = (best.box.y1 + best.box.y2) * 0.5;
+        const dist = Math.hypot(cx - n.px, cy - n.py);
+        placedByNode.set(c.id, {
+          visible: true,
+          shortName,
+          lx: best.lx,
+          ly: best.ly,
+          anchor: best.anchor,
+          needsLeader: dist > n.r + 32,
+          box: best.box
+        });
+      } else {
+        placedByNode.set(c.id, { visible: false, shortName, lx: n.px, ly: n.py, anchor: "start", needsLeader: false });
+      }
+    }
+
+    const lblState = nodes.map((n) => {
+      const c = n.item.candidate;
+      const placed = placedByNode.get(c.id);
+      return { n, ...placed };
+    });
+
+    const nodesSvg = lblState.map((lb) => {
+      const n = lb.n;
       const it = n.item;
       const c = it.candidate;
       const hasConflict = it.mcda.unresolvedContradictions > 0;
@@ -302,26 +724,28 @@
         : it.mcda.quadrant === "MARKET_TRAP"
         ? "var(--amber)"
         : "var(--muted)";
-      const shortName = String(c.name || c.title || c.id).slice(0, 18) + (String(c.name || "").length > 18 ? "…" : "");
-      const flipLeft = n.px > padL + plotW - 110;
-      const lblX = flipLeft ? n.px - n.r - 6 : n.px + n.r + 6;
-      const anchor = flipLeft ? "end" : "start";
+      const breachTxt = !it.constraints.passes ? ` · Breaches: ${_formatViolations(ctx, it.constraints.violations)}` : "";
+      const leaderEl = lb.visible && lb.needsLeader && lb.box
+        ? `<line x1="${n.px.toFixed(1)}" y1="${n.py.toFixed(1)}" x2="${Math.max(lb.box.x1, Math.min(lb.box.x2, n.px)).toFixed(1)}" y2="${((lb.box.y1 + lb.box.y2) * 0.5).toFixed(1)}" stroke="var(--border-strong)" stroke-width="0.9" stroke-dasharray="2 2" opacity="0.65" />`
+        : "";
 
       return `
         <g class="radar-node ${n.dimmed ? "is-dimmed" : ""} ${hasConflict ? "has-conflict" : ""}" tabindex="0" role="button" data-radar-id="${_esc(ctx, c.id)}" aria-label="${_esc(ctx, c.name)}">
+          <title>${_esc(ctx, c.name)} (${_esc(ctx, it.status.toUpperCase())}) · Pull ${it.mcda.market_pull} · Edge ${it.mcda.personal_edge} · Confidence ${it.mcda.confidence}%${_esc(ctx, breachTxt)}</title>
+          ${leaderEl}
           ${hasConflict ? `<circle cx="${n.px.toFixed(1)}" cy="${n.py.toFixed(1)}" r="${(n.r + 4.5).toFixed(1)}" fill="none" stroke="var(--crimson)" stroke-width="1.6" stroke-dasharray="3 2" />` : ""}
           ${n.dimmed ? `<circle cx="${n.px.toFixed(1)}" cy="${n.py.toFixed(1)}" r="${(n.r + 3).toFixed(1)}" fill="none" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 2" opacity="0.55" />` : ""}
           <circle cx="${n.px.toFixed(1)}" cy="${n.py.toFixed(1)}" r="${n.r.toFixed(1)}" fill="${fill}" fill-opacity="${n.opacity.toFixed(2)}" stroke="${hasConflict ? "var(--crimson)" : "var(--chart-node-stroke)"}" stroke-width="1.4" />
-          <text x="${lblX.toFixed(1)}" y="${(n.py + 3.5).toFixed(1)}" text-anchor="${anchor}" class="matrix-dot-label" opacity="${n.dimmed ? "0.45" : "0.95"}">${_esc(ctx, shortName)}</text>
+          ${lb.visible ? `<text x="${lb.lx.toFixed(1)}" y="${lb.ly.toFixed(1)}" text-anchor="${lb.anchor}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="matrix-dot-label" opacity="${n.dimmed ? "0.45" : "0.95"}">${_esc(ctx, lb.shortName)}</text>` : ""}
         </g>`;
     }).join("");
 
     const emptyNotice = nodes.length === 0
-      ? `<text x="${midX}" y="${midY}" text-anchor="middle" class="radar-quad-label" fill="var(--muted)">NO ACTIVE OPPORTUNITIES IN CURRENT CONSTRAINT WINDOW</text>`
+      ? `<text x="${midX}" y="${midY}" text-anchor="middle" class="radar-quad-label" fill="var(--muted)">NO ACTIVE IDEAS IN CURRENT LIMIT WINDOW</text>`
       : "";
 
     container.innerHTML = `
-      <svg class="matrix-svg radar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="2 by 2 Opportunity Radar: Market Pull vs Personal Edge sized by Confidence">
+      <svg class="matrix-svg ov-radar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="2D Cluster View: Market Pull vs Personal Edge sized by Confidence">
         <rect x="${midX}" y="${padT}" width="${plotW * 0.5}" height="${plotH * 0.5}" fill="var(--emerald-soft)" opacity="0.45" />
         <rect x="${padL}" y="${padT}" width="${plotW * 0.5}" height="${plotH * 0.5}" fill="var(--cyan-soft)" opacity="0.28" />
         <rect x="${midX}" y="${midY}" width="${plotW * 0.5}" height="${plotH * 0.5}" fill="var(--amber-soft)" opacity="0.26" />
@@ -331,8 +755,8 @@
         ${yTicksSvg}
         <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border-strong)" stroke-width="1.2" />
 
-        <text x="${padL + 10}" y="${padT + 16}" class="radar-quad-label" fill="var(--cyan)">UNFAIR EDGE · TEST PULL</text>
-        <text x="${padL + plotW - 10}" y="${padT + 16}" text-anchor="end" class="radar-quad-label" fill="var(--emerald)">PRIME WEDGE · VALIDATE NOW</text>
+        <text x="${padL + 10}" y="${padT - 8}" class="radar-quad-label" fill="var(--cyan)">UNFAIR EDGE · TEST PULL</text>
+        <text x="${padL + plotW - 10}" y="${padT - 8}" text-anchor="end" class="radar-quad-label" fill="var(--emerald)">PRIME WEDGE · VALIDATE NOW</text>
         <text x="${padL + 10}" y="${padT + plotH - 10}" class="radar-quad-label" fill="var(--muted)">ELIMINATE / DEFER</text>
         <text x="${padL + plotW - 10}" y="${padT + plotH - 10}" text-anchor="end" class="radar-quad-label" fill="var(--amber)">MARKET TRAP · BUILD EDGE</text>
 
@@ -344,7 +768,6 @@
       </svg>
     `;
 
-    const hoverBar = document.getElementById("ovMatrixHoverBar");
     const byId = new Map(nodes.map((n) => [n.item.candidate.id, n.item]));
     container.querySelectorAll("[data-radar-id]").forEach((el) => {
       const oid = el.dataset.radarId;
@@ -352,8 +775,8 @@
         const it = byId.get(oid);
         if (!it || !hoverBar) return;
         const violTxt = it.constraints.passes
-          ? `<span style="color:var(--emerald)">CONSTRAINTS PASS</span>`
-          : `<span style="color:var(--crimson)">VIOLATION: ${_esc(ctx, it.constraints.violations.map((v) => v.label).join(", "))}</span>`;
+          ? `<span style="color:var(--emerald)">FITS LIMITS</span>`
+          : `<span style="color:var(--crimson)">${_esc(ctx, _formatViolations(ctx, it.constraints.violations))}</span>`;
         hoverBar.innerHTML = `
           <span><strong style="color:var(--ink)">${_esc(ctx, it.candidate.name)}</strong> · ${_esc(ctx, it.status.toUpperCase())}</span>
           <span style="color:var(--cyan)">PULL ${it.mcda.market_pull} · EDGE ${it.mcda.personal_edge} · CONF ${it.mcda.confidence}% · EFFORT ${it.mcda.effort} · ${violTxt}</span>
@@ -369,83 +792,594 @@
     });
   }
 
-  // ---------- 2B. OVERVIEW 6D PARALLEL AXES ----------
-  function renderOverviewParallelAxes(ctx, callbacks) {
-    const container = document.getElementById("matrixContainer");
-    if (!container) return;
+  // ---------- 2B. OVERVIEW CONFIGURABLE N-DIMENSIONAL PARALLEL AXES ----------
+  function _getOverviewAxisPresets() {
+    return [
+      { id: "decision_fit", label: "Decision Fit 6D", keys: ["market_pull", "personal_edge", "confidence", "gmPct", "capK", "paybackDays"] },
+      { id: "unit_econ_moat", label: "Unit Econ & Moat 6D", keys: ["rawScore", "gmPct", "paybackDays", "capK", "moat", "annualSurplusK"] },
+      { id: "founder", label: "Founder Fit 6D", keys: ["interest_fit", "personal_edge", "weeklyHours", "capK", "paybackDays", "confidence"] },
+      { id: "core8", label: "Core 8D", keys: ["market_pull", "personal_edge", "interest_fit", "confidence", "gmPct", "capK", "paybackDays", "weeklyHours"] }
+    ];
+  }
 
-    const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
-    const visible = filterState.violationMode === "hide" ? all.filter((x) => x.constraints.passes) : all;
+  function _buildOverviewAxisCatalog(items, sym) {
+    const maxCapK = Math.max(25, Math.ceil(Math.max(filterState.capitalCeiling / 1000, ...items.map((x) => x.capK)) / 5) * 5);
+    const maxPayD = Math.max(120, Math.ceil(Math.max(filterState.paybackHorizonDays, ...items.map((x) => x.paybackDays)) / 30) * 30);
+    const maxHrs = Math.max(30, Math.ceil(Math.max(filterState.weeklyHoursAvailable, ...items.map((x) => x.weeklyHours)) / 5) * 5);
+    const minSur = Math.min(-10, Math.floor(Math.min(0, ...items.map((x) => x.annualSurplusK)) / 10) * 10);
+    const maxSur = Math.max(200, Math.ceil(Math.max(100, ...items.map((x) => x.annualSurplusK)) / 50) * 50);
 
+    return [
+      { key: "market_pull", label: "MARKET PULL", unit: "0–100", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.mcda.market_pull || 0) },
+      { key: "personal_edge", label: "PERS. EDGE", unit: "0–100", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.mcda.personal_edge || 0) },
+      { key: "confidence", label: "CONFIDENCE", unit: "%", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => Number(x.mcda.confidence || 0) },
+      { key: "gmPct", label: "GROSS MRG", unit: "%", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => Number(x.gmPct || 0) },
+      { key: "capK", label: "RISK CAP", unit: `${sym}k ↓`, min: 0, max: maxCapK, step: 0.5, invert: true, fmt: (v) => `${sym}${Number(v).toFixed(1)}k`, get: (x) => Number(x.capK || 0) },
+      { key: "paybackDays", label: "PAYBACK", unit: "days ↓", min: 0, max: maxPayD, step: 1, invert: true, fmt: (v) => `${Math.round(v)}d`, get: (x) => Number(x.paybackDays || 0) },
+      { key: "interest_fit", label: "INTEREST FIT", unit: "%", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => Number(x.mcda.interest_fit ?? 50) },
+      { key: "weeklyHours", label: "WEEKLY HRS", unit: "h/wk ↓", min: 0, max: maxHrs, step: 1, invert: true, fmt: (v) => `${Number(v).toFixed(0)}h`, get: (x) => Number(x.weeklyHours || 0) },
+      { key: "effort", label: "EFFORT", unit: "0–100 ↓", min: 0, max: 100, step: 1, invert: true, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.mcda.effort || 0) },
+      { key: "moat", label: "MOAT", unit: "0–10", min: 0, max: 10, step: 0.5, invert: false, fmt: (v) => `${Number(v).toFixed(1)}`, get: (x) => Number(x.moatScore || 0) },
+      { key: "annualSurplusK", label: "12M SURPLUS", unit: `${sym}k/yr`, min: minSur, max: maxSur, step: 5, invert: false, fmt: (v) => `${sym}${Math.round(v)}k`, get: (x) => Number(x.annualSurplusK || 0) },
+      { key: "rawScore", label: "FEASIBILITY", unit: "0–100", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.rawScore || 0) }
+    ];
+  }
+
+  function _loadActiveOvAxisKeys(catalog) {
+    const valid = new Set(catalog.map((a) => a.key));
+    if (!parallelUiState.activeAxisKeys) {
+      let saved = null;
+      try {
+        saved = JSON.parse(localStorage.getItem(OV_AXES_STORAGE_KEY) || "null");
+      } catch (_) {}
+      const clean = Array.isArray(saved) ? saved.filter((k) => valid.has(k)) : [];
+      parallelUiState.activeAxisKeys = clean.length >= 2 && clean.length <= 10 ? clean : [...DEFAULT_OV_AXIS_KEYS];
+    } else {
+      parallelUiState.activeAxisKeys = parallelUiState.activeAxisKeys.filter((k) => valid.has(k));
+      if (parallelUiState.activeAxisKeys.length < 2) {
+        parallelUiState.activeAxisKeys = [...DEFAULT_OV_AXIS_KEYS];
+      }
+    }
+    return parallelUiState.activeAxisKeys;
+  }
+
+  function _saveActiveOvAxisKeys(keys) {
+    parallelUiState.activeAxisKeys = keys;
+    try {
+      localStorage.setItem(OV_AXES_STORAGE_KEY, JSON.stringify(keys));
+    } catch (_) {}
+  }
+
+  function _ovValToY(val, ax, topY, botY) {
+    const t = Math.max(0, Math.min(1, (val - ax.min) / Math.max(1e-6, ax.max - ax.min)));
+    return ax.invert ? topY + t * (botY - topY) : botY - t * (botY - topY);
+  }
+
+  function _ovYToVal(y, ax, topY, botY) {
+    const cy = Math.max(topY, Math.min(botY, y));
+    let t = (botY - cy) / Math.max(1e-6, botY - topY);
+    if (ax.invert) t = 1 - t;
+    return ax.min + t * (ax.max - ax.min);
+  }
+
+  function _stepOverviewStrand(delta) {
+    const meta = parallelUiState.lastMeta;
+    if (!meta || !meta.matchedSorted.length || !parallelUiState.lastCtx) return;
+    const list = meta.matchedSorted;
+    const idx = list.findIndex((x) => x.candidate.id === parallelUiState.focusedOppId);
+    const nextIdx = idx === -1
+      ? (delta >= 0 ? 0 : list.length - 1)
+      : (idx + delta + list.length) % list.length;
+    parallelUiState.focusedOppId = list[nextIdx].candidate.id;
+    renderOverviewParallelAxes(parallelUiState.lastCtx, parallelUiState.lastCallbacks);
+  }
+
+  function _bindOverviewGlobalKeys() {
+    if (parallelUiState.keysBound || typeof document === "undefined") return;
+    parallelUiState.keysBound = true;
+    document.addEventListener("keydown", (e) => {
+      if (filterState.overviewPlotMode !== "parallel") return;
+      const panel = document.getElementById("tab-dashboard");
+      if (!panel || !panel.classList.contains("active")) return;
+      if (document.querySelector("dialog[open]")) return;
+      const ae = document.activeElement;
+      const tag = (ae && ae.tagName ? ae.tagName : "").toUpperCase();
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || ae?.isContentEditable) return;
+
+      if (e.key === "ArrowRight") {
+        if (!parallelUiState.lastMeta?.matchedSorted?.length) return;
+        e.preventDefault();
+        _stepOverviewStrand(1);
+      } else if (e.key === "ArrowLeft") {
+        if (!parallelUiState.lastMeta?.matchedSorted?.length) return;
+        e.preventDefault();
+        _stepOverviewStrand(-1);
+      } else if (e.key === "Enter" && parallelUiState.focusedOppId && !["BUTTON", "A"].includes(tag)) {
+        if (!ae?.closest("[data-parallel-id]") && parallelUiState.lastCtx) {
+          e.preventDefault();
+          openOpportunityDrawer(parallelUiState.lastCtx, parallelUiState.focusedOppId, parallelUiState.lastCallbacks);
+        }
+      } else if (e.key === "Escape" && parallelUiState.focusedOppId) {
+        parallelUiState.focusedOppId = null;
+        if (parallelUiState.lastCtx) renderOverviewParallelAxes(parallelUiState.lastCtx, parallelUiState.lastCallbacks);
+      }
+    });
+  }
+
+  function _buildOverviewBrushesSvg(ctx, axes, axX, topY, botY) {
+    return axes.map((ax, i) => {
+      const x = axX[i];
+      const rail = `<rect x="${(x - 14).toFixed(1)}" y="${topY}" width="28" height="${(botY - topY).toFixed(1)}" fill="transparent" class="p-axis-rail" data-ov-brush-axis="${_esc(ctx, ax.key)}" />`;
+      const br = parallelUiState.brushes[ax.key];
+      if (!br) return rail;
+      const yA = _ovValToY(br.minVal, ax, topY, botY);
+      const yB = _ovValToY(br.maxVal, ax, topY, botY);
+      const yTop = Math.min(yA, yB);
+      const yBot = Math.max(yA, yB);
+      const hBox = Math.max(8, yBot - yTop);
+      const avoidCls = br.intent === "avoid" ? "is-avoid" : "";
+      const topNum = ax.fmt(_ovYToVal(yTop, ax, topY, botY));
+      const botNum = ax.fmt(_ovYToVal(yBot, ax, topY, botY));
+      const prefix = br.intent === "avoid" ? "AVOID " : "";
+      return `
+        ${rail}
+        <rect x="${(x - 11).toFixed(1)}" y="${yTop.toFixed(1)}" width="22" height="${hBox.toFixed(1)}" rx="2" class="p-brush-rect ${avoidCls}" data-ov-brush-rect="${_esc(ctx, ax.key)}" />
+        <rect x="${(x - 12).toFixed(1)}" y="${(yTop - 3).toFixed(1)}" width="24" height="6" rx="1" class="p-brush-handle ${avoidCls}" data-ov-brush-handle="top" data-ov-brush-axis="${_esc(ctx, ax.key)}" />
+        <rect x="${(x - 12).toFixed(1)}" y="${(yBot - 3).toFixed(1)}" width="24" height="6" rx="1" class="p-brush-handle ${avoidCls}" data-ov-brush-handle="bot" data-ov-brush-axis="${_esc(ctx, ax.key)}" />
+        <text x="${(x - 15).toFixed(1)}" y="${(yTop + 4).toFixed(1)}" text-anchor="end" class="p-brush-badge">${_esc(ctx, prefix + topNum)}</text>
+        <text x="${(x - 15).toFixed(1)}" y="${(yBot + 3).toFixed(1)}" text-anchor="end" class="p-brush-badge">${_esc(ctx, botNum)}</text>
+      `;
+    }).join("");
+  }
+
+  function _syncOverviewDragVisuals(container) {
+    const meta = parallelUiState.lastMeta;
+    const ctx = parallelUiState.lastCtx;
+    if (!container || !meta || !ctx) return;
+    const brushLayer = container.querySelector('[data-ov-layer="brushes"]');
+    if (brushLayer) {
+      brushLayer.innerHTML = _buildOverviewBrushesSvg(ctx, meta.axes, meta.axX, meta.topY, meta.botY);
+    }
+    const brushEntries = Object.entries(parallelUiState.brushes).filter(([k, br]) => meta.catalogByKey.has(k) && br);
+    let matchedCount = 0;
+    let totalCount = 0;
+    container.querySelectorAll("[data-parallel-id]").forEach((gEl) => {
+      const it = meta.byId.get(gEl.dataset.parallelId);
+      if (!it) return;
+      totalCount += 1;
+      let brushPasses = true;
+      for (const [k, br] of brushEntries) {
+        const ax = meta.catalogByKey.get(k);
+        const v = ax.get(it);
+        const lo = Math.min(br.minVal, br.maxVal);
+        const hi = Math.max(br.minVal, br.maxVal);
+        if (br.intent === "avoid") {
+          if (v >= lo - 1e-6 && v <= hi + 1e-6) {
+            brushPasses = false;
+            break;
+          }
+        } else if (v < lo - 1e-6 || v > hi + 1e-6) {
+          brushPasses = false;
+          break;
+        }
+      }
+      const inFocus = it.constraints.passes && brushPasses;
+      if (inFocus) matchedCount += 1;
+      gEl.classList.toggle("is-dimmed", !inFocus);
+      const pathEl = gEl.querySelector(".ov-parallel-path");
+      if (pathEl) {
+        pathEl.setAttribute("stroke-opacity", inFocus ? "0.88" : "0.18");
+        pathEl.setAttribute("stroke-width", inFocus ? "2.3" : "1.4");
+        if (!inFocus) pathEl.setAttribute("stroke-dasharray", "4 3");
+        else pathEl.removeAttribute("stroke-dasharray");
+      }
+    });
     const countTag = document.getElementById("ovMatrixCountTag");
-    if (countTag) countTag.textContent = `// 6D PARALLEL AXES (${visible.length} ACTIVE)`;
+    if (countTag) {
+      countTag.textContent = `// ${meta.axes.length}D PARALLEL AXES (${matchedCount}/${totalCount} MATCHED)`;
+    }
+  }
 
-    const sym = (ctx && ctx.currencySymbol) || "$";
+  function _bindOverviewDrag(container) {
+    if (parallelUiState.dragBound || !container || typeof document === "undefined") return;
+    parallelUiState.dragBound = true;
+
+    let dragState = null;
+    let rafPending = false;
+
+    const toSvgY = (svgRect, clientY) => {
+      const H = parallelUiState.lastMeta?.svgH || 376;
+      if (!svgRect || !svgRect.height) return 0;
+      return ((clientY - svgRect.top) / svgRect.height) * H;
+    };
+
+    container.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !parallelUiState.lastMeta) return;
+      const svgEl = container.querySelector("svg.matrix-svg");
+      if (!svgEl) return;
+      const handleEl = e.target.closest("[data-ov-brush-handle]");
+      const rectEl = e.target.closest("[data-ov-brush-rect]");
+      const railEl = e.target.closest("[data-ov-brush-axis]");
+      const axKey = handleEl?.dataset.ovBrushAxis || rectEl?.dataset.ovBrushRect || railEl?.dataset.ovBrushAxis;
+      if (!axKey) return;
+
+      const ax = parallelUiState.lastMeta.catalogByKey.get(axKey);
+      if (!ax) return;
+      e.preventDefault();
+
+      const svgRect = svgEl.getBoundingClientRect();
+      const { topY, botY } = parallelUiState.lastMeta;
+      const yNow = Math.max(topY, Math.min(botY, toSvgY(svgRect, e.clientY)));
+      const existing = parallelUiState.brushes[axKey];
+
+      if (handleEl && existing) {
+        const yA = _ovValToY(existing.minVal, ax, topY, botY);
+        const yB = _ovValToY(existing.maxVal, ax, topY, botY);
+        dragState = { svgRect, axKey, mode: handleEl.dataset.ovBrushHandle === "top" ? "top" : "bot", startY: yNow, origTopY: Math.min(yA, yB), origBotY: Math.max(yA, yB) };
+      } else if (rectEl && existing) {
+        const yA = _ovValToY(existing.minVal, ax, topY, botY);
+        const yB = _ovValToY(existing.maxVal, ax, topY, botY);
+        dragState = { svgRect, axKey, mode: "move", startY: yNow, origTopY: Math.min(yA, yB), origBotY: Math.max(yA, yB) };
+      } else {
+        dragState = { svgRect, axKey, mode: "new", startY: yNow, origTopY: yNow, origBotY: yNow };
+      }
+    });
+
+    container.addEventListener("dblclick", (e) => {
+      const target = e.target.closest("[data-ov-brush-axis], [data-ov-brush-rect], [data-ov-brush-handle]");
+      const axKey = target?.dataset.ovBrushAxis || target?.dataset.ovBrushRect;
+      if (axKey && parallelUiState.brushes[axKey]) {
+        delete parallelUiState.brushes[axKey];
+        if (parallelUiState.lastCtx) {
+          renderOverviewParallelAxes(parallelUiState.lastCtx, parallelUiState.lastCallbacks);
+          if (parallelUiState.nbaMatchChart) renderNextBestActionQueue(parallelUiState.lastCtx, parallelUiState.lastCallbacks);
+        }
+      }
+    });
+
+    const onMove = (e) => {
+      if (!dragState || !parallelUiState.lastMeta) return;
+      const { catalogByKey, topY, botY } = parallelUiState.lastMeta;
+      const ax = catalogByKey.get(dragState.axKey);
+      if (!ax) return;
+      const yCur = Math.max(topY, Math.min(botY, toSvgY(dragState.svgRect, e.clientY)));
+      let y1 = dragState.origTopY;
+      let y2 = dragState.origBotY;
+
+      if (dragState.mode === "new") {
+        y1 = dragState.startY;
+        y2 = yCur;
+      } else if (dragState.mode === "move") {
+        const hSpan = dragState.origBotY - dragState.origTopY;
+        const clampedTop = Math.max(topY, Math.min(botY - hSpan, dragState.origTopY + (yCur - dragState.startY)));
+        y1 = clampedTop;
+        y2 = clampedTop + hSpan;
+      } else if (dragState.mode === "top") {
+        y1 = Math.min(dragState.origBotY - 6, Math.max(topY, yCur));
+        y2 = dragState.origBotY;
+      } else if (dragState.mode === "bot") {
+        y1 = dragState.origTopY;
+        y2 = Math.max(dragState.origTopY + 6, Math.min(botY, yCur));
+      }
+
+      if (Math.abs(y2 - y1) >= 4) {
+        const v1 = _ovYToVal(y1, ax, topY, botY);
+        const v2 = _ovYToVal(y2, ax, topY, botY);
+        const prevIntent = parallelUiState.brushes[dragState.axKey]?.intent || "more";
+        parallelUiState.brushes[dragState.axKey] = {
+          minVal: Number(Math.min(v1, v2).toFixed(2)),
+          maxVal: Number(Math.max(v1, v2).toFixed(2)),
+          intent: prevIntent
+        };
+      }
+
+      if (!rafPending) {
+        rafPending = true;
+        requestAnimationFrame(() => {
+          rafPending = false;
+          _syncOverviewDragVisuals(container);
+        });
+      }
+    };
+
+    const onUp = (e) => {
+      if (!dragState) return;
+      const wasTap = dragState.mode === "new" && Math.abs(toSvgY(dragState.svgRect, e.clientY) - dragState.startY) < 4;
+      if (wasTap) {
+        delete parallelUiState.brushes[dragState.axKey];
+      }
+      dragState = null;
+      if (parallelUiState.lastCtx) {
+        renderOverviewParallelAxes(parallelUiState.lastCtx, parallelUiState.lastCallbacks);
+        if (parallelUiState.nbaMatchChart) renderNextBestActionQueue(parallelUiState.lastCtx, parallelUiState.lastCallbacks);
+      }
+    };
+
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  }
+
+  function _enrichOverviewItems(ctx, visible) {
     const Engine = root.VentureEngine;
-
-    const items = visible.map((it) => {
+    return visible.map((it) => {
       const c = it.candidate;
       const ue = Engine && Engine.computeUnitEconomics
         ? Engine.computeUnitEconomics(c.econ || {}, ctx.state?.profile)
-        : { grossMarginPct: 0 };
+        : { grossMarginPct: 0, annualSurplus: 0 };
+      const evalRes = Engine && Engine.evaluateCandidate
+        ? Engine.evaluateCandidate(c, ctx.state?.profile, null, ctx.state?.buyers || [], ctx.state?.experiments || [])
+        : { rawScore: 0 };
       return {
         ...it,
         gmPct: Math.max(0, Math.min(100, Number(ue.grossMarginPct || 0))),
         capK: Number((Number(it.constraints.metrics.capitalRequired || 0) / 1000).toFixed(2)),
-        paybackDays: Number(it.constraints.metrics.paybackDays || 45)
+        paybackDays: Number(it.constraints.metrics.paybackDays || 45),
+        weeklyHours: Number(it.constraints.metrics.weeklyHours || 0),
+        moatScore: Number(c.scores?.softwareAiMoat || 0),
+        annualSurplusK: Number((Number(ue.annualSurplus || 0) / 1000).toFixed(1)),
+        rawScore: Number(evalRes.rawScore || 0)
+      };
+    });
+  }
+
+  function _itemMatchesOverviewBrushes(it, catalogByKey) {
+    const brushEntries = Object.entries(parallelUiState.brushes).filter(([k, br]) => catalogByKey.has(k) && br);
+    for (const [k, br] of brushEntries) {
+      const ax = catalogByKey.get(k);
+      const v = ax.get(it);
+      const lo = Math.min(br.minVal, br.maxVal);
+      const hi = Math.max(br.minVal, br.maxVal);
+      if (br.intent === "avoid") {
+        if (v >= lo - 1e-6 && v <= hi + 1e-6) return false;
+      } else if (v < lo - 1e-6 || v > hi + 1e-6) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function _relaxVerticalLabels(entries, minY, maxY, minGap = 19) {
+    if (!entries.length) return new Map();
+    const sorted = [...entries].sort((a, b) => (a.rawY !== b.rawY ? a.rawY - b.rawY : String(a.id).localeCompare(String(b.id))));
+    const n = sorted.length;
+    const avail = Math.max(0, maxY - minY);
+    const gap = (n - 1) * minGap > avail && n > 1 ? avail / (n - 1) : minGap;
+    const ys = sorted.map((e) => Math.max(minY, Math.min(maxY, e.rawY)));
+    for (let i = 1; i < n; i++) {
+      ys[i] = Math.max(ys[i], ys[i - 1] + gap);
+    }
+    if (ys[n - 1] > maxY) {
+      ys[n - 1] = maxY;
+      for (let i = n - 2; i >= 0; i--) {
+        ys[i] = Math.min(ys[i], ys[i + 1] - gap);
+      }
+    }
+    return new Map(sorted.map((e, i) => [e.id, ys[i]]));
+  }
+
+  function _monotoneCubicSplineToSvgPath(points) {
+    if (!points || points.length === 0) return "";
+    if (points.length === 1) return `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`;
+    if (points.length === 2) return `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)} L ${points[1].x.toFixed(2)} ${points[1].y.toFixed(2)}`;
+    const n = points.length;
+    const xs = points.map((p) => Number(p.x));
+    const ys = points.map((p) => Number(p.y));
+    const h = new Array(n - 1);
+    const delta = new Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      h[i] = Math.max(1e-6, xs[i + 1] - xs[i]);
+      delta[i] = (ys[i + 1] - ys[i]) / h[i];
+    }
+    const m = new Array(n).fill(0);
+    m[0] = delta[0];
+    m[n - 1] = delta[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      m[i] = delta[i - 1] * delta[i] <= 0 ? 0 : (delta[i - 1] + delta[i]) * 0.5;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (Math.abs(delta[i]) < 1e-9) {
+        m[i] = 0;
+        m[i + 1] = 0;
+      } else {
+        const alpha = m[i] / delta[i];
+        const beta = m[i + 1] / delta[i];
+        const mag = Math.hypot(alpha, beta);
+        if (mag > 3) {
+          const tau = 3 / mag;
+          m[i] = tau * alpha * delta[i];
+          m[i + 1] = tau * beta * delta[i];
+        }
+      }
+    }
+    let d = `M ${xs[0].toFixed(2)} ${ys[0].toFixed(2)}`;
+    for (let i = 0; i < n - 1; i++) {
+      const cx1 = xs[i] + h[i] / 3;
+      const cy1 = ys[i] + (h[i] / 3) * m[i];
+      const cx2 = xs[i + 1] - h[i] / 3;
+      const cy2 = ys[i + 1] - (h[i] / 3) * m[i + 1];
+      d += ` C ${cx1.toFixed(2)} ${cy1.toFixed(2)}, ${cx2.toFixed(2)} ${cy2.toFixed(2)}, ${xs[i + 1].toFixed(2)} ${ys[i + 1].toFixed(2)}`;
+    }
+    return d;
+  }
+
+  function renderOverviewParallelAxes(ctx, callbacks) {
+    const container = document.getElementById("matrixContainer");
+    if (!container) return;
+
+    _updateOverviewSubtitle("parallel");
+    parallelUiState.lastCtx = ctx;
+    parallelUiState.lastCallbacks = callbacks;
+    _bindOverviewGlobalKeys();
+    _bindOverviewDrag(container);
+
+    const allWithKilled = _evalAllOpportunities(ctx);
+    const killedCount = allWithKilled.filter((x) => x.status === "killed").length;
+    const all = allWithKilled.filter((x) => x.status !== "killed");
+    const visible = filterState.violationMode === "hide" ? all.filter((x) => x.constraints.passes) : all;
+
+    const sym = (ctx && ctx.currencySymbol) || "$";
+    const rawItems = _enrichOverviewItems(ctx, visible);
+
+    const catalog = _buildOverviewAxisCatalog(rawItems, sym);
+    const catalogByKey = new Map(catalog.map((a) => [a.key, a]));
+    const activeKeys = _loadActiveOvAxisKeys(catalog);
+    const axes = activeKeys.map((k) => catalogByKey.get(k)).filter(Boolean);
+
+    if (!activeKeys.includes(parallelUiState.selectedAxisKey)) {
+      parallelUiState.selectedAxisKey = axes[0]?.key || "market_pull";
+    }
+    const selAxis = catalogByKey.get(parallelUiState.selectedAxisKey) || axes[0];
+
+    const brushEntries = Object.entries(parallelUiState.brushes).filter(([k, br]) => catalogByKey.has(k) && br);
+    const items = rawItems.map((it) => {
+      const brushPasses = _itemMatchesOverviewBrushes(it, catalogByKey);
+      return {
+        ...it,
+        brushPasses,
+        inFocus: it.constraints.passes && brushPasses
       };
     });
 
-    const maxCapK = Math.max(25, Math.ceil(Math.max(filterState.capitalCeiling / 1000, ...items.map((x) => x.capK)) / 5) * 5);
-    const maxPayD = Math.max(120, Math.ceil(Math.max(filterState.paybackHorizonDays, ...items.map((x) => x.paybackDays)) / 30) * 30);
+    const matchedSorted = items
+      .filter((x) => x.inFocus)
+      .sort((a, b) => {
+        const av = selAxis.get(a);
+        const bv = selAxis.get(b);
+        if (av !== bv) return selAxis.invert ? av - bv : bv - av;
+        return String(a.candidate.id).localeCompare(String(b.candidate.id));
+      });
 
-    const axes = [
-      { key: "market_pull", label: "MARKET PULL", unit: "0–100", min: 0, max: 100, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => x.mcda.market_pull },
-      { key: "personal_edge", label: "PERS. EDGE", unit: "0–100", min: 0, max: 100, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => x.mcda.personal_edge },
-      { key: "confidence", label: "CONFIDENCE", unit: "%", min: 0, max: 100, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => x.mcda.confidence },
-      { key: "gmPct", label: "GROSS MRG", unit: "%", min: 0, max: 100, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => x.gmPct },
-      { key: "capK", label: "RISK CAP", unit: `${sym}k ↓`, min: 0, max: maxCapK, invert: true, fmt: (v) => `${sym}${v.toFixed(1)}k`, get: (x) => x.capK },
-      { key: "paybackDays", label: "PAYBACK", unit: "days ↓", min: 0, max: maxPayD, invert: true, fmt: (v) => `${Math.round(v)}d`, get: (x) => x.paybackDays }
-    ];
+    if (parallelUiState.focusedOppId && !matchedSorted.some((x) => x.candidate.id === parallelUiState.focusedOppId)) {
+      parallelUiState.focusedOppId = null;
+    }
 
-    const W = 680;
-    const H = 376;
+    const canCapStrands = items.length > 8;
+    let renderedItems = items;
+    let pillOppIds = null;
+    if (canCapStrands && !parallelUiState.showAllStrands) {
+      const rankPool = [...items].sort((a, b) => {
+        if (a.candidate.id === parallelUiState.focusedOppId) return -1;
+        if (b.candidate.id === parallelUiState.focusedOppId) return 1;
+        if (a.inFocus !== b.inFocus) return a.inFocus ? -1 : 1;
+        if (a.constraints.passes !== b.constraints.passes) return a.constraints.passes ? -1 : 1;
+        const av = selAxis.get(a);
+        const bv = selAxis.get(b);
+        if (av !== bv) return selAxis.invert ? av - bv : bv - av;
+        return String(a.candidate.id).localeCompare(String(b.candidate.id));
+      });
+      renderedItems = rankPool.slice(0, 8);
+      pillOppIds = new Set(rankPool.slice(0, 5).map((x) => x.candidate.id));
+      if (parallelUiState.focusedOppId) pillOppIds.add(parallelUiState.focusedOppId);
+      if (parallelUiState.hoveredOppId) pillOppIds.add(parallelUiState.hoveredOppId);
+    }
+
+    const capTag = canCapStrands && !parallelUiState.showAllStrands ? ` · SHOWING TOP 8/${items.length}` : "";
+    const countLabel = `// ${axes.length}D PARALLEL AXES (${matchedSorted.length}/${items.length} ACTIVE MATCHED${capTag}${killedCount ? ` · ${killedCount} GRAVEYARD` : ""})`;
+    const titleEl = document.getElementById("matrixTitle");
+    if (titleEl) {
+      titleEl.innerHTML = `${axes.length}D Parallel Axes <span class="mono-dim" id="ovMatrixCountTag">${countLabel}</span>`;
+    } else {
+      const countTag = document.getElementById("ovMatrixCountTag");
+      if (countTag) countTag.textContent = countLabel;
+    }
+
+    const W = axes.length <= 6 ? 760 : 760 + (axes.length - 6) * 86;
+    const H = 352;
     const padL = 62;
-    const padR = 62;
+    const padR = 186;
     const topY = 56;
-    const botY = 324;
-    const axX = axes.map((_, i) => padL + (i / (axes.length - 1)) * (W - padL - padR));
+    const botY = 304;
+    const axX = axes.map((_, i) => padL + (i / Math.max(1, axes.length - 1)) * (W - padL - padR));
+    const byId = new Map(items.map((x) => [x.candidate.id, x]));
 
-    const valToY = (val, ax) => {
-      const t = Math.max(0, Math.min(1, (val - ax.min) / Math.max(1e-6, ax.max - ax.min)));
-      return ax.invert ? topY + t * (botY - topY) : botY - t * (botY - topY);
-    };
+    parallelUiState.lastMeta = { axes, axX, catalogByKey, topY, botY, svgW: W, svgH: H, matchedSorted, byId };
 
     const axesSvg = axes.map((ax, i) => {
-      const x = axX[i].toFixed(1);
+      const xNum = axX[i];
+      const x = xNum.toFixed(1);
+      const isSel = ax.key === selAxis.key;
       const topTxt = ax.invert ? ax.fmt(ax.min) : ax.fmt(ax.max);
       const midTxt = ax.fmt((ax.min + ax.max) / 2);
       const botTxt = ax.invert ? ax.fmt(ax.max) : ax.fmt(ax.min);
       const midY = ((topY + botY) / 2).toFixed(1);
+      let capThresholdSvg = "";
+      if (ax.key === "capK") {
+        const capValK = Number(filterState.capitalCeiling || 0) / 1000;
+        const capLineY = _ovValToY(capValK, ax, topY, botY);
+        capThresholdSvg = `
+          <line x1="${(xNum - 18).toFixed(1)}" y1="${capLineY.toFixed(1)}" x2="${(xNum + 18).toFixed(1)}" y2="${capLineY.toFixed(1)}" stroke="var(--amber)" stroke-width="1.6" stroke-dasharray="4 2" data-ov-cap-threshold="1" />
+          <text x="${(xNum - 20).toFixed(1)}" y="${(capLineY + 3).toFixed(1)}" text-anchor="end" class="p-brush-badge" fill="var(--amber)">CAP ${_esc(ctx, _formatCurrencyK(ctx, filterState.capitalCeiling))}</text>
+        `;
+      }
       return `
-        <line x1="${x}" y1="${topY}" x2="${x}" y2="${botY}" stroke="var(--chart-axis)" stroke-width="1.3" />
-        <line x1="${(axX[i] - 5).toFixed(1)}" y1="${topY}" x2="${(axX[i] + 5).toFixed(1)}" y2="${topY}" stroke="var(--chart-axis)" />
-        <line x1="${(axX[i] - 3).toFixed(1)}" y1="${midY}" x2="${(axX[i] + 3).toFixed(1)}" y2="${midY}" stroke="var(--chart-axis)" />
-        <line x1="${(axX[i] - 5).toFixed(1)}" y1="${botY}" x2="${(axX[i] + 5).toFixed(1)}" y2="${botY}" stroke="var(--chart-axis)" />
-        <text x="${x}" y="22" text-anchor="middle" class="matrix-axis-title">${_esc(ctx, ax.label)}</text>
-        <text x="${x}" y="36" text-anchor="middle" class="matrix-axis-hint">[${_esc(ctx, ax.unit)}]</text>
-        <text x="${(axX[i] + 6).toFixed(1)}" y="${topY + 4}" class="matrix-tick">${_esc(ctx, topTxt)}</text>
-        <text x="${(axX[i] + 6).toFixed(1)}" y="${midY}" class="matrix-tick">${_esc(ctx, midTxt)}</text>
-        <text x="${(axX[i] + 6).toFixed(1)}" y="${botY + 3}" class="matrix-tick">${_esc(ctx, botTxt)}</text>
+        <g class="ov-axis-head ${isSel ? "is-selected" : ""}" data-ov-axis-select="${_esc(ctx, ax.key)}" tabindex="0" role="button" aria-label="Select ${_esc(ctx, ax.label)} for arrow-key cycling">
+          <rect x="${(xNum - 43).toFixed(1)}" y="5" width="86" height="35" rx="5" fill="${isSel ? "var(--cyan-soft)" : "transparent"}" stroke="${isSel ? "var(--cyan)" : "transparent"}" stroke-width="1" />
+          <text x="${x}" y="20" text-anchor="middle" class="matrix-axis-title ${isSel ? "ov-axis-title-selected" : ""}">${isSel ? "▼ " : ""}${_esc(ctx, ax.label)}</text>
+          <text x="${x}" y="33" text-anchor="middle" class="matrix-axis-hint">[${_esc(ctx, ax.unit)}]</text>
+        </g>
+        <line x1="${x}" y1="${topY}" x2="${x}" y2="${botY}" stroke="${isSel ? "var(--cyan)" : "var(--chart-axis)"}" stroke-width="${isSel ? "2" : "1.3"}" stroke-opacity="${isSel ? "0.85" : "1"}" />
+        <line x1="${(xNum - 5).toFixed(1)}" y1="${topY}" x2="${(xNum + 5).toFixed(1)}" y2="${topY}" stroke="var(--chart-axis)" />
+        <line x1="${(xNum - 3).toFixed(1)}" y1="${midY}" x2="${(xNum + 3).toFixed(1)}" y2="${midY}" stroke="var(--chart-axis)" />
+        <line x1="${(xNum - 5).toFixed(1)}" y1="${botY}" x2="${(xNum + 5).toFixed(1)}" y2="${botY}" stroke="var(--chart-axis)" />
+        ${capThresholdSvg}
+        <text x="${(xNum + 6).toFixed(1)}" y="${topY + 4}" class="matrix-tick">${_esc(ctx, topTxt)}</text>
+        <text x="${(xNum + 6).toFixed(1)}" y="${midY}" class="matrix-tick">${_esc(ctx, midTxt)}</text>
+        <text x="${(xNum + 6).toFixed(1)}" y="${botY + 3}" class="matrix-tick">${_esc(ctx, botTxt)}</text>
       `;
     }).join("") + `
-      <text x="${(W / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" class="matrix-axis-hint">TOP = HIGHER PULL / EDGE / CONFIDENCE / MARGIN &amp; LOWER CAPITAL / FASTER PAYBACK · CLICK ANY STRAND</text>
+      <text x="${(W / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" class="matrix-axis-hint">DRAG AXIS RAIL TO FILTER RANGE · CLICK AXIS TO SELECT · ←/→ CYCLE ALONG ${_esc(ctx, selAxis.label)} · ENTER OPEN</text>
     `;
 
-    const ordered = [...items].sort((a, b) => (a.constraints.passes ? 1 : 0) - (b.constraints.passes ? 1 : 0));
-    const curvesSvg = ordered.map((it, idx) => {
+    const hasFocus = Boolean(parallelUiState.focusedOppId);
+    const ordered = [...renderedItems].sort((a, b) => {
+      if (a.inFocus !== b.inFocus) return a.inFocus ? 1 : -1;
+      const af = a.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
+      const bf = b.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
+      return af - bf;
+    });
+
+    const strandNodes = ordered.map((it, idx) => {
+      const pts = axes.map((ax, ai) => {
+        const val = ax.get(it);
+        const yRaw = _ovValToY(val, ax, topY, botY);
+        const jitter = ((idx % 3) - 1) * 1.4;
+        return {
+          key: ax.key,
+          x: axX[ai],
+          y: Math.max(topY, Math.min(botY, yRaw + jitter)),
+          valTxt: ax.fmt(val)
+        };
+      });
+      return { it, pts, endPt: pts[pts.length - 1] };
+    });
+
+    const pillStrands = pillOppIds ? strandNodes.filter((sn) => pillOppIds.has(sn.it.candidate.id)) : strandNodes;
+    const strandCount = pillStrands.length;
+    const pillMinGap = strandCount >= 16
+      ? Math.max(11, Math.floor((botY - topY - 12) / strandCount))
+      : 19;
+    const pillH = Math.min(16, Math.max(10, pillMinGap - 1));
+    const pillHalfH = pillH / 2;
+    const pillPadEdge = Math.max(6, Math.ceil(pillHalfH));
+    const pillFontAttr = pillH < 14 ? ` style="font-size:${Math.max(8, pillH - 3).toFixed(1)}px"` : "";
+
+    const relaxedYMap = _relaxVerticalLabels(
+      pillStrands.map((sn) => ({ id: sn.it.candidate.id, rawY: sn.endPt.y })),
+      topY + pillPadEdge,
+      botY - pillPadEdge,
+      pillMinGap
+    );
+
+    const splineFn = root.VentureSpline && typeof root.VentureSpline.monotoneCubicSplineToSvgPath === "function"
+      ? root.VentureSpline.monotoneCubicSplineToSvgPath
+      : _monotoneCubicSplineToSvgPath;
+
+    let calloutsSvg = "";
+    const curvesSvg = strandNodes.map(({ it, pts, endPt }) => {
       const c = it.candidate;
-      const dimmed = !it.constraints.passes;
+      const dimmed = !it.inFocus;
+      const isFocused = !dimmed && c.id === parallelUiState.focusedOppId;
       const hasConflict = it.mcda.unresolvedContradictions > 0;
       const stroke = dimmed
         ? "var(--muted)"
@@ -459,71 +1393,338 @@
         ? "var(--amber)"
         : "var(--muted)";
 
-      const pts = axes.map((ax, ai) => {
-        const yRaw = valToY(ax.get(it), ax);
-        const jitter = ((idx % 3) - 1) * 1.4;
-        return {
-          x: axX[ai],
-          y: Math.max(topY, Math.min(botY, yRaw + jitter))
-        };
-      });
-      const dPath = root.VentureSpline && typeof root.VentureSpline.naturalCubicSplineToSvgPath === "function"
-        ? root.VentureSpline.naturalCubicSplineToSvgPath(pts)
-        : "M " + pts.map((pt) => `${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(" L ");
+      const dPath = splineFn(pts);
 
-      const shortCode = String(c.name || c.title || c.id).slice(0, 14) + (String(c.name || "").length > 14 ? "…" : "");
-      const endPt = pts[pts.length - 1];
-      const op = dimmed ? 0.24 : 0.88;
-      const sw = dimmed ? 1.5 : 2.3;
+      const fullTitle = String(c.name || c.title || c.id);
+      const shortCode = fullTitle.length > 18 ? `${fullTitle.slice(0, 17).trim()}…` : fullTitle;
+      const showPill = !pillOppIds || pillOppIds.has(c.id);
+      const pillY = relaxedYMap.get(c.id) ?? endPt.y;
+      const op = dimmed ? 0.18 : isFocused ? 1 : hasFocus ? 0.24 : 0.88;
+      const sw = isFocused ? 3.4 : dimmed ? 1.4 : 2.3;
+      const pillX = endPt.x + 44;
+      const pillW = Math.min(134, W - pillX - 6, Math.max(66, shortCode.length * 6.4 + 12));
+      const breachReason = !it.constraints.passes
+        ? ` · ${_formatViolations(ctx, it.constraints.violations)}`
+        : !it.brushPasses
+        ? " · Outside active axis filter"
+        : "";
+
+      const focusDots = isFocused
+        ? pts.map((pt, pIdx) => {
+            const onSel = pt.key === selAxis.key;
+            const nearTop = pt.y < topY + 22;
+            const calloutY = nearTop ? pt.y + 15 : pt.y - 7;
+            calloutsSvg += `<text x="${(pIdx === pts.length - 1 ? pt.x - 8 : pt.x + 8).toFixed(1)}" y="${calloutY.toFixed(1)}" text-anchor="${pIdx === pts.length - 1 ? "end" : "start"}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="p-val-callout">${_esc(ctx, pt.valTxt)}</text>`;
+            return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${onSel ? 6 : 4.2}" fill="${stroke}" stroke="var(--ink)" stroke-width="${onSel ? 2 : 1.2}" />`;
+          }).join("")
+        : pts.map((pt) => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${dimmed ? 2.2 : 3.2}" fill="${stroke}" fill-opacity="${op}" />`).join("");
+
+      const pillSvg = showPill
+        ? `<line x1="${(endPt.x + 2).toFixed(1)}" y1="${endPt.y.toFixed(1)}" x2="${pillX.toFixed(1)}" y2="${pillY.toFixed(1)}" stroke="${stroke}" stroke-opacity="${(dimmed ? 0.32 : Math.max(0.42, op * 0.72)).toFixed(2)}" stroke-width="1" ${dimmed ? 'stroke-dasharray="2 2"' : ""} />
+           <rect x="${pillX.toFixed(1)}" y="${(pillY - pillHalfH).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="4" class="ov-strand-pill-bg ${isFocused ? "is-focused" : ""}" opacity="${dimmed ? "0.45" : "0.95"}" />
+           <text x="${(pillX + 5).toFixed(1)}" y="${(pillY + pillH * 0.22).toFixed(1)}" class="matrix-dot-label"${pillFontAttr} opacity="${dimmed ? "0.55" : isFocused ? "1" : "0.96"}">${_esc(ctx, shortCode)}</text>`
+        : "";
 
       return `
-        <g class="ov-parallel-strand ${dimmed ? "is-dimmed" : ""} ${hasConflict ? "has-conflict" : ""}" tabindex="0" role="button" data-parallel-id="${_esc(ctx, c.id)}" aria-label="${_esc(ctx, c.name)}">
+        <g class="ov-parallel-strand ${dimmed ? "is-dimmed" : ""} ${isFocused ? "is-focused" : ""} ${hasConflict ? "has-conflict" : ""}" tabindex="0" role="button" data-parallel-id="${_esc(ctx, c.id)}" aria-label="${_esc(ctx, fullTitle)}">
+          <title>${_esc(ctx, fullTitle)} (${_esc(ctx, it.status.toUpperCase())})${_esc(ctx, breachReason)}</title>
           <path d="${dPath}" fill="none" stroke="transparent" stroke-width="11" />
           <path class="ov-parallel-path" d="${dPath}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-opacity="${op}" ${dimmed ? 'stroke-dasharray="4 3"' : ""} stroke-linecap="round" />
-          ${pts.map((pt) => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${dimmed ? 2.4 : 3.2}" fill="${stroke}" fill-opacity="${op}" />`).join("")}
-          <text x="${(endPt.x + 8).toFixed(1)}" y="${(endPt.y + 3.5).toFixed(1)}" class="matrix-dot-label" opacity="${dimmed ? "0.45" : "0.95"}">${_esc(ctx, shortCode)}</text>
+          ${focusDots}
+          ${pillSvg}
         </g>
       `;
     }).join("");
 
+    const brushesSvg = _buildOverviewBrushesSvg(ctx, axes, axX, topY, botY);
+
     const emptyNotice = items.length === 0
-      ? `<text x="${W / 2}" y="${(topY + botY) / 2}" text-anchor="middle" class="radar-quad-label" fill="var(--muted)">NO ACTIVE OPPORTUNITIES IN CURRENT CONSTRAINT WINDOW</text>`
+      ? `<text x="${W / 2}" y="${(topY + botY) / 2}" text-anchor="middle" class="radar-quad-label" fill="var(--muted)">NO ACTIVE IDEAS IN CURRENT LIMIT WINDOW</text>`
       : "";
 
+    const selBrush = parallelUiState.brushes[selAxis.key];
+    const minPlaceholder = selBrush ? Number(Math.min(selBrush.minVal, selBrush.maxVal).toFixed(1)) : "";
+    const maxPlaceholder = selBrush ? Number(Math.max(selBrush.minVal, selBrush.maxVal).toFixed(1)) : "";
+    const curRank = parallelUiState.focusedOppId
+      ? matchedSorted.findIndex((x) => x.candidate.id === parallelUiState.focusedOppId) + 1
+      : 0;
+    const rankTxt = matchedSorted.length ? (curRank > 0 ? `#${curRank}/${matchedSorted.length}` : `0/${matchedSorted.length}`) : "0/0";
+
+    const brushPillsHtml = brushEntries.map(([k, br]) => {
+      const ax = catalogByKey.get(k);
+      const isAvoid = br.intent === "avoid";
+      return `
+        <span class="brush-pill ${isAvoid ? "is-avoid" : ""}">
+          <span>${_esc(ctx, ax.label)}: ${_esc(ctx, ax.fmt(Math.min(br.minVal, br.maxVal)))}–${_esc(ctx, ax.fmt(Math.max(br.minVal, br.maxVal)))}</span>
+          <button type="button" class="brush-intent-btn" data-ov-brush-intent="${_esc(ctx, k)}" title="Toggle Keep (+MORE) vs Exclude (−AVOID)">${isAvoid ? "−AVOID" : "+MORE"}</button>
+          <button type="button" class="brush-clear-btn" data-ov-brush-del="${_esc(ctx, k)}" title="Remove range">×</button>
+        </span>
+      `;
+    }).join("");
+
+    const presets = _getOverviewAxisPresets();
+    const activeKeyStr = activeKeys.join(",");
+    const axesPopoverHtml = parallelUiState.showAxesPopover ? `
+      <div class="ov-axes-popover" id="ovAxesPopover" role="region" aria-label="Configure Parallel Axes">
+        <div class="ov-axes-presets">
+          <span class="mono-dim" style="font-size:10.5px">PRESETS:</span>
+          ${presets.map((pr) => {
+            const isActivePreset = pr.keys.join(",") === activeKeyStr;
+            return `<button type="button" class="btn btn-sm ${isActivePreset ? "btn-primary" : "btn-ghost"} mono" data-ov-preset="${_esc(ctx, pr.id)}">${_esc(ctx, pr.label)}</button>`;
+          }).join("")}
+        </div>
+        <div class="mono-dim" style="font-size:10.5px">Decision Fit 6D compares Market Pull, Edge, Confidence &amp; Cash · Unit Econ &amp; Moat 6D matches the Ideas Atlas default lens.</div>
+        <div class="ov-axes-list">
+          ${catalog.map((ax) => {
+            const pos = activeKeys.indexOf(ax.key);
+            const checked = pos >= 0;
+            return `
+              <div class="ov-axis-cfg-row ${checked ? "is-on" : ""}">
+                <label class="ov-axis-chk">
+                  <input type="checkbox" data-ov-axis-toggle="${_esc(ctx, ax.key)}" ${checked ? "checked" : ""} />
+                  <span>${_esc(ctx, ax.label)}</span>
+                  <span class="mono-dim">[${_esc(ctx, ax.unit)}]</span>
+                </label>
+                ${checked ? `
+                  <div class="ov-axis-move">
+                    <button type="button" class="btn btn-sm btn-ghost mono" data-ov-axis-move="${_esc(ctx, ax.key)}:-1" ${pos === 0 ? "disabled" : ""} title="Move left">◀</button>
+                    <button type="button" class="btn btn-sm btn-ghost mono" data-ov-axis-move="${_esc(ctx, ax.key)}:1" ${pos === activeKeys.length - 1 ? "disabled" : ""} title="Move right">▶</button>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    ` : "";
+
     container.innerHTML = `
-      <svg class="matrix-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="6D Parallel Axes overview across active venture opportunities">
+      <div class="ov-parallel-bar">
+        <div class="ov-cycle-group">
+          <label class="mono-dim" for="ovCycleAxisSel" style="font-size:10.5px">AXIS</label>
+          <select id="ovCycleAxisSel" class="select-compact mono" title="Selected axis for ←/→ strand cycling & range picker">
+            ${axes.map((ax) => `<option value="${_esc(ctx, ax.key)}" ${ax.key === selAxis.key ? "selected" : ""}>${_esc(ctx, ax.label)}</option>`).join("")}
+          </select>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="ovCyclePrevBtn" ${matchedSorted.length ? "" : "disabled"} title="Previous strand along ${_esc(ctx, selAxis.label)} (←)">◀</button>
+          <span class="mono" id="ovCycleRankTxt" style="font-size:11px;min-width:34px;text-align:center">${rankTxt}</span>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="ovCycleNextBtn" ${matchedSorted.length ? "" : "disabled"} title="Next strand along ${_esc(ctx, selAxis.label)} (→)">▶</button>
+        </div>
+
+        <div class="ov-range-mini" title="Numeric range filter for ${_esc(ctx, selAxis.label)} (${_esc(ctx, selAxis.min)}..${_esc(ctx, selAxis.max)})">
+          <span class="mono-dim" style="font-size:10.5px">RANGE</span>
+          <input type="number" id="ovRangeMinInput" class="ov-range-inp mono" step="${selAxis.step}" placeholder="${selAxis.min}" value="${minPlaceholder}" aria-label="Range min for ${_esc(ctx, selAxis.label)}" />
+          <span class="mono-dim">–</span>
+          <input type="number" id="ovRangeMaxInput" class="ov-range-inp mono" step="${selAxis.step}" placeholder="${selAxis.max}" value="${maxPlaceholder}" aria-label="Range max for ${_esc(ctx, selAxis.label)}" />
+          <button type="button" class="btn btn-sm btn-primary mono" id="ovRangeApplyBtn">Filter</button>
+          ${selBrush ? `<button type="button" class="btn btn-sm btn-ghost mono" id="ovRangeClearAxisBtn" title="Clear range on ${_esc(ctx, selAxis.label)}">×</button>` : ""}
+        </div>
+
+        <div class="head-actions" style="margin-left:auto">
+          ${canCapStrands ? `<button type="button" class="btn btn-sm ${parallelUiState.showAllStrands ? "btn-primary" : "btn-ghost"} mono" id="ovToggleAllStrandsBtn" title="Toggle between top 8 strands and all ${items.length} active ideas">${parallelUiState.showAllStrands ? "Top 8" : `All (${items.length})`}</button>` : ""}
+          <button type="button" class="btn btn-sm ${parallelUiState.showAxesPopover ? "btn-primary" : "btn-ghost"} mono" id="ovAxesConfigBtn">⚙ Axes (${axes.length})</button>
+        </div>
+      </div>
+      ${axesPopoverHtml}
+      <svg class="matrix-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${axes.length}D Parallel Axes overview across active venture ideas">
         ${axesSvg}
         ${emptyNotice}
-        ${curvesSvg}
+        <g data-ov-layer="curves">${curvesSvg}</g>
+        <g data-ov-layer="brushes">${brushesSvg}</g>
+        <g data-ov-layer="callouts">${calloutsSvg}</g>
       </svg>
+      ${brushEntries.length ? `
+        <div class="ov-brush-pills-row">
+          ${brushPillsHtml}
+          <button type="button" class="btn btn-sm btn-ghost mono" id="ovClearAllBrushesBtn">Clear Ranges (${brushEntries.length})</button>
+        </div>
+      ` : ""}
     `;
 
+    // Bind toolbar controls
+    document.getElementById("ovCycleAxisSel")?.addEventListener("change", (e) => {
+      parallelUiState.selectedAxisKey = e.target.value;
+      renderOverviewParallelAxes(ctx, callbacks);
+    });
+    document.getElementById("ovCyclePrevBtn")?.addEventListener("click", () => _stepOverviewStrand(-1));
+    document.getElementById("ovCycleNextBtn")?.addEventListener("click", () => _stepOverviewStrand(1));
+    document.getElementById("ovToggleAllStrandsBtn")?.addEventListener("click", () => {
+      parallelUiState.showAllStrands = !parallelUiState.showAllStrands;
+      renderOverviewParallelAxes(ctx, callbacks);
+    });
+    document.getElementById("ovAxesConfigBtn")?.addEventListener("click", () => {
+      parallelUiState.showAxesPopover = !parallelUiState.showAxesPopover;
+      renderOverviewParallelAxes(ctx, callbacks);
+    });
+
+    const syncNbaIfMatched = () => {
+      if (parallelUiState.nbaMatchChart) renderNextBestActionQueue(ctx, callbacks);
+    };
+
+    const applyNumericRange = () => {
+      const minRaw = document.getElementById("ovRangeMinInput")?.value;
+      const maxRaw = document.getElementById("ovRangeMaxInput")?.value;
+      const lo = minRaw === "" || minRaw === undefined ? selAxis.min : Number(minRaw);
+      const hi = maxRaw === "" || maxRaw === undefined ? selAxis.max : Number(maxRaw);
+      if (Number.isNaN(lo) || Number.isNaN(hi)) return;
+      const prevIntent = parallelUiState.brushes[selAxis.key]?.intent || "more";
+      parallelUiState.brushes[selAxis.key] = {
+        minVal: Math.min(lo, hi),
+        maxVal: Math.max(lo, hi),
+        intent: prevIntent
+      };
+      renderOverviewParallelAxes(ctx, callbacks);
+      syncNbaIfMatched();
+    };
+    document.getElementById("ovRangeApplyBtn")?.addEventListener("click", applyNumericRange);
+    ["ovRangeMinInput", "ovRangeMaxInput"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyNumericRange();
+        }
+      });
+    });
+    document.getElementById("ovRangeClearAxisBtn")?.addEventListener("click", () => {
+      delete parallelUiState.brushes[selAxis.key];
+      renderOverviewParallelAxes(ctx, callbacks);
+      syncNbaIfMatched();
+    });
+    document.getElementById("ovClearAllBrushesBtn")?.addEventListener("click", () => {
+      parallelUiState.brushes = {};
+      renderOverviewParallelAxes(ctx, callbacks);
+      syncNbaIfMatched();
+    });
+
+    container.querySelectorAll("[data-ov-brush-intent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.dataset.ovBrushIntent;
+        if (parallelUiState.brushes[k]) {
+          parallelUiState.brushes[k].intent = parallelUiState.brushes[k].intent === "avoid" ? "more" : "avoid";
+          renderOverviewParallelAxes(ctx, callbacks);
+          syncNbaIfMatched();
+        }
+      });
+    });
+    container.querySelectorAll("[data-ov-brush-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        delete parallelUiState.brushes[btn.dataset.ovBrushDel];
+        renderOverviewParallelAxes(ctx, callbacks);
+        syncNbaIfMatched();
+      });
+    });
+
+    container.querySelectorAll("[data-ov-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pr = _getOverviewAxisPresets().find((p) => p.id === btn.dataset.ovPreset);
+        if (pr) {
+          _saveActiveOvAxisKeys([...pr.keys]);
+          if (!pr.keys.includes(parallelUiState.selectedAxisKey)) {
+            parallelUiState.selectedAxisKey = pr.keys[0];
+          }
+          renderOverviewParallelAxes(ctx, callbacks);
+        }
+      });
+    });
+    container.querySelectorAll("[data-ov-axis-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const k = chk.dataset.ovAxisToggle;
+        let next = [...activeKeys];
+        if (chk.checked && !next.includes(k)) {
+          if (next.length >= 10) {
+            chk.checked = false;
+            return;
+          }
+          next.push(k);
+        } else if (!chk.checked && next.includes(k)) {
+          if (next.length <= 2) {
+            chk.checked = true;
+            return;
+          }
+          next = next.filter((x) => x !== k);
+        }
+        _saveActiveOvAxisKeys(next);
+        renderOverviewParallelAxes(ctx, callbacks);
+      });
+    });
+    container.querySelectorAll("[data-ov-axis-move]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [k, dirStr] = btn.dataset.ovAxisMove.split(":");
+        const dir = Number(dirStr);
+        const next = [...activeKeys];
+        const i = next.indexOf(k);
+        const j = i + dir;
+        if (i >= 0 && j >= 0 && j < next.length) {
+          const tmp = next[i];
+          next[i] = next[j];
+          next[j] = tmp;
+          _saveActiveOvAxisKeys(next);
+          renderOverviewParallelAxes(ctx, callbacks);
+        }
+      });
+    });
+
+    // Clickable SVG Axis Headers
+    container.querySelectorAll("[data-ov-axis-select]").forEach((el) => {
+      const pick = () => {
+        parallelUiState.selectedAxisKey = el.dataset.ovAxisSelect;
+        renderOverviewParallelAxes(ctx, callbacks);
+      };
+      el.addEventListener("click", pick);
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          pick();
+        }
+      });
+    });
+
     const hoverBar = document.getElementById("ovMatrixHoverBar");
-    const byId = new Map(items.map((x) => [x.candidate.id, x]));
+    const renderHoverSummary = (it, rankIdx = 0) => {
+      if (!it || !hoverBar) return;
+      const violTxt = !it.constraints.passes
+        ? `<span style="color:var(--crimson)">${_esc(ctx, _formatViolations(ctx, it.constraints.violations))}</span>`
+        : !it.brushPasses
+        ? `<span style="color:var(--amber)">OUTSIDE RANGE FILTER</span>`
+        : `<span style="color:var(--emerald)">FITS LIMITS</span>`;
+      const rankBadge = rankIdx > 0 ? `#${rankIdx}/${matchedSorted.length} BY ${_esc(ctx, selAxis.label)} (${_esc(ctx, selAxis.fmt(selAxis.get(it)))}) · ` : "";
+      hoverBar.innerHTML = `
+        <span><strong style="color:var(--ink)">${rankBadge}${_esc(ctx, it.candidate.name)}</strong> · ${_esc(ctx, it.status.toUpperCase())}</span>
+        <span style="color:var(--cyan)">PULL ${it.mcda.market_pull} · EDGE ${it.mcda.personal_edge} · CONF ${it.mcda.confidence}% · GM ${Math.round(it.gmPct)}% · CAP ${sym}${it.capK.toFixed(1)}k · ${it.paybackDays}d · ${violTxt}</span>
+      `;
+    };
+
+    if (hoverBar) {
+      if (parallelUiState.focusedOppId && byId.has(parallelUiState.focusedOppId)) {
+        const fItem = byId.get(parallelUiState.focusedOppId);
+        const rIdx = matchedSorted.findIndex((x) => x.candidate.id === parallelUiState.focusedOppId) + 1;
+        renderHoverSummary(fItem, rIdx);
+      } else {
+        hoverBar.textContent = `AXIS: ${selAxis.label} · ←/→ CYCLE (${matchedSorted.length} MATCHED) · DRAG AXIS RAILS TO FILTER · CLICK STRAND TO OPEN`;
+      }
+    }
+
     container.querySelectorAll("[data-parallel-id]").forEach((el) => {
       const oid = el.dataset.parallelId;
       el.addEventListener("mouseenter", () => {
         const it = byId.get(oid);
-        if (!it || !hoverBar) return;
-        const violTxt = it.constraints.passes
-          ? `<span style="color:var(--emerald)">CONSTRAINTS PASS</span>`
-          : `<span style="color:var(--crimson)">VIOLATION: ${_esc(ctx, it.constraints.violations.map((v) => v.label).join(", "))}</span>`;
-        hoverBar.innerHTML = `
-          <span><strong style="color:var(--ink)">${_esc(ctx, it.candidate.name)}</strong> · ${_esc(ctx, it.status.toUpperCase())}</span>
-          <span style="color:var(--cyan)">PULL ${it.mcda.market_pull} · EDGE ${it.mcda.personal_edge} · CONF ${it.mcda.confidence}% · GM ${Math.round(it.gmPct)}% · CAP ${sym}${it.capK.toFixed(1)}k · ${it.paybackDays}d · ${violTxt}</span>
-        `;
+        const rIdx = matchedSorted.findIndex((x) => x.candidate.id === oid) + 1;
+        renderHoverSummary(it, rIdx);
       });
-      el.addEventListener("click", () => openOpportunityDrawer(ctx, oid, callbacks));
+      el.addEventListener("click", () => {
+        parallelUiState.focusedOppId = oid;
+        openOpportunityDrawer(ctx, oid, callbacks);
+      });
       el.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          parallelUiState.focusedOppId = oid;
           openOpportunityDrawer(ctx, oid, callbacks);
         }
       });
     });
   }
 
-  // ---------- 3. NEXT-BEST-ACTION VoI QUEUE ----------
+  // ---------- 3. NEXT-BEST-ACTION PRIORITY QUEUE ----------
   function renderNextBestActionQueue(ctx, callbacks) {
     const listEl = document.getElementById("actionQueueList");
     if (!listEl) return;
@@ -535,44 +1736,152 @@
       ? Engine.rankNextBestActions(state.candidates || [], sg, state.evidenceLedger || [], state.validationBets || [], state.profile, state.buyers || [], state.experiments || [])
       : [];
 
+    const matchBtn = document.getElementById("nbaMatchChartBtn");
+    const isCluster2d = filterState.overviewPlotMode === "cluster2d";
+    if (matchBtn) {
+      matchBtn.disabled = isCluster2d;
+      matchBtn.title = isCluster2d
+        ? "Switch to 6D Axes to filter by chart limits & brushes"
+        : "Filter Next-Best Actions to match active chart limits & Parallel Axes brushes";
+      const activeMatch = !isCluster2d && parallelUiState.nbaMatchChart;
+      matchBtn.setAttribute("aria-pressed", String(activeMatch));
+      matchBtn.classList.toggle("btn-primary", activeMatch);
+      matchBtn.classList.toggle("btn-ghost", !activeMatch);
+      matchBtn.onclick = () => {
+        if (filterState.overviewPlotMode === "cluster2d") return;
+        parallelUiState.nbaMatchChart = !parallelUiState.nbaMatchChart;
+        renderNextBestActionQueue(ctx, callbacks);
+      };
+    }
+
+    const evalList = _evalAllOpportunities(ctx);
+    const evalByOppId = new Map(evalList.map((x) => [x.candidate.id, x]));
+
+    let filteredNba = nba;
+    if (parallelUiState.nbaMatchChart && filterState.overviewPlotMode !== "cluster2d") {
+      const sym = (ctx && ctx.currencySymbol) || "$";
+      const activeEval = evalList.filter((x) => x.status !== "killed");
+      const enriched = _enrichOverviewItems(ctx, activeEval);
+      const catalog = _buildOverviewAxisCatalog(enriched, sym);
+      const catalogByKey = new Map(catalog.map((a) => [a.key, a]));
+      const matchedOppIds = new Set(
+        enriched.filter((it) => it.constraints.passes && _itemMatchesOverviewBrushes(it, catalogByKey)).map((it) => it.candidate.id)
+      );
+      filteredNba = nba.filter((act) => matchedOppIds.has(act.opportunityId));
+    }
+
     if (!nba.length) {
-      listEl.innerHTML = `<li class="nba-empty"><strong>No active VoI gaps queued</strong><span>Add an Opportunity Node or Evidence Atom (or load sample data in Telemetry) to rank the highest Value-of-Information next move.</span></li>`;
+      listEl.innerHTML = `<li class="nba-empty"><strong>No open validation gaps queued</strong><span>Add an Idea or Evidence Atom (or load example data in Telemetry) to rank the highest-impact next move.</span></li>`;
       return;
     }
 
-    listEl.innerHTML = nba.slice(0, 6).map((act, idx) => {
+    if (!filteredNba.length) {
+      listEl.innerHTML = `
+        <li class="nba-empty">
+          <strong>No actions match active chart filters</strong>
+          <span>Adjust or clear your Parallel Axes range filters, or turn off Match Chart.</span>
+          <button type="button" class="btn btn-sm btn-ghost mono mt-8" id="nbaClearMatchBtn">Show All Actions</button>
+        </li>`;
+      document.getElementById("nbaClearMatchBtn")?.addEventListener("click", () => {
+        parallelUiState.nbaMatchChart = false;
+        renderNextBestActionQueue(ctx, callbacks);
+      });
+      return;
+    }
+
+    const visibleNba = showAllNba ? filteredNba : filteredNba.slice(0, 10);
+    const activeByEv = (state.researchQueueSummary && state.researchQueueSummary.activeByEvidenceId) || {};
+    const highAlerts = (state.unreadResearchAlerts || []).filter((a) => a.severity === "high");
+
+    const alertStripHtml = highAlerts.length ? `
+      <li class="nba-card rq-alert-banner-card">
+        <div class="nba-card-head">
+          <span class="mono-tag tag-crimson">⚠ ${highAlerts.length} RESEARCH ALERT${highAlerts.length > 1 ? "S" : ""}</span>
+          <button type="button" class="btn-link mono" id="nbaOpenQueueAlertsBtn">Review in Research Queue →</button>
+        </div>
+        <div class="nba-claim">${_esc(ctx, highAlerts[0].message || highAlerts[0].code)}${highAlerts.length > 1 ? ` (+${highAlerts.length - 1} more)` : ""}</div>
+      </li>` : "";
+
+    listEl.innerHTML = alertStripHtml + visibleNba.map((act, idx) => {
       const isDesk = act.actionType === "gemini_research";
       const confCls = act.confidence === "Contradicted" ? "tag-crimson" : (act.confidence === "Unknown" ? "tag-crimson" : "tag-amber");
+      const oppEval = evalByOppId.get(act.opportunityId);
+      const violations = oppEval?.constraints?.violations || [];
+      const breachDetail = _formatViolations(ctx, violations);
+      const breachBadge = !act.constraintPasses
+        ? (violations.length
+            ? `<span class="mono-tag tag-crimson" title="${_esc(ctx, breachDetail)}">⚠ ${_esc(ctx, _formatViolationShort(violations[0]))}${violations.length > 1 ? ` +${violations.length - 1}` : ""}</span>`
+            : `<span class="mono-tag tag-crimson" title="Exceeds active My Limits">⚠ Over Limits</span>`)
+        : "";
+      const activeJob = activeByEv[act.evidenceId];
+      const jobBadge = activeJob
+        ? `<span class="mono-tag ${activeJob.status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}" title="Job ${_esc(ctx, activeJob.id)} (${_esc(ctx, activeJob.targetRunner || "gemini_app")})">${activeJob.status === "queued" ? "⏳ QUEUED" : "⚡ RUNNING"}</span>`
+        : "";
       return `
-        <li class="nba-card ${act.constraintPasses ? "" : "is-dimmed"}">
+        <li class="nba-card ${act.constraintPasses ? "" : "is-dimmed"}" ${!act.constraintPasses && breachDetail ? `title="${_esc(ctx, breachDetail)}"` : ""}>
           <div class="nba-card-head">
-            <span class="mono-tag tag-cyan">#${idx + 1} · VoI ${act.voiScore}</span>
-            <span class="mono-tag ${confCls}">${_esc(ctx, act.confidence.toUpperCase())} · R${act.riskWeight}/5</span>
+            <span class="mono-tag tag-cyan" title="Value-of-Information priority score (${act.voiScore})">#${idx + 1} · Priority ${act.voiScore}</span>
+            <span class="mono-tag ${confCls}">${_esc(ctx, act.confidence.toUpperCase())} · Risk ${act.riskWeight}/5</span>
+            ${jobBadge}
+            ${breachBadge}
             <button type="button" class="btn-link mono" data-nba-open="${_esc(ctx, act.opportunityId)}">${_esc(ctx, act.opportunityTitle.slice(0, 30))}</button>
           </div>
           <div class="nba-claim">${_esc(ctx, act.claim)}</div>
           <div class="nba-card-actions mt-8">
             ${isDesk
-              ? `<button type="button" class="btn btn-sm btn-primary mono" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}">✦ RESEARCH THIS GAP</button>
+              ? `<button type="button" class="btn btn-sm btn-primary mono" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="research_gap" title="1-click enqueue into Research Queue">${activeJob ? "⏳ QUEUED" : "✦ RESEARCH THIS GAP"}</button>
+                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-inspect="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="research_gap" title="Inspect or copy prompt manually">👁</button>
                  <button type="button" class="btn btn-sm btn-ghost mono" data-nba-paste="${_esc(ctx, act.opportunityId)}">📥 PASTE RESULT</button>`
               : `<button type="button" class="btn btn-sm btn-primary mono" data-nba-bet="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}">🧪 LOG VALIDATION BET</button>
-                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}">✦ ASK GEMINI</button>`}
+                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="ask_gemini" title="1-click enqueue into Research Queue">✦ ASK GEMINI</button>
+                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-inspect="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="ask_gemini" title="Inspect or copy prompt manually">👁</button>`}
+            ${act.confidence === "Contradicted" && Number(act.riskWeight || 0) >= 4
+              ? `<button type="button" class="btn btn-sm btn-danger mono" data-nba-kill="${_esc(ctx, act.opportunityId)}">☠ KILL / PIVOT</button>`
+              : ""}
           </div>
         </li>
       `;
-    }).join("");
+    }).join("") + (filteredNba.length > 10 ? `
+      <li class="nba-show-all-row">
+        <button type="button" class="btn btn-sm btn-ghost mono" id="nbaShowAllBtn">${showAllNba ? "Show top 10" : `Show all (${filteredNba.length})`}</button>
+      </li>` : "");
+
+    document.getElementById("nbaOpenQueueAlertsBtn")?.addEventListener("click", () => {
+      root.VentureAppHooks?.().switchTab("queue");
+    });
+
+    document.getElementById("nbaShowAllBtn")?.addEventListener("click", () => {
+      showAllNba = !showAllNba;
+      renderNextBestActionQueue(ctx, callbacks);
+    });
 
     listEl.querySelectorAll("[data-nba-open]").forEach((btn) => {
       btn.addEventListener("click", () => openOpportunityDrawer(ctx, btn.dataset.nbaOpen, callbacks));
     });
     listEl.querySelectorAll("[data-nba-research]").forEach((btn) => {
-      btn.addEventListener("click", () => openGeminiPromptModal(ctx, btn.dataset.nbaResearch, btn.dataset.nbaEv, callbacks));
+      btn.addEventListener("click", () => {
+        if (root.VentureQueueUI && typeof root.VentureQueueUI.enqueueResearchJob === "function") {
+          root.VentureQueueUI.enqueueResearchJob(ctx, {
+            jobType: btn.dataset.nbaMode || "research_gap",
+            opportunityId: btn.dataset.nbaResearch,
+            evidenceId: btn.dataset.nbaEv || null
+          }, callbacks);
+        } else {
+          openGeminiPromptModal(ctx, btn.dataset.nbaResearch, btn.dataset.nbaEv, callbacks, btn.dataset.nbaMode || "research_gap");
+        }
+      });
+    });
+    listEl.querySelectorAll("[data-nba-inspect]").forEach((btn) => {
+      btn.addEventListener("click", () => openGeminiPromptModal(ctx, btn.dataset.nbaInspect, btn.dataset.nbaEv, callbacks, btn.dataset.nbaMode || "research_gap"));
     });
     listEl.querySelectorAll("[data-nba-paste]").forEach((btn) => {
       btn.addEventListener("click", () => openGeminiIngestModal(ctx, btn.dataset.nbaPaste, callbacks));
     });
     listEl.querySelectorAll("[data-nba-bet]").forEach((btn) => {
       btn.addEventListener("click", () => openValidationBetModal(ctx, btn.dataset.nbaBet, btn.dataset.nbaEv, callbacks));
+    });
+    listEl.querySelectorAll("[data-nba-kill]").forEach((btn) => {
+      btn.addEventListener("click", () => openKillOpportunityModal(ctx, btn.dataset.nbaKill, callbacks));
     });
   }
 
@@ -605,6 +1914,8 @@
 
     const kcList = Array.isArray(c.killCriteria) ? c.killCriteria : [];
     const highestAtom = linkedAtoms.find((a) => a.id === mcda.highestRiskAtomId) || linkedAtoms.find((a) => a.confidence !== "Verified") || null;
+    const activeByEv = (state.researchQueueSummary && state.researchQueueSummary.activeByEvidenceId) || {};
+    const oppAlerts = (state.unreadResearchAlerts || []).filter((al) => al.opportunityId === oppId && al.severity === "high");
 
     const statusTone = item.status === "killed" ? "tag-crimson" : (item.status === "validating" || item.status === "active") ? "tag-emerald" : "tag-cyan";
 
@@ -643,8 +1954,8 @@
               <span class="mono-tag ${statusTone}">${_esc(ctx, item.status.toUpperCase())}</span>
               <span class="mono-tag">${_esc(ctx, c.track || "General")}</span>
               ${cEval.passes
-                ? `<span class="mono-tag tag-emerald">CONSTRAINTS PASS</span>`
-                : `<span class="mono-tag tag-crimson">VIOLATES: ${_esc(ctx, cEval.violations.map((v) => v.label).join(" · "))}</span>`}
+                ? `<span class="mono-tag tag-emerald">FITS LIMITS</span>`
+                : `<span class="mono-tag tag-crimson">OVER LIMITS: ${_esc(ctx, _formatViolations(ctx, cEval.violations))}</span>`}
               ${advisories.map((ad) => `<span class="mono-tag tag-amber">⚠ ANTI-GOAL: ${_esc(ctx, ad.detail)}</span>`).join("")}
             </div>
             <h2 class="mt-8">${_esc(ctx, c.name)}</h2>
@@ -652,7 +1963,8 @@
             <div class="mono-dim mt-8" style="font-size:11px">TARGET BUYER: <strong>${_esc(ctx, c.buyer || "Unspecified")}</strong> · CAP ${ctx.formatCurrency(cEval.metrics.capitalRequired)} · ${cEval.metrics.weeklyHours}h/wk · PAYBACK ${cEval.metrics.paybackDays}d</div>
           </div>
           <div class="kt-head-actions">
-            <button type="button" class="btn btn-sm btn-primary mono" data-kt-research="${_esc(ctx, oppId)}">✦ RESEARCH THIS GAP</button>
+            <button type="button" class="btn btn-sm btn-primary mono" data-kt-research="${_esc(ctx, oppId)}" title="1-click enqueue into Research Queue">✦ RESEARCH THIS GAP</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" data-kt-inspect="${_esc(ctx, oppId)}" title="Inspect or copy prompt manually">👁</button>
             <button type="button" class="btn btn-sm btn-ghost mono" data-kt-paste="${_esc(ctx, oppId)}">📥 PASTE GEMINI JSON</button>
             <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-ev="${_esc(ctx, oppId)}">+ EVIDENCE</button>
             <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-bet="${_esc(ctx, oppId)}">+ BET</button>
@@ -664,28 +1976,44 @@
         </div>
 
         <div class="kt-score-strip kt-score-strip-5 mt-12">
-          <div class="kt-score-box"><span class="mono-dim">MARKET_PULL</span><strong class="mono">${mcda.market_pull}/100</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">PERSONAL_EDGE</span><strong class="mono">${mcda.personal_edge}/100</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">INTEREST_FIT</span><strong class="mono">${mcda.interest_fit ?? 50}%</strong></div>
+          <div class="kt-score-box"><span class="mono-dim">MARKET PULL</span><strong class="mono">${mcda.market_pull}/100</strong></div>
+          <div class="kt-score-box"><span class="mono-dim">PERSONAL EDGE</span><strong class="mono">${mcda.personal_edge}/100</strong></div>
+          <div class="kt-score-box"><span class="mono-dim">INTEREST FIT</span><strong class="mono">${mcda.interest_fit ?? 50}%</strong></div>
           <div class="kt-score-box"><span class="mono-dim">CONFIDENCE</span><strong class="mono">${mcda.confidence}%</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">EFFORT_LOAD</span><strong class="mono">${mcda.effort}/100</strong></div>
+          <div class="kt-score-box"><span class="mono-dim">EFFORT LOAD</span><strong class="mono">${mcda.effort}/100</strong></div>
         </div>
+
+        ${oppAlerts.length ? `
+          <div class="kt-conflict-box mt-12">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <div>
+                <span class="mono-tag tag-crimson">⚠ AUTONOMOUS RESEARCH ALERT</span>
+                <div class="mt-8"><strong>${_esc(ctx, oppAlerts[0].message || oppAlerts[0].code)}</strong></div>
+              </div>
+              <div class="kt-head-actions">
+                ${item.status !== "killed" ? `<button type="button" class="btn btn-sm btn-danger mono" data-kt-kill="${_esc(ctx, oppId)}">☠ REVIEW &amp; KILL</button>` : ""}
+                <button type="button" class="btn btn-sm btn-ghost mono" data-kt-ack-alert="${_esc(ctx, oppAlerts[0].jobId)}">✓ ACK</button>
+              </div>
+            </div>
+          </div>` : ""}
 
         ${highestAtom ? `
           <div class="kt-spotlight mt-12">
             <div>
-              <span class="mono-tag tag-crimson">HIGHEST-RISK ASSUMPTION TO FALSIFY NEXT</span>
+              <span class="mono-tag tag-crimson">HIGH-RISK ASSUMPTION TO TEST NEXT</span>
+              ${activeByEv[highestAtom.id] ? `<span class="mono-tag ${activeByEv[highestAtom.id].status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}">${activeByEv[highestAtom.id].status === "queued" ? "⏳ QUEUED" : "⚡ RUNNING"}</span>` : ""}
               <div class="mt-8"><strong>${_esc(ctx, highestAtom.claim)}</strong></div>
               <div class="mono-dim mt-8" style="font-size:11px">Category: ${highestAtom.category} · Risk ${highestAtom.riskWeight}/5 · Mode: ${highestAtom.evidenceMode}</div>
             </div>
             <div class="kt-head-actions">
-              <button type="button" class="btn btn-sm btn-primary mono" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}">✦ RESEARCH THIS GAP</button>
+              <button type="button" class="btn btn-sm btn-primary mono" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}" title="1-click enqueue into Research Queue">${activeByEv[highestAtom.id] ? "⏳ QUEUED" : "✦ RESEARCH THIS GAP"}</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-kt-inspect="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}" title="Inspect or copy prompt manually">👁</button>
               <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-bet="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}">🧪 VALIDATE</button>
             </div>
           </div>` : ""}
 
         <div class="kt-tree mt-16">
-          <div class="kt-branch-label mono">1 // EXPLICIT KILL CRITERIA GATES (${kcList.length})</div>
+          <div class="kt-branch-label mono">1 // EXPLICIT KILL CRITERIA (${kcList.length})</div>
           <div class="kt-gates-row">
             ${kcList.length ? kcList.map((kc, i) => {
               const txt = typeof kc === "object" ? kc.criterion : String(kc);
@@ -697,7 +2025,7 @@
             }).join("") : `<div class="mono-dim">No kill criteria added yet — click Research This Gap to propose falsification thresholds.</div>`}
           </div>
 
-          <div class="kt-branch-label mono mt-16">2 // EVIDENCE LEDGER &amp; DEPENDENCY TREE (${linkedAtoms.length} ATOMS · RED=FATAL/CONTRADICTED · AMBER=ASSUMED · GREEN=VERIFIED)</div>
+          <div class="kt-branch-label mono mt-16">2 // EVIDENCE &amp; ASSUMPTIONS (${linkedAtoms.length} ATOMS · RED=CONTRADICTED/FATAL · AMBER=ASSUMED · GREEN=VERIFIED)</div>
           <div class="kt-nodes-stack">
             ${linkedAtoms.length ? linkedAtoms.map((a) => {
               const meta = colorForAtom(a);
@@ -712,10 +2040,12 @@
                       <span class="mono-tag">${_esc(ctx, String(a.category || "").toUpperCase())}</span>
                       <span class="mono-tag">RISK ${a.riskWeight}/5</span>
                       <span class="mono-tag">${_esc(ctx, String(a.evidenceMode || "desk").toUpperCase())}</span>
+                      ${activeByEv[a.id] ? `<span class="mono-tag ${activeByEv[a.id].status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}">${activeByEv[a.id].status === "queued" ? "⏳ QUEUED" : "⚡ RUNNING"}</span>` : ""}
                       ${safeHref ? `<a class="mono-tag tag-cyan" href="${_esc(ctx, safeHref)}" target="_blank" rel="noopener noreferrer">SRC ↗</a>` : ""}
                     </div>
                     <div class="kt-head-actions">
-                      ${a.confidence !== "Verified" ? `<button type="button" class="btn btn-sm btn-ghost mono" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}">✦ RESEARCH</button>` : ""}
+                      ${a.confidence !== "Verified" ? `<button type="button" class="btn btn-sm btn-ghost mono" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}" title="1-click enqueue into Research Queue">✦ RESEARCH</button>
+                      <button type="button" class="btn btn-sm btn-ghost mono" data-kt-inspect="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}" title="Inspect or copy prompt manually">👁</button>` : ""}
                       <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-bet="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}">+ BET</button>
                       <button type="button" class="btn btn-sm btn-ghost mono" data-kt-edit-ev="${_esc(ctx, a.id)}">EDIT</button>
                     </div>
@@ -742,25 +2072,53 @@
                 </article>`;
             }).join("") : `<div class="mono-dim">No Evidence atoms linked yet. Click <strong>+ EVIDENCE</strong> or <strong>✦ RESEARCH THIS GAP</strong>.</div>`}
           </div>
-          <div class="kt-branch-label mono mt-16">3 // CROSS-REFERENCES &amp; LINKED THOUGHTS (${allLinks.length} LINKS · ${linkedThoughts.length} THOUGHTS)</div>
-          <div class="kt-crossref-row">
-            ${allLinks.map((lk) => {
+          <div class="kt-branch-label mono mt-16">3 // CROSS-REFERENCES &amp; LINKED THOUGHTS (${(() => {
+            const seenThoughtIds = new Set();
+            for (const lk of allLinks) {
               const otherIsTarget = lk.sourceType === "idea" && lk.sourceId === oppId;
               const oType = otherIsTarget ? lk.targetType : lk.sourceType;
               const oId = otherIsTarget ? lk.targetId : lk.sourceId;
-              return `
-                <button type="button" class="btn btn-sm btn-ghost" ${oType === "idea" ? `data-kt-jump-opp="${_esc(ctx, oId)}"` : `data-kt-jump-thought="${_esc(ctx, oId)}"`}>
-                  <span class="mono-tag tag-cyan">${_esc(ctx, lk.relation)}</span>
-                  <span>${_esc(ctx, resolveRefLabel(oType, oId))}</span>
-                </button>`;
-            }).join("")}
-            ${linkedThoughts.map((th) => `
-              <button type="button" class="btn btn-sm btn-ghost" data-kt-jump-thought="${_esc(ctx, th.id)}">
-                <span class="mono-tag tag-amber">THOUGHT</span>
-                <span>${_esc(ctx, th.title)}</span>
-              </button>
-            `).join("")}
-            ${!allLinks.length && !linkedThoughts.length ? `<div class="mono-dim">No cross-references yet — click <strong>🔗 + LINK</strong> above to connect related ideas or thoughts.</div>` : ""}
+              if (oType === "thought") seenThoughtIds.add(oId);
+            }
+            const extraThoughtCnt = linkedThoughts.filter((th) => !seenThoughtIds.has(th.id)).length;
+            return `${allLinks.length} LINKS · ${extraThoughtCnt + seenThoughtIds.size} THOUGHTS`;
+          })()})</div>
+          <div class="kt-crossref-row">
+            ${(() => {
+              const seenThoughtIds = new Set();
+              const groupedLinks = [];
+              const linkMap = new Map();
+              for (const lk of allLinks) {
+                const otherIsTarget = lk.sourceType === "idea" && lk.sourceId === oppId;
+                const oType = otherIsTarget ? lk.targetType : lk.sourceType;
+                const oId = otherIsTarget ? lk.targetId : lk.sourceId;
+                if (oType === "thought") seenThoughtIds.add(oId);
+                const key = `${oType}:${oId}`;
+                if (linkMap.has(key)) {
+                  const existing = linkMap.get(key);
+                  if (!existing.relations.includes(lk.relation)) existing.relations.push(lk.relation);
+                } else {
+                  const entry = { oType, oId, relations: [lk.relation] };
+                  linkMap.set(key, entry);
+                  groupedLinks.push(entry);
+                }
+              }
+              const extraThoughts = linkedThoughts.filter((th) => !seenThoughtIds.has(th.id));
+              const linkBtns = groupedLinks.map((g) => `
+                <button type="button" class="btn btn-sm btn-ghost" ${g.oType === "idea" ? `data-kt-jump-opp="${_esc(ctx, g.oId)}"` : `data-kt-jump-thought="${_esc(ctx, g.oId)}"`}>
+                  ${g.relations.map((r) => `<span class="mono-tag tag-cyan">${_esc(ctx, r)}</span>`).join("")}
+                  <span>${_esc(ctx, resolveRefLabel(g.oType, g.oId))}</span>
+                </button>`).join("");
+              const thBtns = extraThoughts.map((th) => `
+                <button type="button" class="btn btn-sm btn-ghost" data-kt-jump-thought="${_esc(ctx, th.id)}">
+                  <span class="mono-tag tag-amber">THOUGHT</span>
+                  <span>⚡ ${_esc(ctx, th.title)}</span>
+                </button>`).join("");
+              if (!groupedLinks.length && !extraThoughts.length) {
+                return `<div class="mono-dim">No cross-references yet — click <strong>🔗 + LINK</strong> above to connect related ideas or thoughts.</div>`;
+              }
+              return linkBtns + thBtns;
+            })()}
           </div>
         </div>
       </div>
@@ -770,7 +2128,34 @@
   function bindAssumptionKillTreeEvents(rootEl, ctx, callbacks) {
     if (!rootEl) return;
     rootEl.querySelectorAll("[data-kt-research]").forEach((btn) => {
-      btn.addEventListener("click", () => openGeminiPromptModal(ctx, btn.dataset.ktResearch, btn.dataset.ktEv || null, callbacks));
+      btn.addEventListener("click", () => {
+        if (root.VentureQueueUI && typeof root.VentureQueueUI.enqueueResearchJob === "function") {
+          root.VentureQueueUI.enqueueResearchJob(ctx, {
+            jobType: "research_gap",
+            opportunityId: btn.dataset.ktResearch,
+            evidenceId: btn.dataset.ktEv || null
+          }, callbacks);
+        } else {
+          openGeminiPromptModal(ctx, btn.dataset.ktResearch, btn.dataset.ktEv || null, callbacks);
+        }
+      });
+    });
+    rootEl.querySelectorAll("[data-kt-inspect]").forEach((btn) => {
+      btn.addEventListener("click", () => openGeminiPromptModal(ctx, btn.dataset.ktInspect, btn.dataset.ktEv || null, callbacks));
+    });
+    rootEl.querySelectorAll("[data-kt-ack-alert]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const jid = btn.dataset.ktAckAlert;
+        if (!jid) return;
+        await fetch(`/api/research/queue/${encodeURIComponent(jid)}/ack-alerts`, { method: "POST" });
+        if (callbacks && typeof callbacks.onReloadDecisionState === "function") {
+          await callbacks.onReloadDecisionState();
+        }
+        if (document.getElementById("opportunityDrawerDialog")?.open && activeDrawerOppId) {
+          const freshCtx = root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+          openOpportunityDrawer(freshCtx, activeDrawerOppId, callbacks);
+        }
+      });
     });
     rootEl.querySelectorAll("[data-kt-paste]").forEach((btn) => {
       btn.addEventListener("click", () => openGeminiIngestModal(ctx, btn.dataset.ktPaste, callbacks));
@@ -837,32 +2222,55 @@
   }
 
   // ---------- 5. BIDIRECTIONAL GEMINI MODALS ----------
-  async function openGeminiPromptModal(ctx, oppId, evId, callbacks) {
+  async function openGeminiPromptModal(ctx, oppId, evId, callbacks, mode = "research_gap") {
     const dlg = document.getElementById("geminiPromptDialog");
     const ta = document.getElementById("geminiPromptTextarea");
     const status = document.getElementById("geminiPromptStatus");
+    const titleEl = document.getElementById("geminiPromptTitle");
     if (!dlg || !ta) return;
 
-    ta.value = "Compiling Context-In / Schema-Out research bundle…";
+    if (titleEl) {
+      titleEl.textContent = mode === "ask_gemini"
+        ? "Ask Gemini (Market & Buyer Test Copilot)"
+        : "Research This Gap (Context-In / Schema-Out)";
+    }
+    ta.value = "Compiling Context-In / Schema-Out research bundle from ./prompts/*.md…";
     if (status) status.textContent = "Generating prompt…";
     if (!dlg.open) dlg.showModal();
 
     try {
-      const qs = new URLSearchParams({ opportunityId: oppId });
+      const liveSg = _effectiveSg(ctx);
+      const qs = new URLSearchParams({
+        opportunityId: oppId,
+        mode: mode || "research_gap",
+        capitalCeiling: String(liveSg.capitalCeiling ?? 25000),
+        weeklyHoursAvailable: String(liveSg.weeklyHoursAvailable ?? 20),
+        paybackHorizonDays: String(liveSg.paybackHorizonDays ?? 60),
+        riskTolerance: String(liveSg.riskTolerance || "balanced"),
+        runwayMonths: String(liveSg.runwayMonths ?? 12)
+      });
       if (evId) qs.set("evidenceId", evId);
       const res = await fetch(`/api/gemini/prompt?${qs.toString()}`, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "Failed to compile prompt");
       ta.value = data.promptText;
+      let copied = false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         try {
           await navigator.clipboard.writeText(data.promptText);
-          if (status) status.textContent = `Copied prompt to clipboard (${data.gapCount} open gap(s) · Schema v${data.schemaVersion}).`;
-        } catch (_) {
-          if (status) status.textContent = `Prompt ready (${data.gapCount} open gap(s)). Copy manually below.`;
-        }
-      } else if (status) {
-        status.textContent = `Prompt ready (${data.gapCount} open gap(s) · Schema v${data.schemaVersion}).`;
+          copied = true;
+        } catch (_) {}
+      }
+      if (!copied) {
+        try {
+          ta.select();
+          copied = Boolean(document.execCommand("copy"));
+        } catch (_) {}
+      }
+      if (status) {
+        status.textContent = copied
+          ? `✓ COPIED TO CLIPBOARD · belief_id=${data.beliefId || evId || "auto"} · ${data.gapCount} open gap(s) · Schema v${data.schemaVersion}`
+          : `Prompt ready (belief_id=${data.beliefId || evId || "auto"} · ${data.gapCount} open gap(s)). Copy manually below.`;
       }
     } catch (err) {
       if (status) status.textContent = `Error: ${err.message}`;
@@ -886,6 +2294,35 @@
       gotoIngestBtn.onclick = () => {
         dlg.close();
         openGeminiIngestModal(ctx, oppId, callbacks);
+      };
+    }
+    const enqBtn = document.getElementById("geminiEnqueuePromptBtn");
+    if (enqBtn) {
+      enqBtn.onclick = async () => {
+        const lane = document.getElementById("geminiPromptLaneSelect")?.value || "gemini_app";
+        if (root.VentureQueueUI && typeof root.VentureQueueUI.enqueueResearchJob === "function") {
+          const out = await root.VentureQueueUI.enqueueResearchJob(ctx, {
+            jobType: mode || "research_gap",
+            opportunityId: oppId,
+            evidenceId: evId || null,
+            targetRunner: lane
+          }, callbacks);
+          if (out && out.ok) dlg.close();
+        }
+      };
+    }
+    const enqRunBtn = document.getElementById("geminiEnqueueRunBtn");
+    if (enqRunBtn) {
+      enqRunBtn.onclick = async () => {
+        if (root.VentureQueueUI && typeof root.VentureQueueUI.enqueueResearchJob === "function") {
+          const out = await root.VentureQueueUI.enqueueResearchJob(ctx, {
+            jobType: mode || "research_gap",
+            opportunityId: oppId,
+            evidenceId: evId || null,
+            targetRunner: "antigravity"
+          }, callbacks, { runNow: true });
+          if (out && out.ok) dlg.close();
+        }
       };
     }
   }
@@ -955,7 +2392,7 @@
         <div class="mt-12">
           <div class="mono-dim" style="font-size:11px">STAGED EVIDENCE ATOMS PREVIEW</div>
           <ul class="copilot-list mt-8">
-            ${(p.incomingAtoms || []).map((a) => `<li><span class="mono-tag">${_esc(ctx, a.confidence)}</span> <span class="mono-tag">R${a.riskWeight}/5</span> ${_esc(ctx, a.claim)}</li>`).join("")}
+            ${(p.incomingAtoms || []).map((a) => `<li><span class="mono-tag">${_esc(ctx, a.confidence)}</span> <span class="mono-tag">Risk ${a.riskWeight}/5</span> ${_esc(ctx, a.claim)}</li>`).join("")}
           </ul>
         </div>
       </div>
@@ -963,11 +2400,256 @@
     if (commitBtn) commitBtn.disabled = false;
   }
 
+  const _PREPROCESS_LR = {
+    Opinion: { supports: 1.25, refutes: 0.75, neutral: 1.0 },
+    Time: { supports: 2.5, refutes: 0.40, neutral: 1.0 },
+    Cash: { supports: 6.0, refutes: 0.15, neutral: 1.0 }
+  };
+
+  function _computeClientBayesItem(item) {
+    const strength = item.commitment_strength === "Cash" ? "Cash" : (item.commitment_strength === "Time" ? "Time" : "Opinion");
+    const stance = item.stance === "refutes" || item.stance === "neutral" ? item.stance : "supports";
+    const lr = (_PREPROCESS_LR[strength] || _PREPROCESS_LR.Opinion)[stance] ?? 1.0;
+    const priorPctRaw = Number(item.priorPct ?? 35);
+    const p0 = Math.max(0.05, Math.min(0.95, priorPctRaw / 100));
+    const num = p0 * lr;
+    const den = num + (1 - p0);
+    const p1 = Math.max(0.02, Math.min(0.98, num / Math.max(1e-9, den)));
+    const priorPct = Math.round(p0 * 100);
+    const posteriorPct = Math.round(p1 * 100);
+    const confidenceDelta = posteriorPct - priorPct;
+
+    let proposedConfidence = "Assumed";
+    let riskWeight = 3;
+    if (stance === "refutes" && (strength === "Time" || strength === "Cash")) {
+      proposedConfidence = "Contradicted";
+      riskWeight = 5;
+    } else if (strength === "Cash" && stance === "supports") {
+      proposedConfidence = "Verified";
+      riskWeight = 4;
+    } else if (strength === "Time" && stance === "supports") {
+      proposedConfidence = posteriorPct >= 70 ? "Verified" : "Assumed";
+      riskWeight = 4;
+    } else if (stance === "refutes") {
+      proposedConfidence = "Contradicted";
+      riskWeight = 4;
+    }
+
+    return {
+      ...item,
+      commitment_strength: strength,
+      stance,
+      likelihoodRatio: lr,
+      priorPct,
+      posteriorPct,
+      confidenceDelta,
+      proposedConfidence,
+      riskWeight
+    };
+  }
+
+  function _rebuildStagedPayload() {
+    if (!stagedPreprocessState || !stagedPreprocessState.ok) return null;
+    const updatedItems = (stagedPreprocessState.items || []).map((it) => ({
+      ..._computeClientBayesItem(it),
+      included: it.included !== false
+    }));
+    stagedPreprocessState.items = updatedItems;
+    const included = updatedItems.filter((it) => it.included);
+    const evidenceAtoms = included.map((it) => {
+      const cleanClaim = String(it.claim || "").replace(/^\[(?:Opinion|Time|Cash)\s*·[^\]]*\]\s*/i, "").trim();
+      const atom = {
+        claim: cleanClaim,
+        category: it.category || "demand",
+        confidence: it.proposedConfidence,
+        risk_weight: it.riskWeight || 3,
+        evidence_mode: "market",
+        stance: it.stance,
+        commitment_tier: String(it.commitment_strength || "Opinion").toLowerCase(),
+        bayesian_prior_pct: it.priorPct,
+        bayesian_posterior_pct: it.posteriorPct
+      };
+      if (it.belief_id && it.belief_id !== "new_belief" && it.stance === "refutes") {
+        atom.contradicts_id = it.belief_id;
+      }
+      return atom;
+    });
+
+    const payload = {
+      schema_version: "1.2",
+      target_opportunity_id: stagedPreprocessState.opportunityId || null,
+      evidence_atoms: evidenceAtoms
+    };
+    const primary = included[0];
+    if (primary && primary.belief_id && primary.belief_id !== "new_belief") {
+      payload.belief_id = primary.belief_id;
+      payload.verdict = primary.stance === "refutes" ? "refuted" : (primary.stance === "supports" ? "supported" : "inconclusive");
+      payload.confidence_delta = primary.confidenceDelta;
+      payload.evidence_quotes = included.slice(0, 3).map((x) => x.claim);
+    }
+    stagedPreprocessState.geminiPayload = payload;
+    lastPreviewRawText = JSON.stringify(payload, null, 2);
+    return payload;
+  }
+
+  function _renderBayesianPreprocessPreview(ctx, out) {
+    const host = document.getElementById("geminiPreviewHost");
+    const commitBtn = document.getElementById("geminiCommitBtn");
+    if (!host) return;
+    if (!out || !out.ok) {
+      stagedPreprocessState = null;
+      host.innerHTML = `<div class="kt-conflict-box mono">✕ ${_esc(ctx, (out && out.error) || "Pre-processing failed.")}</div>`;
+      if (commitBtn) commitBtn.disabled = true;
+      return;
+    }
+
+    if (stagedPreprocessState !== out) {
+      stagedPreprocessState = {
+        ...out,
+        items: (out.items || []).map((it) => ({
+          ..._computeClientBayesItem(it),
+          included: it.included !== false
+        }))
+      };
+    }
+    const payload = _rebuildStagedPayload();
+    const items = stagedPreprocessState.items || [];
+    const includedCount = items.filter((it) => it.included).length;
+    const isLocalGemma = stagedPreprocessState.engine === "local_gemma";
+    const strengthCls = (s) => (s === "Cash" ? "tag-emerald" : s === "Time" ? "tag-cyan" : "tag-amber");
+    const oppIdTarget = stagedPreprocessState.opportunityId || "";
+    const availableBeliefs = Array.isArray(stagedPreprocessState.availableBeliefs) && stagedPreprocessState.availableBeliefs.length
+      ? stagedPreprocessState.availableBeliefs
+      : ((ctx?.state?.evidenceLedger || []).filter((e) => !oppIdTarget || e.opportunityId === oppIdTarget || (e.opportunityIds || []).includes(oppIdTarget)));
+    const beliefById = new Map(availableBeliefs.map((b) => [b.id, b]));
+    const jsonStr = JSON.stringify(payload, null, 2);
+
+    host.innerHTML = `
+      <div class="gemini-preview-card">
+        ${!isLocalGemma ? `<div class="alert-banner alert-amber mb-8" role="status">⚠ Ollama offline — Heuristic preview (verify before saving)</div>` : ""}
+        <div class="chip-grid">
+          <span class="mono-tag tag-cyan">MOM-TEST PRE-PROCESSOR</span>
+          <span class="mono-tag">${_esc(ctx, isLocalGemma ? `Local Gemma (${stagedPreprocessState.model})` : `Offline Heuristic (${stagedPreprocessState.model})`)}</span>
+          <span class="mono-tag tag-emerald">${includedCount}/${items.length} CLAIMS SELECTED</span>
+        </div>
+        <div class="gemma-preprocess-list mt-8">
+          ${items.map((it, idx) => {
+            const deltaSign = it.confidenceDelta >= 0 ? `+${it.confidenceDelta}` : String(it.confidenceDelta);
+            const stanceCls = it.stance === "refutes" ? "tag-crimson" : (it.stance === "supports" ? "tag-emerald" : "");
+            const stanceLabel = it.stance === "refutes" ? "Refutes" : (it.stance === "supports" ? "Supports" : "Neutral");
+            const curBid = it.belief_id || "new_belief";
+            const hasUnknownExtra = curBid !== "new_belief" && !beliefById.has(curBid);
+            const beliefOptsHtml = `
+              <option value="new_belief" ${curBid === "new_belief" ? "selected" : ""}>New Belief (35% prior)</option>
+              ${hasUnknownExtra ? `<option value="${_esc(ctx, curBid)}" selected>${_esc(ctx, curBid)}${it.mappedClaim ? ` · ${_esc(ctx, String(it.mappedClaim).slice(0, 48))}` : ""}</option>` : ""}
+              ${availableBeliefs.map((b) => `<option value="${_esc(ctx, b.id)}" ${curBid === b.id ? "selected" : ""}>[${_esc(ctx, b.confidence || "Unknown")}] ${_esc(ctx, String(b.claim || b.id).slice(0, 56))}</option>`).join("")}
+            `;
+            return `
+              <div class="gemma-preprocess-row ${it.included ? "" : "is-dimmed"}">
+                <div class="chip-grid" style="align-items:center">
+                  <label class="toggle-pill mono" style="cursor:pointer">
+                    <input type="checkbox" data-gemma-include="${idx}" ${it.included ? "checked" : ""} />
+                    <span>Include</span>
+                  </label>
+                  <label class="select-compact mono" style="display:inline-flex;align-items:center;gap:4px">
+                    <span>Signal</span>
+                    <select data-gemma-strength="${idx}" aria-label="Signal strength for claim ${idx + 1}" style="background:transparent;border:none;color:inherit;font:inherit">
+                      <option value="Opinion" ${it.commitment_strength === "Opinion" ? "selected" : ""}>Opinion</option>
+                      <option value="Time" ${it.commitment_strength === "Time" ? "selected" : ""}>Time</option>
+                      <option value="Cash" ${it.commitment_strength === "Cash" ? "selected" : ""}>Cash</option>
+                    </select>
+                  </label>
+                  <span class="mono-tag ${strengthCls(it.commitment_strength)}" title="Signal strength: ${it.commitment_strength} (Likelihood ratio ${it.likelihoodRatio}×)">${_esc(ctx, it.commitment_strength.toUpperCase())}</span>
+                  <label class="select-compact mono" style="display:inline-flex;align-items:center;gap:4px">
+                    <span>Stance</span>
+                    <select data-gemma-stance="${idx}" aria-label="Stance for claim ${idx + 1}" style="background:transparent;border:none;color:inherit;font:inherit">
+                      <option value="supports" ${it.stance === "supports" ? "selected" : ""}>Supports</option>
+                      <option value="refutes" ${it.stance === "refutes" ? "selected" : ""}>Refutes</option>
+                      <option value="neutral" ${it.stance === "neutral" ? "selected" : ""}>Neutral</option>
+                    </select>
+                  </label>
+                  <label class="select-compact mono" style="display:inline-flex;align-items:center;gap:4px;max-width:260px">
+                    <span>Belief</span>
+                    <select data-gemma-belief="${idx}" aria-label="Target belief for claim ${idx + 1}" style="background:transparent;border:none;color:inherit;font:inherit;max-width:200px">
+                      ${beliefOptsHtml}
+                    </select>
+                  </label>
+                  <span class="mono-tag ${stanceCls}">${_esc(ctx, stanceLabel.toUpperCase())}</span>
+                  <span class="mono-tag tag-cyan" title="Bayesian confidence update (${it.likelihoodRatio}× signal)">Confidence: ${it.priorPct}% &rarr; ${it.posteriorPct}% (${deltaSign}%)</span>
+                </div>
+                <div class="mt-8"><strong>${_esc(ctx, it.claim)}</strong></div>
+                <div class="mono-dim" style="font-size:11px">${_esc(ctx, it.rationale)}${it.mappedClaim ? ` · Mapped to: "${_esc(ctx, it.mappedClaim.slice(0, 90))}"` : ""}</div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+        <details class="mt-8" id="gemmaStagedJsonDetails">
+          <summary class="mono-dim" style="cursor:pointer;font-size:11px">Inspect staged JSON payload (Schema v1.2)</summary>
+          <pre class="help-code-block mt-8" id="gemmaStagedJsonPre">${_esc(ctx, jsonStr)}</pre>
+        </details>
+        <div class="mono-dim mt-8" style="font-size:11px">Your raw notes remain intact above — click <strong>Save to Workspace</strong> to commit selected claims atomically.</div>
+      </div>
+    `;
+
+    host.querySelectorAll("[data-gemma-include]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const i = Number(chk.dataset.gemmaInclude);
+        if (stagedPreprocessState?.items?.[i]) {
+          stagedPreprocessState.items[i].included = chk.checked;
+          _renderBayesianPreprocessPreview(ctx, stagedPreprocessState);
+        }
+      });
+    });
+    host.querySelectorAll("[data-gemma-strength]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const i = Number(sel.dataset.gemmaStrength);
+        if (stagedPreprocessState?.items?.[i]) {
+          stagedPreprocessState.items[i].commitment_strength = sel.value;
+          _renderBayesianPreprocessPreview(ctx, stagedPreprocessState);
+        }
+      });
+    });
+    host.querySelectorAll("[data-gemma-stance]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const i = Number(sel.dataset.gemmaStance);
+        if (stagedPreprocessState?.items?.[i]) {
+          stagedPreprocessState.items[i].stance = sel.value;
+          _renderBayesianPreprocessPreview(ctx, stagedPreprocessState);
+        }
+      });
+    });
+    host.querySelectorAll("[data-gemma-belief]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const i = Number(sel.dataset.gemmaBelief);
+        const item = stagedPreprocessState?.items?.[i];
+        if (!item) return;
+        const bid = sel.value || "new_belief";
+        item.belief_id = bid;
+        if (bid === "new_belief") {
+          item.priorConfidence = "Unknown";
+          item.priorPct = _PRIOR_BY_CONFIDENCE.Unknown;
+          item.mappedClaim = null;
+          delete item.contradicts_id;
+        } else {
+          const targetBelief = beliefById.get(bid);
+          const conf = targetBelief?.confidence || "Unknown";
+          item.priorConfidence = conf;
+          item.priorPct = _PRIOR_BY_CONFIDENCE[conf] ?? 35;
+          item.mappedClaim = targetBelief?.claim || null;
+        }
+        _renderBayesianPreprocessPreview(ctx, stagedPreprocessState);
+      });
+    });
+
+    if (commitBtn) commitBtn.disabled = includedCount === 0;
+  }
+
   function openGeminiIngestModal(ctx, _defaultOppId, callbacks) {
     const dlg = document.getElementById("geminiIngestDialog");
     const ta = document.getElementById("geminiIngestTextarea");
     const fileIn = document.getElementById("geminiIngestFileInput");
     const dropZone = document.getElementById("geminiDropZone");
+    const gemmaBtn = document.getElementById("geminiGemmaPreprocessBtn");
     const prevBtn = document.getElementById("geminiPreviewBtn");
     const commitBtn = document.getElementById("geminiCommitBtn");
     const host = document.getElementById("geminiPreviewHost");
@@ -975,10 +2657,17 @@
 
     lastPreviewToken = null;
     lastPreviewRawText = "";
-    if (host) host.innerHTML = `<div class="mono-dim">Paste Gemini's markdown reply or drop a <code>.json</code>/<code>.md</code> file, then click <strong>PREVIEW &amp; CHECK CONTRADICTIONS</strong>.</div>`;
+    stagedPreprocessState = null;
+    if (host) host.innerHTML = `<div class="mono-dim">Paste Gemini's reply or drop a <code>.json</code>/<code>.md</code> file, OR paste raw call notes/emails and click <strong>✦ PRE-PROCESS RAW NOTES (LOCAL GEMMA)</strong>.</div>`;
     if (commitBtn) commitBtn.disabled = true;
 
+    ta.oninput = () => {
+      stagedPreprocessState = null;
+      lastPreviewToken = null;
+    };
+
     const runPreview = async () => {
+      stagedPreprocessState = null;
       const rawText = ta.value;
       lastPreviewRawText = rawText;
       const res = await fetch("/api/gemini/preview", {
@@ -991,10 +2680,48 @@
       _renderPreviewSummary(ctx, data);
     };
 
+    if (gemmaBtn) {
+      gemmaBtn.onclick = async () => {
+        const rawText = String(ta.value || "").trim();
+        if (rawText.length < 8) {
+          _renderBayesianPreprocessPreview(ctx, { ok: false, error: "Paste raw notes, call transcript lines, or an email first (>= 8 chars)." });
+          return;
+        }
+        gemmaBtn.disabled = true;
+        const origTxt = gemmaBtn.textContent;
+        gemmaBtn.textContent = "PRE-PROCESSING…";
+        try {
+          const res = await fetch("/api/gemma/preprocess-ingest", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              rawText,
+              opportunityId: _defaultOppId || activeDrawerOppId || null,
+              profile: "compact_16gb"
+            })
+          });
+          const out = await res.json();
+          if (!res.ok || !out.ok) {
+            _renderBayesianPreprocessPreview(ctx, { ok: false, error: out.error || "Pre-process failed" });
+            return;
+          }
+          stagedPreprocessState = null;
+          _renderBayesianPreprocessPreview(ctx, out);
+        } catch (err) {
+          _renderBayesianPreprocessPreview(ctx, { ok: false, error: err.message });
+        } finally {
+          gemmaBtn.disabled = false;
+          gemmaBtn.textContent = origTxt;
+        }
+      };
+    }
+
     if (prevBtn) prevBtn.onclick = runPreview;
     if (commitBtn) {
       commitBtn.onclick = async () => {
-        const rawText = ta.value || lastPreviewRawText;
+        const rawText = stagedPreprocessState?.geminiPayload
+          ? JSON.stringify(stagedPreprocessState.geminiPayload)
+          : (ta.value || lastPreviewRawText);
         const applyFlips = document.getElementById("geminiFlipContradictedToggle")?.checked !== false;
         const createBets = document.getElementById("geminiCreateBetsToggle")?.checked !== false;
         commitBtn.disabled = true;
@@ -1014,10 +2741,12 @@
             _renderPreviewSummary(ctx, { ok: false, errors: [out.error || "Commit failed"] });
             return;
           }
+          stagedPreprocessState = null;
           dlg.close();
           if (callbacks && typeof callbacks.onReloadDecisionState === "function") {
             await callbacks.onReloadDecisionState();
           }
+          _notifyToast("Saved research to workspace", "ok");
         } catch (err) {
           _renderPreviewSummary(ctx, { ok: false, errors: [err.message] });
         }
@@ -1068,11 +2797,11 @@
     if (!dlg) return;
     const sg = { ...(ctx.state?.selfGraph || {}) };
     const working = {
-      capitalCeiling: Number(sg.capitalCeiling ?? filterState.capitalCeiling),
+      capitalCeiling: filterState.initialized ? Number(filterState.capitalCeiling) : Number(sg.capitalCeiling ?? 25000),
       runwayMonths: Number(sg.runwayMonths ?? 12),
-      weeklyHoursAvailable: Number(sg.weeklyHoursAvailable ?? filterState.weeklyHoursAvailable),
-      paybackHorizonDays: Number(sg.paybackHorizonDays ?? filterState.paybackHorizonDays),
-      riskTolerance: String(sg.riskTolerance || filterState.riskTolerance || "balanced"),
+      weeklyHoursAvailable: filterState.initialized ? Number(filterState.weeklyHoursAvailable) : Number(sg.weeklyHoursAvailable ?? 20),
+      paybackHorizonDays: filterState.initialized ? Number(filterState.paybackHorizonDays) : Number(sg.paybackHorizonDays ?? 60),
+      riskTolerance: filterState.initialized ? String(filterState.riskTolerance || "balanced") : String(sg.riskTolerance || "balanced"),
       verifiableSkills: Array.isArray(sg.verifiableSkills) ? [...sg.verifiableSkills] : [],
       ownedAssets: Array.isArray(sg.ownedAssets) ? [...sg.ownedAssets] : [],
       socialAgency: Array.isArray(sg.socialAgency) ? [...sg.socialAgency] : [],
@@ -1080,6 +2809,12 @@
       antiGoals: Array.isArray(sg.antiGoals) ? [...sg.antiGoals] : [],
       groundRealitiesNote: String(sg.groundRealitiesNote || "")
     };
+
+    const errBox = document.getElementById("sgFormError");
+    if (errBox) {
+      errBox.hidden = true;
+      errBox.textContent = "";
+    }
 
     document.getElementById("sgCap").value = working.capitalCeiling;
     document.getElementById("sgRunway").value = working.runwayMonths;
@@ -1153,15 +2888,81 @@
       renderChips();
     };
 
+    [
+      ["sgInterestInput", "sgAddInterestBtn"],
+      ["sgAntiGoalInput", "sgAddAntiGoalBtn"],
+      ["sgSkillInput", "sgAddSkillBtn"],
+      ["sgAssetInput", "sgAddAssetBtn"],
+      ["sgAgencyInput", "sgAddAgencyBtn"]
+    ].forEach(([inputId, btnId]) => {
+      const inp = document.getElementById(inputId);
+      if (inp) {
+        inp.onkeydown = (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            document.getElementById(btnId)?.click();
+          }
+        };
+      }
+    });
+
     document.getElementById("selfGraphForm").onsubmit = async (e) => {
       e.preventDefault();
+      const capEl = document.getElementById("sgCap");
+      const runwayEl = document.getElementById("sgRunway");
+      const hrsEl = document.getElementById("sgHours");
+      const payEl = document.getElementById("sgPayback");
+      const riskEl = document.getElementById("sgRisk");
+
+      const capRaw = String(capEl?.value ?? "").trim();
+      const runwayRaw = String(runwayEl?.value ?? "").trim();
+      const hrsRaw = String(hrsEl?.value ?? "").trim();
+      const payRaw = String(payEl?.value ?? "").trim();
+
+      const capVal = capRaw === "" ? NaN : Number(capRaw);
+      const runwayVal = runwayRaw === "" ? NaN : Number(runwayRaw);
+      const hrsVal = hrsRaw === "" ? NaN : Number(hrsRaw);
+      const payVal = payRaw === "" ? NaN : Number(payRaw);
+
+      const errors = [];
+      let firstBadEl = null;
+      if (!Number.isFinite(capVal) || capVal < 0) {
+        errors.push("Capital Ceiling ($) must be a finite number ≥ 0.");
+        firstBadEl = firstBadEl || capEl;
+      }
+      if (!Number.isFinite(runwayVal) || runwayVal < 0) {
+        errors.push("Runway (Months) must be a finite number ≥ 0.");
+        firstBadEl = firstBadEl || runwayEl;
+      }
+      if (!Number.isFinite(hrsVal) || hrsVal < 1 || hrsVal > 80) {
+        errors.push("Weekly Hours Available must be between 1 and 80.");
+        firstBadEl = firstBadEl || hrsEl;
+      }
+      if (!Number.isFinite(payVal) || payVal < 1) {
+        errors.push("Max Payback Horizon (Days) must be a finite number ≥ 1.");
+        firstBadEl = firstBadEl || payEl;
+      }
+
+      if (errors.length) {
+        if (errBox) {
+          errBox.innerHTML = errors.map((msg) => `✕ ${_esc(ctx, msg)}`).join("<br/>");
+          errBox.hidden = false;
+        }
+        firstBadEl?.focus();
+        return;
+      }
+      if (errBox) {
+        errBox.hidden = true;
+        errBox.textContent = "";
+      }
+
       const payload = {
         ...working,
-        capitalCeiling: Number(document.getElementById("sgCap").value) || 0,
-        runwayMonths: Number(document.getElementById("sgRunway").value) || 1,
-        weeklyHoursAvailable: Number(document.getElementById("sgHours").value) || 1,
-        paybackHorizonDays: Number(document.getElementById("sgPayback").value) || 1,
-        riskTolerance: document.getElementById("sgRisk").value,
+        capitalCeiling: capVal,
+        runwayMonths: runwayVal,
+        weeklyHoursAvailable: hrsVal,
+        paybackHorizonDays: payVal,
+        riskTolerance: riskEl.value,
         groundRealitiesNote: document.getElementById("sgGroundNote")?.value.trim() || ""
       };
       syncFilterStateFromSelfGraph(payload);
@@ -1169,6 +2970,7 @@
         await callbacks.onSaveSelfGraph(payload);
       }
       dlg.close("save");
+      if (!callbacks?.handlesToasts) _notifyToast("Saved limits to workspace", "ok");
     };
 
     if (!dlg.open) dlg.showModal();
@@ -1214,6 +3016,7 @@
         await callbacks.onSaveEvidence(payload);
       }
       dlg.close("save");
+      if (!callbacks?.handlesToasts) _notifyToast("Saved evidence to workspace", "ok");
       if (document.getElementById("opportunityDrawerDialog")?.open && oppSel.value) {
         openOpportunityDrawer(ctx, oppSel.value, callbacks);
       }
@@ -1236,7 +3039,7 @@
     const populateEvs = () => {
       const targetOid = oppSel.value;
       const evs = (ctx.state?.evidenceLedger || []).filter((e) => e.opportunityId === targetOid || (e.opportunityIds || []).includes(targetOid));
-      evSel.innerHTML = `<option value="">-- Optional Linked Evidence --</option>` + evs.map((e) => `<option value="${_esc(ctx, e.id)}">[${_esc(ctx, e.confidence)} R${e.riskWeight}] ${_esc(ctx, e.claim.slice(0, 72))}</option>`).join("");
+      evSel.innerHTML = `<option value="">-- Optional Linked Evidence --</option>` + evs.map((e) => `<option value="${_esc(ctx, e.id)}">[${_esc(ctx, e.confidence)} Risk ${e.riskWeight}/5] ${_esc(ctx, e.claim.slice(0, 72))}</option>`).join("");
       if (evId) evSel.value = evId;
     };
     oppSel.onchange = populateEvs;
@@ -1265,6 +3068,7 @@
         await callbacks.onSaveValidationBet(payload);
       }
       dlg.close("save");
+      if (!callbacks?.handlesToasts) _notifyToast("Validation bet launched", "ok");
       if (document.getElementById("opportunityDrawerDialog")?.open && oppSel.value) {
         openOpportunityDrawer(ctx, oppSel.value, callbacks);
       }
@@ -1289,7 +3093,7 @@
           const kid = typeof kc === "object" ? (kc.id || `kc-${i + 1}`) : `kc-${i + 1}`;
           return `<label class="toggle-pill"><input type="checkbox" name="triggeredKc" value="${_esc(ctx, kid)}" /><span>${_esc(ctx, txt)}</span></label>`;
         }).join("")
-      : `<div class="mono-dim">No pre-registered kill criteria on this wedge — document the fatal reason below.</div>`;
+      : `<div class="mono-dim">No pre-registered kill criteria on this idea — document the fatal reason below.</div>`;
 
     document.getElementById("killOpportunityForm").onsubmit = async (e) => {
       e.preventDefault();
@@ -1306,8 +3110,51 @@
       }
       dlg.close("save");
       document.getElementById("opportunityDrawerDialog")?.close();
+      if (!callbacks?.handlesToasts) _notifyToast("Idea moved to Graveyard", "ok");
     };
     if (!dlg.open) dlg.showModal();
+  }
+
+  function _resolveGraveyardFalsifyingEvidence(oppId, allEv) {
+    const oppAtoms = allEv.filter((e) => e.opportunityId === oppId || (e.opportunityIds || []).includes(oppId));
+    const atomById = new Map(allEv.map((e) => [e.id, e]));
+    const picked = [];
+    const seen = new Set();
+    const pushAtom = (atom) => {
+      if (!atom || !atom.claim) return;
+      const key = atom.id || atom.claim;
+      if (seen.has(key)) return;
+      seen.add(key);
+      picked.push(atom);
+    };
+
+    const contradicted = oppAtoms.filter((e) => e.confidence === "Contradicted");
+    const explicitRefuters = oppAtoms.filter((e) => String(e.stance || "").toLowerCase() === "refutes" && e.confidence !== "Contradicted");
+    for (const ref of explicitRefuters) {
+      pushAtom(ref);
+    }
+
+    for (const ca of contradicted) {
+      const refuters = [];
+      if (ca.contradictsId) {
+        const directTarget = atomById.get(ca.contradictsId);
+        if (directTarget && directTarget.confidence !== "Contradicted") {
+          refuters.push(directTarget);
+        }
+      }
+      for (const cand of oppAtoms) {
+        if (cand.id === ca.id) continue;
+        if (cand.contradictsId === ca.id && (cand.confidence !== "Contradicted" || String(cand.stance || "").toLowerCase() === "refutes")) {
+          refuters.push(cand);
+        }
+      }
+      if (refuters.length) {
+        refuters.forEach(pushAtom);
+      } else {
+        pushAtom(ca);
+      }
+    }
+    return picked;
   }
 
   // ---------- 7. GRAVEYARD LOG VIEW ----------
@@ -1321,7 +3168,7 @@
       host.innerHTML = `
         <div class="panel">
           <h2>Graveyard Log Empty</h2>
-          <p class="panel-sub">Zero opportunities have been killed yet. When an Opportunity triggers a <code>kill_criterion</code>, use <strong>☠ KILL</strong> in its Kill Tree to archive it permanently with an explicit <code>kill_reason</code>.</p>
+          <p class="panel-sub">Zero ideas have been retired yet. When an idea triggers a kill criterion, use <strong>☠ Kill</strong> in its Idea Dossier to archive it permanently with an explicit reason.</p>
         </div>`;
       return;
     }
@@ -1331,7 +3178,7 @@
         ${killed.map((item) => {
           const c = item.candidate;
           const kcs = Array.isArray(c.killCriteria) ? c.killCriteria : [];
-          const falsifying = allEv.filter((e) => (e.opportunityId === c.id || (e.opportunityIds || []).includes(c.id)) && e.confidence === "Contradicted");
+          const falsifying = _resolveGraveyardFalsifyingEvidence(c.id, allEv);
           return `
             <article class="panel graveyard-card">
               <div class="panel-head">
@@ -1348,7 +3195,7 @@
                 </div>
               </div>
               <div class="kv-box mt-8">
-                <span class="kv-k">KILL_REASON (WHY THIS WEDGE DIED)</span>
+                <span class="kv-k">WHY IT DIED</span>
                 <strong style="color:var(--crimson)">${_esc(ctx, c.killReason || "No kill rationale recorded.")}</strong>
               </div>
               <div class="kv-box mt-8">
@@ -1391,6 +3238,7 @@
 
   root.VentureDecisionUI = {
     filterState,
+    isFilterDirty,
     syncFilterStateFromSelfGraph,
     renderConstraintFilterBar,
     renderOverviewParallelAxes,

@@ -57,15 +57,14 @@ class DecisionDashboardTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self.tmpdir.name)
-        db.init_db()
         tmp_db = self.tmp_path / "aibo.db"
-        shutil.copy2(db.DB_PATH, tmp_db)
 
         self._orig_db = (db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR)
         db.DATA_DIR = self.tmp_path
         db.DB_PATH = tmp_db
         db.SNAPSHOT_PATH = self.tmp_path / "aibo_snapshot.json"
         db.BACKUPS_DIR = self.tmp_path / "backups"
+        db.init_db()
         db.reset_to_seed()
 
         self.app_srv = server.create_server("127.0.0.1", 0)
@@ -245,6 +244,126 @@ Here is what desk pricing benchmarks show:
         self.assertEqual(ev_flipped["confidence"], "Contradicted")
         cnc_opp = next(o for o in http_ds["opportunities"] if o["id"] == "opp-cnc-spindle")
         self.assertTrue(cnc_opp["constraints"]["passes"])
+
+    def test_04_p1_1_evidence_tiered_confidence_and_effort_voi(self) -> None:
+        # 1. Word-boundary leverage: 'ops' must NOT match 'devops' and 'api' must NOT match 'capital'
+        sg = {
+            "capitalCeiling": 15000,
+            "runwayMonths": 9,
+            "weeklyHoursAvailable": 18,
+            "paybackHorizonDays": 45,
+            "riskTolerance": "balanced",
+            "verifiableSkills": [{"id": "sk-ops", "name": "ops"}],
+            "ownedAssets": [{"id": "as-api", "name": "api"}],
+            "socialAgency": [],
+        }
+        opp_sub = {
+            "id": "opp-sub",
+            "name": "DevOps Capital Pipeline Monitor",
+            "track": "SaaS & Workflow",
+            "whatItIs": "DevOps pipeline tool for capital markets.",
+            "buyer": "DevOps leads",
+            "scores": {"blackBoxPurity": 8, "gate0SpeedCost": 8, "ipPilotFit": 4, "bleedingBudget": 16, "speedToCash": 12, "channelReach": 11, "unitEcon": 8, "softwareAiMoat": 8, "volumeSafety": 4},
+            "econ": {"sellPrice": 500, "landedBom": 30, "capex": 500, "targetMonthlyUnits": 10},
+        }
+        opp_exact = {
+            **opp_sub,
+            "id": "opp-exact",
+            "name": "Ops API Telemetry",
+            "whatItIs": "Dedicated ops team API monitor.",
+        }
+        mc_sub = meta_loader.compute_opportunity_mcda(opp_sub, self_graph=sg, evidence_atoms=[])
+        mc_exact = meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg, evidence_atoms=[])
+        self.assertGreater(mc_exact["personal_edge"], mc_sub["personal_edge"])
+
+        # 2. 5 unverified Assumed atoms -> <10% confidence; Cash PO > 2x Desk stat
+        assumed_5 = [
+            {"id": f"ev-a-{i}", "opportunityId": "opp-exact", "opportunityIds": ["opp-exact"], "claim": f"Assumed claim {i}", "category": "demand", "confidence": "Assumed", "riskWeight": 5, "evidenceMode": "desk"}
+            for i in range(5)
+        ]
+        mc_assumed = meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg, evidence_atoms=assumed_5)
+        self.assertLess(mc_assumed["confidence"], 10)
+
+        desk_1 = [{"id": "ev-d-1", "opportunityId": "opp-exact", "opportunityIds": ["opp-exact"], "claim": "Desk benchmark stat", "category": "demand", "confidence": "Verified", "riskWeight": 5, "evidenceMode": "desk", "commitmentTier": "desk"}]
+        cash_1 = [{"id": "ev-c-1", "opportunityId": "opp-exact", "opportunityIds": ["opp-exact"], "claim": "Signed $1200 pilot PO", "category": "pricing", "confidence": "Verified", "riskWeight": 5, "evidenceMode": "market", "commitmentTier": "cash"}]
+        mc_desk = meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg, evidence_atoms=desk_1)
+        mc_cash = meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg, evidence_atoms=cash_1)
+        self.assertGreater(mc_cash["confidence"], mc_desk["confidence"] * 2)
+
+        # 3. Effort-adjusted & 0.4x running-bet-discounted VoI
+        ev_pair = [
+            {"id": "ev-run", "opportunityId": "opp-exact", "opportunityIds": ["opp-exact"], "claim": "Running bet belief", "category": "pricing", "confidence": "Unknown", "riskWeight": 5, "evidenceMode": "market"},
+            {"id": "ev-open", "opportunityId": "opp-exact", "opportunityIds": ["opp-exact"], "claim": "Unaddressed desk gap", "category": "demand", "confidence": "Unknown", "riskWeight": 5, "evidenceMode": "desk"},
+        ]
+        bets = [
+            {"id": "bet-run", "opportunityId": "opp-exact", "evidenceId": "ev-run", "hypothesis": "Test $500", "successMetric": ">=2", "timeBoxHours": 8, "status": "running"}
+        ]
+        nba = meta_loader.rank_next_best_actions([opp_exact], self_graph=sg, evidence_atoms=ev_pair, bets=bets)
+        self.assertEqual(nba[0]["evidenceId"], "ev-open")
+        self.assertFalse(nba[0]["hasRunningBet"])
+        self.assertEqual(nba[0]["effortHours"], 2.0)
+        self.assertEqual(nba[1]["evidenceId"], "ev-run")
+        self.assertTrue(nba[1]["hasRunningBet"])
+        self.assertEqual(nba[1]["effortHours"], 8.0)
+
+    def test_05_p1_3_triggered_kill_criteria_and_prompt_overrides(self) -> None:
+        domain_service.seed_sample_dataset()
+
+        # 1. GET /api/gemini/prompt respects live constraint overrides
+        code_p, res_p = _http_json(
+            f"{self.app_url}/api/gemini/prompt?opportunityId=opp-cnc-spindle&mode=research_gap&capitalCeiling=40000&weeklyHoursAvailable=32&paybackHorizonDays=120"
+        )
+        self.assertEqual(code_p, 200)
+        self.assertIn("40,000", res_p["promptText"])
+        self.assertNotIn("$$", res_p["promptText"])
+
+        # 2. Gemini v1.3 payload with commitment_tier="cash" & triggered_kill_criteria
+        payload = {
+            "schema_version": "1.3",
+            "target_opportunity_id": "opp-soc2-drift",
+            "triggered_kill_criteria": ["kc-1"],
+            "evidence_atoms": [
+                {
+                    "id": "ev-cash-po-1",
+                    "claim": "Fintech CTO signed $650/mo pilot purchase order.",
+                    "category": "pricing",
+                    "confidence": "Verified",
+                    "risk_weight": 5,
+                    "evidence_mode": "market",
+                    "commitment_tier": "cash",
+                    "bayesian_prior_pct": 35,
+                    "bayesian_posterior_pct": 76,
+                    "source_url": "https://example.org/signed-pilot-po",
+                    "stance": "supports",
+                }
+            ],
+        }
+        code_prev, prev = _http_json(f"{self.app_url}/api/gemini/preview", method="POST", body={"rawText": json.dumps(payload)})
+        self.assertEqual(code_prev, 200)
+        self.assertTrue(prev["ok"], msg=str(prev.get("errors")))
+        self.assertTrue(len(prev["preview"].get("triggeredKillCriteria") or []) >= 1)
+
+        code_comm, comm = _http_json(f"{self.app_url}/api/gemini/commit", method="POST", body={"rawText": json.dumps(payload), "actor": "gemini"})
+        self.assertEqual(code_comm, 200)
+        self.assertTrue(comm["ok"])
+
+        _, ds = _http_json(f"{self.app_url}/api/decision/state")
+        soc2 = next(o for o in ds["opportunities"] if o["id"] == "opp-soc2-drift")
+        self.assertTrue(any(kc.get("triggered") for kc in soc2["kill_criteria"]), msg=str(soc2["kill_criteria"]))
+        saved_ev = next(e for e in ds["evidenceLedger"] if e["id"] == "ev-cash-po-1")
+        self.assertEqual(saved_ev["commitmentTier"], "cash")
+        self.assertEqual(saved_ev["bayesianPriorPct"], 35)
+        self.assertEqual(saved_ev["bayesianPosteriorPct"], 76)
+
+        # 3. recommended_kill_criteria_triggered alias alone passes non-empty payload check
+        alias_only = {
+            "schema_version": "1.2",
+            "target_opportunity_id": "opp-dental-denials",
+            "recommended_kill_criteria_triggered": ["kc-1"],
+        }
+        val_alias = gemini_bridge.validate_gemini_response(alias_only)
+        self.assertTrue(val_alias["ok"], msg=str(val_alias.get("errors")))
+        self.assertEqual(val_alias["normalized"]["triggered_kill_criteria"], ["kc-1"])
 
 
 if __name__ == "__main__":

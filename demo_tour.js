@@ -14,7 +14,7 @@
     "helpGlossaryDialog",
     "globalSearchDialog",
     "selfGraphDialog",
-    "gemmaCorrelateDialog"
+    "gemmaCorrelationDialog"
   ];
 
   const TRACKS = {
@@ -22,7 +22,7 @@
       id: "full",
       label: "Full Brain-to-Business Tour",
       badge: "RECOMMENDED · 9 STEPS",
-      desc: "Complete walkthrough: Thoughts → Ground Realities & Anti-Goals → 6D Axes & #1 Move → Patterns → ⌘K Search → Kill Tree → Gemini Prompt & v1.1 Contradiction Preview → Graveyard.",
+      desc: "Complete walkthrough: Thoughts → Ground Realities & Anti-Goals → 6D Axes & #1 Move → Patterns → ⌘K Search → Kill Tree → Gemini Prompt & Contradiction Preview → Graveyard.",
       steps: ["thoughts", "limits", "overview", "patterns", "search", "kill_tree", "gemini_prompt", "gemini_ingest", "graveyard_finish"]
     },
     brain_dump: {
@@ -41,7 +41,7 @@
     },
     portfolio_offline: {
       id: "portfolio_offline",
-      label: "Compare Models & 16GB Offline Gemma",
+      label: "Compare Models & Offline Local AI",
       badge: "PORTFOLIO + PRIVACY · 4 STEPS",
       desc: "Compare business archetypes on 6D Axes, explore Constellation synergies, review Graveyard lessons, and run offline Ollama Gemma correlation.",
       steps: ["overview", "patterns", "graveyard_finish", "local_gemma"]
@@ -50,6 +50,7 @@
 
   const tourState = {
     active: false,
+    minimized: false,
     trackId: "full",
     stepIndex: 0, // 0 = chooser/setup, 1..N = active track steps
     limitsExpandedInDemo: false,
@@ -239,7 +240,7 @@
     };
 
     return [
-      "Here is the structured v1.1 research synthesis based on your constraints, open gaps, and portfolio links:",
+      "Here is the structured research synthesis based on your constraints, open gaps, and portfolio links:",
       "",
       "```json",
       JSON.stringify(payload, null, 2),
@@ -447,17 +448,17 @@
     if (nextKey === "graveyard_finish") {
       _closeTourDialogs();
       hooks.switchTab("graveyard");
-      _spotlight("#graveyardHost");
+      _spotlight("#graveyardRoot");
       _dockCardInside(document.body);
       _renderStepCard();
       return;
     }
 
     if (nextKey === "local_gemma") {
-      _closeTourDialogs("gemmaCorrelateDialog");
+      _closeTourDialogs("gemmaCorrelationDialog");
       _clearSpotlight();
       if (hooks.openGemmaModal) hooks.openGemmaModal();
-      const dlg = document.getElementById("gemmaCorrelateDialog");
+      const dlg = document.getElementById("gemmaCorrelationDialog");
       _dockCardInside(dlg && dlg.open ? dlg : document.body);
       _renderStepCard();
     }
@@ -505,12 +506,12 @@
       overview: {
         badge,
         title: "Read 6D Parallel Axes & Your #1 Next Move",
-        body: "On the 6D Parallel Axes (default view across all business models), higher solid strands fit your constraints and score strongest. On the right, Aibo ranks the single highest Value-of-Information (VoI) unknown so you always know what to check today."
+        body: "On the 6D Parallel Axes (default view across all business models), higher solid strands fit your constraints and score strongest. On the right, Aibo ranks the single highest-impact unknown so you always know what to check today."
       },
       patterns: {
         badge,
         title: "Discover Patterns & Interlink Ideas",
-        body: "Open Patterns anytime to see how ideas & thoughts connect via the Constellation Graph (shared_tech, shared_buyer, synergy, conflicts_with), Interest × Edge × Pull convergence leaders, recurring #themes, and reused assets.",
+        body: "Open Patterns anytime to see how ideas & thoughts connect via the Constellation Graph (shared tech, shared buyer, synergy, conflicts), Interest × Edge × Pull convergence leaders, recurring #themes, and reused assets.",
         actions: [
           { id: "demoOpenPromptPatterns", label: "✦ VIEW GEMINI PORTFOLIO PROMPT", primary: false }
         ]
@@ -532,20 +533,20 @@
       gemini_prompt: {
         badge,
         title: "Context-In Gemini Prompt Compiler",
-        body: "Instead of writing long prompts by hand, Aibo bundles your Self-Graph constraints, Skills, Kill Criteria, open Red/Yellow gaps, and exact v1.0/v1.1 JSON Schema into 1 copyable prompt—for Gap Research, Spark Synthesis, or Portfolio Patterns."
+        body: "Instead of writing long prompts by hand, Aibo bundles your My Limits constraints, Skills, Kill Criteria, open Red/Yellow gaps, and exact JSON schema into 1 copyable prompt—for Gap Research, Spark Synthesis, or Portfolio Patterns."
       },
       gemini_ingest: {
         badge,
         title: "Paste Gemini Reply & Catch Contradictions",
-        body: "Paste Gemini's fenced JSON reply here. Preview extracts evidence atoms, validation bets, AND v1.1 cross-links—while automatically flagging claims that contradict existing beliefs before saving.",
+        body: "Paste Gemini's structured reply (or raw call notes) here. Preview extracts evidence claims, validation bets, AND cross-links—while automatically flagging claims that contradict existing beliefs before saving.",
         actions: [
-          { id: "demoFillGemini", label: "✨ INSERT SAMPLE v1.1 REPLY & PREVIEW", primary: true }
+          { id: "demoFillGemini", label: "✨ INSERT SAMPLE REPLY & PREVIEW", primary: true }
         ]
       },
       graveyard_finish: {
         badge,
         title: "Run Offline Bets & Keep a Clean Graveyard",
-        body: "Track real customer/vendor bets under Tasks. When a Kill Criterion triggers, archive the idea here with a required kill_reason so institutional memory sticks (and remains searchable via ⌘K).",
+        body: "Track real customer/vendor bets under Tasks. When a Kill Criterion triggers, archive the idea here with a mandatory kill reason so institutional memory sticks (and remains searchable via ⌘K).",
         actions: [
           { id: "demoFinishKeep", label: "KEEP EXPLORING EXAMPLE", primary: true },
           { id: "demoFinishReset", label: "🧹 CLEAR TO BLANK SLATE", primary: false }
@@ -553,8 +554,8 @@
       },
       local_gemma: {
         badge,
-        title: "100% Offline Privacy Mode (16GB Local Gemma)",
-        body: "No cloud needed: select compact_16gb (4K context + sequential unload) with quantized models like gemma4:e4b + embeddinggemma:300m-qat-q8_0 to cluster wedges, find duplicates, spot synergies, and sync them into Patterns.",
+        title: "100% Offline Privacy Mode (Local Gemma)",
+        body: "No cloud needed: run local Ollama Gemma models privately on your machine (auto-sized for 16GB+ RAM) to cluster buyer wedges, detect near-duplicates, spot synergies, and sync them into Patterns.",
         actions: [
           { id: "demoFinishKeep", label: "DONE · RETURN TO OVERVIEW", primary: true },
           { id: "demoFinishReset", label: "🧹 CLEAR TO BLANK SLATE", primary: false }
@@ -579,11 +580,40 @@
     const pct = stepPos === 0 ? 5 : Math.round((stepPos / total) * 100);
     const uiCtx = hooks && hooks.buildUiCtx ? hooks.buildUiCtx() : null;
 
+    if (tourState.minimized) {
+      card.style.width = "auto";
+      card.style.maxWidth = "min(360px, calc(100vw - 24px))";
+      card.style.padding = "8px 12px";
+      card.innerHTML = `
+        <div class="demo-tour-head">
+          <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+          <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px">${_esc(uiCtx, copy.title)}</span>
+          <div style="display:flex;gap:4px;align-items:center;flex-shrink:0">
+            <button type="button" class="btn btn-sm btn-primary mono" id="demoMinimizeBtn" title="Expand Tour Card">Expand</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="demoCloseBtn" title="Exit Demo Tour">✕</button>
+          </div>
+        </div>
+      `;
+      document.getElementById("demoMinimizeBtn")?.addEventListener("click", () => {
+        tourState.minimized = false;
+        _renderStepCard();
+      });
+      document.getElementById("demoCloseBtn")?.addEventListener("click", () => stop());
+      return;
+    }
+
+    card.style.width = "";
+    card.style.maxWidth = "";
+    card.style.padding = "";
+
     if (copy.isChooser) {
       card.innerHTML = `
         <div class="demo-tour-head">
           <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="demoCloseBtn" title="Exit Demo Tour">✕ EXIT</button>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" class="btn btn-sm btn-ghost mono" id="demoMinimizeBtn" title="Minimize Tour Card">—</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="demoCloseBtn" title="Exit Demo Tour">✕ EXIT</button>
+          </div>
         </div>
         <h3 class="demo-tour-title">${_esc(uiCtx, copy.title)}</h3>
         <p class="demo-tour-body">${_esc(uiCtx, copy.body)}</p>
@@ -604,6 +634,10 @@
         </div>
       `;
 
+      document.getElementById("demoMinimizeBtn")?.addEventListener("click", () => {
+        tourState.minimized = true;
+        _renderStepCard();
+      });
       document.getElementById("demoCloseBtn")?.addEventListener("click", () => stop());
       document.getElementById("demoChooseExample")?.addEventListener("click", async () => {
         if (!hooks || tourState.busy) return;
@@ -632,6 +666,7 @@
         <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
         <div style="display:flex;gap:6px;align-items:center">
           <button type="button" class="btn btn-sm btn-ghost mono" id="demoSwitchTrackBtn" title="Choose another tour track">TRACKS</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="demoMinimizeBtn" title="Minimize Tour Card">—</button>
           <button type="button" class="btn btn-sm btn-ghost mono" id="demoCloseBtn" title="Exit Demo Tour">✕ EXIT</button>
         </div>
       </div>
@@ -655,6 +690,10 @@
       </div>
     `;
 
+    document.getElementById("demoMinimizeBtn")?.addEventListener("click", () => {
+      tourState.minimized = true;
+      _renderStepCard();
+    });
     document.getElementById("demoCloseBtn")?.addEventListener("click", () => stop());
     document.getElementById("demoSwitchTrackBtn")?.addEventListener("click", () => _enterStep(0));
     document.getElementById("demoPrevBtn")?.addEventListener("click", () => _enterStep(Math.max(1, stepPos - 1)));
@@ -663,7 +702,7 @@
     document.getElementById("demoTrySliders")?.addEventListener("click", () => _toggleDemoSliders(hooks));
     document.getElementById("demoOpenLimitsBtn")?.addEventListener("click", () => hooks?.openSelfGraphModal?.());
     document.getElementById("demoOpenPromptPatterns")?.addEventListener("click", () => {
-      document.getElementById("patGeminiBtn")?.click();
+      (document.getElementById("patAskGeminiBtn") || document.getElementById("patGeminiBtn"))?.click();
     });
     document.getElementById("demoTrySearchSoc2")?.addEventListener("click", () => _tryDemoSearch("SOC2"));
     document.getElementById("demoTrySearchWarehouse")?.addEventListener("click", () => _tryDemoSearch("warehouse"));
@@ -716,6 +755,7 @@
     const hooks = _getHooks();
     _restoreSliderDemoStateIfNeeded(hooks);
     tourState.active = false;
+    tourState.minimized = false;
     tourState.stepIndex = 0;
     _closeTourDialogs();
     _clearSpotlight();
@@ -754,16 +794,30 @@
     }
 
     if (_isExampleDataset(state) && !hidden) {
+      const thoughtsList = (state && Array.isArray(state.thoughts)) ? state.thoughts : [];
+      const thoughtCount = thoughtsList.length;
+      const isKilledCand = (c) => {
+        const st = String(c?.oppStatus || c?.status || "").trim().toLowerCase();
+        if (st === "killed") return true;
+        if (!st && c?.reviewStatus === "dismissed") return true;
+        return false;
+      };
+      const activeIdeaCount = cands.filter((c) => !isKilledCand(c)).length;
+      const killedIdeaCount = cands.length - activeIdeaCount;
+      const thoughtLabel = thoughtCount === 1 ? "thought" : "thoughts";
+      const ideaLabel = activeIdeaCount === 1 ? "idea" : "ideas";
+      const graveyardPart = killedIdeaCount > 0 ? ` · ${killedIdeaCount} graveyard` : "";
+      const summaryText = `${thoughtCount} ${thoughtLabel} · ${activeIdeaCount} active ${ideaLabel}${graveyardPart} · sample workspace`;
       host.innerHTML = `
         <div class="welcome-quickstart-bar tone-example">
           <div class="welcome-qs-copy">
             <span class="mono-tag tag-emerald">EXAMPLE ACTIVE</span>
-            <span>Exploring the 5-thought, 4-idea sample workspace.</span>
+            <span>${_esc(null, summaryText)}</span>
           </div>
           <div class="welcome-qs-actions">
-            <button type="button" class="btn btn-sm btn-primary" id="welcomeStartDemoBtn">▶ Guided Demo</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="welcomeOpenHelpBtn">How to Use</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="welcomeResetBlankBtn">Clear to Blank</button>
+            <button type="button" class="btn btn-sm btn-primary" id="welcomeStartDemoBtn">▶ Tour</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="welcomeOpenHelpBtn">Guide</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="welcomeResetBlankBtn">Clear</button>
             <button type="button" class="btn btn-sm btn-ghost" id="welcomeDismissBtn" title="Hide banner for this session">✕</button>
           </div>
         </div>
@@ -840,7 +894,7 @@
       {
         num: "3 · COMPARE",
         title: "Read 6D Axes & #1 Next Move",
-        desc: "Solid top lines on Overview's 6D Parallel Axes fit your limits. Next-Best Action ranks the #1 highest-VoI unknown to check today."
+        desc: "Solid top lines on Overview's 6D Parallel Axes fit your limits. Next-Best Action ranks the #1 highest-impact unknown to check today."
       },
       {
         num: "4 · CONNECT",
@@ -850,12 +904,12 @@
       {
         num: "5 · RESEARCH",
         title: "Gemini Loop + Contradictions",
-        desc: "Click Research This Gap → paste Gemini's fenced JSON into + Ingest. Preview auto-flags contradictions before saving."
+        desc: "Click Research This Gap → paste Gemini's reply into + Ingest. Preview auto-flags contradictions before saving."
       },
       {
         num: "6 · VALIDATE",
         title: "Offline Bets or Graveyard",
-        desc: "Run short customer tests under Tasks. Kill falsified ideas with a mandatory kill_reason so Graveyard protects future focus."
+        desc: "Run short customer tests under Tasks. Kill falsified ideas with a mandatory kill reason so Graveyard protects future focus."
       }
     ];
 
@@ -935,7 +989,18 @@
       if (!hooks?.loadExampleProject) return;
       setStatus("Loading example project…");
       await hooks.loadExampleProject();
-      setStatus("Loaded 5 thoughts & 4 example ideas!");
+      const loadedState = hooks?.getState?.() || {};
+      const thCnt = Array.isArray(loadedState.thoughts) ? loadedState.thoughts.length : 0;
+      const cList = Array.isArray(loadedState.candidates) ? loadedState.candidates : [];
+      const actCnt = cList.filter((c) => {
+        const st = String(c?.oppStatus || c?.status || "").trim().toLowerCase();
+        return st !== "killed" && (st || c?.reviewStatus !== "dismissed");
+      }).length;
+      if (thCnt || actCnt) {
+        setStatus(`Loaded ${thCnt} thoughts & ${actCnt} active ideas!`);
+      } else {
+        setStatus("Loaded example project!");
+      }
     });
     document.getElementById("helpResetBlankBtn")?.addEventListener("click", async () => {
       if (!hooks?.resetToBlankSlate) return;
@@ -961,7 +1026,7 @@
         steps: [
           "Open Thoughts and capture quick entries with Kind + Tags + Energy (1–5).",
           "Click Synthesize with Gemini on overlapping sparks or Promote strong ones directly.",
-          "Inspect the 6D Parallel Axes & VoI queue on Overview to see which 1–2 ideas win."
+          "Inspect the 6D Parallel Axes & Next-Best Action queue on Overview to see which 1–2 ideas win."
         ],
         actions: [
           { label: "Open Thoughts", attr: `data-help-nav="thoughts"`, primary: true },
@@ -1054,7 +1119,7 @@
         title: "Bury Failed Bets & Never Repeat Dead Ideas",
         forWho: "Anyone tired of circling back to tempting dead ends.",
         steps: [
-          "Open an idea's Kill Tree, tick triggered Kill Criteria, and enter a candid kill_reason.",
+          "Open an idea's Kill Tree, tick triggered Kill Criteria, and enter a candid kill reason.",
           "Archive cleanly into Graveyard so active charts stay sharp and distraction-free.",
           "Use ⌘K Search anytime to check if a new pitch collides with archived Graveyard lessons."
         ],

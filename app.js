@@ -10,6 +10,7 @@
   const Ecosystem = window.VentureEcosystem;
   const DecisionUI = window.VentureDecisionUI;
   const KnowledgeUI = window.VentureKnowledgeUI;
+  const QueueUI = window.VentureQueueUI;
   const DemoTour = window.VentureDemoTour;
   const SEED = window.VENTURE_SEED;
   const LOCAL_STORAGE_KEY = "aibo_v1_state";
@@ -69,9 +70,13 @@
   };
   let storageMode = "local-storage"; // "local-disk" | "local-storage"
   let saveTimer = null;
-  let taskFilter = "shortlist";
+  let taskFilter = "all";
+  let taskShowGraveyard = false;
+  let pendingResolveBet = null;
   let selectedTaskKey = "";
   let selectedPrepChannel = "vendor";
+  let userSelectedPrepChannel = false;
+  let lastPrepTaskKey = "";
   let taskCandFilter = "all";
   let candFilter = "all";
   let candSort = "effective";
@@ -86,7 +91,7 @@
   let taskPageLimit = 100;
   let bgHydrateToken = 0;
   let bgPollTimer = null;
-  const dirtyTabs = new Set(["dashboard", "thoughts", "patterns", "ideas", "resources", "ecosystem", "tasks", "telemetry", "idea-detail"]);
+  const dirtyTabs = new Set(["dashboard", "thoughts", "patterns", "ideas", "resources", "ecosystem", "tasks", "telemetry", "queue", "idea-detail"]);
   const ovMatrixState = { x: "rawScore", y: "grossMarginPct", color: "track", zoom: 1, panX: 0, panY: 0, controlsBound: false, lastEvaluated: [] };
 
   // Previous spline point caches for G2 quintic smoothstep morphing
@@ -160,6 +165,148 @@
     pill.className = "status-chip " + (mode === "ok" ? "sync-ok" : "sync-warn");
     pill.title = text;
     label.textContent = text;
+  }
+
+  function showVentureToast(msg, tone = "info") {
+    if (typeof document === "undefined") return;
+    const host = document.getElementById("aiboToastHost");
+    if (!host) return;
+    const validTone = ["ok", "warn", "error", "info"].includes(tone) ? tone : "info";
+    while (host.children.length >= 4) {
+      host.firstElementChild?.remove();
+    }
+    const toast = document.createElement("div");
+    toast.className = `aibo-toast tone-${validTone}`;
+    toast.setAttribute("role", validTone === "error" ? "alert" : "status");
+    const span = document.createElement("span");
+    span.textContent = String(msg ?? "");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "icon-close mono";
+    closeBtn.setAttribute("aria-label", "Dismiss notification");
+    closeBtn.textContent = "✕";
+    let timer = null;
+    const dismiss = () => {
+      if (timer) clearTimeout(timer);
+      toast.remove();
+    };
+    closeBtn.addEventListener("click", dismiss);
+    toast.appendChild(span);
+    toast.appendChild(closeBtn);
+    host.appendChild(toast);
+    timer = setTimeout(dismiss, 3000);
+  }
+  window.VentureToast = showVentureToast;
+
+  function computeRunwayInfo(sg, profile) {
+    const rawMonths = Number(sg?.runwayMonths);
+    if (Number.isFinite(rawMonths) && rawMonths > 0) {
+      const daysLeft = Math.max(0, Math.round(rawMonths * 30));
+      const moText = Number.isInteger(rawMonths) ? String(rawMonths) : rawMonths.toFixed(1);
+      return {
+        months: rawMonths,
+        daysLeft,
+        pillLabel: `RUNWAY: ${moText} MO (${daysLeft}D)`,
+        metaLabel: `${moText} mo (${daysLeft}d) left`
+      };
+    }
+    const now = new Date();
+    const endStr = profile?.runwayEnd || "2027-12-04";
+    const end = new Date(endStr + "T00:00:00");
+    const daysLeft = Math.max(0, Math.round((end - now) / 86400000));
+    return {
+      months: Math.max(0, Math.round((daysLeft / 30) * 10) / 10),
+      daysLeft,
+      pillLabel: `RUNWAY: ${daysLeft}D → ${endStr}`,
+      metaLabel: `${daysLeft}d left`
+    };
+  }
+
+  function getEffectiveSelfGraph() {
+    const base = state.selfGraph || (Engine && Engine.getDefaultSelfGraph ? Engine.getDefaultSelfGraph() : {});
+    if (!DecisionUI || !DecisionUI.filterState || !DecisionUI.filterState.initialized) return base;
+    return {
+      ...base,
+      capitalCeiling: DecisionUI.filterState.capitalCeiling,
+      weeklyHoursAvailable: DecisionUI.filterState.weeklyHoursAvailable,
+      paybackHorizonDays: DecisionUI.filterState.paybackHorizonDays,
+      riskTolerance: DecisionUI.filterState.riskTolerance
+    };
+  }
+
+  function renderActiveLimitsChips(sg) {
+    const host = document.getElementById("dashProfileChips");
+    if (!host) return;
+    const eff = sg || getEffectiveSelfGraph();
+    const capTxt = formatCurrency(eff.capitalCeiling ?? 25000);
+    const hrsTxt = `${Number(eff.weeklyHoursAvailable ?? 20)}h/wk`;
+    const payTxt = `${Number(eff.paybackHorizonDays ?? 60)}d payback`;
+    const riskTxt = String(eff.riskTolerance || "balanced").replace(/^./, (c) => c.toUpperCase());
+    const antiGoals = Array.isArray(eff.antiGoals) ? eff.antiGoals : [];
+    const levCount =
+      (Array.isArray(eff.verifiableSkills) ? eff.verifiableSkills.length : 0) +
+      (Array.isArray(eff.ownedAssets) ? eff.ownedAssets.length : 0) +
+      (Array.isArray(eff.socialAgency) ? eff.socialAgency.length : 0);
+
+    const tags = [
+      `<span class="mono-tag tag-cyan">Budget ≤ ${escapeHtml(capTxt)}</span>`,
+      `<span class="mono-tag tag-cyan">Hours ≤ ${escapeHtml(hrsTxt)}</span>`,
+      `<span class="mono-tag tag-cyan">Payback ≤ ${escapeHtml(payTxt)}</span>`,
+      `<span class="mono-tag">Risk: ${escapeHtml(riskTxt)}</span>`
+    ];
+    if (levCount > 0) {
+      tags.push(`<span class="mono-tag tag-emerald">${levCount} Leverage Assets</span>`);
+    }
+    antiGoals.slice(0, 4).forEach((ag) => {
+      const label = typeof ag === "object" ? (ag.name || ag.label || "") : String(ag || "");
+      if (label.trim()) {
+        tags.push(`<span class="mono-tag tag-amber">Avoid: ${escapeHtml(label.trim())}</span>`);
+      }
+    });
+    if (eff.groundRealitiesNote && String(eff.groundRealitiesNote).trim()) {
+      const note = String(eff.groundRealitiesNote).trim();
+      tags.push(`<span class="mono-tag" title="${escapeHtml(note)}">Note: ${escapeHtml(note.length > 36 ? note.slice(0, 35) + "…" : note)}</span>`);
+    }
+    host.innerHTML = tags.join("");
+  }
+
+  function humanizeProfileChips(profile, meta) {
+    const p = profile || {};
+    const cal = meta?.founderConstraints?.calibratorOptions || {};
+    const lookup = (opts, val, fallbackMap) => {
+      const clean = String(val || "").trim();
+      if (!clean) return "Not set";
+      const match = Array.isArray(opts) ? opts.find((o) => o.value === clean) : null;
+      if (match && match.label) {
+        return match.label.replace(/\s*\([^)]*\)\s*/g, "").trim();
+      }
+      return fallbackMap[clean] || clean.replace(/[-_]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+    };
+    return [
+      lookup(cal.salesMotion, p.salesMotion, {
+        "direct-and-async": "Direct / Async Sales",
+        "self-serve-online": "Self-Serve Online",
+        "outbound-b2b": "Outbound B2B",
+        "channel-partners": "Channel Partners"
+      }),
+      lookup(cal.domainScope, p.domainScope, {
+        "open-scope": "Open Scope",
+        "software-and-ai": "No Hardware (Software & AI)",
+        "hardware-and-physical": "Hardware & Physical",
+        "services-and-ops": "Services & Marketplaces"
+      }),
+      lookup(cal.cashBridge, p.cashBridge, {
+        "pilot-to-product": "Paid Pilot → Product",
+        "standardized-only": "Standardized Product Only",
+        "service-bridge-first": "Service Bridge First"
+      }),
+      lookup(cal.handsOnStyle, p.handsOnStyle, {
+        "full-stack-builder": "Full-Stack Builder",
+        "software-ai-focus": "Software & AI Focus",
+        "systems-and-hardware": "Hardware Prototyping",
+        "commercial-and-ops": "Commercial & Ops"
+      })
+    ];
   }
 
   // ---------- META & SEED BOOT LOADERS ----------
@@ -347,6 +494,7 @@
     dirtyTabs.add("ecosystem");
     dirtyTabs.add("tasks");
     dirtyTabs.add("telemetry");
+    dirtyTabs.add("queue");
     dirtyTabs.add("idea-detail");
   }
 
@@ -875,6 +1023,7 @@
     if (root === "ecosystem") return { panelId: "ecosystem", navTab: "ecosystem", ideaId: null, resourceId: null };
     if (root === "tasks") return { panelId: "tasks", navTab: "tasks", ideaId: null, resourceId: null };
     if (root === "telemetry") return { panelId: "telemetry", navTab: "telemetry", ideaId: null, resourceId: null };
+    if (root === "queue") return { panelId: "queue", navTab: "queue", ideaId: null, resourceId: null };
     if (root === "graveyard") return { panelId: "graveyard", navTab: "graveyard", ideaId: null, resourceId: null };
     return { panelId: "dashboard", navTab: "dashboard", ideaId: null, resourceId: null };
   }
@@ -917,6 +1066,7 @@
       ecosystem: "#/ecosystem",
       tasks: "#/tasks",
       telemetry: "#/telemetry",
+      queue: "#/queue",
       graveyard: "#/graveyard"
     };
     const nextHash = hashMap[clean] || "#/overview";
@@ -1070,13 +1220,11 @@
     const evaluated = getEvaluatedCandidates();
     const focus = Engine.computeFocusMetrics(state);
     const budget = Engine.computeBudgetHealth(state);
-    const now = new Date();
-    const endStr = state.profile.runwayEnd || "2027-12-04";
-    const end = new Date(endStr + "T00:00:00");
-    const daysLeft = Math.max(0, Math.round((end - now) / 86400000));
+    const runway = computeRunwayInfo(state.selfGraph, state.profile);
+    const daysLeft = runway.daysLeft;
 
     // Top Header counters & phase bar
-    const totalTasks = state.experiments.length + state.buyers.length;
+    const totalTasks = buildUnifiedTasks(false).length;
     document.getElementById("navTaskCount").textContent = String(totalTasks);
     document.getElementById("navFindCount").textContent = String(state.candidates.length);
     const resCountEl = document.getElementById("navResCount");
@@ -1090,8 +1238,16 @@
       const grvCnt = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) === "killed").length;
       grvCountEl.textContent = String(grvCnt);
     }
+    const qSum = state.researchQueueSummary || {};
+    const qActive = Number(qSum.active || 0);
+    const qCountEl = document.getElementById("navQueueCount");
+    if (qCountEl) qCountEl.textContent = String(qActive);
+    const qMoreEl = document.getElementById("navQueueMoreCount");
+    if (qMoreEl) qMoreEl.textContent = String(qActive);
+    const qAlertDot = document.getElementById("navAlertDot");
+    if (qAlertDot) qAlertDot.classList.toggle("hidden", !(Number(qSum.highAlerts || 0) > 0));
     document.getElementById("navDaysCount").textContent = `${daysLeft}D`;
-    document.getElementById("overviewClockPill").textContent = `RUNWAY: ${daysLeft}D → ${endStr}`;
+    document.getElementById("overviewClockPill").textContent = runway.pillLabel;
 
     const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
     document.getElementById("headerPhaseLabel").textContent = `GATE_0 · ${focus.confirmedSignals}/3 L2`;
@@ -1127,7 +1283,7 @@
 
     document.getElementById("kpiCashTag").textContent = `SPENT ${formatCurrency(budget.totalBusinessOutflow)}`;
     document.getElementById("kpiCashVal").textContent = formatCurrencyK(budget.netBusinessBalance);
-    document.getElementById("kpiCashMeta").textContent = `Hard cap ${formatCurrency(budget.hardCap)} · ${daysLeft}d left`;
+    document.getElementById("kpiCashMeta").textContent = `Hard cap ${formatCurrency(budget.hardCap)} · ${runway.metaLabel}`;
 
     document.getElementById("kpiSignalTag").textContent = `${focus.confirmedSignals}/3 L2`;
     document.getElementById("kpiSignalVal").textContent = `${focus.contacted} / ${state.buyers.length}`;
@@ -1255,17 +1411,8 @@
       DemoTour.renderWelcomeStrip(getDemoHooks());
     }
 
-    // Founder Profile Chips
-    const p = state.profile || {};
-    const chips = [
-      `SALES:${String(p.salesMotion || "unconfigured").toUpperCase()}`,
-      `SCOPE:${String(p.domainScope || "unconfigured").toUpperCase()}`,
-      `BRIDGE:${String(p.cashBridge || "unconfigured").toUpperCase()}`,
-      `HANDS_ON:${String(p.handsOnStyle || "unconfigured").toUpperCase()}`
-    ];
-    document.getElementById("dashProfileChips").innerHTML = chips
-      .map((c) => `<span class="mono-tag">${escapeHtml(c)}</span>`)
-      .join("");
+    // Active Limits Chips (live effective Self-Graph constraints & anti-goals)
+    renderActiveLimitsChips(getEffectiveSelfGraph());
   }
 
   function renderCoPilotContract() {
@@ -1882,10 +2029,51 @@
   }
 
   // ---------- RENDER: VIEW 2 TASKS EXECUTION MATRIX ----------
-  function buildUnifiedTasks() {
+  function _isCandidateKilled(cand) {
+    if (!cand) return false;
+    const raw = String(cand.oppStatus || cand.status || "").trim().toLowerCase();
+    if (raw === "killed") return true;
+    return !raw && cand.reviewStatus === "dismissed";
+  }
+
+  function classifyIdeaTrack(cand) {
+    if (!cand) return "hardware";
+    const track = String(cand.track || "").toLowerCase();
+    const text = `${cand.name || ""} ${cand.whatItIs || ""}`.toLowerCase();
+    const flags = cand.flags || {};
+    const hasHardwareFlags = Boolean(
+      flags.requiresColdFactory ||
+      flags.requiresCustomAnalog ||
+      flags.requiresCustomMechChem ||
+      flags.requiresHeavyBenchHardware ||
+      flags.requiresPhysicalHardwareOps
+    );
+    const hasExplicitHardwareCue = /\b(pcb|iot|sensor|enclosure|firmware|benchtop|hardware|mechatronics|cnc|spindle|machining|appliance)\b/i.test(`${track} ${text}`);
+    if (hasHardwareFlags || hasExplicitHardwareCue || /hardware|iot|device|manufacturing|sensor|robotics|mechatronics|physical|appliance|cnc|spindle|machining/i.test(track)) {
+      return "hardware";
+    }
+    if (flags.isSoftwareOrDigital) return "saas";
+    if (/\b(saas|software|ai|automation|developer|data|cloud|api|compliance|workflow|copilot|webhook|clinic)\b/i.test(track) ||
+        /\b(saas|software|api|cloud|workflow|dashboard|compliance|ai agent|copilot|webhook)\b/i.test(text)) {
+      return "saas";
+    }
+    if (!hasExplicitHardwareCue && /\b(3pl|logistics|fulfillment|restock|supply|courier|freight|delivery|distribution|cold-chain|agency|service|marketplace|e-commerce)\b/i.test(`${track} ${text}`)) {
+      return "service";
+    }
+    if (/service|marketplace|distribution/i.test(track)) return "service";
+    return "hardware";
+  }
+
+  function isSoftwareOrServiceIdea(cand) {
+    return classifyIdeaTrack(cand) !== "hardware";
+  }
+
+  function buildUnifiedTasks(includeGraveyard = taskShowGraveyard) {
     const rows = [];
     state.experiments.forEach((e, idx) => {
       const cand = state.candidates.find((c) => c.id === e.candidateId);
+      const isKilled = _isCandidateKilled(cand);
+      if (!includeGraveyard && isKilled) return;
       const isVerified = e.status === "Passed";
       const isActive = e.status === "Running";
       const isOpen = e.status === "Queued";
@@ -1897,24 +2085,56 @@
         id: e.id,
         candidateId: e.candidateId,
         candidateShort: cand ? cand.name.split("·")[0].trim() : "UNLINKED",
+        isKilled,
         title: e.title,
-        subtitle: `Cap ${e.timeCapHrs}h / ${formatCurrency(e.cashCap)} · SRA: ${e.sra}`,
+        subtitle: `Cap ${e.timeCapHrs}h / ${formatCurrency(e.cashCap)} · Risk: ${e.sra}`,
         url: "",
-        updatedAt: e.updatedAt || e.deadline || todayISO(),
+        updatedAt: e.updatedAt ? String(e.updatedAt).slice(0, 10) : (e.createdAt ? String(e.createdAt).slice(0, 10) : todayISO()),
+        deadline: e.deadline || "",
         status: e.status,
         tone: e.status === "Passed" ? "success" : e.status === "Killed" ? "danger" : e.status === "Running" ? "info" : "warn",
         bucket: isVerified ? "verified" : isActive ? "active" : "open"
       });
     });
 
+    (state.validationBets || []).forEach((b, idx) => {
+      const cand = state.candidates.find((c) => c.id === b.opportunityId);
+      const isKilled = _isCandidateKilled(cand);
+      if (!includeGraveyard && isKilled) return;
+      const st = String(b.status || "planned").toLowerCase();
+      const isVerified = st === "passed";
+      const isActive = st === "running";
+      const isFailed = st === "failed" || st === "aborted";
+      rows.push({
+        code: `BET-${String(idx + 1).padStart(2, "0")}`,
+        priority: isActive ? "P0" : (!isVerified && !isFailed) ? "P1" : "P2",
+        type: "bet",
+        typeLabel: "BET",
+        id: b.id,
+        candidateId: b.opportunityId || "",
+        candidateShort: cand ? cand.name.split("·")[0].trim() : "UNLINKED",
+        isKilled,
+        title: b.hypothesis || b.title || "Validation Bet",
+        subtitle: `${b.timeBoxHours ?? 4}h · ${formatCurrency(b.budgetUsd || 0)} · Metric: ${b.successMetric || "TBD"}${b.outcome ? ` · Outcome: ${b.outcome}` : ""}`,
+        url: "",
+        updatedAt: b.updatedAt ? String(b.updatedAt).slice(0, 10) : (b.createdAt ? String(b.createdAt).slice(0, 10) : todayISO()),
+        deadline: b.deadline || "",
+        status: st,
+        tone: isVerified ? "success" : isFailed ? "danger" : isActive ? "info" : "warn",
+        bucket: isVerified ? "verified" : isActive ? "active" : "open"
+      });
+    });
+
     state.buyers.forEach((b, idx) => {
       const cand = state.candidates.find((c) => c.id === b.candidateId);
+      const isKilled = _isCandidateKilled(cand);
+      if (!includeGraveyard && isKilled) return;
       const mtVerified = Engine.isMomTestVerified(b);
       const claimsHighStage = ["Pain Confirmed", "Spec & Price Confirmed"].includes(b.status);
       const isSoftCompliment = claimsHighStage && !mtVerified;
       const isVerified = b.status === "Pilot / LOI" || (claimsHighStage && mtVerified);
       const isActive = ["DM / Demo Sent", "Replied", "Call Done"].includes(b.status) || isSoftCompliment;
-      const mtTag = b.status === "Pilot / LOI" ? " · [LOI]" : mtVerified ? " · [MOM ✓]" : isSoftCompliment ? " · [⚠ SOFT_COMPLIMENT: LOG >=2/3 MOM TEST]" : "";
+      const mtTag = b.status === "Pilot / LOI" ? " · [LOI]" : mtVerified ? " · [MOM ✓]" : isSoftCompliment ? " · [⚠ Unverified Praise]" : "";
       rows.push({
         code: `BUY-${String(idx + 1).padStart(2, "0")}`,
         priority: cand && cand.flags?.isHybridSoftwareAppliance ? "P0" : "P1",
@@ -1923,10 +2143,12 @@
         id: b.id,
         candidateId: b.candidateId,
         candidateShort: cand ? cand.name.split("·")[0].trim() : "GENERAL",
+        isKilled,
         title: b.company,
         subtitle: `${b.location || ""} · ${b.channel || ""}${mtTag}${b.painQuote ? ` · “${b.painQuote}”` : ""}`,
         url: safeUrl(b.url),
-        updatedAt: b.updatedAt || todayISO(),
+        updatedAt: b.updatedAt ? String(b.updatedAt).slice(0, 10) : todayISO(),
+        deadline: b.deadline || "",
         status: isSoftCompliment ? `${b.status} (UNVERIFIED)` : b.status,
         tone: isSoftCompliment ? "warn" : isVerified ? "success" : isActive ? "info" : "warn",
         bucket: isVerified ? "verified" : isActive ? "active" : "open"
@@ -1936,7 +2158,117 @@
     return rows;
   }
 
-  function cycleTaskStatus(type, id) {
+  function closeBetResolvePopover() {
+    pendingResolveBet = null;
+    const pop = document.getElementById("betResolvePopover");
+    if (pop) {
+      pop.hidden = true;
+      pop.classList.add("hidden");
+    }
+  }
+
+  function openBetResolvePopover(bet, defaultNextStatus) {
+    const pop = document.getElementById("betResolvePopover");
+    const form = document.getElementById("betResolveForm");
+    if (!pop || !form) {
+      return getDecisionCallbacks().onResolveBet(
+        bet.id,
+        defaultNextStatus,
+        bet.outcome || "",
+        bet.evidenceId ? (defaultNextStatus === "passed" ? "Verified" : "Contradicted") : null
+      );
+    }
+    pendingResolveBet = { bet, defaultNextStatus };
+
+    const titleEl = document.getElementById("betResolveTitle");
+    const statusSel = document.getElementById("betResolveStatusSelect");
+    const outcomeInp = document.getElementById("betResolveOutcome");
+    const evField = document.getElementById("betResolveEvidenceField");
+    const evSel = document.getElementById("betResolveEvidenceSelect");
+
+    if (titleEl) {
+      titleEl.textContent = `Resolve Bet → ${String(defaultNextStatus || "passed").toUpperCase()}`;
+    }
+    if (statusSel) {
+      statusSel.value = defaultNextStatus === "failed" ? "failed" : "passed";
+    }
+    if (outcomeInp) {
+      outcomeInp.value = bet.outcome || "";
+    }
+
+    const hasEvidence = Boolean(bet.evidenceId && String(bet.evidenceId).trim());
+    if (evField) {
+      evField.hidden = !hasEvidence;
+      evField.classList.toggle("hidden", !hasEvidence);
+    }
+    if (evSel) {
+      evSel.disabled = !hasEvidence;
+      evSel.value = hasEvidence ? (defaultNextStatus === "failed" ? "Contradicted" : "Verified") : "";
+    }
+
+    pop.hidden = false;
+    pop.classList.remove("hidden");
+    outcomeInp?.focus();
+
+    const cancelBtn = document.getElementById("betResolveCancelBtn");
+    const dismissBtn = document.getElementById("betResolveDismissBtn");
+    if (cancelBtn) cancelBtn.onclick = closeBetResolvePopover;
+    if (dismissBtn) dismissBtn.onclick = closeBetResolvePopover;
+    pop.onkeydown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeBetResolvePopover();
+      }
+    };
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const target = pendingResolveBet;
+      if (!target) return;
+      const nextSt = statusSel ? statusSel.value : target.defaultNextStatus;
+      const outcomeText = outcomeInp ? outcomeInp.value.trim() : (target.bet.outcome || "");
+      const evConf = hasEvidence && evSel && !evSel.disabled ? (evSel.value || null) : null;
+      closeBetResolvePopover();
+      await getDecisionCallbacks().onResolveBet(target.bet.id, nextSt, outcomeText, evConf);
+    };
+  }
+
+  async function cycleTaskStatus(type, id) {
+    if (type === "bet") {
+      const cur = (state.validationBets || []).find((b) => b.id === id);
+      if (!cur) return;
+      const order = ["planned", "running", "passed", "failed"];
+      const curStatus = String(cur.status || "planned").toLowerCase();
+      const nextStatus = order[(order.indexOf(curStatus) + 1) % order.length];
+      if (nextStatus === "passed" || nextStatus === "failed") {
+        openBetResolvePopover(cur, nextStatus);
+        return;
+      }
+      if (storageMode === "local-disk") {
+        try {
+          const res = await fetch("/api/decision/bets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...cur, status: nextStatus })
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          await syncStateFromDisk({ forceRefresh: true });
+          renderAll();
+          showVentureToast(`Bet updated to ${nextStatus.toUpperCase()}.`, "ok");
+          return;
+        } catch (err) {
+          showVentureToast(`Could not update bet: ${err.message}`, "error");
+          return;
+        }
+      }
+      mutateState(() => {
+        cur.status = nextStatus;
+      });
+      showVentureToast(`Bet updated to ${nextStatus.toUpperCase()}.`, "ok");
+      return;
+    }
+
+    let nextLabel = "";
     mutateState(() => {
       if (type === "kill-test") {
         const exp = state.experiments.find((e) => e.id === id);
@@ -1945,6 +2277,7 @@
         const nextIdx = (order.indexOf(exp.status) + 1) % order.length;
         exp.status = order[nextIdx];
         exp.updatedAt = todayISO();
+        nextLabel = exp.status;
       } else {
         const buyer = state.buyers.find((b) => b.id === id);
         if (!buyer) return;
@@ -1952,6 +2285,7 @@
         const nextIdx = (order.indexOf(buyer.status) + 1) % order.length;
         buyer.status = order[nextIdx];
         buyer.updatedAt = todayISO();
+        nextLabel = buyer.status;
         const ent = (state.entities || []).find((e) => e.id === id);
         if (ent) {
           ent.status = buyer.status;
@@ -1959,6 +2293,7 @@
         }
       }
     });
+    if (nextLabel) showVentureToast(`Task updated to ${nextLabel}.`, "info");
   }
 
   function trimAtWord(str, maxLen) {
@@ -1969,20 +2304,26 @@
     return (lastSpace > Math.floor(maxLen * 0.6) ? cut.slice(0, lastSpace) : cut).replace(/[.,;:\-–]+$/, "") + "…";
   }
 
-  function buildTaskPlaybook(row, cand, exp) {
+  function buildTaskPlaybook(row, cand, exp, bet) {
     const isOutreach = row.type === "outreach";
-    const buyerSeg = cand && cand.buyer ? trimAtWord(cand.buyer.split("·")[0].trim(), 65) : "engineering & hardware teams";
+    const trackKind = classifyIdeaTrack(cand);
+    const isSaas = trackKind === "saas";
+    const isService = trackKind === "service";
+    const isSoftwareService = isSaas || isService;
+    const buyerSeg = cand && cand.buyer
+      ? trimAtWord(cand.buyer.split("·")[0].trim(), 65)
+      : (isSaas ? "product & engineering leaders" : isService ? "operations & logistics managers" : "engineering & hardware teams");
     const company = isOutreach ? row.title : buyerSeg;
     const candName = cand ? cand.name : row.title;
     const shortProd = candName.includes("·") ? candName.split("·").slice(1).join("·").trim() : candName;
-    const sellPrice = cand && cand.econ?.sellPrice ? formatCurrency(cand.econ.sellPrice) : "$1,500–$5,000";
-    const rawReplaces = (cand && (cand.dossier?.replaces || cand.competitors)) || "legacy enterprise tools or brittle manual scripts";
+    const sellPrice = cand && cand.econ?.sellPrice ? formatCurrency(cand.econ.sellPrice) : (isSoftwareService ? "$350–$650/mo" : "$1,500–$5,000");
+    const rawReplaces = (cand && (cand.dossier?.replaces || cand.competitors)) || (isSoftwareService ? "bloated enterprise suites or brittle manual spreadsheets" : "legacy enterprise tools or brittle manual scripts");
     const replaces = rawReplaces.replace(/^replaces\s+/i, "").trim();
     const problemSnippet = trimAtWord((cand && cand.dossier?.problemSolved) || (cand && cand.whatItIs) || row.subtitle || "", 260);
-    const sra = (exp && exp.sra) || (cand && cand.sra) || "Confirm active recurring pain, current spend/workaround, and willingness to do a 15-min scoping call.";
-    const passCrit = (exp && exp.passCriteria) || "≥2 buyers confirm active pain + current spend/workaround and agree to a 15-min technical call or sample exchange.";
-    const killCrit = (exp && exp.killCriteria) || "0 of 6 reply with real pain, or buyers insist on free DIY scripts with low budget.";
-    const isRecurring = String(cand?.parametricCell || "").includes("A6") || String(cand?.parametricCell || "").includes("A7") || /recurring|subscription|refill|swap|annual/i.test(candName);
+    const sra = (bet && bet.hypothesis) || (exp && exp.sra) || (cand && cand.sra) || "Confirm active recurring pain, current spend/workaround, and willingness to commit to a time-boxed pilot.";
+    const passCrit = (bet && bet.successMetric) || (exp && exp.passCriteria) || "≥2 buyers confirm active pain + current spend/workaround and agree to a 15-min discovery call or paid pilot.";
+    const killCrit = (exp && exp.killCriteria) || "0 of 6 reply with real pain, or buyers refuse standalone budget and rely on free DIY workarounds.";
+    const isRecurring = isSoftwareService || String(cand?.parametricCell || "").includes("A6") || String(cand?.parametricCell || "").includes("A7") || /recurring|subscription|refill|swap|annual/i.test(candName);
 
     let custom = null;
     const notesPool = Array.isArray(state.ideaNotes) ? state.ideaNotes : [];
@@ -1997,11 +2338,22 @@
     }
 
     const reasonLine = isOutreach
-      ? `I noticed ${company} is active in ${trimAtWord(row.subtitle.split("·")[0].trim() || buyerSeg, 50)}. Right now I'm talking to 5 technical leads who are stuck choosing between ${trimAtWord(replaces, 95)} and brittle DIY workarounds.`
-      : `I'm talking to 5 technical leads across ${buyerSeg} who are stuck choosing between ${trimAtWord(replaces, 95)} and brittle DIY workarounds.`;
+      ? `I noticed ${company} is active in ${trimAtWord(row.subtitle.split("·")[0].trim() || buyerSeg, 50)}. Right now I'm talking to 5 ${isSoftwareService ? "teams" : "technical leads"} who are stuck choosing between ${trimAtWord(replaces, 95)} and brittle DIY workarounds.`
+      : `I'm talking to 5 ${isSoftwareService ? "operators & engineering leaders" : "technical leads"} across ${buyerSeg} who are stuck choosing between ${trimAtWord(replaces, 95)} and brittle DIY workarounds.`;
 
-    const callScript = custom?.coldCall ||
-`[WARM / SCHEDULED CALL ONLY]
+    const callScript = custom?.coldCall || (isSoftwareService
+      ? `[CUSTOMER DISCOVERY CALL · 15 MIN]
+Use after an async reply or warm intro. Focus 80% on past workflow failures and current spend before mentioning your solution.
+
+[0–2m · Grounded Context]
+"Hi [Name], thanks for making time. I'm researching how ${buyerSeg} currently handle ${trimAtWord(shortProd, 65)} without getting stuck in ${trimAtWord(replaces, 65)}."
+
+[2–10m · Past Behavior & Cost]
+"Walk me through the last time this workflow broke or delayed your team — what did it cost in engineering hours, missed deals, or rework? What tools or manual scripts are you paying for right now?"
+
+[10–15m · Pilot Reality Check]
+"We're running a low-lift pilot (~${sellPrice}) to test fixing that exact bottleneck. Before we scope anything, what security, compliance, or workflow requirement would make it a hard NO for your team?"`
+      : `[WARM / SCHEDULED CALL ONLY]
 Use only after an async reply, a vendor quote exchange, or once you have a working demo / sample spec to show.
 
 [0–15s · Context Reminder]
@@ -2011,19 +2363,43 @@ Use only after an async reply, a vendor quote exchange, or once you have a worki
 "${reasonLine}"
 
 [45s+ · Proof / Reality Check]
-"I put together [demo clip / sample kit / spec sheet] around ~${sellPrice}${isRecurring ? " with recurring replenishment" : ""} — before I lock anything, where does your current setup actually break or stall?"`;
+"I put together [demo clip / sample kit / spec sheet] around ~${sellPrice}${isRecurring ? " with recurring replenishment" : ""} — before I lock anything, where does your current setup actually break or stall?"`);
 
-    const whatsappScript = custom?.whatsapp ||
-`Hi [Name] — [Your Name] here. Quick note, no sales pitch.
+    const whatsappScript = custom?.whatsapp || (isSoftwareService
+      ? `Hi [Name] — [Your Name] here. Quick question, no pitch.
+
+[Attach a 45-sec Loom / clickable workflow preview.]
+
+${isOutreach ? `Noticed ${company}'s stack and` : "We"} built a lightweight proof-of-concept for ${trimAtWord(shortProd, 80)} (~${sellPrice}) so teams don't have to choose between ${trimAtWord(replaces, 70)} and fragile internal scripts.
+
+Test hypothesis: ${trimAtWord(sra, 120)}
+
+When this broke on your team last quarter, how did you work around it — or is your current setup already fine? A 1-line reply helps hugely.`
+      : `Hi [Name] — [Your Name] here. Quick note, no sales pitch.
 
 [Attach a 30–60 sec working demo clip, prototype photo, or spec sheet.]
 
 ${isOutreach ? `Saw ${company}'s work and put together a proof-of-concept for` : `Built a quick proof-of-concept for`} ${trimAtWord(shortProd, 80)} (~${sellPrice}${isRecurring ? " + repeat replenishment" : ""}) as a streamlined alternative to ${trimAtWord(replaces, 80)}.
 
-Does this match a real bottleneck on your team, or is your current workflow already sufficient? A quick yes/no helps a lot.`;
+Does this match a real bottleneck on your team, or is your current workflow already sufficient? A quick yes/no helps a lot.`);
 
-    const emailScript = custom?.email ||
-`Subject: Working proof / spec check for ${company} — ${trimAtWord(shortProd, 52)}
+    const emailScript = custom?.email || (isSoftwareService
+      ? `Subject: Quick workflow question for ${company} — ${trimAtWord(shortProd, 52)}
+
+Hi [Name],
+
+I'm [Your Name], building a lightweight workflow tool for ${shortProd} (target pilot ~${sellPrice}) as a focused alternative to ${trimAtWord(replaces, 95)}.
+
+Rather than guessing in a vacuum, I'm running a short customer discovery sprint:
+1. Where does your current setup lose the most team hours or audit/ops reliability?
+2. What are you paying today (tools or internal engineering time) to patch around it?
+3. If a zero-setup pilot proved measurable ROI in 14 days, what single blocker (security, integration, budget) would stop it?
+
+Happy to keep this 100% async over email, or send a 45-sec walkthrough if useful.
+
+Best,
+[Your Name]`
+      : `Subject: Working proof / spec check for ${company} — ${trimAtWord(shortProd, 52)}
 
 Hi [Name],
 
@@ -2036,10 +2412,41 @@ Two quick questions if this is relevant to ${company}:
 Happy to keep this purely async over email.
 
 Best,
-[Your Name]`;
+[Your Name]`);
 
-    const vendorScript = custom?.vendorRfq ||
-`Subject: Quote + Repeat-Volume Inquiry — ${trimAtWord(shortProd, 58)}
+    const vendorScript = custom?.vendorRfq || (isSaas
+      ? `Subject: Technical Integration / Pilot Partner Check — ${trimAtWord(shortProd, 58)}
+
+Hi [Partner / Infrastructure Team],
+
+I'm [Your Name], building ${trimAtWord(shortProd, 65)} for ${buyerSeg}.
+
+Before committing to our pilot architecture, could you confirm:
+1. API rate limits, webhook reliability, and read-only / zero-egress security posture for early-stage B2B pilots.
+2. Startup / sandbox pricing tiers and SOC2/data-residency compliance terms.
+3. Typical onboarding timeline for an initial 5-customer pilot cohort.
+
+Happy to share our architecture brief and integration checklist right away.
+
+Best,
+[Your Name]`
+      : isService
+      ? `Subject: Partner / 3PL SLA & Pilot Quote Inquiry — ${trimAtWord(shortProd, 54)}
+
+Hi [Partner / Operations Lead],
+
+I'm [Your Name], scoping a lean pilot for ${trimAtWord(shortProd, 65)} serving ${buyerSeg}.
+
+Before locking our pilot SLA, could you share:
+1. Guaranteed turnaround / transit SLAs, coverage lanes, and exception-handling process.
+2. Minimum monthly volume or retainer thresholds for an initial 5-account pilot cohort.
+3. Per-unit / per-shipment pricing tiers, onboarding lead time, and cancellation terms.
+
+Happy to share our pilot volume forecast and service checklist right away.
+
+Best,
+[Your Name]`
+      : `Subject: Quote + Repeat-Volume Inquiry — ${trimAtWord(shortProd, 58)}
 
 Hi [Vendor Name],
 
@@ -2053,26 +2460,162 @@ I'm looking for a reliable manufacturing/supply partner for ongoing production. 
 Happy to send drawings and BOM specs immediately upon reply.
 
 Regards,
-[Your Name]`;
+[Your Name]`);
 
     return {
       company,
       candName,
       shortProd,
+      trackKind,
+      isSoftwareService,
       isCustom: Boolean(custom),
       scripts: { vendor: vendorScript, whatsapp: whatsappScript, email: emailScript, call: callScript },
       whyCalling: custom?.whyCalling || problemSnippet || "Verify whether the pain is active and funded today rather than theoretical.",
       buyerExcite: custom?.buyerExcite || `Replaces ${trimAtWord(replaces, 115)} at ~${sellPrice} with lower complexity and a concrete working demo before any commitment.`,
-      vendorExcite: custom?.vendorExcite || `Predictable repeat batches (Qty 1 → 5 → 20/qtr) with crisp specs and clear tolerances.`,
+      vendorExcite: custom?.vendorExcite || (isSaas
+        ? `Clean API/stack integration with predictable pilot cohort usage and zero custom support drag.`
+        : isService
+        ? `Predictable pilot SLA volume with clear fulfillment/partner handoffs and low ops overhead.`
+        : `Predictable repeat batches (Qty 1 → 5 → 20/qtr) with crisp specs and clear tolerances.`),
       sra,
       passCrit,
       killCrit,
-      momQuestions: custom?.momQuestions || [
-        "Walk me through the last time this workflow broke or delayed a batch — what did it actually cost in hours or scrap?",
-        "What are you paying today (imported gear, external lab fees, or intern scripts) to work around it?",
-        "If a working demo or stocked kit solved this on your own parts in 4 weeks, what single missing spec or compliance rule would still make it a hard NO?"
-      ]
+      momQuestions: custom?.momQuestions || (isSoftwareService
+        ? [
+            "Walk me through the last time this workflow broke or blocked a customer/audit — what did it cost in hours or lost revenue?",
+            "What are you paying today (existing SaaS tools, contractors, or internal engineering hours) to work around it?",
+            "If a lightweight pilot fixed this in 14 days at your current workflow boundaries, what single security or procurement rule would still make it a hard NO?"
+          ]
+        : [
+            "Walk me through the last time this workflow broke or delayed a batch — what did it actually cost in hours or scrap?",
+            "What are you paying today (imported gear, external lab fees, or intern scripts) to work around it?",
+            "If a working demo or stocked kit solved this on your own parts in 4 weeks, what single missing spec or compliance rule would still make it a hard NO?"
+          ])
     };
+  }
+
+  function openBetEditModal(betId) {
+    const dlg = document.getElementById("validationBetDialog");
+    const form = document.getElementById("validationBetForm");
+    if (!dlg || !form) return;
+    const bet = (state.validationBets || []).find((b) => b.id === betId);
+    if (!bet) return;
+
+    form.reset();
+    form.querySelectorAll(".bet-edit-extra").forEach((el) => el.remove());
+
+    const oppSel = document.getElementById("betOppSelect");
+    const evSel = document.getElementById("betEvSelect");
+    const cands = state.candidates || [];
+    if (oppSel) {
+      oppSel.innerHTML = cands.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+      oppSel.value = bet.opportunityId || (cands[0]?.id || "");
+    }
+
+    const populateEvs = () => {
+      if (!evSel || !oppSel) return;
+      const targetOid = oppSel.value;
+      const evs = (state.evidenceLedger || []).filter((e) => e.opportunityId === targetOid || (e.opportunityIds || []).includes(targetOid));
+      evSel.innerHTML = `<option value="">-- Optional Linked Evidence --</option>` + evs.map((e) => `<option value="${escapeHtml(e.id)}">[${escapeHtml(e.confidence)} R${e.riskWeight}] ${escapeHtml(String(e.claim || "").slice(0, 72))}</option>`).join("");
+      if (bet.evidenceId) evSel.value = bet.evidenceId;
+    };
+    if (oppSel) oppSel.onchange = populateEvs;
+    populateEvs();
+
+    document.getElementById("betHypothesis").value = bet.hypothesis || "";
+    document.getElementById("betMetric").value = bet.successMetric || "";
+    document.getElementById("betDeadline").value = bet.deadline || todayISO();
+    document.getElementById("betHours").value = bet.timeBoxHours ?? 4;
+    document.getElementById("betBudget").value = bet.budgetUsd ?? 0;
+
+    const extra = document.createElement("div");
+    extra.className = "bet-edit-extra form-grid-2";
+    extra.innerHTML = `
+      <div class="field">
+        <label for="betEditStatus">Status</label>
+        <select id="betEditStatus">
+          <option value="planned">planned</option>
+          <option value="running">running</option>
+          <option value="passed">passed</option>
+          <option value="failed">failed</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="betEditOutcome">Outcome / Result Notes</label>
+        <input type="text" id="betEditOutcome" placeholder="What happened in the real-world test?" value="${escapeHtml(bet.outcome || "")}" />
+      </div>
+    `;
+    const actionsEl = form.querySelector(".dialog-actions");
+    if (actionsEl) form.insertBefore(extra, actionsEl);
+    else form.appendChild(extra);
+    const statusEl = document.getElementById("betEditStatus");
+    if (statusEl) statusEl.value = String(bet.status || "planned").toLowerCase();
+
+    const cleanup = () => {
+      form.querySelectorAll(".bet-edit-extra").forEach((el) => el.remove());
+    };
+    dlg.addEventListener("close", cleanup, { once: true });
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const nextStatus = document.getElementById("betEditStatus")?.value || bet.status || "planned";
+      const nextOutcome = document.getElementById("betEditOutcome")?.value.trim() || "";
+      const payload = {
+        ...bet,
+        id: bet.id,
+        opportunityId: oppSel ? oppSel.value : bet.opportunityId,
+        evidenceId: evSel ? evSel.value : bet.evidenceId,
+        hypothesis: document.getElementById("betHypothesis").value.trim(),
+        successMetric: document.getElementById("betMetric").value.trim(),
+        deadline: document.getElementById("betDeadline").value || todayISO(),
+        timeBoxHours: Number(document.getElementById("betHours").value) || 4,
+        budgetUsd: Number(document.getElementById("betBudget").value) || 0,
+        status: nextStatus,
+        outcome: nextOutcome
+      };
+
+      if (storageMode === "local-disk") {
+        try {
+          const res = await fetch("/api/decision/bets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (nextStatus === "passed" || nextStatus === "failed") {
+            await fetch(`/api/decision/bets/${encodeURIComponent(bet.id)}/resolve`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                status: nextStatus,
+                outcome: nextOutcome,
+                updateEvidenceConfidence: payload.evidenceId ? (nextStatus === "passed" ? "Verified" : "Contradicted") : null
+              })
+            });
+          }
+          await syncStateFromDisk({ forceRefresh: true });
+          renderAll();
+          dlg.close("save");
+          showVentureToast("Validation bet updated.", nextStatus === "failed" ? "warn" : "ok");
+          return;
+        } catch (err) {
+          showVentureToast(`Could not save bet: ${err.message}`, "error");
+          return;
+        }
+      }
+
+      mutateState(() => {
+        Object.assign(bet, payload);
+      });
+      dlg.close("save");
+      showVentureToast("Validation bet updated.", "ok");
+    };
+
+    if (!dlg.open) dlg.showModal();
   }
 
   function renderTaskOutreachWorkbench(visibleRows) {
@@ -2080,35 +2623,73 @@ Regards,
     if (!host) return;
     const row = (visibleRows || []).find((r) => `${r.type}:${r.id}` === selectedTaskKey) || (visibleRows && visibleRows[0]);
     if (!row) {
-      host.innerHTML = `<div class="mono-dim" style="padding:16px">No tasks match the current filter. Switch to SHORTLIST or ALL to open the Proof-First &amp; Vendor RFQ Workbench.</div>`;
+      host.innerHTML = `<div class="mono-dim" style="padding:16px">No tasks match the current filter. Switch to ALL or launch a Validation Bet to open the Outreach &amp; Discovery Workbench.</div>`;
       return;
     }
+    const rKey = `${row.type}:${row.id}`;
     const cand = state.candidates.find((c) => c.id === row.candidateId);
     const exp = row.type === "kill-test"
       ? state.experiments.find((e) => e.id === row.id)
       : state.experiments.find((e) => e.candidateId === row.candidateId);
-    const pb = buildTaskPlaybook(row, cand, exp);
-    const activeScript = pb.scripts[selectedPrepChannel] || pb.scripts.vendor;
+    const bet = row.type === "bet"
+      ? (state.validationBets || []).find((b) => b.id === row.id)
+      : null;
+    const pb = buildTaskPlaybook(row, cand, exp, bet);
+
+    if (rKey !== lastPrepTaskKey) {
+      lastPrepTaskKey = rKey;
+      userSelectedPrepChannel = false;
+    }
+    if (!userSelectedPrepChannel) {
+      selectedPrepChannel = pb.trackKind === "saas" ? "whatsapp" : "vendor";
+    }
+    const activeScript = pb.scripts[selectedPrepChannel] || (pb.trackKind === "saas" ? pb.scripts.whatsapp : pb.scripts.vendor);
+
+    const tabsHtml = pb.trackKind === "saas"
+      ? `
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 SAAS PILOT DM</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ CUSTOMER DISCOVERY</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 DISCOVERY CALL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🧩 TECH / API PARTNER</button>
+      `
+      : pb.trackKind === "service"
+      ? `
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🚚 PARTNER / 3PL SLA &amp; PILOT QUOTE</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 PILOT DM</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ PARTNER / BUYER EMAIL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 SLA DISCOVERY CALL</button>
+      `
+      : `
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🔧 VENDOR RFQ</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 PROOF-FIRST DM</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ ASYNC EMAIL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 WARM / RFQ CALL</button>
+      `;
+
+    const modeBadge = pb.isCustom
+      ? "PLAYBOOK ✓"
+      : pb.trackKind === "saas"
+      ? "SAAS / DISCOVERY"
+      : pb.trackKind === "service"
+      ? "SERVICE / 3PL SLA"
+      : "PROOF-FIRST STARTER";
 
     host.innerHTML = `
       <div class="prep-head">
         <div>
-          <div class="eyebrow mono">${escapeHtml(row.code)} · ${escapeHtml(row.typeLabel)} · ${pb.isCustom ? "GEMINI/GEMMA PLAYBOOK ✓" : "PROOF-FIRST STARTER"}</div>
+          <div class="eyebrow mono">${escapeHtml(row.code)} · ${escapeHtml(row.typeLabel)} · ${modeBadge}</div>
           <h3>${escapeHtml(pb.company)}</h3>
           <div class="mono-dim" style="font-size:11.5px">${cand ? `<a href="#/ideas/${encodeURIComponent(cand.id)}">${escapeHtml(pb.candName)}</a>` : escapeHtml(pb.candName)}</div>
         </div>
         <div class="prep-quick-actions">
           <button type="button" class="btn btn-sm btn-primary mono" id="prepAdvanceBtn" title="Advance task status">${escapeHtml(row.status.toUpperCase())} ↻</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="prepLogModalBtn">LOG REPLY</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="prepLogModalBtn">${row.type === "bet" ? "LOG / RESOLVE" : "LOG REPLY"}</button>
         </div>
       </div>
 
       <div class="prep-channel-bar">
         <div class="prep-channel-tabs" role="tablist" aria-label="Outreach Channel Scripts">
-          <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🔧 VENDOR RFQ</button>
-          <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 PROOF-FIRST DM</button>
-          <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ ASYNC EMAIL</button>
-          <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 WARM / RFQ CALL</button>
+          ${tabsHtml}
         </div>
         <button type="button" class="btn btn-sm btn-ghost mono" id="prepCopyScriptBtn">COPY SCRIPT</button>
       </div>
@@ -2116,18 +2697,18 @@ Regards,
       <pre class="prep-script-box" id="prepScriptText">${escapeHtml(activeScript)}</pre>
 
       <div class="prep-card prep-card-emerald">
-        <div class="prep-card-title mono">WHY THIS MATTERS &amp; WHAT EXCITES BUYERS / VENDORS</div>
+        <div class="prep-card-title mono">${pb.isSoftwareService ? "WHY THIS MATTERS &amp; BUYER / PARTNER HOOKS" : "WHY THIS MATTERS &amp; WHAT EXCITES BUYERS / VENDORS"}</div>
         <div class="prep-kv-row"><strong>Core Pain Reason:</strong> ${escapeHtml(pb.whyCalling)}</div>
         <div class="prep-kv-row"><strong>Buyer Excitement Hook:</strong> ${escapeHtml(pb.buyerExcite)}</div>
-        <div class="prep-kv-row"><strong>Vendor Excitement Hook:</strong> ${escapeHtml(pb.vendorExcite)}</div>
+        <div class="prep-kv-row"><strong>${pb.isSoftwareService ? "Partner / Stack Hook:" : "Vendor Excitement Hook:"}</strong> ${escapeHtml(pb.vendorExcite)}</div>
       </div>
 
       <div class="prep-card prep-card-amber">
         <div class="prep-card-title mono">PROOF-ARTIFACT-FIRST OUTREACH GUIDELINES</div>
         <ul class="prep-list">
-          <li><strong>Lead with Concrete Proof:</strong> Share a 30–60 sec working demo, prototype photo, or clear spec sheet before asking for buyer time.</li>
-          <li><strong>Start Low-Friction:</strong> Begin with supplier quote requests, public-pain mining, or async technical feedback.</li>
-          <li><strong>Single Riskiest Assumption:</strong> ${escapeHtml(pb.sra)}</li>
+          <li><strong>Lead with Concrete Proof:</strong> ${pb.isSoftwareService ? "Share a 45-sec Loom walkthrough or live workflow sample before asking for buyer time." : "Share a 30–60 sec working demo, prototype photo, or clear spec sheet before asking for buyer time."}</li>
+          <li><strong>Start Low-Friction:</strong> ${pb.isSoftwareService ? "Ask about past failures and current tool spend over async DM/email first." : "Begin with supplier quote requests, public-pain mining, or async technical feedback."}</li>
+          <li><strong>Key Hypothesis / Risk:</strong> ${escapeHtml(pb.sra)}</li>
           <li><strong>Pass:</strong> ${escapeHtml(pb.passCrit)} · <strong>Kill:</strong> ${escapeHtml(pb.killCrit)}</li>
         </ul>
       </div>
@@ -2143,6 +2724,7 @@ Regards,
     host.querySelectorAll("[data-prep-ch]").forEach((btn) => {
       btn.addEventListener("click", () => {
         selectedPrepChannel = btn.dataset.prepCh;
+        userSelectedPrepChannel = true;
         renderTaskOutreachWorkbench(visibleRows);
       });
     });
@@ -2150,6 +2732,7 @@ Regards,
       const txt = document.getElementById("prepScriptText")?.textContent || "";
       navigator.clipboard?.writeText(txt).then(() => {
         e.target.textContent = "COPIED ✓";
+        showVentureToast("Copied script to clipboard.", "ok");
         setTimeout(() => { e.target.textContent = "COPY SCRIPT"; }, 1400);
       }).catch(() => {});
     });
@@ -2158,36 +2741,46 @@ Regards,
     });
     document.getElementById("prepLogModalBtn")?.addEventListener("click", () => {
       if (row.type === "kill-test") openExperimentModal(row.id, null);
+      else if (row.type === "bet") openBetEditModal(row.id);
       else openBuyerModal(row.id);
     });
   }
 
   function renderTasks() {
     const focus = Engine.computeFocusMetrics(state);
-    const allRows = buildUnifiedTasks();
+    const showGraveyardEl = document.getElementById("taskShowGraveyardToggle");
+    if (showGraveyardEl) showGraveyardEl.checked = taskShowGraveyard;
+    const allRows = buildUnifiedTasks(taskShowGraveyard);
+    const visibleBets = allRows.filter((r) => r.type === "bet");
+    const betsCount = visibleBets.length;
+    const runningBets = visibleBets.filter((b) => String(b.status || "").toLowerCase() === "running").length;
+    const visibleExpCount = allRows.filter((r) => r.type === "kill-test").length;
+    const visibleOutreachCount = allRows.filter((r) => r.type === "outreach").length;
 
     // Compact Task Stat Bar
     document.getElementById("taskStatBar").innerHTML = `
       <span class="mono-pill">TOTAL: ${allRows.length}</span>
-      <span class="mono-pill tag-cyan">KILL_TESTS: ${state.experiments.length} (${focus.runningExps} RUN · ${focus.completedExps} DONE)</span>
-      <span class="mono-pill tag-amber">OUTREACH_SENT: ${focus.contacted}/${state.buyers.length}</span>
-      <span class="mono-pill tag-emerald">VERIFIED_L2+: ${focus.confirmedSignals}</span>
+      <span class="mono-pill tag-cyan">BETS: ${betsCount} (${runningBets} RUN)</span>
+      <span class="mono-pill tag-cyan">KILL TESTS: ${visibleExpCount} (${focus.runningExps} RUN · ${focus.completedExps} DONE)</span>
+      <span class="mono-pill tag-amber">OUTREACH: ${focus.contacted}/${visibleOutreachCount}</span>
+      <span class="mono-pill tag-emerald">VERIFIED SIGNALS: ${focus.confirmedSignals}</span>
     `;
 
     // Candidate track dropdown (capped cleanly for huge corpora)
     const candSel = document.getElementById("taskCandFilter");
     const taskOpts = buildCompactCandidateOptions(taskCandFilter !== "all" ? taskCandFilter : "", 250);
     candSel.innerHTML =
-      `<option value="all">ALL_CANDIDATES (${state.candidates.length})</option>` +
+      `<option value="all">All Ideas (${state.candidates.length})</option>` +
       taskOpts.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name.split("·")[0].trim())}</option>`).join("");
     candSel.value = taskCandFilter;
 
     const shortlistSet = new Set(state.candidates.filter((c) => c.reviewStatus === "shortlisted").map((c) => c.id));
     let rows = allRows;
     if (taskFilter === "shortlist") {
-      rows = shortlistSet.size ? rows.filter((r) => shortlistSet.has(r.candidateId)) : rows.filter((r) => r.type === "kill-test");
+      rows = shortlistSet.size ? rows.filter((r) => shortlistSet.has(r.candidateId)) : rows.filter((r) => r.type === "kill-test" || r.type === "bet");
     }
     else if (taskFilter === "kill-test") rows = rows.filter((r) => r.type === "kill-test");
+    else if (taskFilter === "bet") rows = rows.filter((r) => r.type === "bet");
     else if (taskFilter === "outreach") rows = rows.filter((r) => r.type === "outreach");
     else if (taskFilter === "open") rows = rows.filter((r) => r.bucket === "open");
     else if (taskFilter === "active") rows = rows.filter((r) => r.bucket === "active");
@@ -2201,7 +2794,7 @@ Regards,
     const visibleRows = rows.slice(0, taskPageLimit);
     const hiddenTasks = Math.max(0, rows.length - visibleRows.length);
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="8" class="mono-dim">NO_MATCHING_TASKS</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="mono-dim">No tasks match the current filter.</td></tr>`;
     } else {
       if (!selectedTaskKey || !visibleRows.some((r) => `${r.type}:${r.id}` === selectedTaskKey)) {
         selectedTaskKey = `${visibleRows[0].type}:${visibleRows[0].id}`;
@@ -2213,28 +2806,30 @@ Regards,
           const titleHtml = r.url
             ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.title)}</a>`
             : `<strong>${escapeHtml(r.title)}</strong>`;
+          const dueBadge = r.deadline ? `<span class="mono-tag">DUE ${escapeHtml(r.deadline)}</span>` : "";
+          const killedBadge = r.isKilled ? `<span class="mono-tag tag-crimson">ARCHIVED · KILLED</span>` : "";
           return `
-          <tr data-task-row-key="${escapeHtml(rKey)}" class="${isSel ? "task-row-selected" : ""}">
+          <tr data-task-row-key="${escapeHtml(rKey)}" class="${isSel ? "task-row-selected" : ""}${r.isKilled ? " is-killed" : ""}">
             <td data-label="ID" class="mono">${escapeHtml(r.code)}</td>
             <td data-label="PRI"><span class="mono-tag ${r.priority === "P0" ? "tag-cyan" : ""}">${r.priority}</span></td>
             <td data-label="TYPE"><span class="mono-tag">${r.typeLabel}</span></td>
             <td data-label="TASK" class="task-title-cell">
-              ${titleHtml}
-              <div class="task-sub">${escapeHtml(r.subtitle)}</div>
+              ${titleHtml} ${killedBadge}
+              <div class="task-sub">${dueBadge ? `${dueBadge} ` : ""}${escapeHtml(r.subtitle)}</div>
             </td>
-            <td data-label="CAND" class="mono">${escapeHtml(r.candidateShort)}</td>
+            <td data-label="IDEA" class="mono" title="${escapeHtml(r.candidateShort)}">${escapeHtml(r.candidateShort)}</td>
             <td data-label="UPDATED" class="mono-dim">${escapeHtml(r.updatedAt)}</td>
-            <td data-label="STATUS">
+            <td data-label="STATUS" title="${escapeHtml(r.status.toUpperCase())}">
               <button type="button" class="status-pill status-toggle-btn tone-${r.tone}"
                       data-toggle-type="${r.type}" data-toggle-id="${escapeHtml(r.id)}"
-                      title="Click to cycle status and live-update KPI telemetry">
+                      title="Click to cycle status and live-update telemetry">
                 ${escapeHtml(r.status.toUpperCase())} ↻
               </button>
             </td>
             <td data-label="ACT">
-              <button type="button" class="btn btn-sm btn-ghost mono" data-prep-key="${escapeHtml(rKey)}" title="Open Call / WhatsApp / Email Prep">PREP</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-prep-key="${escapeHtml(rKey)}" title="Open Outreach &amp; Discovery Prep">PREP</button>
               <button type="button" class="btn btn-sm btn-ghost mono" data-edit-type="${r.type}" data-edit-id="${escapeHtml(r.id)}">LOG</button>
-              <button type="button" class="btn btn-sm btn-danger mono" data-del-type="${r.type}" data-del-id="${escapeHtml(r.id)}">✕</button>
+              <button type="button" class="btn btn-sm btn-danger mono" data-del-type="${r.type}" data-del-id="${escapeHtml(r.id)}" title="Delete task">✕</button>
             </td>
           </tr>`;
         })
@@ -2274,18 +2869,42 @@ Regards,
       tbody.querySelectorAll("[data-edit-id]").forEach((btn) => {
         btn.addEventListener("click", () => {
           if (btn.dataset.editType === "kill-test") openExperimentModal(btn.dataset.editId, null);
+          else if (btn.dataset.editType === "bet") openBetEditModal(btn.dataset.editId);
           else openBuyerModal(btn.dataset.editId);
         });
       });
       tbody.querySelectorAll("[data-del-id]").forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
+          const delType = btn.dataset.delType;
+          const delId = btn.dataset.delId;
+          if (delType === "bet") {
+            if (storageMode === "local-disk") {
+              try {
+                const res = await fetch(`/api/decision/bets/${encodeURIComponent(delId)}`, { method: "DELETE" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                await syncStateFromDisk({ forceRefresh: true });
+                renderAll();
+                showVentureToast("Deleted validation bet.", "info");
+                return;
+              } catch (err) {
+                showVentureToast(`Could not delete bet: ${err.message}`, "error");
+                return;
+              }
+            }
+            mutateState(() => {
+              state.validationBets = (state.validationBets || []).filter((x) => x.id !== delId);
+            });
+            showVentureToast("Deleted validation bet.", "info");
+            return;
+          }
           mutateState(() => {
-            if (btn.dataset.delType === "kill-test") {
-              state.experiments = state.experiments.filter((x) => x.id !== btn.dataset.delId);
+            if (delType === "kill-test") {
+              state.experiments = state.experiments.filter((x) => x.id !== delId);
             } else {
-              state.buyers = state.buyers.filter((x) => x.id !== btn.dataset.delId);
+              state.buyers = state.buyers.filter((x) => x.id !== delId);
             }
           });
+          showVentureToast("Deleted task.", "info");
         });
       });
     }
@@ -2975,42 +3594,67 @@ Regards,
     refreshGemmaStatus();
   }
 
+  let _ovFilterRaf = 0;
+  function _scheduleOverviewFilterRedraw(fn) {
+    if (typeof requestAnimationFrame !== "function") {
+      fn();
+      return;
+    }
+    if (_ovFilterRaf) cancelAnimationFrame(_ovFilterRaf);
+    _ovFilterRaf = requestAnimationFrame(() => {
+      _ovFilterRaf = 0;
+      fn();
+    });
+  }
+
   function getDecisionCallbacks() {
     return {
+      handlesToasts: true,
       onFilterChange: () => {
-        const uiCtx = buildUiCtx();
-        const cbs = getDecisionCallbacks();
-        if (DecisionUI) {
-          if (DecisionUI.filterState.overviewPlotMode !== "cluster2d") {
-            DecisionUI.renderOverviewParallelAxes(uiCtx, cbs);
-          } else {
-            DecisionUI.renderOpportunityRadar(uiCtx, cbs);
+        _scheduleOverviewFilterRedraw(() => {
+          const uiCtx = buildUiCtx();
+          const cbs = getDecisionCallbacks();
+          if (DecisionUI) {
+            if (DecisionUI.filterState.overviewPlotMode !== "cluster2d") {
+              DecisionUI.renderOverviewParallelAxes(uiCtx, cbs);
+            } else {
+              DecisionUI.renderOpportunityRadar(uiCtx, cbs);
+            }
+            DecisionUI.renderNextBestActionQueue(uiCtx, cbs);
+            const all = (state.candidates || []).filter((c) => !_isCandidateKilled(c));
+            const sg = getEffectiveSelfGraph();
+            renderActiveLimitsChips(sg);
+            const passCnt = all.filter((c) => Engine.evaluateSelfGraphConstraints(c, sg, state.profile).passes).length;
+            const failCnt = all.length - passCnt;
+            const barBrand = document.querySelector("#constraintFilterBar .cfb-brand");
+            if (barBrand) {
+              barBrand.innerHTML = `
+                <span class="cfb-dot ${failCnt > 0 ? "warn" : "ok"}" aria-hidden="true"></span>
+                <span class="mono-tag ${passCnt > 0 ? "tag-emerald" : "tag-amber"}">${passCnt} FIT</span>
+                ${failCnt > 0 ? `<span class="mono-tag tag-crimson">${failCnt} ${DecisionUI.filterState.violationMode === "hide" ? "HIDDEN" : "DIMMED"}</span>` : ""}
+              `;
+            }
+            // Keep Capital Pool telemetry card live with the active constraint slider
+            const liveBudget = Engine.computeBudgetHealth({ ...state, selfGraph: sg });
+            const cashValEl = document.getElementById("kpiCashVal");
+            const cashMetaEl = document.getElementById("kpiCashMeta");
+            if (cashValEl) cashValEl.textContent = formatCurrencyK(liveBudget.netBusinessBalance);
+            if (cashMetaEl) {
+              const rw = computeRunwayInfo(sg, state.profile);
+              cashMetaEl.textContent = `Hard cap ${formatCurrency(liveBudget.hardCap)} · ${rw.metaLabel}`;
+            }
           }
-          DecisionUI.renderNextBestActionQueue(uiCtx, cbs);
-          const all = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) !== "killed");
-          const sg = {
-            ...(state.selfGraph || {}),
-            capitalCeiling: DecisionUI.filterState.capitalCeiling,
-            weeklyHoursAvailable: DecisionUI.filterState.weeklyHoursAvailable,
-            paybackHorizonDays: DecisionUI.filterState.paybackHorizonDays,
-            riskTolerance: DecisionUI.filterState.riskTolerance
-          };
-          const passCnt = all.filter((c) => Engine.evaluateSelfGraphConstraints(c, sg, state.profile).passes).length;
-          const failCnt = all.length - passCnt;
-          const barBrand = document.querySelector("#constraintFilterBar .cfb-brand");
-          if (barBrand) {
-            barBrand.innerHTML = `
-              <span class="cfb-dot ${failCnt > 0 ? "warn" : "ok"}" aria-hidden="true"></span>
-              <span class="mono-tag ${passCnt > 0 ? "tag-emerald" : "tag-amber"}">${passCnt} FIT</span>
-              ${failCnt > 0 ? `<span class="mono-tag tag-crimson">${failCnt} ${DecisionUI.filterState.violationMode === "hide" ? "HIDDEN" : "DIMMED"}</span>` : ""}
-            `;
-          }
-        }
+        });
       },
+      getFreshCtx: () => buildUiCtx(),
       onReloadDecisionState: async () => {
         if (storageMode === "local-disk") {
+          const wasDirty = Boolean(DecisionUI && typeof DecisionUI.isFilterDirty === "function" && DecisionUI.isFilterDirty(state.selfGraph));
           await syncStateFromDisk({ forceRefresh: true });
-          if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+          const stillDirty = Boolean(DecisionUI && typeof DecisionUI.isFilterDirty === "function" && DecisionUI.isFilterDirty(state.selfGraph));
+          if (DecisionUI && !wasDirty && !stillDirty) {
+            DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+          }
           renderAll();
         } else {
           renderAll();
@@ -3028,18 +3672,27 @@ Regards,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(sgPayload)
           });
-          if (res.ok) {
-            const out = await res.json();
-            state.selfGraph = out.selfGraph || sgPayload;
-            if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
-            await syncStateFromDisk({ forceRefresh: true });
-            setSyncPill("ok", "SELF_GRAPH SAVED");
-            return;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to save limits (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
           }
+          const out = await res.json();
+          state.selfGraph = out.selfGraph || sgPayload;
+          if (state.profile && state.selfGraph?.capitalCeiling !== undefined) {
+            state.profile.hardCap = Number(state.selfGraph.capitalCeiling);
+          }
+          if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+          await syncStateFromDisk({ forceRefresh: true });
+          setSyncPill("ok", `LIVE · SQLITE (${state.candidates.length} IDEAS)`);
+          showVentureToast("Saved limits & constraints.", "ok");
+          return;
         }
         mutateState(() => {
           state.selfGraph = sgPayload;
         });
+        showVentureToast("Saved limits & constraints.", "ok");
       },
       onSaveEvidence: async (evPayload) => {
         if (storageMode === "local-disk") {
@@ -3048,15 +3701,20 @@ Regards,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(evPayload)
           });
-          if (res.ok) {
-            await syncStateFromDisk({ forceRefresh: true });
-            const dlg = document.getElementById("opportunityDrawerDialog");
-            const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
-            if (dlg?.open && openOppId && DecisionUI) {
-              DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
-            }
-            return;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to save evidence (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          const dlg = document.getElementById("opportunityDrawerDialog");
+          const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+          if (dlg?.open && openOppId && DecisionUI) {
+            DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+          }
+          showVentureToast("Saved evidence claim.", "ok");
+          return;
         }
         mutateState(() => {
           state.evidenceLedger = state.evidenceLedger || [];
@@ -3066,6 +3724,7 @@ Regards,
           if (idx >= 0) state.evidenceLedger[idx] = rec;
           else state.evidenceLedger.unshift(rec);
         });
+        showVentureToast("Saved evidence claim.", "ok");
       },
       onSaveValidationBet: async (betPayload) => {
         if (storageMode === "local-disk") {
@@ -3074,20 +3733,27 @@ Regards,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(betPayload)
           });
-          if (res.ok) {
-            await syncStateFromDisk({ forceRefresh: true });
-            const dlg = document.getElementById("opportunityDrawerDialog");
-            const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
-            if (dlg?.open && openOppId && DecisionUI) {
-              DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
-            }
-            return;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to save validation bet (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          renderAll();
+          const dlg = document.getElementById("opportunityDrawerDialog");
+          const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+          if (dlg?.open && openOppId && DecisionUI) {
+            DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+          }
+          showVentureToast("Launched validation bet (added to Tasks).", "ok");
+          return;
         }
         mutateState(() => {
           state.validationBets = state.validationBets || [];
           state.validationBets.unshift({ ...betPayload, id: `bet-${Date.now()}` });
         });
+        showVentureToast("Launched validation bet.", "ok");
       },
       onResolveBet: async (betId, status, outcome, updateEvidenceConfidence) => {
         if (storageMode === "local-disk") {
@@ -3096,15 +3762,21 @@ Regards,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status, outcome, updateEvidenceConfidence })
           });
-          if (res.ok) {
-            await syncStateFromDisk({ forceRefresh: true });
-            const dlg = document.getElementById("opportunityDrawerDialog");
-            const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
-            if (dlg?.open && openOppId && DecisionUI) {
-              DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
-            }
-            return;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to resolve validation bet (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          renderAll();
+          const dlg = document.getElementById("opportunityDrawerDialog");
+          const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+          if (dlg?.open && openOppId && DecisionUI) {
+            DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+          }
+          showVentureToast(`Validation bet marked ${status}.`, status === "failed" ? "warn" : "ok");
+          return;
         }
         mutateState(() => {
           const b = (state.validationBets || []).find((x) => x.id === betId);
@@ -3117,6 +3789,7 @@ Regards,
             }
           }
         });
+        showVentureToast(`Validation bet marked ${status}.`, status === "failed" ? "warn" : "ok");
       },
       onKillOpportunity: async (oppId, killReason, triggeredCriteria) => {
         if (storageMode === "local-disk") {
@@ -3125,11 +3798,17 @@ Regards,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ kill_reason: killReason, triggered_criteria: triggeredCriteria })
           });
-          if (res.ok) {
-            await syncStateFromDisk({ forceRefresh: true });
-            setSyncPill("warn", `KILLED → GRAVEYARD (${oppId})`);
-            return;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to move idea to Graveyard (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          renderAll();
+          setSyncPill("warn", `KILLED → GRAVEYARD (${oppId})`);
+          showVentureToast("Moved idea to Graveyard.", "warn");
+          return;
         }
         mutateState(() => {
           const c = (state.candidates || []).find((x) => x.id === oppId);
@@ -3139,6 +3818,7 @@ Regards,
             c.killReason = killReason;
           }
         });
+        showVentureToast("Moved idea to Graveyard.", "warn");
       },
       onRestoreOpportunity: async (oppId) => {
         if (storageMode === "local-disk") {
@@ -3147,11 +3827,17 @@ Regards,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ id: oppId, status: "exploring", kill_reason: "" })
           });
-          if (res.ok) {
-            await syncStateFromDisk({ forceRefresh: true });
-            setSyncPill("ok", `RESTORED ${oppId}`);
-            return;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to restore idea (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          renderAll();
+          setSyncPill("ok", `RESTORED ${oppId}`);
+          showVentureToast("Restored idea from Graveyard.", "ok");
+          return;
         }
         mutateState(() => {
           const c = (state.candidates || []).find((x) => x.id === oppId);
@@ -3161,6 +3847,7 @@ Regards,
             c.killReason = "";
           }
         });
+        showVentureToast("Restored idea from Graveyard.", "ok");
       }
     };
   }
@@ -3180,6 +3867,7 @@ Regards,
       openGemmaDialog: openGemmaCorrelationModal,
       onDismissDuplicate: dismissDuplicatePair,
       onStatusNotice: (msg, tone = "ok") => setSyncPill(tone, msg),
+      onToast: showVentureToast,
       evaluated: getEvaluatedCandidates(),
       candFilter,
       candSort,
@@ -4075,7 +4763,7 @@ Regards,
     form.reset();
 
     const existing = editId ? state.candidates.find((c) => c.id === editId) : null;
-    document.getElementById("candidateDialogTitle").textContent = existing ? "EDIT_CANDIDATE_KILL_SHEET" : "NEW_CANDIDATE_KILL_SHEET";
+    document.getElementById("candidateDialogTitle").textContent = existing ? "Edit Idea · Kill Tree" : "New Idea · Kill Tree";
     document.getElementById("candId").value = existing ? existing.id : "";
     document.getElementById("candName").value = existing ? existing.name : "";
     document.getElementById("candTrack").value = existing ? existing.track : "Hybrid Appliance";
@@ -4217,6 +4905,10 @@ Regards,
     });
     document.getElementById("taskCandFilter").addEventListener("change", (e) => {
       taskCandFilter = e.target.value;
+      renderTasks();
+    });
+    document.getElementById("taskShowGraveyardToggle")?.addEventListener("change", (e) => {
+      taskShowGraveyard = Boolean(e.target.checked);
       renderTasks();
     });
     document.getElementById("addExperimentBtn").addEventListener("click", () => openExperimentModal(null, null));
@@ -4365,9 +5057,11 @@ Regards,
           if (det) det.open = true;
           renderBeliefUpdatesLog();
           setSyncPill("ok", `BELIEF_LOGGED · ${timeHHMMSS()}`);
+          showVentureToast("Saved belief update.", "ok");
           return;
         } catch (err) {
           setSyncPill("warn", `BELIEF_NET_ERR · ${err.message}`);
+          showVentureToast(`Error saving belief: ${err.message}`, "error");
           return;
         }
       }
@@ -4390,6 +5084,7 @@ Regards,
       if (det) det.open = true;
       renderBeliefUpdatesLog();
       setSyncPill("ok", `BELIEF_LOGGED · ${timeHHMMSS()}`);
+      showVentureToast("Saved belief update.", "ok");
     });
 
     document.getElementById("addCandidateBtn").addEventListener("click", () => openCandidateModal(null));
@@ -4565,6 +5260,7 @@ Regards,
         else state.candidates.unshift(record);
       });
       document.getElementById("candidateDialog").close("save");
+      showVentureToast(existing ? "Updated idea." : "Added new idea.", "ok");
     });
 
     // Experiment submit
@@ -4597,6 +5293,7 @@ Regards,
         else state.experiments.unshift(record);
       });
       document.getElementById("experimentDialog").close("save");
+      showVentureToast(existing ? "Updated kill-test." : "Created kill-test.", "ok");
     });
 
     // Buyer submit
@@ -4645,6 +5342,7 @@ Regards,
         }
       });
       document.getElementById("buyerDialog").close("save");
+      showVentureToast("Saved buyer outreach log.", "ok");
     });
 
     // Entity modal submit (SQLite /api/entities)
@@ -4703,6 +5401,7 @@ Regards,
         });
       }
       document.getElementById("entityDialog").close("save");
+      showVentureToast("Saved ecosystem entity.", "ok");
     });
 
     // Simulator bindings
@@ -4843,6 +5542,7 @@ Regards,
         state.focusLog.entries.unshift({ date: todayISO(), type, hours, note });
       });
       document.getElementById("focusLogDialog").close("save");
+      showVentureToast("Logged focus time.", "ok");
     });
 
     // Weekly Retrospection & Coherence Audit modals (v3.4)
@@ -4978,6 +5678,9 @@ Regards,
         }
       }
       downloadFile(`Aibo_Snapshot_${todayISO()}.md`, md, "text/markdown");
+    });
+    document.getElementById("headerResearchQueueBtn")?.addEventListener("click", () => {
+      switchTab("queue");
     });
     document.getElementById("headerGeminiIngestBtn")?.addEventListener("click", () => {
       if (DecisionUI) DecisionUI.openGeminiIngestModal(buildUiCtx(), null, getDecisionCallbacks());
@@ -5365,13 +6068,18 @@ Regards,
           const resp = await fetch("./data/sample_decision_seed.json", { cache: "no-store" });
           const seedJson = await resp.json();
           state = mergeWithSeed(seedJson);
-          saveStateLocal();
+          bumpStateRevision();
+          try {
+            if (CacheStore) CacheStore.set("state_snapshot", state, { source: storageMode });
+            if ((state.candidates || []).length <= 300) localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(state));
+          } catch (_) {}
         }
         if (DecisionUI && state.selfGraph) {
           DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
         }
         renderAll();
         setSyncPill("ok", "EXAMPLE PROJECT LOADED");
+        showVentureToast("Loaded sample workspace.", "ok");
       },
       backupWorkspace: async () => {
         if (storageMode === "local-disk") {
@@ -5389,13 +6097,18 @@ Regards,
           await syncStateFromDisk({ forceRefresh: true });
         } else {
           state = createEmptyStateShell();
-          saveStateLocal();
+          bumpStateRevision();
+          try {
+            if (CacheStore) CacheStore.set("state_snapshot", state, { source: storageMode });
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(state));
+          } catch (_) {}
         }
         if (DecisionUI && state.selfGraph) {
           DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
         }
         renderAll();
         setSyncPill("ok", "BLANK SLATE READY (0 IDEAS)");
+        showVentureToast("Cleared workspace to blank slate.", "info");
       },
       openHelpQuickstart: () => openHelpGlossary(""),
       openHelpGlossaryTab: (sec = "") => openHelpGlossary(sec || "rubric")
@@ -5424,12 +6137,12 @@ Regards,
 
   function updateNavCounts() {
     const focus = Engine.computeFocusMetrics(state);
-    const now = new Date();
-    const endStr = state.profile.runwayEnd || "2027-12-04";
-    const end = new Date(endStr + "T00:00:00");
-    const daysLeft = Math.max(0, Math.round((end - now) / 86400000));
+    const runway = computeRunwayInfo(state.selfGraph, state.profile);
+    const daysLeft = runway.daysLeft;
 
-    document.getElementById("navTaskCount").textContent = String((state.experiments || []).length + (state.buyers || []).length);
+    document.getElementById("navTaskCount").textContent = String(
+      buildUnifiedTasks(false).length
+    );
     document.getElementById("navFindCount").textContent = String((state.candidates || []).length);
     const thCountEl = document.getElementById("navThoughtCount");
     if (thCountEl) thCountEl.textContent = String((state.thoughts || []).filter((t) => t.status !== "archived").length);
@@ -5444,6 +6157,14 @@ Regards,
       const grvCnt = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) === "killed").length;
       grvCountEl.textContent = String(grvCnt);
     }
+    const qSum = state.researchQueueSummary || {};
+    const qActive = Number(qSum.active || 0);
+    const qCountEl = document.getElementById("navQueueCount");
+    if (qCountEl) qCountEl.textContent = String(qActive);
+    const qMoreEl = document.getElementById("navQueueMoreCount");
+    if (qMoreEl) qMoreEl.textContent = String(qActive);
+    const qAlertDot = document.getElementById("navAlertDot");
+    if (qAlertDot) qAlertDot.classList.toggle("hidden", !(Number(qSum.highAlerts || 0) > 0));
     document.getElementById("navDaysCount").textContent = `${daysLeft}D`;
 
     const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
@@ -5475,6 +6196,9 @@ Regards,
     } else if (tab === "ideas" && dirtyTabs.has("ideas")) {
       dirtyTabs.delete("ideas");
       renderFindings();
+    } else if (tab === "queue" && QueueUI) {
+      dirtyTabs.delete("queue");
+      QueueUI.renderQueueView(buildUiCtx(), getDecisionCallbacks());
     } else if (tab === "telemetry" && dirtyTabs.has("telemetry")) {
       dirtyTabs.delete("telemetry");
       renderTelemetry();
@@ -5523,6 +6247,46 @@ Regards,
     } catch (_) {}
   }
 
+  let sseSource = null;
+  let sseSyncTimer = null;
+
+  function connectLiveEvents() {
+    if (storageMode !== "local-disk" || typeof window === "undefined" || typeof window.EventSource !== "function") return;
+    if (sseSource) {
+      try {
+        sseSource.close();
+      } catch (_) {}
+      sseSource = null;
+    }
+    try {
+      const es = new window.EventSource("/api/events");
+      sseSource = es;
+      es.addEventListener("connected", () => {
+        setSyncPill("ok", `LIVE · SQLITE (${state.candidates.length} IDEAS)`);
+      });
+      es.addEventListener("db_changed", () => {
+        if (sseSyncTimer) clearTimeout(sseSyncTimer);
+        sseSyncTimer = setTimeout(async () => {
+          const wasDirty = Boolean(DecisionUI && typeof DecisionUI.isFilterDirty === "function" && DecisionUI.isFilterDirty(state.selfGraph));
+          if (CacheStore && typeof CacheStore.del === "function") {
+            await CacheStore.del("state_snapshot").catch(() => {});
+            await CacheStore.del("resources_snapshot").catch(() => {});
+          }
+          await syncStateFromDisk({ forceRefresh: true });
+          const stillDirty = Boolean(DecisionUI && typeof DecisionUI.isFilterDirty === "function" && DecisionUI.isFilterDirty(state.selfGraph));
+          if (DecisionUI && state.selfGraph && !wasDirty && !stillDirty) {
+            DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+          }
+          renderAll();
+          setSyncPill("ok", `LIVE · SQLITE (${state.candidates.length} IDEAS)`);
+        }, 160);
+      });
+      es.onerror = () => {
+        setSyncPill("warn", `RECONNECTING SSE… (${state.candidates.length} CACHED)`);
+      };
+    } catch (_) {}
+  }
+
   async function boot() {
     setupColorScheme();
     setupDialogFallbacks();
@@ -5565,6 +6329,7 @@ Regards,
       });
     }
     refreshResearchCursor();
+    connectLiveEvents();
     if (bgPollTimer) clearInterval(bgPollTimer);
     bgPollTimer = setInterval(async () => {
       if (storageMode !== "local-disk") return;

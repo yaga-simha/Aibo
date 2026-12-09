@@ -2,16 +2,60 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aibo.local/meta/schemas/gemini_research_response.schema.json",
   "title": "Aibo Gemini Bidirectional Research Response Schema",
-  "description": "Strict JSON contract returned by Gemini inside a fenced json code block for gap research, spark-to-opportunity synthesis, and cross-idea pattern analysis.",
+  "description": "Strict JSON contract returned by Gemini inside a fenced json code block for gap research, compact belief verdicts, spark-to-opportunity synthesis, and cross-idea pattern analysis.",
   "type": "object",
-  "required": ["schema_version", "evidence_atoms"],
+  "required": ["schema_version"],
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1.0", "1.1"]
+      "enum": ["1.0", "1.1", "1.2", "1.3"]
+    },
+    "job_id": {
+      "type": ["string", "null"],
+      "description": "Optional Aibo research_jobs ID for matching inbox file drops or autonomous submissions."
     },
     "target_opportunity_id": {
       "type": ["string", "null"]
+    },
+    "belief_id": {
+      "type": ["string", "null"],
+      "description": "Target Evidence/Belief ID under investigation (compact v1.2 verdict mode)."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["supported", "refuted", "inconclusive", "verified", "contradicted"]
+    },
+    "confidence_delta": {
+      "type": "number",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "evidence_quotes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "source_urls": {
+      "oneOf": [
+        { "type": "array", "items": { "type": "string" } },
+        { "type": "string" }
+      ]
+    },
+    "source_url": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
+    "recommended_next_gap": {
+      "type": "string"
+    },
+    "triggered_kill_criteria": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "recommended_kill_criteria_triggered": {
+      "type": "array",
+      "items": { "type": "string" }
     },
     "opportunity_updates": {
       "type": "object",
@@ -65,7 +109,7 @@
       "minItems": 0,
       "items": {
         "type": "object",
-        "required": ["claim", "category", "confidence", "risk_weight"],
+        "required": ["claim", "category", "confidence"],
         "properties": {
           "id": { "type": "string" },
           "claim": { "type": "string", "minLength": 8 },
@@ -82,12 +126,35 @@
             "minimum": 1,
             "maximum": 5
           },
+          "risk_score": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
           "evidence_mode": {
             "type": "string",
             "enum": ["desk", "market"],
             "default": "desk"
           },
+          "commitment_tier": {
+            "type": "string",
+            "enum": ["desk", "opinion", "time", "cash"]
+          },
+          "bayesian_prior_pct": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "bayesian_posterior_pct": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
           "source_url": { "type": "string" },
+          "source_urls": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
           "contradicts_id": { "type": ["string", "null"] },
           "stance": {
             "type": "string",

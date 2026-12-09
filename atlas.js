@@ -11,6 +11,9 @@
     parallelScale: "focus", // "focus" | "full"
     parallelSpread: true,
     parallelOrder: [],
+    enabledParallelAxes: null, // null = load from localStorage / default 6 meta axes
+    showParallelAxesPopover: false,
+    selectedParallelAxisKey: "rawScore",
     brushes: {}, // { [axisKey]: { minVal, maxVal, intent: "more" | "avoid" } }
     showGapDrawer: false,
     gapCopyStatus: "",
@@ -25,6 +28,7 @@
     tagClickMode: "include", // "include" | "exclude"
     searchQuery: "",
     activePreset: "all",
+    includeGraveyard: false,
     selectedTags: new Set(),
     tagCategory: "all",
     paretoSpotlight: false,
@@ -43,6 +47,43 @@
   let panZoomBound = false;
   let parallelDragBound = false;
   let globalKeysBound = false;
+  let renderAtlasRafId = null;
+
+  function isKilledCandidate(c) {
+    if (!c) return false;
+    const raw = String(c.oppStatus || c.status || "").trim().toLowerCase();
+    if (raw === "killed") return true;
+    if (!raw && c.reviewStatus === "dismissed") return true;
+    return false;
+  }
+
+  function resolveEffectiveScores(c, ev, ctx) {
+    if (ev && ev.effectiveScores && typeof ev.effectiveScores === "object") {
+      return ev.effectiveScores;
+    }
+    const stored = (c && c.scores && typeof c.scores === "object") ? c.scores : {};
+    const hasNonZero = Object.values(stored).some((v) => Number(v || 0) > 0);
+    if (hasNonZero) return stored;
+    const Engine = root.VentureEngine;
+    if (Engine && typeof Engine.computeHeuristicScores === "function") {
+      const heur = Engine.computeHeuristicScores(c, ctx?.state?.profile, ctx?.state?.buyers);
+      if (heur && typeof heur === "object") return heur;
+    }
+    return stored;
+  }
+
+  function scheduleRenderAtlas(ctx) {
+    if (typeof requestAnimationFrame !== "function") {
+      renderAtlas(ctx);
+      return;
+    }
+    latestCtx = ctx;
+    if (renderAtlasRafId !== null) return;
+    renderAtlasRafId = requestAnimationFrame(() => {
+      renderAtlasRafId = null;
+      if (latestCtx) renderAtlas(latestCtx);
+    });
+  }
 
   function formatStrandChipLabel(name) {
     const raw = String(name || "").replace(/\s+/g, " ").trim();
@@ -191,10 +232,13 @@
       case "days":
         return (v) => `${Math.round(v)}d`;
       case "k2":
+      case "currencyK2":
         return (v) => `${root.VentureEngine?.getCurrencyConfig?.().symbol || "$"}${Number(v).toFixed(2)}k`;
       case "k1":
+      case "currencyK1":
         return (v) => `${root.VentureEngine?.getCurrencyConfig?.().symbol || "$"}${Number(v).toFixed(1)}k`;
       case "k0":
+      case "currencyK0":
         return (v) => `${root.VentureEngine?.getCurrencyConfig?.().symbol || "$"}${Math.round(v)}k`;
       case "umo":
         return (v) => `${Math.round(v)} u/mo`;
@@ -248,18 +292,54 @@
       fmt: makeFormatter(d.fmtType),
       tick: makeFormatter(d.tickType)
     }));
-    replaceArrayInPlace(DIMS, nextDims);
+    const extraDimsCatalog = [
+      { key: "marketPull", label: "Market Pull [0-100 pts]", title: "MARKET PULL", unit: "pts (0-100)", hint: "Higher -> stronger commercial pull", min: 0, max: 100, fmtType: "score100", tickType: "int" },
+      { key: "personalEdge", label: "Personal Edge [0-100 pts]", title: "PERSONAL EDGE", unit: "pts (0-100)", hint: "Higher -> stronger skill/asset fit", min: 0, max: 100, fmtType: "score100", tickType: "int" },
+      { key: "confidencePct", label: "Confidence [%]", title: "CONFIDENCE", unit: "% proof", hint: "Higher -> more verified buyer/market proof", min: 0, max: 100, fmtType: "pct0", tickType: "pct0" },
+      { key: "interestFit", label: "Interest Fit [%]", title: "INTEREST FIT", unit: "% curiosity", hint: "Higher -> stronger founder curiosity alignment", min: 0, max: 100, fmtType: "pct0", tickType: "pct0" },
+      { key: "effortScore", label: "Founder Effort [0-100]", title: "FOUNDER EFFORT", unit: "pts (0-100)", hint: "Lower <- less founder time & capital strain", min: 0, max: 100, fmtType: "int", tickType: "int" }
+    ]
+      .filter((ex) => !nextDims.some((d) => d.key === ex.key))
+      .map((ex) => ({ ...ex, fmt: makeFormatter(ex.fmtType), tick: makeFormatter(ex.tickType) }));
+    replaceArrayInPlace(DIMS, [...nextDims, ...extraDimsCatalog]);
 
-    const nextParallel = (tax.parallelAxes || []).map((ax) => ({
+    const nextParallelBase = (tax.parallelAxes || []).map((ax) => ({
       ...ax,
-      fmt: makeFormatter(ax.fmtType)
+      fmt: makeFormatter(ax.fmtType),
+      isExtra: false
     }));
+    const extraParallelCatalog = [
+      { key: "interestFit", label: "INTEREST FIT", unit: "%", hint: "Higher = stronger curiosity alignment", min: 0, max: 100, invert: false, fmtType: "pct0", isExtra: true },
+      { key: "marketPull", label: "MARKET PULL", unit: "pts (0-100)", hint: "Higher = stronger commercial pull", min: 0, max: 100, invert: false, fmtType: "int", isExtra: true },
+      { key: "personalEdge", label: "PERS. EDGE", unit: "pts (0-100)", hint: "Higher = stronger skill/asset fit", min: 0, max: 100, invert: false, fmtType: "int", isExtra: true },
+      { key: "confidencePct", label: "CONFIDENCE", unit: "%", hint: "Higher = more verified proof", min: 0, max: 100, invert: false, fmtType: "pct0", isExtra: true },
+      { key: "weeklyHours", label: "WEEKLY HRS", unit: "h/wk", hint: "Top = fewer hours/wk", min: 0, max: 60, invert: true, fmtType: "int", isExtra: true },
+      { key: "effortScore", label: "EFFORT", unit: "0-100 ↓", hint: "Top = lower founder strain", min: 0, max: 100, invert: true, fmtType: "int", isExtra: true }
+    ].filter((ex) => !nextParallelBase.some((b) => b.key === ex.key)).map((ex) => ({ ...ex, fmt: makeFormatter(ex.fmtType) }));
+
+    const nextParallel = [...nextParallelBase, ...extraParallelCatalog];
     replaceArrayInPlace(PARALLEL_AXES, nextParallel);
 
     const validOrderKeys = new Set(nextParallel.map((a) => a.key));
     localState.parallelOrder = localState.parallelOrder.filter((k) => validOrderKeys.has(k));
     for (const ax of nextParallel) {
       if (!localState.parallelOrder.includes(ax.key)) localState.parallelOrder.push(ax.key);
+    }
+
+    const defaultEnabled = nextParallelBase.map((a) => a.key);
+    if (!localState.enabledParallelAxes) {
+      let savedEnabled = null;
+      try {
+        savedEnabled = JSON.parse(localStorage.getItem("aibo_atlas_parallel_axes_v1") || "null");
+      } catch (_) {}
+      const cleanEnabled = Array.isArray(savedEnabled) ? savedEnabled.filter((k) => validOrderKeys.has(k)) : [];
+      localState.enabledParallelAxes = cleanEnabled.length >= 2 ? cleanEnabled : defaultEnabled;
+    } else {
+      localState.enabledParallelAxes = localState.enabledParallelAxes.filter((k) => validOrderKeys.has(k));
+      if (localState.enabledParallelAxes.length < 2) localState.enabledParallelAxes = defaultEnabled;
+    }
+    if (!localState.enabledParallelAxes.includes(localState.selectedParallelAxisKey)) {
+      localState.selectedParallelAxisKey = localState.enabledParallelAxes[0] || nextParallel[0]?.key || "rawScore";
     }
 
     populateAxisSelects();
@@ -316,16 +396,38 @@
           totalItemCount: 0
         };
 
+    const mcda = Engine && typeof Engine.computeOpportunityMcda === "function"
+      ? Engine.computeOpportunityMcda(
+          c,
+          ctx.state?.selfGraph,
+          ctx.state?.evidenceLedger || [],
+          ctx.state?.validationBets || [],
+          ctx.state?.profile,
+          ctx.state?.buyers || [],
+          ctx.state?.experiments || []
+        )
+      : null;
+
+    const effScores = resolveEffectiveScores(c, ev, ctx);
+    const pbDays = Math.max(1, Number(c.paybackDays ?? c.payback_days ?? parseSpeedDays(c.timeToCash)));
+
     return {
       rawScore: ev.rawScore,
       effectiveReadiness: ev.effectiveReadiness,
       grossMarginPct: Math.max(0, calc.grossMarginPct),
-      timeToCashDays: Math.max(1, parseSpeedDays(c.timeToCash)),
+      timeToCashDays: pbDays,
+      paybackDays: pbDays,
       capitalAtRiskK: Number((calc.totalCapitalAtRisk / divK).toFixed(2)),
       annualSurplusK: Number((calc.annualNetSurplus / divK).toFixed(2)),
       livingBe: Math.max(1, calc.livingBreakEvenUnitsMo || 1),
-      moat: Number(c.scores?.softwareAiMoat || 0),
-      channelReach: Number(c.scores?.channelReach || 0),
+      moat: Number(effScores.softwareAiMoat || 0),
+      channelReach: Number(effScores.channelReach || 0),
+      marketPull: Number(mcda?.market_pull ?? ev.rawScore),
+      personalEdge: Number(mcda?.personal_edge ?? 50),
+      confidencePct: Number(mcda?.confidence ?? 0),
+      interestFit: Number(mcda?.interest_fit ?? 50),
+      weeklyHours: Number(c.requiredWeeklyHours ?? c.required_weekly_hours ?? 12),
+      effortScore: Number(mcda?.effort ?? 50),
       sellPrice: Number(econ.sellPrice || 0),
       linksCount: links.length,
       notesCount,
@@ -610,6 +712,83 @@
         }
       }
     }
+  }
+
+  function relaxScatterLabels(entries, padL, padT, plotW, plotH) {
+    const out = new Map();
+    if (!entries || !entries.length) return out;
+    if (entries.length > 120) {
+      for (const e of entries) {
+        const flipLeft = e.px + e.rad + 4 + e.w > padL + plotW - 4;
+        out.set(e.id, {
+          lx: flipLeft ? e.px - e.rad - 4 : e.px + e.rad + 4,
+          ly: e.py + 3,
+          anchor: flipLeft ? "end" : "start"
+        });
+      }
+      return out;
+    }
+
+    const boxes = entries.map((e) => {
+      const flipLeft = e.px + e.rad + 4 + e.w > padL + plotW - 4;
+      const anchor = flipLeft ? "end" : "start";
+      const lx = flipLeft ? e.px - e.rad - 4 : e.px + e.rad + 4;
+      const ly = e.py + 3;
+      const x0 = anchor === "start" ? lx : lx - e.w;
+      return {
+        id: e.id,
+        px: e.px,
+        py: e.py,
+        rad: e.rad,
+        anchor,
+        w: e.w,
+        h: 11,
+        lx,
+        ly,
+        x0,
+        y0: ly - 9
+      };
+    });
+
+    const minY = padT + 4;
+    const maxY = padT + plotH - 12;
+    for (let iter = 0; iter < 18; iter++) {
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const overlapX = Math.min(a.x0 + a.w, b.x0 + b.w) - Math.max(a.x0, b.x0);
+          const overlapY = Math.min(a.y0 + a.h, b.y0 + b.h) - Math.max(a.y0, b.y0);
+          if (overlapX > 0 && overlapY > 0) {
+            const pushY = (overlapY + 1.5) * 0.52;
+            if (a.y0 <= b.y0) {
+              a.y0 -= pushY;
+              b.y0 += pushY;
+            } else {
+              a.y0 += pushY;
+              b.y0 -= pushY;
+            }
+          }
+        }
+        // Nudge label vertically clear of other nearby bubble circles
+        const box = boxes[i];
+        for (let k = 0; k < boxes.length; k++) {
+          if (i === k) continue;
+          const dot = boxes[k];
+          const nearX = dot.px + dot.rad + 2 > box.x0 && dot.px - dot.rad - 2 < box.x0 + box.w;
+          const nearY = dot.py + dot.rad + 2 > box.y0 && dot.py - dot.rad - 2 < box.y0 + box.h;
+          if (nearX && nearY) {
+            box.y0 += box.y0 + box.h * 0.5 <= dot.py ? -4 : 4;
+          }
+        }
+        box.y0 = Math.max(minY, Math.min(maxY, box.y0));
+      }
+    }
+
+    for (const b of boxes) {
+      out.set(b.id, { lx: b.lx, ly: b.y0 + 9, anchor: b.anchor });
+    }
+    return out;
   }
 
   function renderRadarSvg(m, colStroke) {
@@ -1006,14 +1185,19 @@
 
   function getOrderedParallelAxes() {
     const byKey = new Map(PARALLEL_AXES.map((a) => [a.key, a]));
+    const enabledSet = new Set(
+      Array.isArray(localState.enabledParallelAxes) && localState.enabledParallelAxes.length >= 2
+        ? localState.enabledParallelAxes
+        : PARALLEL_AXES.filter((a) => !a.isExtra).map((a) => a.key)
+    );
     const res = [];
     for (const k of localState.parallelOrder) {
-      if (byKey.has(k)) res.push(byKey.get(k));
+      if (byKey.has(k) && enabledSet.has(k)) res.push(byKey.get(k));
     }
     for (const ax of PARALLEL_AXES) {
-      if (!res.some((r) => r.key === ax.key)) res.push(ax);
+      if (enabledSet.has(ax.key) && !res.some((r) => r.key === ax.key)) res.push(ax);
     }
-    return res;
+    return res.length >= 2 ? res : PARALLEL_AXES.slice(0, 6);
   }
 
   function computeDynamicAxes(plotted) {
@@ -1068,10 +1252,20 @@
 
   function stepMatchedStrand(delta) {
     if (!latestParallelMeta || !latestParallelMeta.matched?.length || !latestCtx) return;
-    const list = latestParallelMeta.matched;
+    const dynAxes = latestParallelMeta.dynamicAxes || [];
+    const selAx = dynAxes.find((a) => a.key === localState.selectedParallelAxisKey) || dynAxes[0];
+    const list = [...latestParallelMeta.matched];
+    if (selAx) {
+      list.sort((a, b) => {
+        const av = Number(a.metrics?.[selAx.key] ?? 0);
+        const bv = Number(b.metrics?.[selAx.key] ?? 0);
+        if (av !== bv) return selAx.invert ? av - bv : bv - av;
+        return String(a.candidate.id).localeCompare(String(b.candidate.id));
+      });
+    }
     const curId = localState.pinnedId || localState.hoveredId;
     const idx = list.findIndex((p) => p.candidate.id === curId);
-    const nextIdx = idx === -1 ? 0 : (idx + delta + list.length) % list.length;
+    const nextIdx = idx === -1 ? (delta >= 0 ? 0 : list.length - 1) : (idx + delta + list.length) % list.length;
     const nextId = list[nextIdx].candidate.id;
     localState.pinnedId = nextId;
     localState.hoveredId = nextId;
@@ -1169,11 +1363,20 @@
     if (globalKeysBound || typeof window === "undefined") return;
     globalKeysBound = true;
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && localState.layoutMode === "fullscreen") {
-        localState.layoutMode = "split";
-        applyLayoutModeUi();
-        if (latestCtx) renderAtlas(latestCtx);
-        return;
+      if (e.key === "Escape") {
+        const pop = document.getElementById("atlasViewOptionsPopover");
+        const popBtn = document.getElementById("atlasViewOptionsBtn");
+        if (pop && !pop.classList.contains("hidden")) {
+          pop.classList.add("hidden");
+          if (popBtn) popBtn.setAttribute("aria-expanded", "false");
+          return;
+        }
+        if (localState.layoutMode === "fullscreen") {
+          localState.layoutMode = "split";
+          applyLayoutModeUi();
+          if (latestCtx) renderAtlas(latestCtx);
+          return;
+        }
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const ideasTab = document.getElementById("tab-ideas");
@@ -1240,14 +1443,13 @@
     if (!svg || parallelDragBound) return;
     parallelDragBound = true;
 
-    let dragState = null; // { axKey, mode: 'new'|'move'|'top'|'bot', startY, origTopY, origBotY }
+    let dragState = null; // { svgRect, axKey, mode: 'new'|'move'|'top'|'bot', startY, origTopY, origBotY }
     let rafPending = false;
 
-    const toSvgY = (clientY) => {
-      const rect = svg.getBoundingClientRect();
+    const toSvgY = (svgRect, clientY) => {
       const { h: H } = getSvgDims();
-      if (!rect.height) return 0;
-      return ((clientY - rect.top) / rect.height) * H;
+      if (!svgRect || !svgRect.height) return 0;
+      return ((clientY - svgRect.top) / svgRect.height) * H;
     };
 
     svg.addEventListener("pointerdown", (e) => {
@@ -1262,14 +1464,16 @@
       if (!ax) return;
       e.preventDefault();
 
+      const svgRect = svg.getBoundingClientRect();
       const { topY, botY } = latestParallelMeta;
-      const yNow = Math.max(topY, Math.min(botY, toSvgY(e.clientY)));
+      const yNow = Math.max(topY, Math.min(botY, toSvgY(svgRect, e.clientY)));
       const existing = localState.brushes[axKey];
 
       if (handleEl && existing) {
         const yA = valToY(existing.minVal, ax, topY, botY);
         const yB = valToY(existing.maxVal, ax, topY, botY);
         dragState = {
+          svgRect,
           axKey,
           mode: handleEl.dataset.brushHandle === "top" ? "top" : "bot",
           startY: yNow,
@@ -1281,6 +1485,7 @@
         const yB = valToY(existing.maxVal, ax, topY, botY);
         rectEl.classList.add("dragging");
         dragState = {
+          svgRect,
           axKey,
           mode: "move",
           startY: yNow,
@@ -1289,6 +1494,7 @@
         };
       } else {
         dragState = {
+          svgRect,
           axKey,
           mode: "new",
           startY: yNow,
@@ -1313,7 +1519,7 @@
       const { dynamicAxes, topY, botY } = latestParallelMeta;
       const ax = dynamicAxes.find((a) => a.key === dragState.axKey);
       if (!ax) return;
-      const yCur = Math.max(topY, Math.min(botY, toSvgY(e.clientY)));
+      const yCur = Math.max(topY, Math.min(botY, toSvgY(dragState.svgRect, e.clientY)));
       let y1 = dragState.origTopY;
       let y2 = dragState.origBotY;
 
@@ -1356,7 +1562,7 @@
 
     const onUp = (e) => {
       if (!dragState) return;
-      const wasNewTap = dragState.mode === "new" && Math.abs(toSvgY(e.clientY) - dragState.startY) < 4;
+      const wasNewTap = dragState.mode === "new" && Math.abs(toSvgY(dragState.svgRect, e.clientY) - dragState.startY) < 4;
       if (wasNewTap) {
         delete localState.brushes[dragState.axKey];
       }
@@ -1399,10 +1605,31 @@
       renderAtlas(latestCtx);
     });
 
+    let searchDebounceTimer = null;
     document.getElementById("atlasSearchInput")?.addEventListener("input", (e) => {
-      localState.searchQuery = e.target.value.trim().toLowerCase();
-      renderAtlas(latestCtx);
+      const nextQ = e.target.value.trim().toLowerCase();
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        localState.searchQuery = nextQ;
+        renderAtlas(latestCtx);
+      }, 100);
     });
+
+    const viewOptsBtn = document.getElementById("atlasViewOptionsBtn");
+    const viewOptsPop = document.getElementById("atlasViewOptionsPopover");
+    if (viewOptsBtn && viewOptsPop) {
+      viewOptsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isHidden = viewOptsPop.classList.toggle("hidden");
+        viewOptsBtn.setAttribute("aria-expanded", String(!isHidden));
+      });
+      document.addEventListener("click", (e) => {
+        if (!viewOptsPop.classList.contains("hidden") && !viewOptsPop.contains(e.target) && e.target !== viewOptsBtn) {
+          viewOptsPop.classList.add("hidden");
+          viewOptsBtn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
 
     document.getElementById("atlasModeToggle")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-atlas-mode]");
@@ -1473,10 +1700,43 @@
       renderAtlas(latestCtx);
     });
 
+    const grvToggle = document.getElementById("atlasIncludeGraveyardToggle");
+    if (grvToggle) {
+      grvToggle.checked = Boolean(localState.includeGraveyard);
+      grvToggle.addEventListener("change", () => {
+        if (latestCtx?.candFilter === "killed") {
+          localState.includeGraveyard = Boolean(grvToggle.checked);
+          if (!grvToggle.checked) {
+            const allPill = document.querySelector('#candFilterPills [data-filter="all"]');
+            if (allPill) {
+              allPill.click();
+              return;
+            }
+          }
+        } else {
+          localState.includeGraveyard = Boolean(grvToggle.checked);
+        }
+        if (latestCtx) renderAtlas(latestCtx);
+      });
+    }
+
     const svg = document.getElementById("atlasClusterSvg");
     if (svg && !panZoomBound) {
       panZoomBound = true;
       bindParallelBrushInteraction(svg);
+      let panZoomRaf = false;
+      const scheduleViewBox = () => {
+        if (typeof requestAnimationFrame !== "function") {
+          applySvgViewBox(svg);
+          return;
+        }
+        if (panZoomRaf) return;
+        panZoomRaf = true;
+        requestAnimationFrame(() => {
+          panZoomRaf = false;
+          applySvgViewBox(svg);
+        });
+      };
       svg.addEventListener("wheel", (e) => {
         if (localState.viewMode !== "scatter") return;
         e.preventDefault();
@@ -1498,7 +1758,7 @@
           localState.panX = 0;
           localState.panY = 0;
         }
-        applySvgViewBox(svg);
+        scheduleViewBox();
       }, { passive: false });
 
       let dragging = false;
@@ -1523,13 +1783,13 @@
         const dyWorld = ((e.clientY - startY) / rect.height) * (H / localState.zoom);
         localState.panX = startPanX - dxWorld;
         localState.panY = startPanY - dyWorld;
-        applySvgViewBox(svg);
+        scheduleViewBox();
       });
       svg.addEventListener("pointerup", () => { dragging = false; });
     }
   }
 
-  const LOWER_IS_BETTER_AXES = new Set(["timeToCashDays", "capitalAtRiskK", "livingBe"]);
+  const LOWER_IS_BETTER_AXES = new Set(["timeToCashDays", "paybackDays", "capitalAtRiskK", "livingBe", "weeklyHours", "effortScore"]);
   const CONTENDER_TIERS = new Set(["STRONG_CONTENDER", "LOCK_READY", "SPEC_CONFIRMED", "VALIDATING"]);
 
   function matchesShoppingPreset(item, presetKey) {
@@ -1838,9 +2098,10 @@
         const ev = item.eval;
         const m = item.metrics;
         const cons = m.conservative || {};
+        const effScores = resolveEffectiveScores(c, ev, ctx);
         const barsHtml = rubric
           .map((r) => {
-            const val = Math.round(Number(c.scores?.[r.key] ?? 0));
+            const val = Math.round(Number(effScores?.[r.key] ?? 0));
             const pct = r.max > 0 ? Math.min(100, Math.round((val / r.max) * 100)) : 0;
             const shortLabel = r.shortLabel || r.label;
             const tipText = `${r.label} (0–${r.max} pts)${r.help ? `: ${r.help}` : ""}`;
@@ -2113,11 +2374,20 @@
   }
 
   function renderAtlas(ctx) {
+    if (renderAtlasRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(renderAtlasRafId);
+      renderAtlasRafId = null;
+    }
     latestCtx = ctx;
     bindAtlasControls(ctx);
     setAtlasMode(localState.viewMode);
 
-    const inboxCount = ctx.state.candidates.filter((c) => (c.reviewStatus || "inbox") === "inbox").length;
+    const grvToggle = document.getElementById("atlasIncludeGraveyardToggle");
+    if (grvToggle) {
+      grvToggle.checked = ctx.candFilter === "killed" ? true : Boolean(localState.includeGraveyard);
+    }
+
+    const inboxCount = ctx.state.candidates.filter((c) => !isKilledCandidate(c) && (c.reviewStatus || "inbox") === "inbox").length;
     const inboxBadge = document.getElementById("inboxCountTag");
     if (inboxBadge) inboxBadge.textContent = String(inboxCount);
 
@@ -2160,7 +2430,10 @@
       localState.activeWedgeId = null;
     }
 
-    renderPresetStrip(allEvaluated, ctx);
+    const presetBaseItems = (ctx.candFilter === "killed" || localState.includeGraveyard)
+      ? allEvaluated
+      : allEvaluated.filter((x) => !isKilledCandidate(x.candidate));
+    renderPresetStrip(presetBaseItems, ctx);
 
     let items = allEvaluated;
     if (activeWedge && activeWedge.ideaIdSet) {
@@ -2171,13 +2444,19 @@
     } else if (localState.suspectFilterMode === "only") {
       items = items.filter((x) => isSuspectItem(x));
     }
-    if (ctx.candFilter === "inbox") items = items.filter((x) => (x.candidate.reviewStatus || "inbox") === "inbox");
-    else if (ctx.candFilter === "shortlisted") items = items.filter((x) => x.candidate.reviewStatus === "shortlisted");
-    else if (ctx.candFilter === "automation") items = items.filter((x) => Boolean(x.candidate.flags?.isHybridSoftwareAppliance) && x.eval.allKnockoutsPass);
-    else if (ctx.candFilter === "lowtech") items = items.filter((x) => Boolean(x.candidate.flags?.isQuietLowTech));
-    else if (ctx.candFilter === "meta") items = items.filter((x) => x.candidate.ideaKind === "meta");
-    else if (ctx.candFilter === "outside") items = items.filter((x) => x.eval.limitStatus === "OUT_OF_LIMITS");
-    else if (ctx.candFilter === "killed") items = items.filter((x) => !x.eval.allKnockoutsPass || x.eval.mismatches.length > 0 || x.candidate.reviewStatus === "dismissed");
+    if (ctx.candFilter === "killed") {
+      items = items.filter((x) => isKilledCandidate(x.candidate) || !x.eval.allKnockoutsPass || x.eval.mismatches.length > 0 || x.candidate.reviewStatus === "dismissed");
+    } else {
+      if (!localState.includeGraveyard) {
+        items = items.filter((x) => !isKilledCandidate(x.candidate));
+      }
+      if (ctx.candFilter === "inbox") items = items.filter((x) => (x.candidate.reviewStatus || "inbox") === "inbox");
+      else if (ctx.candFilter === "shortlisted") items = items.filter((x) => x.candidate.reviewStatus === "shortlisted");
+      else if (ctx.candFilter === "automation") items = items.filter((x) => Boolean(x.candidate.flags?.isHybridSoftwareAppliance) && x.eval.allKnockoutsPass);
+      else if (ctx.candFilter === "lowtech") items = items.filter((x) => Boolean(x.candidate.flags?.isQuietLowTech));
+      else if (ctx.candFilter === "meta") items = items.filter((x) => x.candidate.ideaKind === "meta");
+      else if (ctx.candFilter === "outside") items = items.filter((x) => x.eval.limitStatus === "OUT_OF_LIMITS");
+    }
 
     if (localState.activePreset && localState.activePreset !== "all") {
       items = items.filter((x) => matchesShoppingPreset(x, localState.activePreset));
@@ -2244,8 +2523,6 @@
 
       const ctrlBtns = `
         <button type="button" class="legend-ctrl-btn mono" id="atlasClusterAll" title="Show all clusters">${exclCount === 0 ? `ALL (${clustered.length})` : `SHOW ALL (${includedCount}/${totalClusters})`}</button>
-        <button type="button" class="legend-ctrl-btn mono" id="atlasClusterInvert" title="${exclCount > 0 ? "Invert selected ↔ excluded clusters" : "Switch click mode to Exclude and invert filtering"}">⇄ INVERT</button>
-        <button type="button" class="legend-ctrl-btn mono ${localState.tagClickMode === "exclude" ? "is-exclude" : ""}" id="atlasClusterModeBtn" title="Toggle click behavior between Isolate/Include vs Exclude">${localState.tagClickMode === "exclude" ? "CLICK: EXCLUDE" : "CLICK: INCLUDE"}</button>
         <span class="mono-dim" style="font-size:10px">${visibleIdeasCount}/${clustered.length} SHOWN</span>
       `;
 
@@ -2265,24 +2542,6 @@
 
       document.getElementById("atlasClusterAll")?.addEventListener("click", () => {
         localState.excludedClusters.clear();
-        renderAtlas(latestCtx);
-      });
-
-      document.getElementById("atlasClusterInvert")?.addEventListener("click", () => {
-        if (localState.excludedClusters.size === 0) {
-          localState.tagClickMode = localState.tagClickMode === "include" ? "exclude" : "include";
-        } else {
-          const nextExcluded = new Set();
-          for (const k of validKeys) {
-            if (!localState.excludedClusters.has(k)) nextExcluded.add(k);
-          }
-          localState.excludedClusters = nextExcluded;
-        }
-        renderAtlas(latestCtx);
-      });
-
-      document.getElementById("atlasClusterModeBtn")?.addEventListener("click", () => {
-        localState.tagClickMode = localState.tagClickMode === "include" ? "exclude" : "include";
         renderAtlas(latestCtx);
       });
 
@@ -2324,6 +2583,40 @@
     }
 
     applyLayoutModeUi();
+
+    const viewDynEl = document.getElementById("atlasViewOptionsDynamic");
+    if (viewDynEl) {
+      viewDynEl.innerHTML = `
+        <button type="button" class="btn btn-sm btn-ghost mono" id="atlasScaleBtn" title="Toggle Focus scale (clips extreme outliers cleanly) vs Full Range">${localState.parallelScale === "focus" ? "SCALE: FOCUS" : "SCALE: FULL"}</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="atlasSpreadBtn" title="Toggle slight vertical fan-out to separate coincident curves">${localState.parallelSpread ? "SPREAD: ON" : "SPREAD: OFF"}</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="atlasClusterInvert" title="${localState.excludedClusters.size > 0 ? "Invert selected ↔ excluded clusters" : "Switch click mode to Exclude and invert filtering"}">⇄ INVERT</button>
+        <button type="button" class="btn btn-sm ${localState.tagClickMode === "exclude" ? "btn-primary" : "btn-ghost"} mono" id="atlasClusterModeBtn" title="Toggle click behavior between Isolate/Include vs Exclude">${localState.tagClickMode === "exclude" ? "CLICK: EXCLUDE" : "CLICK: INCLUDE"}</button>
+      `;
+      document.getElementById("atlasScaleBtn")?.addEventListener("click", () => {
+        localState.parallelScale = localState.parallelScale === "focus" ? "full" : "focus";
+        renderAtlas(latestCtx);
+      });
+      document.getElementById("atlasSpreadBtn")?.addEventListener("click", () => {
+        localState.parallelSpread = !localState.parallelSpread;
+        renderAtlas(latestCtx);
+      });
+      document.getElementById("atlasClusterInvert")?.addEventListener("click", () => {
+        if (localState.excludedClusters.size === 0) {
+          localState.tagClickMode = localState.tagClickMode === "include" ? "exclude" : "include";
+        } else {
+          const nextExcluded = new Set();
+          for (const k of validKeys) {
+            if (!localState.excludedClusters.has(k)) nextExcluded.add(k);
+          }
+          localState.excludedClusters = nextExcluded;
+        }
+        renderAtlas(latestCtx);
+      });
+      document.getElementById("atlasClusterModeBtn")?.addEventListener("click", () => {
+        localState.tagClickMode = localState.tagClickMode === "include" ? "exclude" : "include";
+        renderAtlas(latestCtx);
+      });
+    }
 
     const svg = document.getElementById("atlasClusterSvg");
     const parallelBarEl = document.getElementById("atlasParallelBar");
@@ -2433,7 +2726,11 @@
     if (svg && !isWedges) {
       if (isParallel) {
         const dynamicAxes = computeDynamicAxes(plotted);
-        const axX = dynamicAxes.map((_, i) => 78 + (i / (dynamicAxes.length - 1)) * (SVG_W - 156));
+        if (!dynamicAxes.some((a) => a.key === localState.selectedParallelAxisKey)) {
+          localState.selectedParallelAxisKey = dynamicAxes[0]?.key || "rawScore";
+        }
+        const selAxisMeta = dynamicAxes.find((a) => a.key === localState.selectedParallelAxisKey) || dynamicAxes[0];
+        const axX = dynamicAxes.map((_, i) => 78 + (i / Math.max(1, dynamicAxes.length - 1)) * (SVG_W - 156));
         const topY = 58;
         const botY = SVG_H - 72;
         latestParallelMeta = { dynamicAxes, axX, topY, botY, dims: { w: SVG_W, h: SVG_H }, matched: latestNavigableList };
@@ -2481,24 +2778,28 @@
           const midVal = ax.fmt(ax.mid);
           const botVal = (ax.invert ? ax.fmt(ax.dMax) : ax.fmt(ax.dMin)) + (ax.invert && ax.hasClippedAbove ? "+" : !ax.invert && ax.hasClippedBelow ? "-" : "");
           const midY = ((topY + botY) / 2).toFixed(1);
-          const leftArrow = i > 0 ? `<text x="${(x - 36).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:-1" title="Move axis left">‹</text>` : "";
-          const rightArrow = i < dynamicAxes.length - 1 ? `<text x="${(x + 36).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:1" title="Move axis right">›</text>` : "";
+          const leftArrow = i > 0 ? `<text x="${(x - 50).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:-1" title="Move axis left">‹</text>` : "";
+          const rightArrow = i < dynamicAxes.length - 1 ? `<text x="${(x + 50).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:1" title="Move axis right">›</text>` : "";
+          const isSelAx = selAxisMeta && ax.key === selAxisMeta.key;
 
           return `
             ${leftArrow}${rightArrow}
-            <line x1="${xStr}" y1="${topY}" x2="${xStr}" y2="${botY}" stroke="var(--chart-axis)" stroke-width="1.3" />
+            <g class="ov-axis-head ${isSelAx ? "is-selected" : ""}" data-axis-select="${ctx.escapeHtml(ax.key)}" tabindex="0" role="button" aria-label="Select ${ctx.escapeHtml(ax.label)} for left/right arrow cycling">
+              <rect x="${(x - 42).toFixed(1)}" y="5" width="84" height="34" rx="5" fill="${isSelAx ? "var(--cyan-soft)" : "transparent"}" stroke="${isSelAx ? "var(--cyan)" : "transparent"}" stroke-width="1" />
+              <text x="${xStr}" y="20" text-anchor="middle" class="matrix-axis-title ${isSelAx ? "ov-axis-title-selected" : ""}">${isSelAx ? "▼ " : ""}${ctx.escapeHtml(ax.label)}</text>
+              <text x="${xStr}" y="34" text-anchor="middle" class="matrix-axis-hint">[${ctx.escapeHtml(ax.unit)}]</text>
+            </g>
+            <line x1="${xStr}" y1="${topY}" x2="${xStr}" y2="${botY}" stroke="${isSelAx ? "var(--cyan)" : "var(--chart-axis)"}" stroke-width="${isSelAx ? "2" : "1.3"}" />
             <line x1="${(x - 5).toFixed(1)}" y1="${topY}" x2="${(x + 5).toFixed(1)}" y2="${topY}" stroke="var(--chart-axis)" />
             <line x1="${(x - 3).toFixed(1)}" y1="${midY}" x2="${(x + 3).toFixed(1)}" y2="${midY}" stroke="var(--chart-axis)" />
             <line x1="${(x - 5).toFixed(1)}" y1="${botY}" x2="${(x + 5).toFixed(1)}" y2="${botY}" stroke="var(--chart-axis)" />
-            <text x="${xStr}" y="20" text-anchor="middle" class="matrix-axis-title">${ctx.escapeHtml(ax.label)}</text>
-            <text x="${xStr}" y="34" text-anchor="middle" class="matrix-axis-hint">[${ctx.escapeHtml(ax.unit)}]</text>
             <text x="${(x + 7).toFixed(1)}" y="${(topY + 4).toFixed(1)}" class="matrix-tick">${ctx.escapeHtml(topVal)}</text>
             <text x="${(x + 7).toFixed(1)}" y="${midY}" class="matrix-tick">${ctx.escapeHtml(midVal)}</text>
             <text x="${(x + 7).toFixed(1)}" y="${(botY + 3).toFixed(1)}" class="matrix-tick">${ctx.escapeHtml(botVal)}</text>
             <text x="${xStr}" y="${botY + 22}" text-anchor="middle" class="matrix-axis-hint">${ctx.escapeHtml(ax.hint)}</text>
           `;
         }).join("") + `
-          <text x="${(SVG_W / 2).toFixed(1)}" y="${SVG_H - 14}" text-anchor="middle" class="matrix-axis-hint">DRAG VERTICALLY ON ANY AXIS RAIL TO BRUSH THRESHOLDS · DOUBLE-CLICK AXIS TO CLEAR · ${matchedItems.length}/${plotted.length} STRANDS MATCHED</text>
+          <text x="${(SVG_W / 2).toFixed(1)}" y="${SVG_H - 14}" text-anchor="middle" class="matrix-axis-hint">DRAG AXIS RAIL TO FILTER · CLICK ANY AXIS HEADER TO SELECT · ←/→ CYCLE ALONG ${ctx.escapeHtml(selAxisMeta?.label || "")} · ${matchedItems.length}/${plotted.length} MATCHED</text>
         `;
 
         const hasFocusStrand = Boolean(localState.pinnedId || localState.hoveredId);
@@ -2540,20 +2841,22 @@
               y: yArr[i] ?? valToY(Number(p.metrics[ax.key] || 0), ax, topY, botY),
               valText: ax.fmt(Number(p.metrics[ax.key] || 0))
             }));
-            const dPath = root.VentureSpline && typeof root.VentureSpline.naturalCubicSplineToSvgPath === "function"
-              ? root.VentureSpline.naturalCubicSplineToSvgPath(pts)
+            const splineFn = root.VentureSpline?.monotoneCubicSplineToSvgPath || root.VentureSpline?.naturalCubicSplineToSvgPath;
+            const dPath = typeof splineFn === "function"
+              ? splineFn(pts)
               : "M " + pts.map((pt) => `${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(" L ");
 
             const strokeOp = !isMatched ? 0.045 : isHi ? 1 : (localState.paretoSpotlight && !inSpot) ? 0.075 : hasFocusStrand ? 0.24 : (localState.paretoSpotlight && inSpot) ? 0.92 : 0.72;
             const strokeW = isHi ? 3.0 : (localState.paretoSpotlight && inSpot && isMatched) ? 2.15 : isMatched ? 1.35 : 0.9;
             const dotsAndCallouts = isHi
               ? pts
-                  .map(
-                    (pt, idx) => `
+                  .map((pt, idx) => {
+                    const calloutY = pt.y < topY + 24 ? Math.max(pt.y + 18, topY + 21) : pt.y - 7;
+                    return `
                   <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4.5" fill="${col.stroke}" stroke="var(--chart-node-stroke)" stroke-width="1.4" />
-                  <text x="${(idx === dynamicAxes.length - 1 ? pt.x - 8 : pt.x + 8).toFixed(1)}" y="${(pt.y - 7).toFixed(1)}" text-anchor="${idx === dynamicAxes.length - 1 ? "end" : "start"}" class="p-val-callout">${ctx.escapeHtml(pt.valText)}</text>
-                `
-                  )
+                  <text x="${(idx === dynamicAxes.length - 1 ? pt.x - 8 : pt.x + 8).toFixed(1)}" y="${calloutY.toFixed(1)}" text-anchor="${idx === dynamicAxes.length - 1 ? "end" : "start"}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="p-val-callout">${ctx.escapeHtml(pt.valText)}</text>
+                `;
+                  })
                   .join("")
               : "";
 
@@ -2596,6 +2899,21 @@
 
         svg.innerHTML = axesSvg + parallelSampleBadge + curvesSvg + brushesSvg;
 
+        svg.querySelectorAll("[data-axis-select]").forEach((el) => {
+          const selectAx = (e) => {
+            e.stopPropagation();
+            localState.selectedParallelAxisKey = el.dataset.axisSelect;
+            renderAtlas(latestCtx);
+          };
+          el.addEventListener("click", selectAx);
+          el.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              selectAx(e);
+            }
+          });
+        });
+
         svg.querySelectorAll("[data-axis-swap]").forEach((el) => {
           el.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -2632,22 +2950,98 @@
             })
             .join("");
 
+          const atlasPresets = [
+            { id: "decision_fit", label: "Decision Fit 6D", keys: ["marketPull", "personalEdge", "confidencePct", "grossMarginPct", "capitalAtRiskK", "timeToCashDays"] },
+            { id: "unit_econ", label: "Unit Econ & Moat 6D", keys: ["rawScore", "grossMarginPct", "timeToCashDays", "capitalAtRiskK", "moat", "annualSurplusK"] },
+            { id: "founder", label: "Founder Fit 6D", keys: ["interestFit", "personalEdge", "weeklyHours", "capitalAtRiskK", "timeToCashDays", "confidencePct"] },
+            { id: "core8", label: "Core 8D", keys: ["marketPull", "personalEdge", "interestFit", "confidencePct", "grossMarginPct", "capitalAtRiskK", "timeToCashDays", "weeklyHours"] }
+          ];
+          const activeAxisKeyStr = dynamicAxes.map((a) => a.key).join(",");
+          const axesCfgPopover = localState.showParallelAxesPopover ? `
+            <div class="ov-axes-popover atlas-axes-popover" id="atlasAxesPopover">
+              <div class="ov-axes-presets">
+                <span class="mono-dim" style="font-size:10.5px">PRESETS:</span>
+                ${atlasPresets.map((pr) => `<button type="button" class="btn btn-sm ${pr.keys.join(",") === activeAxisKeyStr ? "btn-primary" : "btn-ghost"} mono" data-atlas-ax-preset="${ctx.escapeHtml(pr.id)}">${ctx.escapeHtml(pr.label)}</button>`).join("")}
+              </div>
+              <div class="ov-axes-list">
+                ${PARALLEL_AXES.map((ax) => {
+                  const enabled = (localState.enabledParallelAxes || []).includes(ax.key);
+                  return `
+                    <div class="ov-axis-cfg-row ${enabled ? "is-on" : ""}">
+                      <label class="ov-axis-chk">
+                        <input type="checkbox" data-atlas-ax-toggle="${ctx.escapeHtml(ax.key)}" ${enabled ? "checked" : ""} />
+                        <span>${ctx.escapeHtml(ax.label)}</span>
+                        <span class="mono-dim">[${ctx.escapeHtml(ax.unit)}]</span>
+                      </label>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          ` : "";
+
           parallelBarEl.innerHTML = `
-            <button type="button" class="btn btn-sm btn-ghost mono" id="atlasScaleBtn" title="Toggle Focus scale (clips extreme outliers cleanly) vs Full Range">${localState.parallelScale === "focus" ? "SCALE: FOCUS" : "SCALE: FULL"}</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" id="atlasSpreadBtn" title="Toggle slight vertical fan-out to separate coincident curves">${localState.parallelSpread ? "SPREAD: ON" : "SPREAD: OFF"}</button>
-            ${brushPills || `<span class="mono-dim" style="font-size:10.5px">DRAG ON ANY VERTICAL AXIS TO FILTER THRESHOLDS</span>`}
+            <label class="select-field mono" style="font-size:10.5px" title="Axis sorted and cycled via ← / →"><span>CYCLE AXIS</span>
+              <select id="atlasCycleAxisSel" class="select-compact mono">
+                ${dynamicAxes.map((ax) => `<option value="${ctx.escapeHtml(ax.key)}" ${ax.key === selAxisMeta?.key ? "selected" : ""}>${ctx.escapeHtml(ax.label)}</option>`).join("")}
+              </select>
+            </label>
+            <button type="button" class="btn btn-sm ${localState.showParallelAxesPopover ? "btn-primary" : "btn-ghost"} mono" id="atlasAxesConfigBtn">⚙ AXES (${dynamicAxes.length})</button>
+            ${brushPills || `<span class="mono-dim" style="font-size:10.5px">DRAG AXIS TO BRUSH · CLICK AXIS HEADER + ←/→ TO CYCLE</span>`}
             ${brushKeys.length ? `<button type="button" class="btn btn-sm btn-ghost mono" id="atlasClearBrushesBtn">CLEAR BRUSHES (${brushKeys.length})</button>` : ""}
             <button type="button" class="btn btn-sm ${localState.showGapDrawer ? "btn-primary" : "btn-ghost"} mono" id="atlasGapBriefBtn" style="margin-left:auto">✦ GEMINI GAP BRIEF${brushKeys.length ? ` (${brushKeys.length})` : ""}</button>
+            ${axesCfgPopover}
           `;
 
-          document.getElementById("atlasScaleBtn")?.addEventListener("click", () => {
-            localState.parallelScale = localState.parallelScale === "focus" ? "full" : "focus";
+          document.getElementById("atlasCycleAxisSel")?.addEventListener("change", (e) => {
+            localState.selectedParallelAxisKey = e.target.value;
             renderAtlas(latestCtx);
           });
-          document.getElementById("atlasSpreadBtn")?.addEventListener("click", () => {
-            localState.parallelSpread = !localState.parallelSpread;
+          document.getElementById("atlasAxesConfigBtn")?.addEventListener("click", () => {
+            localState.showParallelAxesPopover = !localState.showParallelAxesPopover;
             renderAtlas(latestCtx);
           });
+          parallelBarEl.querySelectorAll("[data-atlas-ax-preset]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const found = atlasPresets.find((p) => p.id === btn.dataset.atlasAxPreset);
+              if (!found) return;
+              const validKeysSet = new Set(PARALLEL_AXES.map((a) => a.key));
+              const nextKeys = found.keys.filter((k) => validKeysSet.has(k));
+              if (nextKeys.length >= 2) {
+                localState.enabledParallelAxes = nextKeys;
+                const remainingOrder = (localState.parallelOrder || []).filter((k) => !nextKeys.includes(k));
+                localState.parallelOrder = [...nextKeys, ...remainingOrder];
+                if (!nextKeys.includes(localState.selectedParallelAxisKey)) {
+                  localState.selectedParallelAxisKey = nextKeys[0];
+                }
+                try {
+                  localStorage.setItem("aibo_atlas_parallel_axes_v1", JSON.stringify(nextKeys));
+                } catch (_) {}
+                renderAtlas(latestCtx);
+              }
+            });
+          });
+          parallelBarEl.querySelectorAll("[data-atlas-ax-toggle]").forEach((chk) => {
+            chk.addEventListener("change", () => {
+              const k = chk.dataset.atlasAxToggle;
+              let cur = [...(localState.enabledParallelAxes || [])];
+              if (chk.checked && !cur.includes(k)) {
+                cur.push(k);
+              } else if (!chk.checked && cur.includes(k)) {
+                if (cur.length <= 2) {
+                  chk.checked = true;
+                  return;
+                }
+                cur = cur.filter((x) => x !== k);
+              }
+              localState.enabledParallelAxes = cur;
+              try {
+                localStorage.setItem("aibo_atlas_parallel_axes_v1", JSON.stringify(cur));
+              } catch (_) {}
+              renderAtlas(latestCtx);
+            });
+          });
+
           document.getElementById("atlasClearBrushesBtn")?.addEventListener("click", () => {
             localState.brushes = {};
             renderAtlas(latestCtx);
@@ -2923,6 +3317,27 @@
 
         const activeClusterCount = visibleScatter.length;
         const showAllLabels = activeClusterCount <= 22 || localState.zoom >= 1.5 || Boolean(localState.searchQuery);
+        const scatterLabelEntries = [];
+        for (const p of renderScatterPool) {
+          const isExcluded = localState.excludedClusters.has(p.clusterKey);
+          const inSpot = !localState.paretoSpotlight || isScatterSpotlight(p);
+          const isShort = p.candidate.reviewStatus === "shortlisted";
+          const isMeta = p.candidate.ideaKind === "meta";
+          const isActive = p.candidate.id === activeId;
+          const showLabel = !isExcluded && (!localState.paretoSpotlight || inSpot) && (showAllLabels || isShort || isMeta || isActive || (localState.paretoSpotlight && inSpot));
+          if (showLabel) {
+            const code = p.candidate.name.split("·")[0].trim().slice(0, 6);
+            scatterLabelEntries.push({
+              id: p.candidate.id,
+              px: p.px,
+              py: p.py,
+              rad: p.rad,
+              w: Math.max(24, code.length * 6.4 + 4)
+            });
+          }
+        }
+        const relaxedScatterLabels = relaxScatterLabels(scatterLabelEntries, padL, padT, plotW, plotH);
+
         const nodesSvg = renderScatterPool
           .map((p) => {
             const col = groupColorMap.get(p.clusterKey) || CLUSTER_COLORS[0];
@@ -2932,7 +3347,7 @@
             const isShort = p.candidate.reviewStatus === "shortlisted";
             const isMeta = p.candidate.ideaKind === "meta";
             const isActive = p.candidate.id === activeId;
-            const showLabel = !isExcluded && (!localState.paretoSpotlight || inSpot) && (showAllLabels || isShort || isMeta || isActive || (localState.paretoSpotlight && inSpot));
+            const lblPos = relaxedScatterLabels.get(p.candidate.id);
             const nodeOpacity = isExcluded ? 0.10 : (localState.paretoSpotlight && !inSpot && !isActive) ? 0.15 : 1;
             const metaDiam = isMeta
               ? `<rect x="${(p.px - p.rad - 2.5).toFixed(1)}" y="${(p.py - p.rad - 2.5).toFixed(1)}" width="${((p.rad + 2.5) * 2).toFixed(1)}" height="${((p.rad + 2.5) * 2).toFixed(1)}" fill="none" stroke="var(--cl-3)" stroke-width="1.3" transform="rotate(45 ${p.px.toFixed(1)} ${p.py.toFixed(1)})" />`
@@ -2946,7 +3361,7 @@
                 ${spotRing}
                 ${isShort ? `<circle cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="${(p.rad + 3.5).toFixed(1)}" fill="none" stroke="var(--cl-1)" stroke-width="1.2" stroke-dasharray="2 2" />` : ""}
                 <circle cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="${p.rad.toFixed(1)}" fill="${col.stroke}" fill-opacity="${isActive ? 0.96 : 0.80}" stroke="${isActive ? "var(--chart-node-active)" : "var(--chart-node-stroke)"}" stroke-width="${isActive ? 2 : 1.2}" />
-                ${showLabel ? `<text x="${(p.px + p.rad + 3).toFixed(1)}" y="${(p.py + 3).toFixed(1)}" class="matrix-dot-label">${ctx.escapeHtml(code)}</text>` : ""}
+                ${lblPos ? `<text x="${lblPos.lx.toFixed(1)}" y="${lblPos.ly.toFixed(1)}" text-anchor="${lblPos.anchor}" class="matrix-dot-label">${ctx.escapeHtml(code)}</text>` : ""}
               </g>
             `;
           })
@@ -3184,10 +3599,12 @@
 
   root.VentureAtlas = {
     renderAtlas,
+    scheduleRenderAtlas,
     configureMeta,
     computeParetoIds,
     pickVisualSubset,
     formatStrandChipLabel,
+    isKilledCandidate,
     MAX_SCATTER_NODES,
     MAX_PARALLEL_STRANDS,
     DIMS,

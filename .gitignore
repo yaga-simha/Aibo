@@ -12,3 +12,5 @@ data/hygiene_report.json
 research/batches/*.json
 !research/batches/.gitkeep
 !data/backups/.gitkeep
+inbox/*
+!inbox/.gitkeep

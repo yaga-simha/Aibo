@@ -1,0 +1,2896 @@
+#!/usr/bin/env node
+/**
+ * Aibo — Black-Box UI Structural Contracts & Behavioral Acceptance Tests
+ *
+ * 1. Static structural contracts on index.html and style.css.
+ * 2. Behavioral checks in Node vm + mocked DOM across:
+ *    - decision_ui.js (Parallel Axes default, 2D Cluster .ov-radar-svg, label relaxation,
+ *      top-tick callout offset, selfGraphForm validation & tag-input Enter handling,
+ *      Constraint Bar editable numeric pills + dirty Save + breach tooltips,
+ *      Mom-Test pre-processor intact notes + amber banner + checkboxes/stance toggles,
+ *      Graveyard dual-shape falsifying evidence)
+ *    - app.js, knowledge_ui.js, atlas.js, demo_tour.js (VentureToast tones & auto-dismiss,
+ *      validationBets in buildUnifiedTasks / navTaskCount / cycleTaskStatus preserving outcome,
+ *      software idea defaulting away from VENDOR RFQ, Runway sync from selfGraph.runwayMonths,
+ *      Promote Thought modal -> reload -> fresh ctx -> Kill Tree, Patterns human titles,
+ *      Cmd+K Escape capture, Atlas View Options injection into #atlasViewOptionsDynamic,
+ *      Demo Tour minimize/expand toggle)
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const APP_DIR = path.resolve(__dirname, "..");
+
+function readAppFile(rel) {
+  return fs.readFileSync(path.join(APP_DIR, rel), "utf8");
+}
+
+function loadMetaFromDisk() {
+  const readJson = (f) => JSON.parse(fs.readFileSync(path.join(APP_DIR, "meta", f), "utf8"));
+  return {
+    founderConstraints: readJson("founder_constraints.json"),
+    knockouts: readJson("knockouts.json"),
+    rubric: readJson("rubric.json"),
+    coherenceRules: readJson("coherence_rules.json"),
+    ecosystemRules: readJson("ecosystem_rules.json"),
+    taxonomy: readJson("taxonomy.json"),
+    narrativePolicy: readJson("narrative_policy.json"),
+  };
+}
+
+// ============================================================================
+// Lightweight Mock DOM + HTML Fragment Parser
+// ============================================================================
+
+const VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+  "meta", "param", "source", "track", "wbr", "path", "circle", "rect",
+  "line", "polygon",
+]);
+
+function decodeEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&rarr;/g, "→")
+    .replace(/&larr;/g, "←")
+    .replace(/&times;/g, "×");
+}
+
+function toKebab(camel) {
+  return String(camel).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
+function toCamel(kebab) {
+  return String(kebab).replace(/-([a-z0-9])/g, (_, ch) => ch.toUpperCase());
+}
+
+function parseAttributes(raw) {
+  const attrs = {};
+  const rx = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = rx.exec(raw))) {
+    const name = m[1].toLowerCase();
+    const val = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : "";
+    attrs[name] = decodeEntities(val);
+  }
+  return attrs;
+}
+
+class MockEvent {
+  constructor(type, init = {}) {
+    this.type = String(type);
+    this.bubbles = Boolean(init.bubbles);
+    this.cancelable = init.cancelable !== false;
+    this.key = init.key || "";
+    this.metaKey = Boolean(init.metaKey);
+    this.ctrlKey = Boolean(init.ctrlKey);
+    this.altKey = Boolean(init.altKey);
+    this.button = init.button ?? 0;
+    this.clientX = init.clientX ?? 0;
+    this.clientY = init.clientY ?? 0;
+    this.deltaY = init.deltaY ?? 0;
+    this.defaultPrevented = false;
+    this._stopped = false;
+    this.target = init.target || null;
+    this.currentTarget = null;
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+  stopPropagation() {
+    this._stopped = true;
+  }
+}
+
+class MockTextNode {
+  constructor(text) {
+    this.nodeType = 3;
+    this._text = String(text ?? "");
+    this.parentNode = null;
+  }
+  get textContent() {
+    return this._text;
+  }
+  set textContent(v) {
+    this._text = String(v ?? "");
+  }
+}
+
+class MockElement {
+  constructor(tagName, ownerDocument, attrs = {}) {
+    this.nodeType = 1;
+    this.tagName = String(tagName || "div").toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.attributes = { ...attrs };
+    this.childNodes = [];
+    this.parentNode = null;
+    this._listeners = new Map();
+    this._value = undefined;
+    this._checked = undefined;
+    this._selectedIndex = undefined;
+    this._customValidity = "";
+    this.returnValue = "";
+    this.style = new Proxy({}, {
+      set(target, prop, val) {
+        target[prop] = val;
+        return true;
+      },
+      get(target, prop) {
+        return target[prop] ?? "";
+      },
+    });
+    this.dataset = new Proxy({}, {
+      get: (_, prop) => {
+        const key = `data-${toKebab(prop)}`;
+        return Object.prototype.hasOwnProperty.call(this.attributes, key) ? this.attributes[key] : undefined;
+      },
+      set: (_, prop, val) => {
+        this.attributes[`data-${toKebab(prop)}`] = String(val);
+        return true;
+      },
+      deleteProperty: (_, prop) => {
+        delete this.attributes[`data-${toKebab(prop)}`];
+        return true;
+      },
+    });
+    this.classList = {
+      add: (...tokens) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        for (const t of tokens) if (t) set.add(t);
+        this.className = [...set].join(" ");
+      },
+      remove: (...tokens) => {
+        const drop = new Set(tokens);
+        this.className = this.className.split(/\s+/).filter((t) => t && !drop.has(t)).join(" ");
+      },
+      toggle: (token, force) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        const has = set.has(token);
+        const next = force !== undefined ? Boolean(force) : !has;
+        if (next) set.add(token);
+        else set.delete(token);
+        this.className = [...set].join(" ");
+        return next;
+      },
+      contains: (token) => this.className.split(/\s+/).filter(Boolean).includes(token),
+    };
+  }
+
+  get parentElement() {
+    return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+  }
+
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1);
+  }
+
+  get firstElementChild() {
+    return this.children[0] || null;
+  }
+
+  get id() {
+    return this.attributes.id || "";
+  }
+  set id(v) {
+    this.attributes.id = String(v);
+  }
+
+  get className() {
+    return this.attributes.class || "";
+  }
+  set className(v) {
+    this.attributes.class = String(v);
+  }
+
+  get type() {
+    return this.attributes.type || (this.tagName === "BUTTON" ? "submit" : "");
+  }
+  set type(v) {
+    this.attributes.type = String(v);
+  }
+
+  get name() {
+    return this.attributes.name || "";
+  }
+  set name(v) {
+    this.attributes.name = String(v);
+  }
+
+  get title() {
+    return this.attributes.title || "";
+  }
+  set title(v) {
+    this.attributes.title = String(v);
+  }
+
+  get placeholder() {
+    return this.attributes.placeholder || "";
+  }
+  set placeholder(v) {
+    this.attributes.placeholder = String(v);
+  }
+
+  get href() {
+    return this.attributes.href || "";
+  }
+  set href(v) {
+    this.attributes.href = String(v);
+  }
+
+  get min() {
+    return this.attributes.min ?? "";
+  }
+  set min(v) {
+    this.attributes.min = String(v);
+  }
+
+  get max() {
+    return this.attributes.max ?? "";
+  }
+  set max(v) {
+    this.attributes.max = String(v);
+  }
+
+  get step() {
+    return this.attributes.step ?? "";
+  }
+  set step(v) {
+    this.attributes.step = String(v);
+  }
+
+  get hidden() {
+    return Object.prototype.hasOwnProperty.call(this.attributes, "hidden");
+  }
+  set hidden(v) {
+    if (v) this.attributes.hidden = "";
+    else delete this.attributes.hidden;
+  }
+
+  get disabled() {
+    return Object.prototype.hasOwnProperty.call(this.attributes, "disabled");
+  }
+  set disabled(v) {
+    if (v) this.attributes.disabled = "";
+    else delete this.attributes.disabled;
+  }
+
+  get open() {
+    return Object.prototype.hasOwnProperty.call(this.attributes, "open");
+  }
+  set open(v) {
+    if (v) this.attributes.open = "";
+    else delete this.attributes.open;
+  }
+
+  get checked() {
+    if (this._checked !== undefined) return this._checked;
+    return Object.prototype.hasOwnProperty.call(this.attributes, "checked");
+  }
+  set checked(v) {
+    this._checked = Boolean(v);
+  }
+
+  get options() {
+    if (this.tagName !== "SELECT") return [];
+    return this.querySelectorAll("option");
+  }
+
+  get selectedIndex() {
+    if (this.tagName !== "SELECT") return -1;
+    const opts = this.options;
+    if (this._selectedIndex !== undefined && opts[this._selectedIndex]) return this._selectedIndex;
+    if (this._value !== undefined) {
+      const idx = opts.findIndex((o) => o.value === this._value);
+      if (idx >= 0) return idx;
+    }
+    const selIdx = opts.findIndex((o) => Object.prototype.hasOwnProperty.call(o.attributes, "selected"));
+    return selIdx >= 0 ? selIdx : (opts.length ? 0 : -1);
+  }
+  set selectedIndex(idx) {
+    const opts = this.options;
+    if (idx >= 0 && idx < opts.length) {
+      this._selectedIndex = idx;
+      this._value = opts[idx].value;
+    }
+  }
+
+  get value() {
+    if (this.tagName === "SELECT") {
+      if (this._value !== undefined) return this._value;
+      const opts = this.options;
+      const sel = opts.find((o) => Object.prototype.hasOwnProperty.call(o.attributes, "selected")) || opts[0];
+      return sel ? sel.value : "";
+    }
+    if (this.tagName === "OPTION") {
+      if (Object.prototype.hasOwnProperty.call(this.attributes, "value")) return this.attributes.value;
+      return this.textContent;
+    }
+    if (this._value !== undefined) return this._value;
+    return this.attributes.value ?? "";
+  }
+  set value(v) {
+    this._value = String(v ?? "");
+    if (this.tagName === "SELECT") {
+      const idx = this.options.findIndex((o) => o.value === this._value);
+      if (idx >= 0) this._selectedIndex = idx;
+    }
+  }
+
+  get textContent() {
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(v) {
+    this.childNodes = [new MockTextNode(String(v ?? ""))];
+  }
+
+  get innerHTML() {
+    return this.childNodes.map((c) => {
+      if (c.nodeType === 3) return c._text;
+      const attrStr = Object.entries(c.attributes)
+        .map(([k, val]) => (val === "" ? k : `${k}="${val}"`))
+        .join(" ");
+      const openTag = attrStr ? `<${c.tagName.toLowerCase()} ${attrStr}>` : `<${c.tagName.toLowerCase()}>`;
+      if (VOID_TAGS.has(c.tagName.toLowerCase())) return openTag;
+      return `${openTag}${c.innerHTML}</${c.tagName.toLowerCase()}>`;
+    }).join("");
+  }
+  set innerHTML(html) {
+    this.childNodes = [];
+    const parsed = parseHtmlFragment(String(html || ""), this.ownerDocument);
+    for (const n of parsed) this.appendChild(n);
+    if (this.tagName === "SELECT") {
+      const sel = this.options.find((o) => Object.prototype.hasOwnProperty.call(o.attributes, "selected")) || this.options[0];
+      if (sel && this._value === undefined) this._value = sel.value;
+    }
+  }
+
+  getAttribute(name) {
+    const k = String(name).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+  }
+  setAttribute(name, val) {
+    this.attributes[String(name).toLowerCase()] = String(val);
+  }
+  removeAttribute(name) {
+    delete this.attributes[String(name).toLowerCase()];
+  }
+  hasAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, String(name).toLowerCase());
+  }
+
+  appendChild(node) {
+    if (!node) return node;
+    if (node.parentNode) node.parentNode.removeChild(node);
+    node.parentNode = this;
+    this.childNodes.push(node);
+    return node;
+  }
+  insertBefore(newNode, refNode) {
+    if (!refNode) return this.appendChild(newNode);
+    if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
+    const idx = this.childNodes.indexOf(refNode);
+    newNode.parentNode = this;
+    if (idx === -1) this.childNodes.push(newNode);
+    else this.childNodes.splice(idx, 0, newNode);
+    return newNode;
+  }
+  removeChild(node) {
+    const idx = this.childNodes.indexOf(node);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      node.parentNode = null;
+    }
+    return node;
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+  replaceWith(replacement) {
+    if (!this.parentNode) return;
+    const p = this.parentNode;
+    const idx = p.childNodes.indexOf(this);
+    if (idx >= 0) {
+      if (replacement.parentNode) replacement.parentNode.removeChild(replacement);
+      replacement.parentNode = p;
+      p.childNodes.splice(idx, 1, replacement);
+      this.parentNode = null;
+    }
+  }
+  contains(other) {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  addEventListener(type, fn, opts) {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts && opts.capture);
+    const once = typeof opts === "object" && Boolean(opts && opts.once);
+    if (!this._listeners.has(type)) this._listeners.set(type, []);
+    this._listeners.get(type).push({ fn, capture, once });
+  }
+  removeEventListener(type, fn) {
+    const list = this._listeners.get(type);
+    if (!list) return;
+    this._listeners.set(type, list.filter((e) => e.fn !== fn));
+  }
+
+  dispatchEvent(ev) {
+    if (!ev.target) ev.target = this;
+    const path = [];
+    let cur = this;
+    while (cur) {
+      path.unshift(cur);
+      cur = cur.parentNode;
+    }
+    if (this.ownerDocument) path.unshift(this.ownerDocument);
+
+    // Capture phase
+    for (let i = 0; i < path.length - 1; i += 1) {
+      const node = path[i];
+      const list = [...(node._listeners?.get(ev.type) || [])];
+      for (const entry of list) {
+        if (!entry.capture) continue;
+        ev.currentTarget = node;
+        entry.fn.call(node, ev);
+        if (entry.once) node.removeEventListener(ev.type, entry.fn);
+        if (ev._stopped) return !ev.defaultPrevented;
+      }
+    }
+
+    // Target + bubble phase
+    const bubbleChain = ev.bubbles ? [...path].reverse() : [this];
+    for (const node of bubbleChain) {
+      const isTarget = node === this;
+      const list = [...(node._listeners?.get(ev.type) || [])];
+      for (const entry of list) {
+        if (entry.capture && !isTarget) continue;
+        ev.currentTarget = node;
+        entry.fn.call(node, ev);
+        if (entry.once) node.removeEventListener(ev.type, entry.fn);
+        if (ev._stopped) return !ev.defaultPrevented;
+      }
+      const propHandler = node[`on${ev.type}`];
+      if (typeof propHandler === "function") {
+        ev.currentTarget = node;
+        propHandler.call(node, ev);
+        if (ev._stopped) return !ev.defaultPrevented;
+      }
+    }
+    return !ev.defaultPrevented;
+  }
+
+  click() {
+    if (this.tagName === "INPUT" && this.type === "checkbox") {
+      this.checked = !this.checked;
+      this.dispatchEvent(new MockEvent("change", { bubbles: true, target: this }));
+    }
+    this.dispatchEvent(new MockEvent("click", { bubbles: true, target: this }));
+  }
+
+  focus() {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
+  select() {}
+  scrollIntoView() {}
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 760, height: 352, right: 760, bottom: 352 };
+  }
+
+  showModal() {
+    this.open = true;
+  }
+  close(rv = "") {
+    const wasOpen = this.open;
+    this.open = false;
+    this.returnValue = String(rv ?? "");
+    if (wasOpen) {
+      this.dispatchEvent(new MockEvent("close", { bubbles: false, target: this }));
+    }
+  }
+
+  setCustomValidity(msg) {
+    this._customValidity = String(msg || "");
+  }
+  checkValidity() {
+    if (this.tagName === "FORM") {
+      const fields = this.querySelectorAll("input, textarea, select");
+      return fields.every((f) => f.checkValidity());
+    }
+    if (this._customValidity) return false;
+    if (this.hasAttribute("required") && !String(this.value || "").trim()) return false;
+    if (this.tagName === "INPUT" && this.type === "number" && String(this.value || "").trim() !== "") {
+      const n = Number(this.value);
+      if (!Number.isFinite(n)) return false;
+      if (this.min !== "" && n < Number(this.min)) return false;
+      if (this.max !== "" && n > Number(this.max)) return false;
+    }
+    return true;
+  }
+  reportValidity() {
+    return this.checkValidity();
+  }
+
+  matches(selector) {
+    return matchesSelectorList(this, selector);
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (matchesSelectorList(cur, selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (matchesSelectorList(ch, selector)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector) {
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (matchesSelectorList(ch, selector)) return ch;
+        const found = walk(ch);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(this);
+  }
+}
+
+function matchesSimpleSelector(el, part) {
+  if (!el || el.nodeType !== 1) return false;
+  let rest = part.trim();
+  if (!rest) return false;
+
+  // Tag at start
+  const tagMatch = rest.match(/^([a-zA-Z*][a-zA-Z0-9-]*)/);
+  if (tagMatch) {
+    const t = tagMatch[1];
+    if (t !== "*" && el.tagName.toLowerCase() !== t.toLowerCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+
+  while (rest.length > 0) {
+    if (rest[0] === "#") {
+      const m = rest.match(/^#([a-zA-Z0-9_-]+)/);
+      if (!m || el.id !== m[1]) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === ".") {
+      const m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+      if (!m || !el.classList.contains(m[1])) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === "[") {
+      const m = rest.match(/^\[([a-zA-Z0-9_:-]+)(?:(=|\*=|\^=|\$=)(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/);
+      if (!m) return false;
+      const attrName = m[1].toLowerCase();
+      if (!el.hasAttribute(attrName)) return false;
+      if (m[2]) {
+        const expected = m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : (m[5] || "");
+        const actual = el.getAttribute(attrName) || "";
+        if (m[2] === "=" && actual !== expected) return false;
+        if (m[2] === "*=" && !actual.includes(expected)) return false;
+        if (m[2] === "^=" && !actual.startsWith(expected)) return false;
+        if (m[2] === "$=" && !actual.endsWith(expected)) return false;
+      }
+      rest = rest.slice(m[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesSelectorChain(el, selector) {
+  const parts = selector.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return false;
+  if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
+  let cur = el.parentElement;
+  for (let i = parts.length - 2; i >= 0; i -= 1) {
+    while (cur && !matchesSimpleSelector(cur, parts[i])) {
+      cur = cur.parentElement;
+    }
+    if (!cur) return false;
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
+function matchesSelectorList(el, selectorList) {
+  return String(selectorList || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .some((s) => matchesSelectorChain(el, s));
+}
+
+function parseHtmlFragment(html, doc) {
+  const roots = [];
+  const stack = [];
+  const append = (node) => {
+    if (stack.length) stack[stack.length - 1].appendChild(node);
+    else roots.push(node);
+  };
+
+  let i = 0;
+  const len = html.length;
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      const txt = decodeEntities(html.slice(i));
+      if (txt) append(new MockTextNode(txt));
+      break;
+    }
+    if (lt > i) {
+      const txt = decodeEntities(html.slice(i, lt));
+      if (txt) append(new MockTextNode(txt));
+    }
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (html.startsWith("<!", lt)) {
+      const end = html.indexOf(">", lt + 2);
+      i = end === -1 ? len : end + 1;
+      continue;
+    }
+    const gt = html.indexOf(">", lt + 1);
+    if (gt === -1) break;
+    const tagBody = html.slice(lt + 1, gt).trim();
+    i = gt + 1;
+    if (!tagBody) continue;
+
+    if (tagBody.startsWith("/")) {
+      const closeName = tagBody.slice(1).trim().toLowerCase();
+      for (let k = stack.length - 1; k >= 0; k -= 1) {
+        if (stack[k].tagName.toLowerCase() === closeName) {
+          stack.length = k;
+          break;
+        }
+      }
+      continue;
+    }
+
+    const selfClosing = tagBody.endsWith("/");
+    const cleanBody = selfClosing ? tagBody.slice(0, -1).trim() : tagBody;
+    const sp = cleanBody.search(/\s/);
+    const tagName = (sp === -1 ? cleanBody : cleanBody.slice(0, sp)).toLowerCase();
+    const attrRaw = sp === -1 ? "" : cleanBody.slice(sp + 1);
+
+    if (tagName === "script" || tagName === "style") {
+      const closeTag = `</${tagName}>`;
+      const endRaw = html.toLowerCase().indexOf(closeTag, i);
+      if (endRaw !== -1) i = endRaw + closeTag.length;
+      continue;
+    }
+
+    const el = new MockElement(tagName, doc, parseAttributes(attrRaw));
+    append(el);
+    if (!selfClosing && !VOID_TAGS.has(tagName)) {
+      stack.push(el);
+    }
+  }
+  return roots;
+}
+
+class MockDocument {
+  constructor(htmlText) {
+    this.nodeType = 9;
+    this._listeners = new Map();
+    this.documentElement = new MockElement("html", this);
+    const bodyMatch = htmlText.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+    const headMatch = htmlText.match(/<head[^>]*>([\s\S]*)<\/head>/i);
+    this.head = new MockElement("head", this);
+    this.body = new MockElement("body", this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    if (headMatch) this.head.innerHTML = headMatch[1];
+    if (bodyMatch) this.body.innerHTML = bodyMatch[1];
+    else this.body.innerHTML = htmlText;
+    this.activeElement = this.body;
+  }
+
+  createElement(tag) {
+    return new MockElement(tag, this);
+  }
+  getElementById(id) {
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (ch.id === id) return ch;
+        const found = walk(ch);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(this.documentElement);
+  }
+  querySelector(selector) {
+    return this.documentElement.querySelector(selector);
+  }
+  querySelectorAll(selector) {
+    return this.documentElement.querySelectorAll(selector);
+  }
+  execCommand() {
+    return false;
+  }
+  addEventListener(type, fn, opts) {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts && opts.capture);
+    if (!this._listeners.has(type)) this._listeners.set(type, []);
+    this._listeners.get(type).push({ fn, capture });
+  }
+  removeEventListener(type, fn) {
+    const list = this._listeners.get(type);
+    if (!list) return;
+    this._listeners.set(type, list.filter((e) => e.fn !== fn));
+  }
+  dispatchEvent(ev) {
+    const list = [...(this._listeners.get(ev.type) || [])];
+    for (const entry of list) {
+      ev.currentTarget = this;
+      entry.fn.call(this, ev);
+      if (ev._stopped) return !ev.defaultPrevented;
+    }
+    return !ev.defaultPrevented;
+  }
+}
+
+function makeStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(String(k)) ? store.get(String(k)) : null),
+    setItem: (k, v) => store.set(String(k), String(v)),
+    removeItem: (k) => store.delete(String(k)),
+    clear: () => store.clear(),
+  };
+}
+
+function createSandbox({ fetchHandler, htmlText, deferRaf = false } = {}) {
+  const doc = new MockDocument(htmlText || readAppFile("index.html"));
+  const scheduledTimeouts = [];
+  const scheduledRafs = [];
+  const eventSources = [];
+  let nextTimerId = 1;
+  let rafCount = 0;
+
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      this.closed = false;
+      eventSources.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, data = {}) {
+      for (const fn of this.listeners.get(type) || []) fn({ type, data });
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  const windowListeners = new Map();
+  let currentHash = "#/overview";
+  const sandbox = {
+    console,
+    Math,
+    Date,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    RegExp,
+    Error,
+    Number,
+    String,
+    Boolean,
+    Promise,
+    URLSearchParams,
+    Intl,
+    Event: MockEvent,
+    CustomEvent: MockEvent,
+    document: doc,
+    localStorage: makeStorage(),
+    sessionStorage: makeStorage(),
+    navigator: {
+      clipboard: {
+        _copied: "",
+        writeText: async (txt) => {
+          sandbox.navigator.clipboard._copied = String(txt);
+        },
+      },
+    },
+    location: {
+      get hash() {
+        return currentHash;
+      },
+      set hash(v) {
+        const next = String(v || "");
+        if (next === currentHash) return;
+        currentHash = next;
+        const ev = new MockEvent("hashchange", { target: sandbox });
+        for (const fn of windowListeners.get("hashchange") || []) fn(ev);
+      },
+    },
+    HTMLDialogElement: { prototype: { closedBy: "any" } },
+    CSS: { escape: (s) => String(s ?? ""), supports: () => false },
+    FileReader: class {
+      readAsText() {}
+    },
+    requestAnimationFrame: (fn) => {
+      rafCount += 1;
+      const id = nextTimerId++;
+      if (deferRaf) {
+        scheduledRafs.push({ id, fn, cancelled: false });
+        return id;
+      }
+      fn();
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      const r = scheduledRafs.find((x) => x.id === id);
+      if (r) r.cancelled = true;
+    },
+    EventSource: MockEventSource,
+    _eventSources: eventSources,
+    _getRafCount: () => rafCount,
+    _flushRafs: () => {
+      const pending = scheduledRafs.splice(0, scheduledRafs.length);
+      for (const r of pending) {
+        if (!r.cancelled) r.fn();
+      }
+    },
+    setTimeout: (fn, ms = 0) => {
+      const id = nextTimerId++;
+      scheduledTimeouts.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const item = scheduledTimeouts.find((t) => t.id === id);
+      if (item) item.cleared = true;
+    },
+    setInterval: () => nextTimerId++,
+    clearInterval: () => {},
+    prompt: () => "Verified in call",
+    fetch: async (url, opts) => {
+      if (typeof fetchHandler === "function") {
+        return fetchHandler(String(url), opts || {});
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ ok: true }),
+      };
+    },
+    matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+    addEventListener: (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    removeEventListener: () => {},
+    _flushTimeouts: (minMs = 0) => {
+      const due = scheduledTimeouts.filter((t) => !t.cleared && t.ms >= minMs);
+      for (const t of due) {
+        t.cleared = true;
+        t.fn();
+      }
+    },
+    _scheduledTimeouts: scheduledTimeouts,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  vm.createContext(sandbox);
+  return sandbox;
+}
+
+function runScripts(sandbox, files) {
+  for (const rel of files) {
+    vm.runInContext(readAppFile(rel), sandbox, { filename: rel });
+  }
+}
+
+function makeSampleDecisionContext(sandbox, overrides = {}) {
+  const Engine = sandbox.VentureEngine;
+  const selfGraph = {
+    id: "default",
+    capitalCeiling: 15000,
+    runwayMonths: 9,
+    weeklyHoursAvailable: 18,
+    paybackHorizonDays: 45,
+    riskTolerance: "balanced",
+    verifiableSkills: [{ id: "sk-1", name: "Python Cloud API Automation", domain: "saas" }],
+    ownedAssets: [{ id: "as-1", name: "Workstation", category: "equipment" }],
+    socialAgency: [{ id: "ag-1", network: "Seed CTOs", distributionReach: "Series A CTOs" }],
+    interests: [{ id: "int-1", name: "Compliance Automation", weight: 5 }],
+    antiGoals: [{ id: "ag-g1", name: "Heavy warehouse leases" }],
+    groundRealitiesNote: "Solo 18h/wk builder.",
+    ...(overrides.selfGraph || {}),
+  };
+
+  const candidates = overrides.candidates || [
+    {
+      id: "opp-soc2-drift",
+      name: "Automated SOC2 Evidence & Drift Monitor",
+      track: "SaaS & Workflow",
+      oppStatus: "validating",
+      reviewStatus: "shortlisted",
+      timeToCash: "25 days",
+      paybackDays: 25,
+      requiredWeeklyHours: 12,
+      whatItIs: "Continuous SOC2 evidence collector for engineering teams.",
+      buyer: "Seed & Series A CTOs ($650/mo)",
+      scores: { bleedingBudget: 17, speedToCash: 14, channelReach: 13, unitEcon: 9, blackBoxPurity: 9, gate0SpeedCost: 9, ipPilotFit: 4, softwareAiMoat: 9, volumeSafety: 4 },
+      econ: { sellPrice: 650, landedBom: 35, outsourcedMfg: 0, pkgShip: 0, scrapPct: 0, capex: 800, initialInventory: 0, liquidationPct: 50, targetMonthlyUnits: 12 },
+      leverageTags: ["soc2", "compliance"],
+      killCriteria: [{ id: "kc-1", criterion: "Fewer than 2/5 CTOs commit to pilot", triggered: false }],
+    },
+    {
+      id: "opp-dental-denials",
+      name: "Dental Clinic Insurance Denial Drafter",
+      track: "AI & Automation",
+      oppStatus: "exploring",
+      reviewStatus: "inbox",
+      timeToCash: "25 days",
+      paybackDays: 25,
+      requiredWeeklyHours: 12,
+      whatItIs: "AI appeal drafter for dental practices.",
+      buyer: "Independent dental clinics ($450/mo)",
+      scores: { bleedingBudget: 16, speedToCash: 12, channelReach: 11, unitEcon: 8, blackBoxPurity: 8, gate0SpeedCost: 8, ipPilotFit: 4, softwareAiMoat: 8, volumeSafety: 4 },
+      econ: { sellPrice: 450, landedBom: 30, outsourcedMfg: 0, pkgShip: 0, scrapPct: 0, capex: 600, initialInventory: 0, liquidationPct: 50, targetMonthlyUnits: 10 },
+      leverageTags: ["healthcare", "compliance"],
+      killCriteria: [],
+    },
+    {
+      id: "opp-cnc-spindle",
+      name: "On-Premise CNC Spindle Vibration Guard",
+      track: "Connected Hardware & IoT",
+      oppStatus: "exploring",
+      reviewStatus: "inbox",
+      timeToCash: "30 days",
+      paybackDays: 30,
+      requiredWeeklyHours: 14,
+      whatItIs: "Industrial accelerometer kit preventing spindle failure.",
+      buyer: "Precision CNC shops ($2,400/unit)",
+      scores: { bleedingBudget: 15, speedToCash: 9, channelReach: 9, unitEcon: 7, blackBoxPurity: 7, gate0SpeedCost: 6, ipPilotFit: 4, softwareAiMoat: 6, volumeSafety: 3 },
+      econ: { sellPrice: 2400, landedBom: 650, outsourcedMfg: 150, pkgShip: 60, scrapPct: 4, capex: 14000, initialInventory: 8000, liquidationPct: 40, targetMonthlyUnits: 4 },
+      flags: { requiresHeavyBenchHardware: true },
+      leverageTags: ["hardware", "iot"],
+      killCriteria: [],
+    },
+  ];
+
+  const evidenceLedger = overrides.evidenceLedger || [
+    {
+      id: "ev-soc2-1",
+      opportunityId: "opp-soc2-drift",
+      opportunityIds: ["opp-soc2-drift"],
+      claim: "CTOs will pay $650/mo standalone for drift monitoring.",
+      category: "pricing",
+      confidence: "Unknown",
+      riskWeight: 5,
+      evidenceMode: "market",
+    },
+    {
+      id: "ev-dental-1",
+      opportunityId: "opp-dental-denials",
+      opportunityIds: ["opp-dental-denials"],
+      claim: "Dental EHR clearinghouses offer open REST APIs.",
+      category: "feasibility",
+      confidence: "Unknown",
+      riskWeight: 5,
+      evidenceMode: "desk",
+    },
+    {
+      id: "ev-cnc-1",
+      opportunityId: "opp-cnc-spindle",
+      opportunityIds: ["opp-cnc-spindle"],
+      claim: "CNC shops pay $2,400 upfront for vibration sensors.",
+      category: "pricing",
+      confidence: "Assumed",
+      riskWeight: 4,
+      evidenceMode: "market",
+    },
+  ];
+
+  const state = {
+    profile: { ...(Engine.getDefaultProfile ? Engine.getDefaultProfile() : {}), hardCap: selfGraph.capitalCeiling, runwayEnd: "2026-12-31", ...(overrides.profile || {}) },
+    selfGraph,
+    candidates,
+    evidenceLedger,
+    validationBets: overrides.validationBets || [],
+    thoughts: overrides.thoughts || [],
+    ideaLinks: overrides.ideaLinks || [],
+    buyers: overrides.buyers || [],
+    experiments: overrides.experiments || [],
+    entities: overrides.entities || [],
+    resources: overrides.resources || [],
+    ledger: overrides.ledger || [],
+    ideaNotes: overrides.ideaNotes || [],
+    beliefUpdates: overrides.beliefUpdates || [],
+    focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    outreachScripts: [],
+  };
+
+  return {
+    state,
+    escapeHtml: (v) => String(v ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m])),
+    currencySymbol: "$",
+    formatCurrency: (n) => `$${Math.round(Number(n) || 0).toLocaleString("en-US")}`,
+    formatCurrencyK: (n) => `$${(Number(n || 0) / 1000).toFixed(1)}k`,
+    safeUrl: (u) => (/^https?:\/\//i.test(String(u || "")) ? String(u) : ""),
+    evaluated: candidates.map((c) => ({ candidate: c, eval: Engine.evaluateCandidate(c, state) })),
+    getCandidateEconSnapshot: (c) => {
+      const econ = c.econ || {};
+      return { econ, calc: Engine.computeUnitEconomics(econ, state.profile) };
+    },
+    onTriage: () => {},
+    ...(overrides.ctxExtras || {}),
+  };
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+const results = [];
+async function runTest(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+  } catch (err) {
+    results.push({ name, ok: false, error: err?.stack || String(err) });
+    throw err;
+  }
+}
+
+async function main() {
+  const html = readAppFile("index.html");
+  const css = readAppFile("style.css");
+  const meta = loadMetaFromDisk();
+
+  // --------------------------------------------------------------------------
+  // 1. Static HTML & CSS Structural Contracts
+  // --------------------------------------------------------------------------
+  await runTest("1. index.html & style.css structural contracts", () => {
+    const doc = new MockDocument(html);
+
+    // #sgPayback step="1" and min="1", #sgRunway min="0"
+    const sgPayback = doc.getElementById("sgPayback");
+    assert.ok(sgPayback, "#sgPayback must exist");
+    assert.equal(sgPayback.getAttribute("step"), "1", "#sgPayback step must be 1");
+    assert.equal(sgPayback.getAttribute("min"), "1", "#sgPayback min must be 1");
+    const sgRunway = doc.getElementById("sgRunway");
+    assert.ok(sgRunway, "#sgRunway must exist");
+    assert.equal(sgRunway.getAttribute("min"), "0", "#sgRunway min must be 0");
+
+    // #selfGraphForm novalidate + #sgFormError
+    const sgForm = doc.getElementById("selfGraphForm");
+    assert.ok(sgForm, "#selfGraphForm must exist");
+    assert.ok(sgForm.hasAttribute("novalidate"), "#selfGraphForm must have novalidate");
+    const sgErr = doc.getElementById("sgFormError");
+    assert.ok(sgErr, "#sgFormError must exist");
+    assert.ok(sgForm.contains(sgErr), "#sgFormError must live inside #selfGraphForm");
+
+    // #promoteThoughtDialog & #promBuyer (no required attr, has placeholder)
+    const promDlg = doc.getElementById("promoteThoughtDialog");
+    assert.ok(promDlg, "#promoteThoughtDialog must exist");
+    for (const id of ["promoteThoughtForm", "promThoughtId", "promTrack", "promCapital", "promHours", "promBuyer"]) {
+      assert.ok(doc.getElementById(id), `#${id} must exist in promoteThoughtDialog`);
+    }
+    const promBuyer = doc.getElementById("promBuyer");
+    assert.ok(!promBuyer.hasAttribute("required"), "#promBuyer must NOT have required attribute (BUG-10)");
+    assert.ok(promBuyer.getAttribute("placeholder"), "#promBuyer must define placeholder");
+
+    // #atlasIncludeGraveyardToggle, #taskShowGraveyardToggle, #betResolvePopover
+    assert.ok(doc.getElementById("atlasIncludeGraveyardToggle"), "#atlasIncludeGraveyardToggle must exist");
+    assert.ok(doc.getElementById("taskShowGraveyardToggle"), "#taskShowGraveyardToggle must exist");
+    const betPop = doc.getElementById("betResolvePopover");
+    assert.ok(betPop && doc.getElementById("tab-tasks")?.contains(betPop), "#betResolvePopover must live inside #tab-tasks");
+
+    // #taskFilterPills has bet + default all active
+    const pills = doc.getElementById("taskFilterPills");
+    assert.ok(pills, "#taskFilterPills must exist");
+    const betBtn = pills.querySelector('[data-task-filter="bet"]');
+    const allBtn = pills.querySelector('[data-task-filter="all"]');
+    assert.ok(betBtn, "#taskFilterPills must contain data-task-filter='bet'");
+    assert.ok(allBtn, "#taskFilterPills must contain data-task-filter='all'");
+    assert.ok(allBtn.classList.contains("active"), "Default task filter pill 'all' must have .active");
+    const shortlistBtn = pills.querySelector('[data-task-filter="shortlist"]');
+    assert.ok(shortlistBtn && !shortlistBtn.classList.contains("active"), "SHORTLIST pill must not be default active");
+
+    // #ovParallelModeBtn aria-pressed="true" & #ovCluster2dModeBtn aria-pressed="false"
+    const ovParBtn = doc.getElementById("ovParallelModeBtn");
+    const ov2dBtn = doc.getElementById("ovCluster2dModeBtn");
+    assert.equal(ovParBtn?.getAttribute("aria-pressed"), "true", "#ovParallelModeBtn must default aria-pressed='true'");
+    assert.equal(ov2dBtn?.getAttribute("aria-pressed"), "false", "#ovCluster2dModeBtn must default aria-pressed='false'");
+
+    // #atlasViewOptionsPopover + #atlasViewOptionsDynamic + #atlasLayoutToggle
+    const avPop = doc.getElementById("atlasViewOptionsPopover");
+    const avDyn = doc.getElementById("atlasViewOptionsDynamic");
+    const avLayout = doc.getElementById("atlasLayoutToggle");
+    assert.ok(avPop && avDyn && avLayout, "Atlas view options popover, dynamic slot, and layout toggle must exist");
+    assert.ok(avPop.contains(avDyn), "#atlasViewOptionsDynamic must be inside #atlasViewOptionsPopover");
+    assert.ok(avPop.contains(avLayout), "#atlasLayoutToggle must be inside #atlasViewOptionsPopover");
+
+    // #aiboToastHost
+    const toastHost = doc.getElementById("aiboToastHost");
+    assert.ok(toastHost, "#aiboToastHost must exist");
+
+    // #cfbMobileToggleBtn
+    const cfbToggle = doc.getElementById("cfbMobileToggleBtn");
+    assert.ok(cfbToggle, "#cfbMobileToggleBtn must exist");
+    assert.equal(cfbToggle.getAttribute("aria-controls"), "constraintFilterBar");
+
+    // CSS contracts
+    assert.match(css, /\.alert-banner\s*\{[^}]*border-left:/s, "style.css must define .alert-banner");
+    assert.match(css, /\.alert-banner\.alert-amber\s*\{[^}]*background:\s*var\(--amber-soft\)/s, "style.css must define .alert-banner.alert-amber");
+    assert.match(css, /\.atlas-insp-head\s+\.radar-svg\s*\{[^}]*width:\s*148px;[^}]*height:\s*126px;/s, "Mini radar must be scoped to .atlas-insp-head .radar-svg");
+    assert.match(css, /\.ov-radar-svg[\s\S]*?\{[^}]*width:\s*100%;[^}]*min-height:\s*360px;/s, ".ov-radar-svg must enforce width: 100% and min-height: 360px");
+    assert.match(css, /#taskMatrixTable\s*\{[^}]*table-layout:\s*fixed;/s, "#taskMatrixTable must use table-layout: fixed");
+    assert.match(css, /#taskMatrixTable[\s\S]*?text-overflow:\s*ellipsis;/s, "#taskMatrixTable must apply text-overflow: ellipsis");
+    const priW = Number(css.match(/#taskMatrixTable\s+td:nth-child\(2\)\s*\{\s*width:\s*(\d+)px/)?.[1] || 0);
+    const typeW = Number(css.match(/#taskMatrixTable\s+td:nth-child\(3\)\s*\{\s*width:\s*(\d+)px/)?.[1] || 0);
+    const actW = Number(css.match(/#taskMatrixTable\s+td:nth-child\(8\)\s*\{[^}]*width:\s*(\d+)px/s)?.[1] || 0);
+    assert.ok(priW >= 50, `#taskMatrixTable PRI col width must be >= 50px, got ${priW}`);
+    assert.ok(typeW >= 88, `#taskMatrixTable TYPE col width must be >= 88px, got ${typeW}`);
+    assert.ok(actW >= 132, `#taskMatrixTable ACT col width must be >= 132px, got ${actW}`);
+    assert.match(css, /@media\s*\(max-width:\s*860px\)\s*\{[\s\S]*?\.cfb-mobile-toggle[\s\S]*?\.constraint-filter-bar\s*\{\s*display:\s*none;/s, "<=860px media query must reveal .cfb-mobile-toggle and collapse .constraint-filter-bar");
+    assert.match(css, /@media\s*\(max-width:\s*1180px\)\s*and\s*\(min-width:\s*861px\)\s*\{[\s\S]*?\.cfb-inner\s*\{[^}]*flex-wrap:\s*wrap;/s, "861px-1180px media query must wrap .cfb-inner cleanly into 2 rows");
+    assert.match(css, /#geminiIngestTextarea\s*\{[^}]*flex:\s*0\s+0\s+auto;[^}]*min-height:\s*96px;/s, "BUG-04: #geminiIngestTextarea must keep flex: 0 0 auto and min-height: 96px");
+    assert.match(css, /#geminiPreviewHost\s*\{[^}]*max-height:\s*38vh;[^}]*overflow-y:\s*auto;/s, "BUG-04: #geminiPreviewHost must use max-height: 38vh and overflow-y: auto");
+    assert.match(css, /\.graveyard-card\s+\.mono-tag\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s, "BUG-11.1: .graveyard-card .mono-tag must wrap text cleanly");
+    assert.match(css, /\.kg-edge-lbl\s*\{[^}]*opacity:\s*0;/s, "P2-1: .kg-edge-lbl must default opacity: 0");
+    assert.match(css, /\.kg-edge:hover\s+\.kg-edge-lbl\s*\{[^}]*opacity:\s*1;/s, "P2-1: .kg-edge:hover .kg-edge-lbl must reveal label on hover");
+  });
+
+  // --------------------------------------------------------------------------
+  // 2. decision_ui.js: Overview Parallel Axes Default + 2D Cluster .ov-radar-svg
+  // --------------------------------------------------------------------------
+  await runTest("2. decision_ui.js Overview Parallel Axes default & 2D Cluster .ov-radar-svg", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb);
+    const DecisionUI = sb.VentureDecisionUI;
+
+    assert.equal(DecisionUI.filterState.overviewPlotMode, "parallel", "Default overviewPlotMode must be 'parallel'");
+
+    DecisionUI.renderOverviewParallelAxes(ctx, {});
+    DecisionUI.renderNextBestActionQueue(ctx, {});
+    const container = sb.document.getElementById("matrixContainer");
+    const parSvg = container.querySelector("svg.matrix-svg");
+    assert.ok(parSvg, "Overview Parallel Axes must render svg.matrix-svg");
+    assert.ok(!parSvg.classList.contains("ov-radar-svg"), "Parallel Axes SVG must not use .ov-radar-svg");
+    assert.match(sb.document.getElementById("ovMatrixSubtitle").textContent, /Higher curves fit stronger/i);
+    assert.equal(sb.document.getElementById("nbaMatchChartBtn").disabled, false, "#nbaMatchChartBtn must be enabled in parallel mode");
+
+    DecisionUI.filterState.overviewPlotMode = "cluster2d";
+    DecisionUI.renderOpportunityRadar(ctx, {});
+    DecisionUI.renderNextBestActionQueue(ctx, {});
+    const radarSvg = container.querySelector("svg.ov-radar-svg");
+    assert.ok(radarSvg, "2D Cluster mode must render svg.ov-radar-svg");
+    assert.match(sb.document.getElementById("ovMatrixSubtitle").textContent, /Market Pull \(X\) vs Personal Edge \(Y\)/i);
+    assert.equal(sb.document.getElementById("nbaMatchChartBtn").disabled, true, "#nbaMatchChartBtn must be disabled in cluster2d mode");
+  });
+
+  // --------------------------------------------------------------------------
+  // 3. decision_ui.js: Right-Edge Label Relaxation (10+ ideas) & Top-Tick Callout Offset
+  // --------------------------------------------------------------------------
+  await runTest("3. decision_ui.js right-edge label relaxation with 10+ ideas & top-tick callout offset", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    // 11 ideas sharing identical payback/econ so raw endPt.y values collide without relaxation
+    const manyCandidates = Array.from({ length: 11 }, (_, i) => ({
+      id: `opp-crowd-${String(i + 1).padStart(2, "0")}`,
+      name: `Crowded Idea Number ${i + 1} With Long Title`,
+      track: "SaaS & Workflow",
+      oppStatus: "exploring",
+      reviewStatus: "inbox",
+      timeToCash: "20 days",
+      paybackDays: 20,
+      requiredWeeklyHours: 10,
+      whatItIs: "Workflow automation wedge.",
+      buyer: "Ops teams ($500/mo)",
+      scores: { bleedingBudget: i === 0 ? 20 : 16, speedToCash: 12, channelReach: i === 0 ? 15 : 11, unitEcon: 8, blackBoxPurity: 8, gate0SpeedCost: 8, ipPilotFit: 4, softwareAiMoat: 8, volumeSafety: 4 },
+      econ: { sellPrice: 500, landedBom: 20, outsourcedMfg: 0, pkgShip: 0, scrapPct: 0, capex: 500, initialInventory: 0, liquidationPct: 50, targetMonthlyUnits: 10 },
+      killCriteria: [],
+    }));
+    // Force first idea's market_pull & confidence near 100 (topY) to test top-tick callout offset
+    const evAtoms = [
+      { id: "ev-top-1", opportunityId: "opp-crowd-01", opportunityIds: ["opp-crowd-01"], claim: "Verified high demand", category: "demand", confidence: "Verified", riskWeight: 5, evidenceMode: "market" },
+      { id: "ev-top-2", opportunityId: "opp-crowd-01", opportunityIds: ["opp-crowd-01"], claim: "Verified high budget", category: "pricing", confidence: "Verified", riskWeight: 5, evidenceMode: "market" },
+    ];
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: manyCandidates,
+      evidenceLedger: evAtoms,
+      selfGraph: { capitalCeiling: 25000, weeklyHoursAvailable: 20, paybackHorizonDays: 60 },
+    });
+    const DecisionUI = sb.VentureDecisionUI;
+
+    // Initial render with 11 ideas shows Top 8/11 toggle button
+    DecisionUI.renderOverviewParallelAxes(ctx, {});
+    const toggleBtn = sb.document.getElementById("ovToggleAllStrandsBtn");
+    assert.ok(toggleBtn, "Top 8 / All toggle must render when >8 ideas exist");
+    assert.match(toggleBtn.textContent, /All \(11\)/);
+
+    // Click to show all 11 strands
+    toggleBtn.click();
+    const container = sb.document.getElementById("matrixContainer");
+    const pillRects = container.querySelectorAll("rect.ov-strand-pill-bg");
+    assert.equal(pillRects.length, 11, "All 11 right-edge strand pills must render when toggled to All");
+
+    const ys = pillRects.map((r) => Number(r.getAttribute("y"))).sort((a, b) => a - b);
+    for (let i = 1; i < ys.length; i += 1) {
+      const gap = ys[i] - ys[i - 1];
+      assert.ok(gap >= 17.5, `Relaxed right-edge label pills must not collide (gap[${i}]=${gap.toFixed(2)})`);
+    }
+
+    // Focus top-scoring strand via ArrowRight (or click cycle next) and check top-tick callout offset
+    sb.document.getElementById("ovCycleNextBtn").click();
+    const callouts = container.querySelectorAll("text.p-val-callout");
+    assert.ok(callouts.length >= 6, "Focused strand must render dimension callouts");
+    const topCircle = container.querySelectorAll("g.ov-parallel-strand.is-focused circle")
+      .find((c) => Number(c.getAttribute("cy")) < 56 + 22);
+    assert.ok(topCircle, "Focused top strand must have at least one dot near topY (< 78)");
+    const dotY = Number(topCircle.getAttribute("cy"));
+    const dotX = Number(topCircle.getAttribute("cx"));
+    const matchingCallout = callouts.find((t) => {
+      const tx = Number(t.getAttribute("x"));
+      return Math.abs(tx - dotX) <= 10;
+    });
+    assert.ok(matchingCallout, "Must find callout near top dot");
+    assert.ok(Number(matchingCallout.getAttribute("y")) > dotY, `Callout near topY (dotY=${dotY}) must offset below dot, got y=${matchingCallout.getAttribute("y")}`);
+  });
+
+  // --------------------------------------------------------------------------
+  // 4. decision_ui.js: selfGraphForm validation + tag-input Enter prevention
+  // --------------------------------------------------------------------------
+  await runTest("4. decision_ui.js selfGraphForm explicit validation & tag-input Enter prevention", async () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb);
+    const DecisionUI = sb.VentureDecisionUI;
+
+    let savedPayload = null;
+    const toastCalls = [];
+    sb.VentureToast = (msg, tone) => toastCalls.push({ msg, tone });
+    const callbacks = {
+      handlesToasts: true,
+      onSaveSelfGraph: async (p) => {
+        savedPayload = p;
+      },
+    };
+
+    DecisionUI.openSelfGraphModal(ctx, callbacks);
+    const dlg = sb.document.getElementById("selfGraphDialog");
+    const form = sb.document.getElementById("selfGraphForm");
+    const errBox = sb.document.getElementById("sgFormError");
+    assert.ok(dlg.open, "selfGraphDialog should be open");
+
+    // Test tag-input Enter prevention across all 5 tag inputs
+    const tagPairs = [
+      ["sgInterestInput", "sgInterestsList", "Local AI observability"],
+      ["sgAntiGoalInput", "sgAntiGoalsList", "Door-to-door sales"],
+      ["sgSkillInput", "sgSkillsList", "Rust CLI tooling"],
+      ["sgAssetInput", "sgAssetsList", "Oscilloscope"],
+      ["sgAgencyInput", "sgAgencyList", "DevTools founders"],
+    ];
+    for (const [inpId, listId, val] of tagPairs) {
+      const inp = sb.document.getElementById(inpId);
+      inp.value = val;
+      const ev = new MockEvent("keydown", { key: "Enter", cancelable: true, bubbles: true, target: inp });
+      inp.dispatchEvent(ev);
+      assert.ok(ev.defaultPrevented, `Enter on ${inpId} must call preventDefault()`);
+      assert.equal(savedPayload, null, `Enter on ${inpId} must not submit selfGraphForm`);
+      assert.match(sb.document.getElementById(listId).textContent, new RegExp(val));
+    }
+
+    // Invalid submission (negative capital, invalid hours, 0 payback)
+    sb.document.getElementById("sgCap").value = "-10";
+    sb.document.getElementById("sgHours").value = "95";
+    sb.document.getElementById("sgPayback").value = "0";
+    await form.onsubmit(new MockEvent("submit", { cancelable: true, target: form }));
+    assert.equal(savedPayload, null, "Invalid submit must not invoke onSaveSelfGraph");
+    assert.equal(errBox.hidden, false, "#sgFormError must be visible on invalid submit");
+    assert.match(errBox.textContent, /Capital Ceiling/);
+    assert.match(errBox.textContent, /Weekly Hours/);
+    assert.match(errBox.textContent, /Max Payback Horizon/);
+
+    // Valid submission with non-multiple-of-5/7 payback=42
+    sb.document.getElementById("sgCap").value = "12000";
+    sb.document.getElementById("sgRunway").value = "9";
+    sb.document.getElementById("sgHours").value = "18";
+    sb.document.getElementById("sgPayback").value = "42";
+    await form.onsubmit(new MockEvent("submit", { cancelable: true, target: form }));
+    assert.ok(savedPayload, "Valid submit must invoke onSaveSelfGraph");
+    assert.equal(savedPayload.paybackHorizonDays, 42, "Arbitrary payback day 42 must be preserved");
+    assert.equal(savedPayload.capitalCeiling, 12000);
+    assert.equal(errBox.hidden, true, "#sgFormError must hide after valid submit");
+    assert.equal(dlg.open, false, "selfGraphDialog must close on valid submit");
+    assert.equal(toastCalls.length, 0, "decision_ui.js must not double-toast when callbacks.handlesToasts is true");
+
+    // Without handlesToasts, decision_ui.js emits its own fallback toast
+    DecisionUI.openSelfGraphModal(ctx, { onSaveSelfGraph: async () => {} });
+    sb.document.getElementById("sgCap").value = "12000";
+    sb.document.getElementById("sgRunway").value = "9";
+    sb.document.getElementById("sgHours").value = "18";
+    sb.document.getElementById("sgPayback").value = "42";
+    await form.onsubmit(new MockEvent("submit", { cancelable: true, target: form }));
+    assert.equal(toastCalls.length, 1, "decision_ui.js must emit toast when callbacks.handlesToasts is not set");
+  });
+
+  // --------------------------------------------------------------------------
+  // 5. decision_ui.js: Constraint Bar numeric pill, dirty Save, breach tooltips
+  // --------------------------------------------------------------------------
+  await runTest("5. decision_ui.js Constraint Bar numeric pill, dirty Save & breach tooltips", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb);
+    const DecisionUI = sb.VentureDecisionUI;
+
+    let filterChanged = 0;
+    const callbacks = {
+      onFilterChange: () => {
+        filterChanged += 1;
+      },
+      onSaveSelfGraph: async () => {},
+    };
+
+    DecisionUI.syncFilterStateFromSelfGraph(ctx.state.selfGraph);
+    DecisionUI.renderConstraintFilterBar(ctx, callbacks);
+    const saveBtn = sb.document.getElementById("cfbSaveSelfGraphBtn");
+    assert.equal(saveBtn.textContent, "Save", "Save button starts clean when filter matches selfGraph");
+    assert.equal(saveBtn.dataset.dirty, "0");
+
+    // Click #cfbCapVal numeric pill -> type 8000 -> Enter
+    const capPill = sb.document.getElementById("cfbCapVal");
+    capPill.click();
+    const inlineInput = sb.document.querySelector("input.cfb-inline-num-input");
+    assert.ok(inlineInput, "Clicking #cfbCapVal must swap in .cfb-inline-num-input");
+    inlineInput.value = "8000";
+    inlineInput.dispatchEvent(new MockEvent("keydown", { key: "Enter", cancelable: true, target: inlineInput }));
+
+    assert.equal(DecisionUI.filterState.capitalCeiling, 8000, "Numeric pill Enter must update filterState.capitalCeiling");
+    assert.ok(filterChanged >= 1, "onFilterChange must fire after numeric pill commit");
+    assert.equal(saveBtn.textContent, "Save *", "Save button must show dirty indicator 'Save *'");
+    assert.equal(saveBtn.dataset.dirty, "1");
+    assert.ok(saveBtn.classList.contains("btn-primary"), "Dirty Save button must use .btn-primary");
+
+    // Render Parallel Axes & NBA and verify exact breach tooltips on CNC Spindle ($22k > $8k)
+    DecisionUI.renderOverviewParallelAxes(ctx, callbacks);
+    DecisionUI.renderNextBestActionQueue(ctx, callbacks);
+
+    const dimmedStrandTitle = sb.document.querySelector('[data-parallel-id="opp-cnc-spindle"] title')?.textContent || "";
+    assert.match(dimmedStrandTitle, /Over Budget:.*>\s*\$8\.0k cap/, "Dimmed strand <title> must explain exact budget breach");
+
+    const dimmedNbaCard = sb.document.querySelector("#actionQueueList li.nba-card.is-dimmed");
+    assert.ok(dimmedNbaCard, "Out-of-limits NBA card must have .is-dimmed");
+    assert.match(dimmedNbaCard.getAttribute("title") || "", /Over Budget:.*>\s*\$8\.0k cap/, "Dimmed NBA card title must state exact breach reason");
+  });
+
+  // --------------------------------------------------------------------------
+  // 6. decision_ui.js: Mom-Test Pre-Processor (intact notes, amber banner, checkboxes/stance)
+  // --------------------------------------------------------------------------
+  await runTest("6. decision_ui.js Pre-processor intact notes, amber offline banner & claim toggles", async () => {
+    const rawNote = "Dr. Patel refused a $200 pilot deposit and cited $3,200/yr HIPAA insurance.";
+    const mockPreprocess = {
+      ok: true,
+      engine: "deterministic_offline",
+      model: "deterministic-momtest-v1",
+      opportunityId: "opp-dental-denials",
+      items: [
+        {
+          claim: "Dr. Patel refused a $200 pilot deposit.",
+          category: "pricing",
+          commitment_strength: "Cash",
+          stance: "refutes",
+          priorPct: 35,
+          belief_id: "ev-dental-1",
+          mappedClaim: "Dental EHR clearinghouses offer open REST APIs.",
+          rationale: "Explicit refusal of pilot deposit.",
+        },
+        {
+          claim: "Cited $3,200/yr HIPAA insurance overhead.",
+          category: "unit_economics",
+          commitment_strength: "Opinion",
+          stance: "supports",
+          priorPct: 40,
+          belief_id: "new_belief",
+          rationale: "Cited cost constraint.",
+        },
+      ],
+    };
+
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/gemma/preprocess-ingest") {
+          return { ok: true, status: 200, json: async () => mockPreprocess };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb);
+    const DecisionUI = sb.VentureDecisionUI;
+
+    DecisionUI.openGeminiIngestModal(ctx, "opp-dental-denials", {});
+    const ta = sb.document.getElementById("geminiIngestTextarea");
+    ta.value = rawNote;
+
+    const btn = sb.document.getElementById("geminiGemmaPreprocessBtn");
+    await btn.onclick();
+
+    // Raw notes must remain intact!
+    assert.equal(ta.value, rawNote, "Pre-processor must NEVER overwrite raw notes in #geminiIngestTextarea");
+
+    const host = sb.document.getElementById("geminiPreviewHost");
+    const banner = host.querySelector(".alert-banner.alert-amber");
+    assert.ok(banner, "Offline pre-process must show amber banner");
+    assert.match(banner.textContent, /Ollama offline — Heuristic preview \(verify before saving\)/);
+
+    const includes = host.querySelectorAll("[data-gemma-include]");
+    const stances = host.querySelectorAll("[data-gemma-stance]");
+    const strengths = host.querySelectorAll("[data-gemma-strength]");
+    const beliefs = host.querySelectorAll("[data-gemma-belief]");
+    assert.equal(includes.length, 2, "Must render Include checkbox per extracted claim");
+    assert.equal(stances.length, 2, "Must render Stance selector per extracted claim");
+    assert.equal(strengths.length, 2, "Must render Signal Strength selector per extracted claim");
+    assert.equal(beliefs.length, 2, "Must render Target Belief selector per extracted claim");
+
+    // Inspect staged JSON before toggle: 2 atoms, clean claim text (no [Opinion/Cash ...] prefix), structured fields
+    let staged = JSON.parse(sb.document.getElementById("gemmaStagedJsonPre").textContent);
+    assert.equal(staged.evidence_atoms.length, 2);
+    assert.equal(staged.evidence_atoms[0].stance, "refutes");
+    assert.equal(staged.evidence_atoms[0].claim, "Dr. Patel refused a $200 pilot deposit.", "BUG-03: claim text must remain unmutated");
+    assert.equal(staged.evidence_atoms[0].commitment_tier, "cash");
+    assert.equal(staged.evidence_atoms[0].bayesian_prior_pct, 35);
+    assert.equal(staged.evidence_atoms[0].contradicts_id, "ev-dental-1");
+
+    // Uncheck second claim -> staged payload drops to 1 atom
+    const chk2 = sb.document.querySelector('[data-gemma-include="1"]');
+    chk2.checked = false;
+    chk2.dispatchEvent(new MockEvent("change", { bubbles: true, target: chk2 }));
+    staged = JSON.parse(sb.document.getElementById("gemmaStagedJsonPre").textContent);
+    assert.equal(staged.evidence_atoms.length, 1, "Unchecking Include must remove claim from staged JSON");
+
+    // Flip first claim stance from refutes -> supports -> updates staged JSON & structured bayesian_posterior_pct (35 -> 76)
+    const sel1 = sb.document.querySelector('[data-gemma-stance="0"]');
+    sel1.value = "supports";
+    sel1.dispatchEvent(new MockEvent("change", { bubbles: true, target: sel1 }));
+    staged = JSON.parse(sb.document.getElementById("gemmaStagedJsonPre").textContent);
+    assert.equal(staged.evidence_atoms[0].stance, "supports", "Changing Stance selector must update staged payload stance");
+    assert.equal(staged.evidence_atoms[0].claim, "Dr. Patel refused a $200 pilot deposit.", "BUG-03: stance flip must NOT prepend Bayesian prefix to claim text");
+    assert.equal(staged.evidence_atoms[0].bayesian_prior_pct, 35);
+    assert.equal(staged.evidence_atoms[0].bayesian_posterior_pct, 76, "Bayesian posterior must recalculate for Cash supports (35->76)");
+
+    // Change Signal Strength dropdown Cash -> Time -> updates commitment_tier & posterior (35 -> 57)
+    const strSel = sb.document.querySelector('[data-gemma-strength="0"]');
+    strSel.value = "Time";
+    strSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: strSel }));
+    staged = JSON.parse(sb.document.getElementById("gemmaStagedJsonPre").textContent);
+    assert.equal(staged.evidence_atoms[0].commitment_tier, "time");
+    assert.equal(staged.evidence_atoms[0].bayesian_posterior_pct, 57);
+
+    // Flip stance back to refutes, then switch Target Belief to new_belief -> clears contradicts_id & keeps 35% prior
+    const sel1Again = sb.document.querySelector('[data-gemma-stance="0"]');
+    sel1Again.value = "refutes";
+    sel1Again.dispatchEvent(new MockEvent("change", { bubbles: true, target: sel1Again }));
+    staged = JSON.parse(sb.document.getElementById("gemmaStagedJsonPre").textContent);
+    assert.equal(staged.evidence_atoms[0].contradicts_id, "ev-dental-1");
+
+    const belSel = sb.document.querySelector('[data-gemma-belief="0"]');
+    belSel.value = "new_belief";
+    belSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: belSel }));
+    staged = JSON.parse(sb.document.getElementById("gemmaStagedJsonPre").textContent);
+    assert.equal(staged.evidence_atoms[0].contradicts_id, undefined, "Switching Target Belief to new_belief must clear contradicts_id");
+    assert.equal(staged.evidence_atoms[0].bayesian_prior_pct, 35);
+  });
+
+  // --------------------------------------------------------------------------
+  // 7. decision_ui.js: Graveyard Dual-Shape Falsifying Evidence
+  // --------------------------------------------------------------------------
+  await runTest("7. decision_ui.js Graveyard dual-shape falsifying evidence", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        {
+          id: "opp-killed-linked",
+          name: "Killed Idea With Linked Refuter",
+          track: "AI & Automation",
+          oppStatus: "killed",
+          reviewStatus: "dismissed",
+          killReason: "EHR clearinghouses block independent API access.",
+          whatItIs: "Automated claim appeals.",
+          buyer: "Clinics",
+          econ: { sellPrice: 400, landedBom: 20, capex: 500, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-killed-solo",
+          name: "Killed Idea With Standalone Contradicted Atom",
+          track: "Marketplace & Distribution",
+          oppStatus: "killed",
+          reviewStatus: "dismissed",
+          killReason: "Warehouse lease floor destroys gross margin.",
+          whatItIs: "Reverse logistics hub.",
+          buyer: "Shopify merchants",
+          econ: { sellPrice: 300, landedBom: 120, capex: 5000, targetMonthlyUnits: 15 },
+        },
+      ],
+      evidenceLedger: [
+        // Shape 1: contradicted assumption + separate refuting atom
+        {
+          id: "ev-assumed-orig",
+          opportunityId: "opp-killed-linked",
+          opportunityIds: ["opp-killed-linked"],
+          claim: "ORIGINAL ASSUMPTION: Clearinghouses provide open REST APIs.",
+          category: "feasibility",
+          confidence: "Contradicted",
+          riskWeight: 5,
+        },
+        {
+          id: "ev-refuter-verified",
+          opportunityId: "opp-killed-linked",
+          opportunityIds: ["opp-killed-linked"],
+          claim: "REFUTING EVIDENCE: Top 2 EHR vendors restrict API access to enterprise partners.",
+          category: "feasibility",
+          confidence: "Verified",
+          stance: "refutes",
+          contradictsId: "ev-assumed-orig",
+          riskWeight: 5,
+        },
+        // Shape 2: standalone Contradicted atom with no separate refuter
+        {
+          id: "ev-solo-contradicted",
+          opportunityId: "opp-killed-solo",
+          opportunityIds: ["opp-killed-solo"],
+          claim: "STANDALONE CONTRADICTION: Commercial warehouse leases start at $3,400/mo.",
+          category: "unit_economics",
+          confidence: "Contradicted",
+          riskWeight: 5,
+        },
+      ],
+    });
+
+    sb.VentureDecisionUI.renderGraveyardView(ctx, {});
+    const cards = sb.document.querySelectorAll("#graveyardRoot article.graveyard-card");
+    assert.equal(cards.length, 2);
+
+    const card1Text = cards[0].querySelector(".kt-conflict-box").textContent;
+    assert.match(card1Text, /REFUTING EVIDENCE: Top 2 EHR vendors/);
+    assert.ok(!card1Text.includes("ORIGINAL ASSUMPTION"), "Shape 1 must show refuting evidence, not the contradicted assumption");
+
+    const card2Text = cards[1].querySelector(".kt-conflict-box").textContent;
+    assert.match(card2Text, /STANDALONE CONTRADICTION: Commercial warehouse leases/);
+  });
+
+  // --------------------------------------------------------------------------
+  // 8. knowledge_ui.js: Promote Thought Modal -> Reload -> Fresh Ctx -> Kill Tree
+  //    & Patterns Human Titles & Cmd+K Escape Capture
+  // --------------------------------------------------------------------------
+  await runTest("8. knowledge_ui.js Promote Thought modal + fresh ctx Kill Tree, Patterns titles & Cmd+K Escape", async () => {
+    let promotePosts = [];
+    let promptPosts = [];
+    let reloadCount = 0;
+
+    const sb = createSandbox({
+      fetchHandler: async (url, opts) => {
+        if (url === "/api/gemini/prompt/thoughts" || url === "/api/gemini/prompt/patterns") {
+          promptPosts.push({ url, body: JSON.parse(opts.body || "{}") });
+          return { ok: true, status: 200, json: async () => ({ ok: true, promptText: "Compiled Prompt", schemaVersion: "1.2", templatePath: "prompts/test.md" }) };
+        }
+        if (url.includes("/promote")) {
+          promotePosts.push({ url, body: JSON.parse(opts.body || "{}") });
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              opportunity: { id: "opp-promoted-hw", title: "Benchtop Optical Solder Inspector" },
+            }),
+          };
+        }
+        if (url.startsWith("/api/search")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              results: [
+                { type: "idea", id: "opp-soc2-drift", title: "Automated SOC2 Monitor", snippet: "Automated SOC2 Monitor | Automated SOC2 Monitor | Zero-egress compliance", badge: "SaaS", opportunityId: "opp-soc2-drift" },
+              ],
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    // Track VentureToast calls
+    const toastCalls = [];
+    sb.VentureToast = (msg, tone) => toastCalls.push({ msg, tone });
+
+    const hwThought = {
+      id: "th-pcb-1",
+      title: "Benchtop USB-C optical PCB solder-joint inspector",
+      body: "Hardware USB-C camera fixture for electronics repair labs.",
+      kind: "spark",
+      energyScore: 5,
+      status: "raw",
+      tags: ["hardware", "compliance"],
+      linkedIdeaIds: [],
+    };
+    const soc2Thought = {
+      id: "th-soc2-spark",
+      title: "Zero-egress SOC2 Continuous Monitor Spark",
+      body: "Read-only cloud IAM collector.",
+      kind: "spark",
+      energyScore: 4,
+      status: "incubating",
+      tags: ["compliance"],
+      linkedIdeaIds: ["opp-dental-denials"],
+    };
+
+    const ctx = makeSampleDecisionContext(sb, {
+      thoughts: [hwThought, soc2Thought],
+      ideaLinks: [
+        { id: "lk-1", sourceType: "thought", sourceId: "th-soc2-spark", targetType: "idea", targetId: "opp-dental-denials", relation: "inspired_by", strength: 4 },
+      ],
+    });
+
+    // Render Thoughts and click Promote
+    const callbacks = {
+      onReloadDecisionState: async () => {
+        reloadCount += 1;
+        // Simulate server reload hydrating newly promoted idea into state
+        ctx.state.candidates.push({
+          id: "opp-promoted-hw",
+          name: "Benchtop Optical Solder Inspector",
+          track: "Connected Hardware & IoT",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          whatItIs: hwThought.body,
+          buyer: "Electronics assembly & repair labs ($1,500+)",
+          econ: { sellPrice: 1500, landedBom: 500, capex: 2500, targetMonthlyUnits: 5 },
+          killCriteria: [{ id: "kc-hw-1", criterion: "Lighting glare fails on matte solder mask", triggered: false }],
+        });
+        ctx.evaluated = ctx.state.candidates.map((c) => ({ candidate: c, eval: sb.VentureEngine.evaluateCandidate(c, ctx.state) }));
+      },
+      getFreshCtx: () => ctx,
+    };
+
+    sb.VentureKnowledgeUI.renderThoughtsView(ctx, callbacks);
+    const promoteBtn = sb.document.querySelector('[data-th-promote="th-pcb-1"]');
+    assert.ok(promoteBtn, "Promote button must render on unpromoted thought");
+    promoteBtn.click();
+
+    // Verify modal opened BEFORE any POST (never posts immediately!)
+    assert.equal(promotePosts.length, 0, "Clicking Promote must open modal before posting");
+    const promDlg = sb.document.getElementById("promoteThoughtDialog");
+    assert.ok(promDlg.open, "#promoteThoughtDialog must open");
+    assert.match(sb.document.getElementById("promTrack").value, /Hardware/, "Hardware thought must infer hardware track");
+    assert.equal(sb.document.getElementById("promCapital").value, "2500");
+    assert.equal(sb.document.getElementById("promBuyer").value, "", "BUG-10: #promBuyer must open empty instead of pre-filling e-commerce buyer");
+    assert.ok(sb.document.getElementById("promBuyer").placeholder, "BUG-10: #promBuyer must expose track-aware placeholder");
+
+    // Submit Promote form -> reload -> fresh ctx -> opens non-blank Kill Tree
+    await sb.document.getElementById("promoteThoughtForm").onsubmit(new MockEvent("submit", { cancelable: true }));
+    assert.equal(promotePosts.length, 1);
+    assert.equal(reloadCount, 1, "Must await onReloadDecisionState before opening Kill Tree");
+    assert.equal(promDlg.open, false);
+
+    const drawerDlg = sb.document.getElementById("opportunityDrawerDialog");
+    const drawerBody = sb.document.getElementById("opportunityDrawerBody");
+    assert.ok(drawerDlg.open, "#opportunityDrawerDialog must open after promote");
+    assert.match(drawerBody.textContent, /Benchtop Optical Solder Inspector/, "Kill Tree must render freshly hydrated idea");
+    assert.ok(toastCalls.some((t) => t.tone === "ok" && t.msg.includes("Promoted")), "Promote must emit ok toast");
+
+    // Verify knowledge_ui.js forwards live constraintOverrides on Thoughts & Patterns prompt requests
+    sb.VentureKnowledgeUI.renderThoughtsView(ctx, callbacks);
+    sb.document.getElementById("thInspectPromptBtn")?.click();
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (promptPosts.length >= 1) break;
+    }
+    sb.document.getElementById("geminiPromptDialog").close();
+
+    // Patterns human titles (no raw slug IDs)
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, callbacks);
+    sb.document.getElementById("patInspectPromptBtn")?.click();
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (promptPosts.length >= 2) break;
+    }
+    sb.document.getElementById("geminiPromptDialog").close();
+
+    assert.equal(promptPosts[0].url, "/api/gemini/prompt/thoughts");
+    assert.equal(promptPosts[0].body.constraintOverrides.capitalCeiling, 15000);
+    assert.equal(promptPosts[1].url, "/api/gemini/prompt/patterns");
+    assert.equal(promptPosts[1].body.constraintOverrides.capitalCeiling, 15000);
+
+    const patHtml = sb.document.getElementById("patternsViewHost").textContent;
+    assert.match(patHtml, /Dental Clinic Insurance Denial Drafter/);
+    assert.match(patHtml, /Zero-egress SOC2 Continuous Monitor Spark/);
+    assert.ok(!patHtml.includes("opp-dental-denials"), "Patterns view must resolve opp-dental-denials to human title");
+    assert.ok(!patHtml.includes("th-soc2-spark"), "Patterns view must resolve th-soc2-spark to human title");
+
+    // Cmd+K Search Escape capture closes modal + cleans duplicate title in snippet
+    sb.VentureKnowledgeUI.openGlobalSearchModal(ctx, callbacks);
+    const searchDlg = sb.document.getElementById("globalSearchDialog");
+    const searchInp = sb.document.getElementById("globalSearchInput");
+    assert.ok(searchDlg.open, "#globalSearchDialog must open");
+
+    sb._flushTimeouts(0); // trigger debounced initial search
+    await Promise.resolve();
+
+    const escEv = new MockEvent("keydown", { key: "Escape", cancelable: true, bubbles: true, target: searchInp });
+    searchInp.dispatchEvent(escEv);
+    assert.ok(escEv.defaultPrevented, "Escape in #globalSearchInput must call preventDefault()");
+    assert.equal(searchDlg.open, false, "Escape in #globalSearchInput must close #globalSearchDialog");
+  });
+
+  // --------------------------------------------------------------------------
+  // 9. atlas.js: View Options Dynamic Injection & Top-Tick Callout Offset
+  // --------------------------------------------------------------------------
+  await runTest("9. atlas.js View Options injection into #atlasViewOptionsDynamic & top-tick callout offset", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "atlas.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    sb.VentureAtlas.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        {
+          id: "opp-atlas-top",
+          name: "Top Score Atlas Idea",
+          track: "SaaS & Workflow",
+          reviewStatus: "shortlisted",
+          whatItIs: "High margin SaaS",
+          buyer: "CTOs",
+          scores: { bleedingBudget: 20, speedToCash: 15, channelReach: 15, unitEcon: 10, blackBoxPurity: 10, gate0SpeedCost: 10, ipPilotFit: 5, softwareAiMoat: 10, volumeSafety: 5 },
+          econ: { sellPrice: 1000, landedBom: 10, outsourcedMfg: 0, pkgShip: 0, scrapPct: 0, capex: 200, initialInventory: 0, liquidationPct: 50, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-atlas-low",
+          name: "Low Score Atlas Idea",
+          track: "Physical Product & Supply",
+          reviewStatus: "inbox",
+          whatItIs: "Heavy capex product",
+          buyer: "Factories",
+          scores: { bleedingBudget: 8, speedToCash: 5, channelReach: 5, unitEcon: 4, blackBoxPurity: 4, gate0SpeedCost: 4, ipPilotFit: 2, softwareAiMoat: 2, volumeSafety: 2 },
+          econ: { sellPrice: 500, landedBom: 250, outsourcedMfg: 50, pkgShip: 20, scrapPct: 5, capex: 12000, initialInventory: 4000, liquidationPct: 40, targetMonthlyUnits: 5 },
+        },
+      ],
+    });
+
+    sb.VentureAtlas.renderAtlas(ctx);
+
+    const pop = sb.document.getElementById("atlasViewOptionsPopover");
+    const dyn = sb.document.getElementById("atlasViewOptionsDynamic");
+    const layoutToggle = sb.document.getElementById("atlasLayoutToggle");
+    assert.ok(pop && dyn && layoutToggle, "Atlas view options elements must exist");
+    assert.ok(pop.contains(layoutToggle), "#atlasLayoutToggle must remain preserved inside #atlasViewOptionsPopover");
+    for (const id of ["atlasScaleBtn", "atlasSpreadBtn", "atlasClusterInvert", "atlasClusterModeBtn"]) {
+      const btn = sb.document.getElementById(id);
+      assert.ok(btn, `#${id} must be injected`);
+      assert.ok(dyn.contains(btn), `#${id} must be injected inside #atlasViewOptionsDynamic`);
+    }
+
+    // Verify top-tick callout offset on active high-scoring Atlas strand
+    const svg = sb.document.getElementById("atlasClusterSvg");
+    const callouts = svg.querySelectorAll("text.p-val-callout");
+    assert.ok(callouts.length >= 2, "Atlas Parallel Axes active strand must render .p-val-callout labels");
+    const activeCircles = svg.querySelectorAll("g.atlas-node circle");
+    const topCircle = activeCircles.find((c) => Number(c.getAttribute("cy")) < 58 + 22);
+    assert.ok(topCircle, "High-score Atlas strand must have a dot near topY (< 80)");
+    const dotY = Number(topCircle.getAttribute("cy"));
+    const dotX = Number(topCircle.getAttribute("cx"));
+    const matchCallout = callouts.find((t) => Math.abs(Number(t.getAttribute("x")) - dotX) <= 10);
+    assert.ok(matchCallout, "Must find callout near Atlas top dot");
+    assert.ok(Number(matchCallout.getAttribute("y")) > dotY, `Atlas top-tick callout must offset below dot (dotY=${dotY}, calloutY=${matchCallout.getAttribute("y")})`);
+  });
+
+  // --------------------------------------------------------------------------
+  // 10. demo_tour.js: Minimize & Expand Toggle
+  // --------------------------------------------------------------------------
+  await runTest("10. demo_tour.js minimize/expand toggle & DOM target ID contracts", async () => {
+    const demoTourSrc = readAppFile("demo_tour.js");
+    assert.ok(demoTourSrc.includes("gemmaCorrelationDialog"), "demo_tour.js must reference gemmaCorrelationDialog");
+    assert.ok(!demoTourSrc.includes("gemmaCorrelateDialog"), "demo_tour.js must contain zero stale gemmaCorrelateDialog references");
+    assert.ok(demoTourSrc.includes("#graveyardRoot"), "demo_tour.js must reference #graveyardRoot");
+
+    const sb = createSandbox();
+    runScripts(sb, ["demo_tour.js"]);
+    const DemoTour = sb.VentureDemoTour;
+
+    const fakeState = {
+      candidates: [{ id: "opp-soc2-drift", name: "Automated SOC2", oppStatus: "validating" }],
+    };
+    const hooks = {
+      getState: () => fakeState,
+      buildUiCtx: () => ({ state: fakeState, escapeHtml: (s) => String(s ?? "") }),
+      getDecisionCallbacks: () => ({}),
+      switchTab: () => {},
+    };
+
+    await DemoTour.start(hooks);
+    const card = sb.document.getElementById("demoTourCard");
+    assert.ok(card, "#demoTourCard must exist after DemoTour.start");
+    assert.ok(card.querySelector(".demo-track-list"), "Chooser track list must be visible initially");
+
+    sb.document.getElementById("demoMinimizeBtn").click();
+    assert.equal(card.querySelector(".demo-track-list"), null, "Minimized tour card must hide track list");
+    assert.equal(sb.document.getElementById("demoMinimizeBtn").textContent, "Expand", "Minimized card must show Expand button");
+
+    sb.document.getElementById("demoMinimizeBtn").click();
+    assert.ok(card.querySelector(".demo-track-list"), "Clicking Expand must restore full tour card");
+  });
+
+  // --------------------------------------------------------------------------
+  // 11. app.js End-to-End Shell: VentureToast, Validation Bets in Tasks,
+  //     cycleTaskStatus("bet") preserving outcome, Software Outreach Default,
+  //     & Runway Sync from selfGraph.runwayMonths
+  // --------------------------------------------------------------------------
+  await runTest("11. app.js VentureToast, unified Tasks/Bets, outcome preservation, SaaS playbook & Runway sync", async () => {
+    const betResolvePosts = [];
+    const mockDiskState = {
+      schemaVersion: 4,
+      profile: {
+        ...(meta.founderConstraints.profileDefaults || {}),
+        hardCap: 15000,
+        runwayEnd: "2026-12-31",
+      },
+      selfGraph: {
+        id: "default",
+        capitalCeiling: 15000,
+        runwayMonths: 9,
+        weeklyHoursAvailable: 18,
+        paybackHorizonDays: 45,
+        riskTolerance: "balanced",
+        verifiableSkills: [],
+        ownedAssets: [],
+        socialAgency: [],
+        interests: [],
+        antiGoals: [],
+      },
+      candidates: [
+        {
+          id: "opp-saas-pilot",
+          name: "Cloud API Drift Guard",
+          track: "SaaS & Workflow",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          whatItIs: "Zero-egress SaaS compliance monitor.",
+          buyer: "Series A CTOs ($500/mo)",
+          scores: { bleedingBudget: 17, speedToCash: 14, channelReach: 13, unitEcon: 9, blackBoxPurity: 9, gate0SpeedCost: 9, ipPilotFit: 4, softwareAiMoat: 9, volumeSafety: 4 },
+          econ: { sellPrice: 500, landedBom: 20, outsourcedMfg: 0, pkgShip: 0, scrapPct: 0, capex: 500, initialInventory: 0, liquidationPct: 50, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-hw-rig",
+          name: "Benchtop CNC Sensor Kit",
+          track: "Connected Hardware & IoT",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          whatItIs: "Machined sensor kit for shop floors.",
+          buyer: "CNC shops ($1,800/unit)",
+          flags: { requiresHeavyBenchHardware: true },
+          scores: { bleedingBudget: 14, speedToCash: 10, channelReach: 10, unitEcon: 7, blackBoxPurity: 7, gate0SpeedCost: 7, ipPilotFit: 4, softwareAiMoat: 6, volumeSafety: 3 },
+          econ: { sellPrice: 1800, landedBom: 500, outsourcedMfg: 120, pkgShip: 40, scrapPct: 3, capex: 4000, initialInventory: 2000, liquidationPct: 50, targetMonthlyUnits: 4 },
+        },
+      ],
+      evidenceLedger: [
+        { id: "ev-s-1", opportunityId: "opp-saas-pilot", opportunityIds: ["opp-saas-pilot"], claim: "CTOs pay $500/mo.", category: "pricing", confidence: "Unknown", riskWeight: 5, evidenceMode: "market" },
+      ],
+      validationBets: [
+        {
+          id: "bet-101",
+          opportunityId: "opp-saas-pilot",
+          evidenceId: "ev-s-1",
+          hypothesis: "Pitch $500/mo SaaS drift guard to 5 CTOs",
+          successMetric: ">= 2/5 paid pilot",
+          timeBoxHours: 3,
+          budgetUsd: 0,
+          deadline: "2026-12-20",
+          status: "running",
+          outcome: "2/3 pilots requested invoice",
+        },
+      ],
+      experiments: [
+        {
+          id: "exp-201",
+          candidateId: "opp-hw-rig",
+          title: "CNC Shop Vibration Test",
+          sra: "Shops buy retrofit sensor kit",
+          timeCapHrs: 4,
+          cashCap: 0,
+          status: "Queued",
+          deadline: "2026-12-22",
+        },
+      ],
+      buyers: [],
+      entities: [],
+      resources: [],
+      thoughts: [],
+      ideaLinks: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: meta.founderConstraints.safeguards || [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+
+    const sb = createSandbox({
+      fetchHandler: async (url, opts) => {
+        if (url === "/api/health") {
+          return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        }
+        if (url.startsWith("/api/meta")) {
+          return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        }
+        if (url.startsWith("/api/capabilities")) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        }
+        if (url.startsWith("/api/hygiene/report")) {
+          return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        }
+        if (url.startsWith("/api/state")) {
+          return { ok: true, status: 200, headers: { get: () => '"etag-1"' }, json: async () => ({ ok: true, exists: true, state: mockDiskState }) };
+        }
+        if (url.startsWith("/api/decision/bets/bet-101/resolve")) {
+          const body = JSON.parse(opts.body || "{}");
+          betResolvePosts.push({ url, body });
+          mockDiskState.validationBets[0].status = body.status;
+          mockDiskState.validationBets[0].outcome = body.outcome;
+          return { ok: true, status: 200, json: async () => ({ ok: true, bet: mockDiskState.validationBets[0] }) };
+        }
+        if (url.startsWith("/api/research-cursor")) {
+          return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+
+    runScripts(sb, [
+      "spline.js",
+      "engine.js",
+      "seed_data.js",
+      "atlas.js",
+      "idea_detail.js",
+      "resources.js",
+      "ecosystem.js",
+      "decision_ui.js",
+      "knowledge_ui.js",
+      "demo_tour.js",
+      "app.js",
+    ]);
+
+    // Flush async boot promises
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.document.getElementById("overviewClockPill").textContent !== "RUNWAY: --D") break;
+    }
+
+    // 1) Runway sync from selfGraph.runwayMonths (9 -> 9 MO (270D)), ignoring profile.runwayEnd
+    assert.equal(sb.document.getElementById("overviewClockPill").textContent, "RUNWAY: 9 MO (270D)");
+    assert.equal(sb.document.getElementById("navDaysCount").textContent, "270D");
+
+    // 2) VentureToast tones + 3-second auto-dismiss
+    const toastHost = sb.document.getElementById("aiboToastHost");
+    toastHost.innerHTML = "";
+    for (const tone of ["ok", "warn", "error", "info"]) {
+      sb.VentureToast(`Toast ${tone}`, tone);
+      const added = toastHost.children[toastHost.children.length - 1];
+      assert.ok(added.classList.contains("aibo-toast"), "Toast must have .aibo-toast");
+      assert.ok(added.classList.contains(`tone-${tone}`), `Toast must have .tone-${tone}`);
+    }
+    assert.equal(toastHost.children.length, 4);
+    sb._flushTimeouts(3000);
+    assert.equal(toastHost.children.length, 0, "Toasts must auto-dismiss after 3000ms timer");
+
+    // 3) navTaskCount includes validationBets (1 exp + 1 bet + 0 buyers = 2)
+    assert.equal(sb.document.getElementById("navTaskCount").textContent, "2", "#navTaskCount must include validationBets");
+
+    // 4) Switch to Tasks tab: default filter is 'all', bet row visible, SaaS idea defaults away from VENDOR RFQ
+    sb.VentureAppHooks().switchTab("tasks");
+    const taskBody = sb.document.getElementById("taskMatrixBody");
+    const betRow = taskBody.querySelector('tr[data-task-row-key="bet:bet-101"]');
+    assert.ok(betRow, "Validation bet must appear in #taskMatrixBody under default 'all' filter");
+
+    // Select SaaS bet row and verify Outreach Workbench defaults away from hardware VENDOR RFQ
+    betRow.querySelector('[data-prep-key="bet:bet-101"]').click();
+    const wb = sb.document.getElementById("taskOutreachWorkbench");
+    const activeTab = wb.querySelector("[data-prep-ch].active");
+    assert.equal(activeTab?.dataset.prepCh, "whatsapp", "Software/SaaS task must default to SaaS Pilot DM ('whatsapp'), not hardware 'vendor'");
+    assert.match(activeTab.textContent, /SAAS PILOT DM/);
+    assert.ok(!wb.textContent.includes("VENDOR RFQ"), "Software/SaaS task must not show VENDOR RFQ tab");
+
+    // Select Hardware experiment row and verify VENDOR RFQ appears and defaults to 'vendor'
+    const hwRowBtn = taskBody.querySelector('[data-prep-key="kill-test:exp-201"]');
+    assert.ok(hwRowBtn);
+    hwRowBtn.click();
+    const hwActiveTab = wb.querySelector("[data-prep-ch].active");
+    assert.equal(hwActiveTab?.dataset.prepCh, "vendor", "Hardware task must default to VENDOR RFQ ('vendor')");
+    assert.match(hwActiveTab.textContent, /VENDOR RFQ/);
+
+    // 5) cycleTaskStatus("bet", "bet-101") opens #betResolvePopover when cycling running -> passed, preserves outcome, and submits via onResolveBet!
+    const betStatusBtn = taskBody.querySelector('[data-toggle-type="bet"][data-toggle-id="bet-101"]');
+    assert.ok(betStatusBtn);
+    betStatusBtn.click();
+    const betPop = sb.document.getElementById("betResolvePopover");
+    assert.ok(betPop && !betPop.hidden, "BUG-08: Cycling running bet -> passed must open #betResolvePopover");
+    assert.equal(sb.document.getElementById("betResolveStatusSelect").value, "passed");
+    assert.equal(sb.document.getElementById("betResolveOutcome").value, "2/3 pilots requested invoice", "#betResolvePopover must preserve existing outcome");
+    assert.equal(sb.document.getElementById("betResolveEvidenceSelect").value, "Verified");
+    assert.equal(betResolvePosts.length, 0, "Must not POST before confirming #betResolveForm");
+
+    await sb.document.getElementById("betResolveForm").onsubmit(new MockEvent("submit", { cancelable: true, target: sb.document.getElementById("betResolveForm") }));
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (betResolvePosts.length >= 1) break;
+    }
+
+    assert.equal(betResolvePosts.length, 1, "Confirming #betResolveForm must POST /api/decision/bets/bet-101/resolve");
+    assert.equal(betResolvePosts[0].body.status, "passed");
+    assert.equal(betResolvePosts[0].body.outcome, "2/3 pilots requested invoice", "cycleTaskStatus('bet') MUST preserve existing outcome");
+    assert.equal(betResolvePosts[0].body.updateEvidenceConfidence, "Verified");
+  });
+
+  // --------------------------------------------------------------------------
+  // 12. BUG-01, P1-2, BUG-11.3, BUG-11.4, BUG-11.6:
+  //     Match Chart (0 brushes), Kill/Pivot CTA, SVG Layers, RISK CAP,
+  //     2D Cluster hover bar, Kill Tree cross-ref dedup
+  // --------------------------------------------------------------------------
+  await runTest("12. decision_ui.js BUG-01 Match Chart (0 brushes), P1-2 Kill/Pivot CTA, BUG-11.3/4/6", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const thSoc2 = {
+      id: "th-soc2-link",
+      title: "SOC2 Continuous Monitor Spark",
+      body: "Original spark",
+      kind: "spark",
+      status: "promoted",
+      linkedIdeaIds: ["opp-soc2-drift"],
+      promotedIdeaId: "opp-soc2-drift",
+    };
+    const ctx = makeSampleDecisionContext(sb, {
+      selfGraph: { capitalCeiling: 12000, weeklyHoursAvailable: 18, paybackHorizonDays: 45 },
+      thoughts: [thSoc2],
+      ideaLinks: [
+        { id: "lk-soc2-th", sourceType: "thought", sourceId: "th-soc2-link", targetType: "idea", targetId: "opp-soc2-drift", relation: "inspired_by", strength: 5 },
+      ],
+      evidenceLedger: [
+        { id: "ev-soc2-contra", opportunityId: "opp-soc2-drift", opportunityIds: ["opp-soc2-drift"], claim: "CTOs reject $650/mo standalone.", category: "pricing", confidence: "Contradicted", riskWeight: 5, evidenceMode: "market" },
+        { id: "ev-cnc-over", opportunityId: "opp-cnc-spindle", opportunityIds: ["opp-cnc-spindle"], claim: "CNC shops pay $2,400 upfront.", category: "pricing", confidence: "Unknown", riskWeight: 5, evidenceMode: "market" },
+      ],
+    });
+    const DecisionUI = sb.VentureDecisionUI;
+    DecisionUI.syncFilterStateFromSelfGraph(ctx.state.selfGraph);
+
+    // Render Overview Parallel Axes & check layer order (curves -> brushes -> callouts), RISK CAP, and pillX >= endPt.x + 34
+    DecisionUI.renderOverviewParallelAxes(ctx, {});
+    const svg = sb.document.getElementById("matrixContainer").querySelector("svg.matrix-svg");
+    const layerNames = svg.children
+      .filter((el) => el.hasAttribute("data-ov-layer"))
+      .map((el) => el.getAttribute("data-ov-layer"));
+    assert.deepEqual(layerNames, ["curves", "brushes", "callouts"], "BUG-11.3: [data-ov-layer='callouts'] must render after brushes");
+    assert.ok(svg.querySelector('[data-ov-cap-threshold="1"]'), "BUG-11.3: RISK CAP threshold marker must render on capK axis");
+
+    // Verify pillX clearance on rightmost axis (including unit_econ_moat preset >= endPt.x + 40)
+    const firstStrand = svg.querySelector("g.ov-parallel-strand");
+    const strandCircles = firstStrand.querySelectorAll("circle");
+    const lastCircleX = Number(strandCircles[strandCircles.length - 1].getAttribute("cx"));
+    const pillRect = firstStrand.querySelector("rect.ov-strand-pill-bg");
+    assert.ok(Number(pillRect.getAttribute("x")) >= lastCircleX + 40, "BUG-11.3: strand pillX must clear rightmost axis tick (>= endPt.x + 40)");
+
+    sb.document.getElementById("ovAxesConfigBtn").click();
+    const uemBtn = sb.document.querySelector('[data-ov-preset="unit_econ_moat"]');
+    assert.ok(uemBtn, "unit_econ_moat preset button must exist");
+    uemBtn.click();
+    const uemSvg = sb.document.getElementById("matrixContainer").querySelector("svg.matrix-svg");
+    const uemStrand = uemSvg.querySelector("g.ov-parallel-strand");
+    const uemCircles = uemStrand.querySelectorAll("circle");
+    const uemLastX = Number(uemCircles[uemCircles.length - 1].getAttribute("cx"));
+    const uemPillRect = uemStrand.querySelector("rect.ov-strand-pill-bg");
+    assert.ok(Number(uemPillRect.getAttribute("x")) >= uemLastX + 40, "unit_econ_moat preset strand pillX must be >= endPt.x + 40");
+
+    // BUG-01: With 0 active brushes, toggle Match Chart ON -> Over Budget CNC Spindle must be filtered out of NBA!
+    DecisionUI.renderNextBestActionQueue(ctx, {});
+    const nbaBefore = sb.document.getElementById("actionQueueList").textContent;
+    assert.match(nbaBefore, /On-Premise CNC Spindle/, "Dimmed CNC Spindle appears when Match Chart is OFF");
+
+    const matchBtn = sb.document.getElementById("nbaMatchChartBtn");
+    matchBtn.click();
+    assert.equal(matchBtn.getAttribute("aria-pressed"), "true");
+    const nbaAfter = sb.document.getElementById("actionQueueList").textContent;
+    assert.ok(!nbaAfter.includes("On-Premise CNC Spindle"), "BUG-01: Match Chart ON with 0 brushes must exclude Over Budget CNC Spindle");
+    assert.match(nbaAfter, /Automated SOC2/, "Fitting opportunity remains in NBA");
+
+    // P1-2: Contradicted Risk-5 NBA card exposes ☠ KILL / PIVOT CTA -> opens #killOpportunityDialog
+    const killCta = sb.document.querySelector('#actionQueueList [data-nba-kill="opp-soc2-drift"]');
+    assert.ok(killCta, "P1-2: Contradicted Risk-4/5 NBA card must render [data-nba-kill]");
+    killCta.click();
+    assert.ok(sb.document.getElementById("killOpportunityDialog").open, "P1-2: Clicking ☠ KILL / PIVOT must open #killOpportunityDialog");
+    sb.document.getElementById("killOpportunityDialog").close();
+
+    // BUG-11.6: Kill Tree deduplicates inspired_by ideaLinks vs linkedThoughts (1 button per thought ID)
+    const ktHtml = DecisionUI.renderAssumptionKillTreeHtml(ctx, "opp-soc2-drift");
+    const ktMatches = ktHtml.match(/data-kt-jump-thought="th-soc2-link"/g) || [];
+    assert.equal(ktMatches.length, 1, `BUG-11.6: Expected 1 deduplicated button for th-soc2-link in Kill Tree, got ${ktMatches.length}`);
+
+    // BUG-11.4: Switching to 2D Cluster resets #ovMatrixHoverBar text
+    DecisionUI.filterState.overviewPlotMode = "cluster2d";
+    DecisionUI.renderOpportunityRadar(ctx, {});
+    assert.match(sb.document.getElementById("ovMatrixHoverBar").textContent, /HOVER ANY BUBBLE TO INSPECT PULL/i);
+  });
+
+  // --------------------------------------------------------------------------
+  // 13. BUG-02: Dirty Self-Graph Slider Survival Across SSE db_changed & Reload,
+  //     #cfbResetSelfGraphBtn Reset, and Live Constraint Overrides in /api/gemini/prompt
+  // --------------------------------------------------------------------------
+  await runTest("13. app.js & decision_ui.js BUG-02 dirty sliders survive SSE db_changed + Reset pill + prompt overrides", async () => {
+    const promptUrls = [];
+    const mockDiskState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 15000 },
+      selfGraph: {
+        id: "default",
+        capitalCeiling: 15000,
+        runwayMonths: 9,
+        weeklyHoursAvailable: 18,
+        paybackHorizonDays: 45,
+        riskTolerance: "balanced",
+        verifiableSkills: [],
+        ownedAssets: [],
+        socialAgency: [],
+        interests: [],
+        antiGoals: [],
+      },
+      candidates: [
+        {
+          id: "opp-soc2-drift",
+          name: "Automated SOC2 Monitor",
+          track: "SaaS & Workflow",
+          oppStatus: "validating",
+          reviewStatus: "shortlisted",
+          whatItIs: "Compliance drift monitor.",
+          buyer: "Seed CTOs ($650/mo)",
+          econ: { sellPrice: 650, landedBom: 35, capex: 800, targetMonthlyUnits: 10 },
+        },
+      ],
+      evidenceLedger: [
+        { id: "ev-soc2-1", opportunityId: "opp-soc2-drift", opportunityIds: ["opp-soc2-drift"], claim: "CTOs pay $650/mo.", category: "pricing", confidence: "Unknown", riskWeight: 5, evidenceMode: "desk" },
+      ],
+      validationBets: [],
+      thoughts: [],
+      ideaLinks: [],
+      buyers: [],
+      experiments: [],
+      entities: [],
+      resources: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-sse"' }, json: async () => ({ ok: true, exists: true, state: mockDiskState }) };
+        if (url.startsWith("/api/gemini/prompt?")) {
+          promptUrls.push(url);
+          return { ok: true, status: 200, json: async () => ({ ok: true, promptText: "Prompt $50,000", beliefId: "ev-soc2-1", gapCount: 1, schemaVersion: "1.2" }) };
+        }
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+
+    runScripts(sb, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "decision_ui.js", "knowledge_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.document.getElementById("cfbCapRange")) break;
+    }
+
+    const capSlider = sb.document.getElementById("cfbCapRange");
+    assert.equal(capSlider.value, "15000");
+
+    // Drag Budget slider to 50000 -> dirty Save * + visible Reset button
+    capSlider.value = "50000";
+    capSlider.dispatchEvent(new MockEvent("input", { bubbles: true, target: capSlider }));
+    assert.equal(sb.VentureDecisionUI.isFilterDirty(mockDiskState.selfGraph), true);
+    assert.equal(sb.document.getElementById("cfbSaveSelfGraphBtn").textContent, "Save *");
+    const resetBtn = sb.document.getElementById("cfbResetSelfGraphBtn");
+    assert.ok(resetBtn && !resetBtn.hidden && !resetBtn.disabled, "BUG-02: #cfbResetSelfGraphBtn must be visible/enabled when dirty");
+
+    // Trigger SSE db_changed while dirty -> must preserve 50000 slider state!
+    assert.ok(sb._eventSources.length >= 1, "EventSource should connect in local-disk mode");
+    sb._eventSources[0].emit("db_changed");
+    sb._flushTimeouts(0);
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(sb.VentureDecisionUI.filterState.capitalCeiling, 50000, "BUG-02: SSE db_changed must NOT clobber dirty capitalCeiling");
+    assert.equal(sb.document.getElementById("cfbCapRange").value, "50000");
+
+    // Trigger onReloadDecisionState directly while dirty -> still preserves 50000!
+    await sb.VentureAppHooks().getDecisionCallbacks().onReloadDecisionState();
+    assert.equal(sb.VentureDecisionUI.filterState.capitalCeiling, 50000, "BUG-02: onReloadDecisionState must NOT clobber dirty capitalCeiling");
+
+    // Click ✦ RESEARCH THIS GAP -> GET /api/gemini/prompt passes live capitalCeiling=50000
+    const resBtn = sb.document.querySelector('#actionQueueList [data-nba-research="opp-soc2-drift"]');
+    assert.ok(resBtn);
+    resBtn.click();
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (promptUrls.length >= 1) break;
+    }
+    assert.ok(promptUrls.some((u) => u.includes("capitalCeiling=50000")), `BUG-02: /api/gemini/prompt must receive live capitalCeiling=50000, got ${promptUrls}`);
+    sb.document.getElementById("geminiPromptDialog").close();
+
+    // Click Reset -> reverts to 15000 and clears dirty flag
+    resetBtn.click();
+    assert.equal(sb.VentureDecisionUI.filterState.capitalCeiling, 15000);
+    assert.equal(sb.VentureDecisionUI.isFilterDirty(mockDiskState.selfGraph), false);
+    assert.equal(sb.document.getElementById("cfbSaveSelfGraphBtn").textContent, "Save");
+  });
+
+  // --------------------------------------------------------------------------
+  // 14. BUG-05: Promoted Thoughts Track-Differentiated Non-Zero Scores in Atlas
+  //     + Default ALL Excludes Killed + #atlasIncludeGraveyardToggle Sync
+  // --------------------------------------------------------------------------
+  await runTest("14. atlas.js BUG-05 promoted thoughts non-zero track scores & Graveyard exclusion toggle", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "atlas.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    sb.VentureAtlas.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        {
+          id: "opp-prom-saas",
+          name: "Promoted SaaS Drift Tool",
+          track: "SaaS & Workflow",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          whatItIs: "Automated cloud IAM compliance workflow.",
+          buyer: "Engineering VPs ($500/mo)",
+          flags: { isSoftwareOrDigital: true },
+          scores: {},
+          econ: { sellPrice: 500, landedBom: 30, outsourcedMfg: 0, pkgShip: 0, scrapPct: 0, capex: 800, initialInventory: 0, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-prom-hw",
+          name: "Promoted Hardware Cold Logger",
+          track: "Connected Hardware & IoT",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          whatItIs: "USB-C cold chain pharma telemetry sensor.",
+          buyer: "Clinic Pharmacy Leads ($650/unit)",
+          flags: { requiresPhysicalHardwareOps: true },
+          scores: {},
+          econ: { sellPrice: 650, landedBom: 220, outsourcedMfg: 60, pkgShip: 25, scrapPct: 3, capex: 3200, initialInventory: 1500, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-grv-1",
+          name: "Killed Warehouse Lease Hub",
+          track: "Marketplace & Distribution",
+          oppStatus: "killed",
+          reviewStatus: "dismissed",
+          killReason: "Lease exceeds ceiling",
+          whatItIs: "Warehouse lease hub.",
+          buyer: "Merchants",
+          scores: { bleedingBudget: 15, speedToCash: 10, channelReach: 10, unitEcon: 7, blackBoxPurity: 7, gate0SpeedCost: 7, ipPilotFit: 3, softwareAiMoat: 5, volumeSafety: 3 },
+          econ: { sellPrice: 400, landedBom: 120, capex: 9000, targetMonthlyUnits: 10 },
+        },
+      ],
+    });
+
+    // Verify promoted ideas with empty {} scores have non-zero effectiveScores & track differentiation
+    assert.ok(ctx.evaluated[0].eval.rawScore > 0, "BUG-05: Promoted SaaS rawScore must be > 0");
+    assert.ok(ctx.evaluated[1].eval.rawScore > 0, "BUG-05: Promoted Hardware rawScore must be > 0");
+    assert.ok(ctx.evaluated[0].eval.effectiveScores.softwareAiMoat > 0, "BUG-05: Promoted SaaS effectiveScores.softwareAiMoat must be > 0");
+    assert.ok(ctx.evaluated[1].eval.effectiveScores.softwareAiMoat > 0, "BUG-05: Promoted HW effectiveScores.softwareAiMoat must be > 0");
+    assert.notEqual(ctx.evaluated[0].eval.unitEcon.grossMarginPct, ctx.evaluated[1].eval.unitEcon.grossMarginPct, "SaaS vs Hardware must differentiate gross margin");
+
+    // Default ALL excludes killed ideas
+    sb.VentureAtlas.renderAtlas(ctx);
+    const svg = sb.document.getElementById("atlasClusterSvg");
+    assert.equal(svg.querySelector('[data-atlas-id="opp-grv-1"]'), null, "BUG-05: Default Atlas ALL must exclude killed Graveyard ideas");
+    assert.ok(svg.querySelector('[data-atlas-id="opp-prom-saas"]'));
+    assert.ok(svg.querySelector('[data-atlas-id="opp-prom-hw"]'));
+    sb.document.getElementById("atlasAxesConfigBtn").click();
+    assert.ok(sb.document.querySelector('[data-atlas-ax-preset="decision_fit"]'), "Atlas must expose Decision Fit 6D preset");
+
+    // Pin promoted SaaS strand and verify inspector radar displays non-zero FEAS & MOAT
+    const chipSaas = sb.document.querySelector('[data-strand-chip="opp-prom-saas"]');
+    assert.ok(chipSaas);
+    chipSaas.click();
+    const inspTxt = sb.document.getElementById("atlasInspector")?.textContent || "";
+    assert.match(inspTxt, /FEAS\s*\d+/, "Atlas inspector must display FEAS score");
+    assert.doesNotMatch(inspTxt, /FEAS\s*0\b/, "BUG-05: Atlas inspector FEAS must not collapse to 0");
+    assert.doesNotMatch(inspTxt, /MOAT\s*0\/10/, "BUG-05: Atlas inspector MOAT must not collapse to 0/10");
+
+    // Checking #atlasIncludeGraveyardToggle reveals killed idea
+    const grvChk = sb.document.getElementById("atlasIncludeGraveyardToggle");
+    grvChk.checked = true;
+    grvChk.dispatchEvent(new MockEvent("change", { bubbles: true, target: grvChk }));
+    assert.ok(sb.document.getElementById("atlasClusterSvg").querySelector('[data-atlas-id="opp-grv-1"]'), "BUG-05: #atlasIncludeGraveyardToggle checked must reveal killed ideas");
+  });
+
+  // --------------------------------------------------------------------------
+  // 15. BUG-06: monotoneCubicSplineToSvgPath Zero Overshoot Across 100% -> 0% -> 95%
+  // --------------------------------------------------------------------------
+  await runTest("15. spline.js BUG-06 Fritsch-Carlson monotone cubic spline never overshoots bounds", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js"]);
+    const pts = [
+      { x: 62, y: 56 },   // 100% (topY)
+      { x: 166, y: 304 }, // 0% (botY)
+      { x: 270, y: 68 },  // 95% (near topY)
+      { x: 374, y: 304 }, // 0%
+    ];
+    const pathD = sb.VentureSpline.monotoneCubicSplineToSvgPath(pts);
+    const segRegex = /C\s*([-\d.]+)\s+([-\d.]+),\s*([-\d.]+)\s+([-\d.]+),\s*([-\d.]+)\s+([-\d.]+)/g;
+    let m;
+    let segIdx = 0;
+    while ((m = segRegex.exec(pathD))) {
+      const y0 = pts[segIdx].y;
+      const cy1 = Number(m[2]);
+      const cy2 = Number(m[4]);
+      const y3 = Number(m[6]);
+      const lo = Math.min(y0, y3) - 1e-4;
+      const hi = Math.max(y0, y3) + 1e-4;
+      for (let step = 0; step <= 50; step += 1) {
+        const t = step / 50;
+        const u = 1 - t;
+        const by = u * u * u * y0 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y3;
+        assert.ok(by >= lo && by <= hi, `BUG-06: Spline segment ${segIdx} overshot [${lo}, ${hi}] with y=${by.toFixed(3)} at t=${t}`);
+      }
+      segIdx += 1;
+    }
+    assert.equal(segIdx, pts.length - 1, "Must produce cubic Bezier segment for each adjacent point pair");
+  });
+
+  // --------------------------------------------------------------------------
+  // 16. BUG-07, BUG-11.2, BUG-11.5, BUG-11.7:
+  //     Tasks Graveyard Toggle + ARCHIVED · KILLED + updatedAt/DUE + 3-Way Service/3PL +
+  //     ACTIVE LIMITS + demo_tour.js Live Counts
+  // --------------------------------------------------------------------------
+  await runTest("16. app.js & demo_tour.js BUG-07/11.2/11.5/11.7 Tasks Graveyard, Service 3PL, ACTIVE LIMITS & Banner", async () => {
+    const mockDiskState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 15000 },
+      selfGraph: {
+        id: "default",
+        capitalCeiling: 15000,
+        runwayMonths: 9,
+        weeklyHoursAvailable: 18,
+        paybackHorizonDays: 45,
+        riskTolerance: "balanced",
+        verifiableSkills: [{ id: "sk1", name: "Python" }],
+        ownedAssets: [],
+        socialAgency: [],
+        interests: [],
+        antiGoals: [{ id: "ag1", name: "Commercial warehouse lease" }],
+      },
+      candidates: [
+        {
+          id: "opp-soc2-drift",
+          name: "Automated SOC2 Monitor",
+          track: "SaaS & Workflow",
+          oppStatus: "validating",
+          reviewStatus: "shortlisted",
+          whatItIs: "Compliance automation.",
+          buyer: "CTOs",
+          econ: { sellPrice: 650, landedBom: 35, capex: 800, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-ecom-returns",
+          name: "Boutique E-Commerce Reverse Logistics",
+          track: "Marketplace & Distribution",
+          oppStatus: "killed",
+          reviewStatus: "dismissed",
+          killReason: "Warehouse lease floor destroys margin.",
+          whatItIs: "Reverse logistics fulfillment and 3PL courier hub.",
+          buyer: "Shopify apparel brands",
+          econ: { sellPrice: 300, landedBom: 120, capex: 8000, targetMonthlyUnits: 10 },
+        },
+        {
+          id: "opp-cold-iot",
+          name: "Cold-chain Pharma IoT Sensor Logistics",
+          track: "Marketplace & Distribution",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          flags: {},
+          whatItIs: "Connected cold-chain sensor kit for clinic logistics.",
+          buyer: "Specialty pharmacies",
+          econ: { sellPrice: 500, landedBom: 180, capex: 2000, targetMonthlyUnits: 10 },
+        },
+      ],
+      evidenceLedger: [
+        { id: "ev-a", opportunityId: "opp-soc2-drift", opportunityIds: ["opp-soc2-drift"], claim: "CTOs pay $650/mo", category: "pricing", confidence: "Unknown", riskWeight: 5, evidenceMode: "market" },
+      ],
+      validationBets: [
+        {
+          id: "bet-active",
+          opportunityId: "opp-soc2-drift",
+          evidenceId: "ev-a",
+          hypothesis: "Call 5 CTOs",
+          successMetric: ">=2 pay",
+          status: "running",
+          updatedAt: "2026-12-01T10:00:00Z",
+          deadline: "2026-12-28",
+        },
+        {
+          id: "bet-killed-ecom",
+          opportunityId: "opp-ecom-returns",
+          evidenceId: "",
+          hypothesis: "Test 3PL SLA with apparel brands",
+          successMetric: ">=3 signed",
+          status: "failed",
+          updatedAt: "2026-12-02T10:00:00Z",
+          deadline: "2026-12-29",
+        },
+        {
+          id: "bet-cold-iot",
+          opportunityId: "opp-cold-iot",
+          evidenceId: "",
+          hypothesis: "Bench test cold-chain IoT sensor calibration",
+          successMetric: ">=2 clinics trial",
+          status: "planned",
+          updatedAt: "2026-12-03T10:00:00Z",
+          deadline: "2026-12-30",
+        },
+      ],
+      thoughts: [
+        { id: "th-1", title: "Spark 1", status: "raw" },
+        { id: "th-2", title: "Spark 2", status: "raw" },
+      ],
+      ideaLinks: [],
+      buyers: [],
+      experiments: [],
+      entities: [],
+      resources: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-t16"' }, json: async () => ({ ok: true, exists: true, state: mockDiskState }) };
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "decision_ui.js", "knowledge_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.document.getElementById("dashProfileChips")?.children?.length) break;
+    }
+
+    // BUG-11.7: ACTIVE LIMITS renders live Self-Graph limits & anti-goals
+    const chipsText = sb.document.getElementById("dashProfileChips").textContent;
+    assert.match(chipsText, /Budget ≤ \$15,000/);
+    assert.match(chipsText, /Hours ≤ 18h\/wk/);
+    assert.match(chipsText, /Payback ≤ 45d/);
+    assert.match(chipsText, /Avoid: Commercial warehouse lease/);
+
+    // BUG-11.2: EXAMPLE ACTIVE banner renders dynamic live counts (2 thoughts · 2 active ideas · 1 graveyard)
+    const bannerTxt = sb.document.getElementById("welcomeQuickstartBar").textContent;
+    assert.match(bannerTxt, /2 thoughts · 2 active ideas · 1 graveyard/);
+    assert.ok(!bannerTxt.includes("5 thoughts · 4 ideas"), "BUG-11.2: Must not render hardcoded 5 thoughts / 4 ideas");
+
+    // Gate 2 fix: #navTaskCount excludes killed Graveyard bet (2 active bets, NOT 3) even after renderOverview() runs
+    assert.equal(sb.document.getElementById("navTaskCount").textContent, "2", "#navTaskCount must exclude killed Graveyard tasks after renderOverview()");
+    sb.VentureAppHooks().switchTab("overview");
+    assert.equal(sb.document.getElementById("navTaskCount").textContent, "2", "#navTaskCount must stay free of killed Graveyard tasks after switching to overview");
+
+    // BUG-07 & BUG-11.5: Tasks default hides killed bet, shows updatedAt (2026-12-01) + DUE (2026-12-28)
+    sb.VentureAppHooks().switchTab("tasks");
+    const taskBody = sb.document.getElementById("taskMatrixBody");
+    assert.ok(taskBody.querySelector('tr[data-task-row-key="bet:bet-active"]'));
+    assert.equal(taskBody.querySelector('tr[data-task-row-key="bet:bet-killed-ecom"]'), null, "BUG-07: Killed bet must be hidden by default");
+    const activeRowHtml = taskBody.querySelector('tr[data-task-row-key="bet:bet-active"]').textContent;
+    assert.match(activeRowHtml, /2026-12-01/);
+    assert.match(activeRowHtml, /DUE 2026-12-28/);
+
+    // Gate 2 fix: classifyIdeaTrack classifies "Cold-chain Pharma IoT Sensor Logistics" (track: Marketplace & Distribution, flags: {}) as hardware (VENDOR RFQ)
+    const coldRow = taskBody.querySelector('tr[data-task-row-key="bet:bet-cold-iot"]');
+    assert.ok(coldRow);
+    coldRow.querySelector('[data-prep-key="bet:bet-cold-iot"]').click();
+    assert.match(sb.document.getElementById("taskOutreachWorkbench").textContent, /VENDOR RFQ/, "IoT Sensor Logistics must classify as hardware (VENDOR RFQ)");
+
+    // Check #taskShowGraveyardToggle -> reveals bet-killed-ecom with ARCHIVED · KILLED & Service/3PL outreach
+    const grvToggle = sb.document.getElementById("taskShowGraveyardToggle");
+    grvToggle.checked = true;
+    grvToggle.dispatchEvent(new MockEvent("change", { bubbles: true, target: grvToggle }));
+    const killedRow = taskBody.querySelector('tr[data-task-row-key="bet:bet-killed-ecom"]');
+    assert.ok(killedRow, "BUG-07: Checking #taskShowGraveyardToggle must reveal killed bet");
+    assert.match(killedRow.textContent, /ARCHIVED · KILLED/);
+
+    killedRow.querySelector('[data-prep-key="bet:bet-killed-ecom"]').click();
+    const wb = sb.document.getElementById("taskOutreachWorkbench");
+    assert.match(wb.textContent, /PARTNER \/ 3PL SLA & PILOT QUOTE/, "BUG-11.5: Service/Logistics task must emit 3PL SLA outreach, not hardware BOM RFQ");
+  });
+
+  // --------------------------------------------------------------------------
+  // 17. BUG-07 & P2-1: knowledge_ui.js Client Fallback blindSpotPatterns Excludes
+  //     Killed Ideas & Bipartite Constellation Graph With Hover-Only Edge Labels
+  // --------------------------------------------------------------------------
+  await runTest("17. knowledge_ui.js BUG-07 blindSpotPatterns excludes killed & P2-1 bipartite Constellation SVG", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        { id: "opp-live-1", name: "Live Active Idea", track: "SaaS & Workflow", oppStatus: "exploring", whatItIs: "Live", buyer: "CTOs", econ: { sellPrice: 500, landedBom: 20, capex: 500, targetMonthlyUnits: 10 } },
+        { id: "opp-dead-1", name: "Dead Graveyard Idea", track: "AI & Automation", oppStatus: "killed", reviewStatus: "dismissed", killReason: "Blocked", whatItIs: "Dead", buyer: "Clinics", econ: { sellPrice: 400, landedBom: 20, capex: 500, targetMonthlyUnits: 10 } },
+      ],
+      evidenceLedger: [
+        { id: "ev-live-gap", opportunityId: "opp-live-1", opportunityIds: ["opp-live-1"], claim: "Live gap", category: "pricing", confidence: "Unknown", riskWeight: 5 },
+        { id: "ev-dead-gap", opportunityId: "opp-dead-1", opportunityIds: ["opp-dead-1"], claim: "Dead gap", category: "regulatory", confidence: "Contradicted", riskWeight: 5 },
+      ],
+      thoughts: [
+        { id: "th-kg-1", title: "Spark A", status: "promoted", linkedIdeaIds: ["opp-live-1"] },
+      ],
+      ideaLinks: [
+        { id: "lk-kg-1", sourceType: "thought", sourceId: "th-kg-1", targetType: "idea", targetId: "opp-live-1", relation: "inspired_by", strength: 4 },
+      ],
+    });
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patEl = sb.document.getElementById("patternsViewHost");
+    const patText = patEl.textContent;
+    assert.match(patText, /pricing/i);
+    assert.ok(!patText.includes("regulatory"), "BUG-07: Client fallback blindSpotPatterns must exclude killed idea's regulatory gap");
+
+    const kgSvg = patEl.querySelector("svg.kg-svg");
+    assert.ok(kgSvg, "P2-1: Constellation SVG must render");
+    assert.match(kgSvg.textContent, /THOUGHTS \(1\)/);
+    assert.match(kgSvg.textContent, /IDEAS \(2\)/);
+    assert.ok(kgSvg.querySelector("text.kg-edge-lbl"), "P2-1: Edge labels must use .kg-edge-lbl hover-only class");
+    const thNode = kgSvg.querySelector('[data-kg-type="thought"] polygon');
+    const idNode = kgSvg.querySelector('[data-kg-type="idea"] circle');
+    assert.ok(thNode && idNode);
+    assert.ok(Number(idNode.getAttribute("cx")) > 430, "Ideas column must sit on the right half of bipartite graph");
+  });
+
+  // --------------------------------------------------------------------------
+  // 18. P2-1: 20-Idea / 200-Atom Scale Test (Top-5/Focused Strand Pills,
+  //     #ovToggleAllStrandsBtn, 2D Label Relaxation, rAF Throttling)
+  // --------------------------------------------------------------------------
+  await runTest("18. P2-1 20-idea / 200-atom scale rendering, top-5 pill cap, 2D relaxation & rAF throttling", async () => {
+    const candidates20 = Array.from({ length: 20 }, (_, i) => ({
+      id: `opp-20-${String(i + 1).padStart(2, "0")}`,
+      name: `Scale Idea ${i + 1} Telemetry`,
+      track: i % 2 === 0 ? "SaaS & Workflow" : "Connected Hardware & IoT",
+      oppStatus: "exploring",
+      reviewStatus: "inbox",
+      timeToCash: `${15 + i} days`,
+      paybackDays: 15 + i,
+      requiredWeeklyHours: 10 + (i % 5),
+      whatItIs: "High-density scale portfolio item.",
+      buyer: "Ops teams ($500/mo)",
+      scores: { bleedingBudget: 14 + (i % 6), speedToCash: 10 + (i % 5), channelReach: 10, unitEcon: 8, blackBoxPurity: 8, gate0SpeedCost: 8, ipPilotFit: 4, softwareAiMoat: 7, volumeSafety: 4 },
+      econ: { sellPrice: 500 + i * 20, landedBom: 30 + i * 4, capex: 600 + i * 100, initialInventory: 0, targetMonthlyUnits: 10 },
+    }));
+    const atoms200 = [];
+    for (let i = 0; i < 20; i += 1) {
+      const oid = candidates20[i].id;
+      for (let j = 0; j < 10; j += 1) {
+        atoms200.push({
+          id: `ev-200-${i}-${j}`,
+          opportunityId: oid,
+          opportunityIds: [oid],
+          claim: `Scale claim ${i}-${j}`,
+          category: j % 2 === 0 ? "pricing" : "demand",
+          confidence: j === 0 ? "Unknown" : "Verified",
+          riskWeight: 4,
+          evidenceMode: j % 2 === 0 ? "market" : "desk",
+        });
+      }
+    }
+
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: candidates20,
+      evidenceLedger: atoms200,
+      selfGraph: { capitalCeiling: 25000, weeklyHoursAvailable: 20, paybackHorizonDays: 60 },
+    });
+    const DecisionUI = sb.VentureDecisionUI;
+
+    // Default showAllStrands=false caps right-edge pills to <= 6 (top-5 + optional focused) and strands to 8
+    DecisionUI.renderOverviewParallelAxes(ctx, {});
+    const toggleBtn = sb.document.getElementById("ovToggleAllStrandsBtn");
+    assert.ok(toggleBtn && toggleBtn.textContent.includes("All (20)"));
+    const defaultPills = sb.document.querySelectorAll("#matrixContainer rect.ov-strand-pill-bg");
+    assert.ok(defaultPills.length <= 6 && defaultPills.length >= 5, `P2-1: Default >8 ideas must cap strand pills to top-5/focused, got ${defaultPills.length}`);
+
+    // Clicking #ovToggleAllStrandsBtn shows all 20 strand pills cleanly
+    toggleBtn.click();
+    const allPills = sb.document.querySelectorAll("#matrixContainer rect.ov-strand-pill-bg");
+    assert.equal(allPills.length, 20, "P2-1: Toggling All (20) must render all 20 strand pills");
+
+    // 2D Cluster renders all 20 bubbles without NaN label coords or overlapping label bounding boxes (clustered + spread)
+    const assertZero2dLabelOverlaps = (radarCtx, label) => {
+      DecisionUI.filterState.overviewPlotMode = "cluster2d";
+      DecisionUI.renderOpportunityRadar(radarCtx, {});
+      const bubbleLabels = sb.document.querySelectorAll("#matrixContainer svg.ov-radar-svg text.matrix-dot-label");
+      assert.equal(bubbleLabels.length, 20, `${label}: expected 20 bubble labels`);
+      const boxes = bubbleLabels.map((lbl) => {
+        const lx = Number(lbl.getAttribute("x"));
+        const ly = Number(lbl.getAttribute("y"));
+        assert.ok(Number.isFinite(lx) && Number.isFinite(ly), `${label}: label coords must be finite`);
+        const anchor = lbl.getAttribute("text-anchor") || "start";
+        const boxW = Math.max(48, String(lbl.textContent || "").length * 6.4 + 4);
+        const x1 = anchor === "end" ? lx - boxW : anchor === "middle" ? lx - boxW * 0.5 : lx;
+        return { x1, x2: x1 + boxW, y1: ly - 10, y2: ly + 3, txt: lbl.textContent };
+      });
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const overlap = a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+          assert.ok(!overlap, `${label}: 2D label collision between "${a.txt}" and "${b.txt}"`);
+        }
+      }
+    };
+    assertZero2dLabelOverlaps(ctx, "spread-20");
+
+    // Tightly clustered 20-idea distribution (all sharing top-right scores) -> 0 overlaps
+    const clustered20 = candidates20.map((c, idx) => ({
+      ...c,
+      id: `opp-clus-${idx + 1}`,
+      name: `Clustered Idea ${idx + 1}`,
+      scores: { bleedingBudget: 18, speedToCash: 14, channelReach: 13, unitEcon: 9, blackBoxPurity: 9, gate0SpeedCost: 9, ipPilotFit: 4, softwareAiMoat: 9, volumeSafety: 4 },
+      econ: { sellPrice: 800, landedBom: 30, capex: 800, initialInventory: 0, targetMonthlyUnits: 12 },
+    }));
+    const clusCtx = makeSampleDecisionContext(sb, {
+      candidates: clustered20,
+      evidenceLedger: [],
+      selfGraph: { capitalCeiling: 25000, weeklyHoursAvailable: 20, paybackHorizonDays: 60 },
+    });
+    assertZero2dLabelOverlaps(clusCtx, "clustered-20");
+
+    // rAF throttling check in app.js on slider drag (deferRaf=true coalesces burst slider inputs)
+    const mockDiskState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 15000 },
+      selfGraph: { id: "default", capitalCeiling: 15000, runwayMonths: 9, weeklyHoursAvailable: 18, paybackHorizonDays: 45, riskTolerance: "balanced", verifiableSkills: [], ownedAssets: [], socialAgency: [], interests: [], antiGoals: [] },
+      candidates: candidates20,
+      evidenceLedger: atoms200,
+      validationBets: [], thoughts: [], ideaLinks: [], buyers: [], experiments: [], entities: [], resources: [], ledger: [], ideaNotes: [], beliefUpdates: [], safeguards: [], circuitBreakerQuestions: [], coherenceAudit: [], outreachScripts: [], weeklyRetros: [], focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+    const sbRaf = createSandbox({
+      deferRaf: true,
+      fetchHandler: async (url) => {
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-raf"' }, json: async () => ({ ok: true, exists: true, state: mockDiskState }) };
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sbRaf, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "decision_ui.js", "knowledge_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sbRaf.document.getElementById("cfbCapRange")) break;
+    }
+    sbRaf._flushRafs();
+    const rafBefore = sbRaf._getRafCount();
+    const sld = sbRaf.document.getElementById("cfbCapRange");
+    for (const v of ["16000", "17000", "18000", "19000", "20000"]) {
+      sld.value = v;
+      sld.dispatchEvent(new MockEvent("input", { bubbles: true, target: sld }));
+    }
+    const rafAdded = sbRaf._getRafCount() - rafBefore;
+    assert.equal(rafAdded, 1, `P2-1: 5 rapid slider drags must coalesce into 1 rAF redraw, got ${rafAdded}`);
+    sbRaf._flushRafs();
+    assert.equal(sbRaf.VentureDecisionUI.filterState.capitalCeiling, 20000);
+  });
+
+  // 12. Research Queue UI, Dual-Lane Controls & 1-Click Enqueue Wiring
+  await runTest("12. Research Queue UI, Dual-Lane Controls & 1-Click Enqueue", async () => {
+    const enqueuedPayloads = [];
+    const sb = createSandbox({
+      fetchHandler: async (url, opts) => {
+        if (url === "/api/research/queue" && opts?.method === "POST") {
+          const body = JSON.parse(opts.body || "{}");
+          enqueuedPayloads.push(body);
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({
+              ok: true,
+              deduplicated: false,
+              job: { id: "job-ui-test-1", status: "queued", targetRunner: body.targetRunner || "gemini_app" },
+            }),
+          };
+        }
+        if (url.startsWith("/api/research/queue")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              jobs: [
+                {
+                  id: "job-ui-test-1",
+                  jobType: "research_gap",
+                  status: "queued",
+                  targetRunner: "gemini_app",
+                  opportunityId: "opp-1",
+                  opportunityTitle: "Test Idea",
+                  evidenceId: "ev-1",
+                  priority: 88,
+                  outboxRelPath: "outbox/pending/job-ui-test-1__test.md",
+                  attempts: 0,
+                  maxAttempts: 3,
+                  alerts: [],
+                  commitSummary: {},
+                },
+              ],
+              summary: {
+                queued: 1,
+                leased: 0,
+                running: 0,
+                completed: 0,
+                failed: 0,
+                deadLetter: 0,
+                active: 1,
+                unreadAlerts: 0,
+                highAlerts: 0,
+                byRunner: { gemini_app: 1, antigravity: 0, any: 0 },
+                todayTotal: 1,
+                todayAntigravity: 0,
+              },
+              autopilotConfig: {
+                enabled: false,
+                defaultTargetRunner: "gemini_app",
+                maxJobsPerDay: 12,
+                maxAntigravityJobsPerDay: 3,
+                maxChainDepth: 2,
+              },
+              unreadAlerts: [],
+              geminiAppBatchPrompt: "Process outbox/pending/ into inbox/",
+            }),
+          };
+        }
+        if (url.startsWith("/api/research/workers")) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, workers: [] }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "queue_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    assert.ok(sb.VentureQueueUI, "VentureQueueUI must register on global");
+    assert.ok(sb.document.getElementById("headerResearchQueueBtn"), "Header Research Queue pill must exist");
+    assert.ok(sb.document.getElementById("navQueueCount"), "Header queue counter must exist");
+    assert.ok(sb.document.getElementById("tab-queue"), "Research Queue tab panel must exist");
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [{ id: "opp-1", name: "Test Idea", track: "SaaS & Workflow", buyer: "SMBs", oppStatus: "exploring", econ: {} }],
+      evidenceLedger: [{ id: "ev-1", opportunityId: "opp-1", opportunityIds: ["opp-1"], claim: "Buyers pay $200/mo", category: "pricing", confidence: "Unknown", riskWeight: 5, evidenceMode: "desk" }],
+      selfGraph: { capitalCeiling: 25000, weeklyHoursAvailable: 20, paybackHorizonDays: 60 },
+    });
+
+    // Render Queue view
+    await sb.VentureQueueUI.renderQueueView(ctx, {});
+    const hostHtml = sb.document.getElementById("queueViewHost").innerHTML;
+    assert.ok(hostHtml.includes("job-ui-test-1"), "Queue view must render queued job card");
+    assert.ok(hostHtml.includes("Copy Gemini App Prompt"), "Queue view must include Gemini Mac App batch prompt button");
+    assert.ok(hostHtml.includes("GEMINI APP (OUTBOX)"), "Queue view must label Gemini App outbox lane");
+
+    // 1-click enqueue from NBA card
+    sb.VentureDecisionUI.renderNextBestActionQueue(ctx, {});
+    const nbaResearchBtn = sb.document.querySelector("[data-nba-research]");
+    const nbaInspectBtn = sb.document.querySelector("[data-nba-inspect]");
+    assert.ok(nbaResearchBtn, "NBA card must have 1-click research button");
+    assert.ok(nbaInspectBtn, "NBA card must retain inspect prompt button");
+    nbaResearchBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(enqueuedPayloads.length, 1, "Clicking NBA research button must POST /api/research/queue");
+    assert.equal(enqueuedPayloads[0].opportunityId, "opp-1");
+    assert.equal(enqueuedPayloads[0].evidenceId, "ev-1");
+  });
+
+  console.log(JSON.stringify({
+    ok: true,
+    testsPassed: results.length,
+    tests: results.map((r) => r.name),
+  }, null, 2));
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

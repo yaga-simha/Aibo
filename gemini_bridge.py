@@ -19,6 +19,7 @@ from typing import Any
 import db
 import domain_service
 import meta_loader
+import prompt_templates
 
 APP_DIR = Path(__file__).resolve().parent
 RESPONSE_SCHEMA_PATH = APP_DIR / "meta" / "schemas" / "gemini_research_response.schema.json"
@@ -27,6 +28,8 @@ VALID_CATEGORIES = set(domain_service.VALID_EVIDENCE_CATEGORIES)
 VALID_CONFIDENCES = set(domain_service.VALID_EVIDENCE_CONFIDENCES)
 VALID_MODES = set(domain_service.VALID_EVIDENCE_MODES)
 VALID_STANCES = {"supports", "refutes", "neutral"}
+VALID_VERDICTS = {"supported", "refuted", "inconclusive", "verified", "contradicted"}
+VALID_COMMITMENT_TIERS = {"desk", "opinion", "time", "cash"}
 
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from",
@@ -54,14 +57,30 @@ def load_response_schema() -> dict[str, Any]:
     return {}
 
 
-def compile_research_prompt(opportunity_id: str, focus_evidence_id: str | None = None) -> dict[str, Any]:
-    """Compile a structured Context-In / Schema-Out research prompt for Gemini."""
-    ds = domain_service.get_decision_state()
+def _format_amount_no_symbol(val: Any, currency_symbol: str = "$") -> str:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return f"{float(val):,.0f}"
+    txt = str(val or "0").strip()
+    if currency_symbol and txt.startswith(currency_symbol):
+        txt = txt[len(currency_symbol) :].strip()
+    cleaned = re.sub(r"^[^\d-]+", "", txt).strip()
+    return cleaned or "0"
+
+
+def compile_research_prompt(
+    opportunity_id: str,
+    focus_evidence_id: str | None = None,
+    mode: str = "research_gap",
+    constraint_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compile a self-contained Context-In / Schema-Out prompt from ./prompts/*.md templates."""
+    ds = domain_service.get_decision_state(constraint_overrides=constraint_overrides or None)
     opp = next((o for o in ds["opportunities"] if o["id"] == opportunity_id), None)
     if opp is None:
         raise KeyError(f"Opportunity '{opportunity_id}' not found.")
 
-    sg = ds["selfGraph"]
+    sg = ds.get("effectiveConstraints") or ds["selfGraph"]
+    currency_symbol = meta_loader.get_currency_symbol()
     all_ev = [
         e for e in ds["evidenceLedger"]
         if e["opportunityId"] == opportunity_id or opportunity_id in (e.get("opportunityIds") or [])
@@ -75,6 +94,12 @@ def compile_research_prompt(opportunity_id: str, focus_evidence_id: str | None =
             -int(e.get("riskWeight") or 3),
         )
     )
+
+    focus_ev = next((e for e in all_ev if focus_evidence_id and e["id"] == focus_evidence_id), None)
+    if focus_ev is None and gaps:
+        focus_ev = gaps[0]
+    focus_belief_id = focus_ev["id"] if focus_ev else f"belief-{opportunity_id}-1"
+    focus_claim = focus_ev["claim"] if focus_ev else (opp.get("problem_statement") or opp.get("title") or "")
 
     skills_str = ", ".join(str(x.get("name") or x) for x in (sg.get("verifiableSkills") or [])) or "None logged yet"
     assets_str = ", ".join(str(x.get("name") or x) for x in (sg.get("ownedAssets") or [])) or "None logged yet"
@@ -109,72 +134,106 @@ def compile_research_prompt(opportunity_id: str, focus_evidence_id: str | None =
 
     gap_lines = []
     for e in gaps[:8]:
-        marker = " <<< PRIMARY FOCUS GAP" if (focus_evidence_id and e["id"] == focus_evidence_id) else ""
+        marker = " <<< PRIMARY FOCUS GAP" if (focus_ev and e["id"] == focus_ev["id"]) else ""
         gap_lines.append(
             f"  - [{e['id']}] [{e['confidence']} · Risk {e['riskWeight']}/5 · Mode={e['evidenceMode']} · Cat={e['category']}]: {e['claim']}{marker}"
         )
     if not gap_lines:
         gap_lines.append("  - No logged gaps yet — audit the riskiest demand, pricing, and regulatory kill conditions.")
 
+    belief_rows: list[str] = []
+    if all_ev:
+        belief_rows.append("| belief_id | Confidence | Risk | Mode | Claim |")
+        belief_rows.append("| :--- | :--- | :--- | :--- | :--- |")
+        sorted_ev = sorted(
+            all_ev,
+            key=lambda e: (
+                -(1 if focus_evidence_id and e["id"] == focus_evidence_id else 0),
+                -(2 if e["confidence"] == "Contradicted" else (1 if e["confidence"] == "Unknown" else (0 if e["confidence"] == "Assumed" else -1))),
+                -int(e.get("riskWeight") or 3),
+                str(e.get("id") or ""),
+            ),
+        )
+        for e in sorted_ev:
+            claim_clean = " ".join(str(e.get("claim") or "").split()).replace("|", "/")
+            if len(claim_clean) > 180:
+                claim_clean = claim_clean[:177] + "..."
+            belief_rows.append(
+                f"| `{e['id']}` | {e['confidence']} | {int(e.get('riskWeight') or 3)}/5 | {e.get('evidenceMode') or 'desk'} | {claim_clean} |"
+            )
+    else:
+        belief_rows.append("- (No existing beliefs logged yet for this opportunity.)")
+
     schema_obj = load_response_schema()
     schema_str = json.dumps(schema_obj, ensure_ascii=False, indent=2)
 
-    prompt = "\n".join([
-        "# Aibo (Partner #1) — Adversarial Gap-Driven Research Request",
-        "",
-        "## Your Mission",
-        "Investigate the target gap(s) below using grounded web research and first-principles economics. ",
-        "Seek **disconfirming evidence first** before confirming optimism. Every factual claim you mark as `Verified` MUST include a real, verifiable `source_url`. ",
-        "If your findings contradict any existing `Verified` or `Assumed` claim listed below, explicitly set `contradicts_id` and `stance: \"refutes\"`.",
-        "",
-        "## 1. Founder Self-Graph (Hard Constraints & Leverage)",
-        f"- **Capital Ceiling:** ${sg['capitalCeiling']:,.0f}",
-        f"- **Runway:** {sg['runwayMonths']} months",
-        f"- **Weekly Hours Available:** {sg['weeklyHoursAvailable']} hrs/wk",
-        f"- **Max Payback Horizon:** {sg['paybackHorizonDays']} days",
-        f"- **Risk Tolerance:** {sg['riskTolerance']}",
-        f"- **Verifiable Skills:** {skills_str}",
-        f"- **Owned Assets:** {assets_str}",
-        f"- **Social Agency / Distribution Access:** {agency_str}",
-        f"- **Personal Interests & Curiosity Domains:** {interests_str}",
-        f"- **Anti-Goals / Non-Negotiables (AVOID):** {anti_goals_str}",
-        f"- **Ground Realities Note:** {ground_note}",
-        "",
-        "## 2. Target Opportunity Node",
-        f"- **ID:** `{opp['id']}`",
-        f"- **Title:** {opp['title']}",
-        f"- **Status:** `{opp['status']}` | **Pull:** `{opp['scores']['market_pull']}` | **Edge:** `{opp['scores']['personal_edge']}` | **Interest Fit:** `{opp['scores'].get('interest_fit', 50)}%` | **Confidence:** `{opp['scores']['confidence']}%`",
-        f"- **Target Buyer:** {opp['target_buyer'] or 'Unspecified'}",
-        f"- **Problem Statement:** {opp['problem_statement'] or opp.get('whatItIs') or 'Unspecified'}",
-        f"- **Estimated Capital / Weekly Hours / Payback:** ${opp['capital_required']:,.0f} / {opp['required_weekly_hours']}h/wk / {opp['payback_days']}d",
-        "- **Explicit Kill Criteria (Falsification Thresholds):**",
-        *kc_lines,
-        "",
-        "## 3. Existing Evidence & Cross-Links Context",
-        "### Linked Opportunities & Thoughts:",
-        *link_lines,
-        "",
-        "### Already Verified Facts (Do Not Rediscover):",
-        *verified_lines,
-        "",
-        "### Target Unknown / Assumed / Contradicted Gaps to Resolve:",
-        *gap_lines,
-        "",
-        "## 4. Required Output Contract (Strict Fenced JSON)",
-        "Brief markdown rationale is fine above the block, and **at the end emit exactly ONE fenced ```json code block** conforming strictly to this schema:",
-        "```json",
-        schema_str,
-        "```",
-    ])
+    tpl_mode = str(mode or "research_gap").strip().lower()
+    if tpl_mode not in ("research_gap", "ask_gemini", "log_validation_bet"):
+        tpl_mode = "research_gap"
+
+    rendered_tpl = prompt_templates.render_template(
+        tpl_mode,
+        {
+            "currency_symbol": currency_symbol,
+            "capital_ceiling": _format_amount_no_symbol(sg["capitalCeiling"], currency_symbol),
+            "runway_months": sg["runwayMonths"],
+            "weekly_hours": sg["weeklyHoursAvailable"],
+            "payback_horizon_days": sg["paybackHorizonDays"],
+            "risk_tolerance": sg["riskTolerance"],
+            "skills": skills_str,
+            "assets": assets_str,
+            "social_agency": agency_str,
+            "interests": interests_str,
+            "anti_goals": anti_goals_str,
+            "ground_realities_note": ground_note,
+            "opportunity_id": opp["id"],
+            "opportunity_title": opp["title"],
+            "opportunity_status": opp["status"],
+            "market_pull": opp["scores"]["market_pull"],
+            "personal_edge": opp["scores"]["personal_edge"],
+            "interest_fit": opp["scores"].get("interest_fit", 50),
+            "confidence": opp["scores"]["confidence"],
+            "target_buyer": opp["target_buyer"] or "Unspecified",
+            "problem_statement": opp["problem_statement"] or opp.get("whatItIs") or "Unspecified",
+            "opp_capital_required": _format_amount_no_symbol(opp["capital_required"], currency_symbol),
+            "opp_weekly_hours": opp["required_weekly_hours"],
+            "opp_payback_days": opp["payback_days"],
+            "focus_belief_id": focus_belief_id,
+            "focus_claim": focus_claim,
+            "kill_criteria_block": "\n".join(kc_lines),
+            "links_block": "\n".join(link_lines),
+            "verified_block": "\n".join(verified_lines),
+            "gaps_block": "\n".join(gap_lines),
+            "existing_beliefs_block": "\n".join(belief_rows),
+            "schema_block": schema_str,
+        },
+    )
 
     return {
         "ok": True,
+        "mode": tpl_mode,
+        "templatePath": rendered_tpl["path"],
+        "templateMeta": rendered_tpl["meta"],
         "opportunityId": opportunity_id,
-        "focusEvidenceId": focus_evidence_id,
+        "focusEvidenceId": focus_belief_id,
+        "beliefId": focus_belief_id,
         "gapCount": len(gaps),
-        "schemaVersion": str(schema_obj.get("properties", {}).get("schema_version", {}).get("const") or "1.0"),
-        "promptText": prompt,
+        "schemaVersion": "1.2",
+        "promptText": rendered_tpl["rendered"],
     }
+
+
+def compile_validation_bet_prompt(
+    opportunity_id: str,
+    focus_evidence_id: str | None = None,
+    constraint_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return compile_research_prompt(
+        opportunity_id,
+        focus_evidence_id=focus_evidence_id,
+        mode="log_validation_bet",
+        constraint_overrides=constraint_overrides,
+    )
 
 
 def extract_json_block(raw_text: str) -> tuple[dict[str, Any], list[str]]:
@@ -221,6 +280,27 @@ def extract_json_block(raw_text: str) -> tuple[dict[str, Any], list[str]]:
     raise ValueError("Could not find a valid fenced ```json { ... } ``` object in the pasted response.")
 
 
+def _normalize_url_values(raw_val: Any, field_label: str, errors: list[str]) -> list[str]:
+    if raw_val is None or raw_val == "":
+        return []
+    if isinstance(raw_val, str):
+        items = [raw_val]
+    elif isinstance(raw_val, list):
+        items = raw_val
+    else:
+        errors.append(f"'{field_label}' must be a URL string or array of URL strings.")
+        return []
+    urls: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            errors.append(f"'{field_label}' entries must be strings.")
+            continue
+        s = item.strip()
+        if s:
+            urls.append(s)
+    return urls
+
+
 def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate an extracted Gemini payload against the research response schema."""
     errors: list[str] = []
@@ -230,10 +310,54 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "errors": ["Root payload must be a JSON object."], "warnings": [], "normalized": None}
 
     sv = str(payload.get("schema_version") or "").strip()
-    if sv and sv not in ("1.0", "1.1"):
-        errors.append(f"Unsupported schema_version '{sv}' (expected '1.0' or '1.1').")
+    if sv and sv not in ("1.0", "1.1", "1.2", "1.3"):
+        errors.append(f"Unsupported schema_version '{sv}' (expected '1.0', '1.1', '1.2', or '1.3').")
     elif not sv:
-        warnings.append("Missing schema_version; defaulting to '1.1'.")
+        warnings.append("Missing schema_version; defaulting to '1.2'.")
+
+    # Optional compact Belief Verdict fields (v1.2)
+    belief_id = str(payload.get("belief_id") or "").strip() or None
+    verdict = str(payload.get("verdict") or "").strip().lower() or None
+    if verdict and verdict not in VALID_VERDICTS:
+        errors.append(f"Invalid verdict '{verdict}' (expected one of {sorted(VALID_VERDICTS)}).")
+        verdict = None
+    conf_delta = payload.get("confidence_delta")
+    if conf_delta is not None:
+        if isinstance(conf_delta, bool) or not isinstance(conf_delta, (int, float)) or float(conf_delta) < -100 or float(conf_delta) > 100:
+            errors.append("'confidence_delta' must be numeric between -100 and 100.")
+            conf_delta = 0.0
+        else:
+            conf_delta = float(conf_delta)
+    ev_quotes_raw = payload.get("evidence_quotes") or []
+    if ev_quotes_raw and not isinstance(ev_quotes_raw, list):
+        errors.append("'evidence_quotes' must be an array of strings.")
+        ev_quotes_raw = []
+    evidence_quotes = [str(q).strip() for q in ev_quotes_raw if str(q).strip()]
+    src_urls_a = _normalize_url_values(payload.get("source_urls"), "source_urls", errors)
+    src_urls_b = _normalize_url_values(payload.get("source_url"), "source_url", errors)
+    source_urls = list(dict.fromkeys([*src_urls_a, *src_urls_b]))
+    for u_idx, u in enumerate(source_urls):
+        if not re.match(r"^https?://", u, flags=re.IGNORECASE):
+            errors.append(f"source_urls[{u_idx}] must start with http:// or https://.")
+    rec_next_gap = str(payload.get("recommended_next_gap") or "").strip()
+
+    has_verdict_payload = bool(belief_id or verdict or evidence_quotes)
+
+    norm_triggered_kc: list[str] = []
+    for kc_field in ("triggered_kill_criteria", "recommended_kill_criteria_triggered"):
+        raw_trig = payload.get(kc_field)
+        if raw_trig is None:
+            continue
+        if not isinstance(raw_trig, list):
+            errors.append(f"'{kc_field}' must be an array of strings when provided.")
+            continue
+        for tidx, item in enumerate(raw_trig):
+            if not isinstance(item, str):
+                errors.append(f"{kc_field}[{tidx}] must be a string.")
+                continue
+            s = item.strip()
+            if s and s not in norm_triggered_kc:
+                norm_triggered_kc.append(s)
 
     new_opps_raw = payload.get("new_opportunities") or []
     if new_opps_raw and not isinstance(new_opps_raw, list):
@@ -297,15 +421,58 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         })
 
     opp_id = str(payload.get("target_opportunity_id") or "").strip()
+    if not opp_id and belief_id:
+        ex_belief = next((e for e in db.list_evidence() if e["id"] == belief_id), None)
+        if ex_belief and ex_belief.get("opportunityId"):
+            opp_id = str(ex_belief["opportunityId"])
     if not opp_id and not norm_new_opps and not norm_links:
-        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities or suggested_links).")
+        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities, suggested_links, or a known belief_id).")
 
     atoms = payload.get("evidence_atoms")
     if atoms is None:
         atoms = []
-    if not isinstance(atoms, list) or (len(atoms) == 0 and not norm_new_opps and not norm_links):
-        errors.append("'evidence_atoms' must be a non-empty array.")
+    if not isinstance(atoms, list) or (
+        len(atoms) == 0
+        and not norm_new_opps
+        and not norm_links
+        and not has_verdict_payload
+        and not norm_triggered_kc
+    ):
+        errors.append("'evidence_atoms' must be a non-empty array (or provide a belief verdict payload).")
         atoms = []
+
+    if len(atoms) == 0 and has_verdict_payload and verdict:
+        mapped_conf = "Verified" if verdict in ("supported", "verified") else ("Contradicted" if verdict in ("refuted", "contradicted") else "Assumed")
+        mapped_stance = "refutes" if verdict in ("refuted", "contradicted") else ("supports" if verdict in ("supported", "verified") else "neutral")
+        quote_claim = "; ".join(evidence_quotes[:2]) if evidence_quotes else f"Belief {belief_id or opp_id} verdict: {verdict}"
+        if len(quote_claim) < 8:
+            quote_claim = f"Research verdict ({verdict}) on belief {belief_id or opp_id}"
+        synth_atom: dict[str, Any] = {
+            "claim": quote_claim,
+            "category": "demand",
+            "confidence": mapped_conf if (source_urls or mapped_conf != "Verified") else "Assumed",
+            "risk_weight": 5 if mapped_conf == "Contradicted" else 4,
+            "evidence_mode": "desk",
+            "source_url": source_urls[0] if source_urls else "",
+            "stance": mapped_stance,
+        }
+        if belief_id and mapped_stance == "refutes":
+            synth_atom["contradicts_id"] = belief_id
+        atoms = [synth_atom]
+
+    if rec_next_gap and len(rec_next_gap) >= 8:
+        atoms = [
+            *atoms,
+            {
+                "claim": rec_next_gap,
+                "category": "demand",
+                "confidence": "Unknown",
+                "risk_weight": 4,
+                "evidence_mode": "market" if any(k in rec_next_gap.lower() for k in ("buyer", "interview", "call", "pilot", "customer")) else "desk",
+                "stance": "neutral",
+                "_is_synthetic_gap": True,
+            },
+        ]
 
     norm_atoms: list[dict[str, Any]] = []
     for idx, a in enumerate(atoms):
@@ -323,9 +490,17 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         if conf not in VALID_CONFIDENCES:
             errors.append(f"evidence_atoms[{idx}].confidence '{a.get('confidence')}' invalid (expected Verified|Assumed|Contradicted|Unknown).")
             conf = "Unknown"
-        rw_raw = a.get("risk_weight")
-        if isinstance(rw_raw, bool) or not isinstance(rw_raw, (int, float)) or int(rw_raw) < 1 or int(rw_raw) > 5:
-            errors.append(f"evidence_atoms[{idx}].risk_weight '{rw_raw}' must be integer 1..5.")
+        if "risk_weight" in a and a.get("risk_weight") is not None:
+            rw_raw = a.get("risk_weight")
+            rw_field = "risk_weight"
+        elif "risk_score" in a and a.get("risk_score") is not None:
+            rw_raw = a.get("risk_score")
+            rw_field = "risk_score"
+        else:
+            rw_raw = 3
+            rw_field = "risk_weight"
+        if isinstance(rw_raw, bool) or not isinstance(rw_raw, (int, float)) or float(rw_raw) < 1 or float(rw_raw) > 5 or not float(rw_raw).is_integer():
+            errors.append(f"evidence_atoms[{idx}].{rw_field} '{rw_raw}' must be integer 1..5.")
             rw = 3
         else:
             rw = int(rw_raw)
@@ -337,11 +512,35 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         if stance not in VALID_STANCES:
             errors.append(f"evidence_atoms[{idx}].stance '{stance}' invalid (expected supports|refutes|neutral).")
             stance = "neutral"
-        src_url = str(a.get("source_url") or "").strip()
+        atom_urls_a = _normalize_url_values(a.get("source_url"), f"evidence_atoms[{idx}].source_url", errors)
+        atom_urls_b = _normalize_url_values(a.get("source_urls"), f"evidence_atoms[{idx}].source_urls", errors)
+        atom_urls = list(dict.fromkeys([*atom_urls_a, *atom_urls_b]))
+        for u in atom_urls:
+            if not re.match(r"^https?://", u, flags=re.IGNORECASE):
+                errors.append(f"evidence_atoms[{idx}].source_url must start with http:// or https://.")
+        inherited_url = "" if a.get("_is_synthetic_gap") else (source_urls[0] if source_urls else "")
+        src_url = atom_urls[0] if atom_urls else inherited_url
         if conf == "Verified" and not src_url:
             warnings.append(f"evidence_atoms[{idx}] marked Verified without source_url — downgraded recommendation to Assumed unless sourced.")
-        if src_url and not re.match(r"^https?://", src_url, flags=re.IGNORECASE):
-            errors.append(f"evidence_atoms[{idx}].source_url must start with http:// or https://.")
+
+        raw_tier = a.get("commitment_tier") if "commitment_tier" in a else a.get("commitmentTier")
+        tier_str = str(raw_tier or "").strip().lower()
+        if tier_str and tier_str not in VALID_COMMITMENT_TIERS:
+            errors.append(f"evidence_atoms[{idx}].commitment_tier '{raw_tier}' invalid (expected desk|opinion|time|cash).")
+            tier_str = ""
+
+        def _opt_pct(raw_val: Any, label: str) -> int | None:
+            if raw_val is None or raw_val == "":
+                return None
+            if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or float(raw_val) < 0 or float(raw_val) > 100:
+                errors.append(f"{label} must be numeric between 0 and 100.")
+                return None
+            return int(round(float(raw_val)))
+
+        prior_raw = a.get("bayesian_prior_pct") if "bayesian_prior_pct" in a else a.get("bayesianPriorPct")
+        post_raw = a.get("bayesian_posterior_pct") if "bayesian_posterior_pct" in a else a.get("bayesianPosteriorPct")
+        prior_pct = _opt_pct(prior_raw, f"evidence_atoms[{idx}].bayesian_prior_pct")
+        post_pct = _opt_pct(post_raw, f"evidence_atoms[{idx}].bayesian_posterior_pct")
 
         norm_atoms.append({
             "id": str(a.get("id") or f"ev-gem-{uuid.uuid4().hex[:8]}").strip(),
@@ -352,10 +551,14 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             "confidence": conf,
             "riskWeight": rw,
             "evidenceMode": mode,
+            "commitmentTier": tier_str,
+            "bayesianPriorPct": prior_pct,
+            "bayesianPosteriorPct": post_pct,
             "sourceUrl": src_url,
             "contradictsId": str(a.get("contradicts_id")).strip() if a.get("contradicts_id") else None,
             "stance": stance,
             "killCriterionIndex": int(a.get("kill_criterion_index") if a.get("kill_criterion_index") is not None else -1),
+            "_isSyntheticGap": bool(a.get("_is_synthetic_gap")),
         })
 
     updates = payload.get("opportunity_updates")
@@ -387,14 +590,25 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             "budgetUsd": max(0.0, float(b.get("budget_usd") or 0)),
         })
 
+    job_id_val = str(payload.get("job_id") or "").strip() or None
     normalized = {
-        "schema_version": sv or "1.1",
+        "schema_version": sv or "1.2",
+        "job_id": job_id_val,
         "target_opportunity_id": opp_id,
+        "belief_verdict": {
+            "belief_id": belief_id,
+            "verdict": verdict,
+            "confidence_delta": conf_delta,
+            "evidence_quotes": evidence_quotes,
+            "source_urls": source_urls,
+            "recommended_next_gap": rec_next_gap,
+        } if has_verdict_payload else None,
         "opportunity_updates": updates or {},
         "new_opportunities": norm_new_opps,
         "suggested_links": norm_links,
         "evidence_atoms": norm_atoms,
         "suggested_validation_bets": norm_bets,
+        "triggered_kill_criteria": norm_triggered_kc,
     }
     return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings, "normalized": normalized}
 
@@ -417,15 +631,53 @@ def _claim_polarity(text: str) -> int:
 
 def _extract_numbers(text: str) -> list[float]:
     nums: list[float] = []
-    for m in re.finditer(r"(?<![a-z])\$?\s*([0-9]+(?:\.[0-9]+)?)\s*(k|%)?", text.lower()):
+    for m in re.finditer(r"(?<![a-z])\$?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(k|m|%)?", text.lower()):
         try:
-            v = float(m.group(1))
+            v = float(m.group(1).replace(",", ""))
             if m.group(2) == "k":
                 v *= 1000.0
+            elif m.group(2) == "m":
+                v *= 1000000.0
             nums.append(v)
         except ValueError:
             continue
     return nums
+
+
+def _has_upper_bound_clash(inc_claim: str, ex_claim: str) -> bool:
+    bounds: list[float] = []
+    for m in re.finditer(
+        r"(?:under|below|less than|at most|<=|<|max(?:imum)?(?:\s+of)?)\s*(?:\$|€|£|\busd\b)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*([km])?",
+        str(ex_claim or "").lower(),
+    ):
+        try:
+            b = float(m.group(1).replace(",", ""))
+            if m.group(2) == "k":
+                b *= 1000.0
+            elif m.group(2) == "m":
+                b *= 1000000.0
+            bounds.append(b)
+        except ValueError:
+            continue
+    if not bounds:
+        return False
+    inc_amounts: list[float] = []
+    for m in re.finditer(
+        r"(?:\$|€|£|\busd\b)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*([km])?",
+        str(inc_claim or "").lower(),
+    ):
+        try:
+            v = float(m.group(1).replace(",", ""))
+            if m.group(2) == "k":
+                v *= 1000.0
+            elif m.group(2) == "m":
+                v *= 1000000.0
+            inc_amounts.append(v)
+        except ValueError:
+            continue
+    if not inc_amounts:
+        return False
+    return any(v > b for b in bounds for v in inc_amounts)
 
 
 def detect_contradictions(
@@ -461,17 +713,17 @@ def detect_contradictions(
                     "existingConfidence": ex["confidence"],
                     "severity": "HIGH" if ex["confidence"] == "Verified" else "WARN",
                     "reason": "Explicitly flagged via contradicts_id.",
-                    "suggestedAction": "Review Verified collision" if ex["confidence"] == "Verified" else "Flip existing Assumed -> Contradicted",
+                    "suggestedAction": "Review Verified collision" if ex["confidence"] == "Verified" else f"Flip existing {ex['confidence']} -> Contradicted",
                 })
 
-        # Filter relevant existing Verified/Assumed atoms for implicit checks
+        # Filter relevant existing Verified/Assumed/Unknown atoms for implicit checks
         inc_toks = _claim_tokens(inc_claim)
         inc_pol = _claim_polarity(inc_claim)
         inc_nums = _extract_numbers(inc_claim)
 
         for ex in existing_atoms:
             ex_id = str(ex.get("id") or "")
-            if not ex_id or ex.get("confidence") not in ("Verified", "Assumed"):
+            if not ex_id or ex.get("confidence") not in ("Verified", "Assumed", "Unknown"):
                 continue
             if ex_id == str(inc.get("id") or ""):
                 continue
@@ -502,7 +754,7 @@ def detect_contradictions(
                     "existingConfidence": ex["confidence"],
                     "severity": "HIGH" if ex["confidence"] == "Verified" else "WARN",
                     "reason": f"Incoming claim has stance='refutes' on overlapping '{inc_cat}' topic ({', '.join(sorted(overlap)[:4])}).",
-                    "suggestedAction": "Review Verified collision" if ex["confidence"] == "Verified" else "Flip existing Assumed -> Contradicted",
+                    "suggestedAction": "Review Verified collision" if ex["confidence"] == "Verified" else f"Flip existing {ex['confidence']} -> Contradicted",
                 })
                 continue
 
@@ -519,14 +771,17 @@ def detect_contradictions(
                 lo = min(min(inc_nums), min(ex_nums))
                 if lo >= 0 and hi > max(1.0, lo) * 2.0:
                     num_clash = True
+            upper_bound_clash = _has_upper_bound_clash(inc_claim, str(ex.get("claim") or ""))
 
-            if polarity_clash or num_clash:
+            if polarity_clash or num_clash or upper_bound_clash:
                 seen_pairs.add(pair_key)
                 reason_bits = []
                 if polarity_clash:
                     reason_bits.append("opposing polarity/negation")
                 if num_clash:
                     reason_bits.append("divergent quantitative thresholds (>2x delta)")
+                if upper_bound_clash:
+                    reason_bits.append("exceeds upper-bound threshold")
                 findings.append({
                     "incomingIndex": idx,
                     "incomingClaim": inc_claim,
@@ -535,7 +790,7 @@ def detect_contradictions(
                     "existingConfidence": ex["confidence"],
                     "severity": "HIGH" if ex["confidence"] == "Verified" else "WARN",
                     "reason": f"Same category '{inc_cat}' ({', '.join(sorted(overlap)[:4])}) with {' & '.join(reason_bits)}.",
-                    "suggestedAction": "Review Verified collision" if ex["confidence"] == "Verified" else "Flip existing Assumed -> Contradicted",
+                    "suggestedAction": "Review Verified collision" if ex["confidence"] == "Verified" else f"Flip existing {ex['confidence']} -> Contradicted",
                 })
 
     return findings
@@ -577,7 +832,7 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
     updates = norm["opportunity_updates"]
     before_scores = opp["scores"] if opp else {"personal_edge": 50, "market_pull": 50, "confidence": 0, "effort": 50}
     after_scores = dict(before_scores)
-    flipped_ids = {c["existingId"] for c in contradictions if c["existingConfidence"] == "Assumed"}
+    flipped_ids = {c["existingId"] for c in contradictions if c["existingConfidence"] in ("Assumed", "Unknown")}
     if opp:
         state = db.read_state_readonly()
         cand = copy.deepcopy(next((c for c in state["candidates"] if c["id"] == opp_id), {}))
@@ -621,6 +876,55 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
         }
 
     opp_title = opp["title"] if opp else (new_opps[0]["title"] if new_opps else "Cross-Portfolio Links & Patterns")
+    triggered_kc_preview: list[dict[str, Any]] = []
+    raw_trig_refs = norm.get("triggered_kill_criteria") or []
+    if raw_trig_refs:
+        opp_kcs = (opp.get("kill_criteria") or []) if opp else (
+            [{"id": f"kc-{i + 1}", "criterion": c, "triggered": False} for i, c in enumerate(new_opps[0].get("kill_criteria") or [])]
+            if new_opps else []
+        )
+        matched_indices: set[int] = set()
+        for ref in raw_trig_refs:
+            ref_s = str(ref or "").strip()
+            ref_low = ref_s.lower()
+            if not ref_low:
+                continue
+            matched_idx = None
+            for kidx, kc in enumerate(opp_kcs):
+                kid = str(kc.get("id") if isinstance(kc, dict) else f"kc-{kidx + 1}").strip()
+                if kid.lower() == ref_low:
+                    matched_idx = kidx
+                    break
+            if matched_idx is None:
+                for kidx, kc in enumerate(opp_kcs):
+                    crit = str(kc.get("criterion") if isinstance(kc, dict) else kc).strip()
+                    if crit.lower() == ref_low:
+                        matched_idx = kidx
+                        break
+            if matched_idx is None:
+                m_idx = re.match(r"^(?:kc[-_\s]*)?(\d+)$", ref_low)
+                if m_idx:
+                    cand_idx = int(m_idx.group(1)) - 1
+                    if 0 <= cand_idx < len(opp_kcs):
+                        matched_idx = cand_idx
+            if matched_idx is None and len(ref_low) >= 4:
+                for kidx, kc in enumerate(opp_kcs):
+                    crit = str(kc.get("criterion") if isinstance(kc, dict) else kc).strip()
+                    if ref_low in crit.lower() or crit.lower() in ref_low:
+                        matched_idx = kidx
+                        break
+            if matched_idx is not None and matched_idx not in matched_indices:
+                matched_indices.add(matched_idx)
+                kc_obj = opp_kcs[matched_idx]
+                kid = str(kc_obj.get("id") if isinstance(kc_obj, dict) else f"kc-{matched_idx + 1}").strip()
+                crit = str(kc_obj.get("criterion") if isinstance(kc_obj, dict) else kc_obj).strip()
+                triggered_kc_preview.append({
+                    "id": kid,
+                    "criterion": crit,
+                    "index": matched_idx,
+                    "matchedRef": ref_s,
+                })
+
     return {
         "ok": True,
         "errors": [],
@@ -637,6 +941,7 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
             "suggestedBets": norm["suggested_validation_bets"],
             "contradictions": contradictions,
             "flippedAssumedIds": sorted(flipped_ids),
+            "triggeredKillCriteria": triggered_kc_preview,
             "recommendKill": bool(updates.get("recommend_kill")),
             "recommendedKillReason": str(updates.get("recommended_kill_reason") or ""),
         },
@@ -650,7 +955,7 @@ def commit_gemini_ingestion(
     create_bets: bool = True,
     actor: str = "gemini",
 ) -> dict[str, Any]:
-    """Validate and atomically commit Gemini research output + flagged contradictions into SQLite."""
+    """Validate and atomically commit Gemini research output in a single SQLite transaction (rollback on error)."""
     if isinstance(raw_text_or_payload, str):
         prev_res = preview_gemini_ingestion(raw_text_or_payload)
     elif isinstance(raw_text_or_payload, dict):
@@ -665,173 +970,287 @@ def commit_gemini_ingestion(
     preview = prev_res["preview"]
     opp_id = norm["target_opportunity_id"]
     act = db.normalize_actor(actor, default="gemini")
+    verdict_obj = norm.get("belief_verdict")
 
     created_opps: list[dict[str, Any]] = []
     created_links: list[dict[str, Any]] = []
-    for no in norm.get("new_opportunities") or []:
-        kc_list = [{"id": f"kc-{i + 1}", "criterion": c, "triggered": False} for i, c in enumerate(no.get("kill_criteria") or [])]
-        saved_new = domain_service.upsert_opportunity(
-            {
-                "id": no["id"],
-                "title": no["title"],
-                "problem_statement": no["problem_statement"],
-                "target_buyer": no["target_buyer"],
-                "track": no["track"],
-                "status": "exploring",
-                "capital_required": no["estimated_capital_usd"],
-                "required_weekly_hours": no["required_weekly_hours"],
-                "payback_days": no["payback_days"],
-                "kill_criteria": kc_list,
-                "leverage_tags": no.get("leverage_tags") or [],
-            },
-            actor=act,
-        )
-        created_opps.append(saved_new["opportunity"])
-        for src_tid in no.get("source_thought_ids") or []:
-            th_match = next((t for t in db.list_thoughts() if t["id"] == src_tid), None)
-            if th_match:
-                db.upsert_thought({
-                    **th_match,
-                    "status": "promoted",
-                    "promotedIdeaId": no["id"],
-                    "linkedIdeaIds": list(dict.fromkeys([*(th_match.get("linkedIdeaIds") or []), no["id"]])),
-                })
-                lk_res = domain_service.upsert_idea_link({
-                    "sourceType": "thought",
-                    "sourceId": src_tid,
-                    "targetType": "idea",
-                    "targetId": no["id"],
-                    "relation": "inspired_by",
-                    "note": f"Synthesized by Gemini into '{no['title']}'",
-                    "strength": 4,
-                    "origin": "gemini",
-                }, actor=act)
-                created_links.append(lk_res["link"])
-
-    if not opp_id and created_opps:
-        opp_id = created_opps[0]["id"]
-
-    contradict_map = {c["incomingIndex"]: c["existingId"] for c in preview["contradictions"]}
     committed_atoms: list[dict[str, Any]] = []
-    for i, atom in enumerate(norm["evidence_atoms"]):
-        to_save = copy.deepcopy(atom)
-        if not to_save.get("opportunityId") and opp_id:
-            to_save["opportunityId"] = opp_id
-            if not to_save.get("opportunityIds"):
-                to_save["opportunityIds"] = [opp_id]
-        if i in contradict_map and not to_save.get("contradictsId"):
-            to_save["contradictsId"] = contradict_map[i]
-        res = domain_service.upsert_evidence(to_save, actor=act, auto_detect_contradictions=False)
-        committed_atoms.append(res["evidence"])
-
     flipped_ids: list[str] = []
-    if apply_contradiction_flips and preview["flippedAssumedIds"] and opp_id:
-        existing_all = db.list_evidence(opp_id)
-        for ex_id in preview["flippedAssumedIds"]:
-            ex_atom = next((e for e in existing_all if e["id"] == ex_id), None)
-            if ex_atom and ex_atom["confidence"] == "Assumed":
-                matching_inc = next((c["incomingIndex"] for c in preview["contradictions"] if c["existingId"] == ex_id), None)
-                link_inc_id = committed_atoms[matching_inc]["id"] if matching_inc is not None and matching_inc < len(committed_atoms) else None
-                db.upsert_evidence({**ex_atom, "confidence": "Contradicted", "contradictsId": link_inc_id, "actor": act})
-                flipped_ids.append(ex_id)
-
-    updates = norm.get("opportunity_updates") or {}
-    if opp_id and any(k in updates for k in ("problem_statement", "target_buyer", "kill_criteria_additions", "estimated_capital_usd", "required_weekly_hours", "payback_days")):
-        state = db.read_state_readonly()
-        cur_cand = next((c for c in state["candidates"] if c["id"] == opp_id), None)
-        cur_kc = list((cur_cand or {}).get("killCriteria") or [])
-        existing_kc_texts = {
-            str(x.get("criterion") if isinstance(x, dict) else x).strip().lower()
-            for x in cur_kc
-        }
-        for add_kc in updates.get("kill_criteria_additions") or []:
-            txt = str(add_kc).strip()
-            if txt and txt.lower() not in existing_kc_texts:
-                cur_kc.append({"id": f"kc-{len(cur_kc) + 1}", "criterion": txt, "triggered": False})
-                existing_kc_texts.add(txt.lower())
-        patch: dict[str, Any] = {"id": opp_id, "kill_criteria": cur_kc}
-        for k in ("problem_statement", "target_buyer", "estimated_capital_usd", "required_weekly_hours", "payback_days"):
-            if k in updates and updates[k] is not None:
-                if k == "estimated_capital_usd":
-                    patch["capital_required"] = float(updates[k])
-                else:
-                    patch[k] = updates[k]
-        domain_service.upsert_opportunity(patch, actor=act)
-
-    for lk in norm.get("suggested_links") or []:
-        try:
-            lk_res = domain_service.upsert_idea_link({**lk, "origin": "gemini"}, actor=act)
-            created_links.append(lk_res["link"])
-        except ValueError:
-            continue
-
     created_bets: list[dict[str, Any]] = []
-    if create_bets and opp_id:
-        for b in norm.get("suggested_validation_bets") or []:
-            l_idx = b.get("linked_claim_index")
-            ev_id = ""
-            if isinstance(l_idx, int) and 0 <= l_idx < len(committed_atoms):
-                ev_id = committed_atoms[l_idx]["id"]
-            elif committed_atoms:
-                ev_id = committed_atoms[0]["id"]
-            dl = (dt.date.today() + dt.timedelta(days=int(b.get("deadlineDays") or 5))).isoformat()
-            bet_res = domain_service.upsert_validation_bet(
-                {
-                    "opportunityId": opp_id,
-                    "evidenceId": ev_id,
-                    "hypothesis": b["hypothesis"],
-                    "successMetric": b["successMetric"],
-                    "timeBoxHours": b["timeBoxHours"],
-                    "budgetUsd": b["budgetUsd"],
-                    "deadline": dl,
-                    "status": "planned",
-                },
-                actor=act,
-            )
-            created_bets.append(bet_res["bet"])
+    updated_belief_id: str | None = None
 
-    db.record_agent_run(
-        actor=act,
-        action="gemini_ingest",
-        dry_run=False,
-        affected_count=len(committed_atoms) + len(flipped_ids) + len(created_bets) + len(created_opps) + len(created_links),
-        summary=(
-            f"Ingested {len(committed_atoms)} Evidence atom(s), {len(created_opps)} new idea(s), {len(created_links)} link(s); "
-            f"flagged {len(preview['contradictions'])} contradiction(s)."
-        ),
-        details={
-            "opportunityId": opp_id,
-            "evidenceIds": [a["id"] for a in committed_atoms],
-            "createdOpportunityIds": [o["id"] for o in created_opps if o],
-            "createdLinkIds": [l["id"] for l in created_links],
-            "contradictions": preview["contradictions"],
-            "flippedAssumedIds": flipped_ids,
-        },
-    )
+    with db._DB_LOCK:
+        db.init_db()
+        state_before = db.read_state_readonly()
+        profile_before = state_before.get("profile") or meta_loader.get_default_profile()
+        meta_bundle = meta_loader.load_meta_bundle()
+        cand_map = {str(c.get("id")): copy.deepcopy(c) for c in (state_before.get("candidates") or []) if c.get("id")}
+        existing_thoughts = {str(t.get("id")): copy.deepcopy(t) for t in db.list_thoughts()}
+        now = db.utc_now_iso()
+
+        with db.get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for idx, no in enumerate(norm.get("new_opportunities") or []):
+                    kc_list = [{"id": f"kc-{i + 1}", "criterion": c, "triggered": False} for i, c in enumerate(no.get("kill_criteria") or [])]
+                    oid_new, merged_cand, _ = domain_service.build_merged_candidate(
+                        {
+                            "id": no["id"],
+                            "title": no["title"],
+                            "problem_statement": no["problem_statement"],
+                            "target_buyer": no["target_buyer"],
+                            "track": no["track"],
+                            "status": "exploring",
+                            "capital_required": no["estimated_capital_usd"],
+                            "required_weekly_hours": no["required_weekly_hours"],
+                            "payback_days": no["payback_days"],
+                            "kill_criteria": kc_list,
+                            "leverage_tags": no.get("leverage_tags") or [],
+                        },
+                        prev=cand_map.get(no["id"]),
+                    )
+                    db._upsert_idea_row(conn, merged_cand, sort_order=idx, now=now, profile=profile_before, meta=meta_bundle)
+                    cand_map[oid_new] = merged_cand
+                    created_opps.append(oid_new)
+                    for src_tid in no.get("source_thought_ids") or []:
+                        th_match = existing_thoughts.get(src_tid)
+                        if th_match:
+                            updated_th = {
+                                **th_match,
+                                "status": "promoted",
+                                "promotedIdeaId": oid_new,
+                                "linkedIdeaIds": list(dict.fromkeys([*(th_match.get("linkedIdeaIds") or []), oid_new])),
+                            }
+                            db._upsert_thought_row(conn, updated_th, now=now)
+                            lk_id = db._upsert_idea_link_row(conn, {
+                                "sourceType": "thought",
+                                "sourceId": src_tid,
+                                "targetType": "idea",
+                                "targetId": oid_new,
+                                "relation": "inspired_by",
+                                "note": f"Synthesized by Gemini into '{no['title']}'",
+                                "strength": 4,
+                                "origin": "gemini",
+                            }, now=now)
+                            created_links.append({"id": lk_id})
+
+                if not opp_id and created_opps:
+                    opp_id = created_opps[0]
+
+                contradict_map = {c["incomingIndex"]: c["existingId"] for c in preview["contradictions"]}
+                synthetic_next_gap_ev_id = ""
+                synthetic_next_gap_mode = ""
+                for i, atom in enumerate(norm["evidence_atoms"]):
+                    is_synth_gap = bool(atom.get("_isSyntheticGap"))
+                    to_save = {k: v for k, v in copy.deepcopy(atom).items() if not k.startswith("_")}
+                    if not to_save.get("opportunityId") and opp_id:
+                        to_save["opportunityId"] = opp_id
+                        if not to_save.get("opportunityIds"):
+                            to_save["opportunityIds"] = [opp_id]
+                    if i in contradict_map and not to_save.get("contradictsId"):
+                        to_save["contradictsId"] = contradict_map[i]
+                    to_save["actor"] = act
+                    saved_ev_id = db._upsert_evidence_row(conn, to_save, now=now)
+                    to_save["id"] = saved_ev_id
+                    committed_atoms.append(to_save)
+                    if is_synth_gap and not synthetic_next_gap_ev_id:
+                        synthetic_next_gap_ev_id = saved_ev_id
+                        synthetic_next_gap_mode = str(to_save.get("evidenceMode") or "desk")
+
+                # Apply direct belief verdict update when belief_id targets an existing Evidence atom
+                if verdict_obj and verdict_obj.get("belief_id") and verdict_obj.get("verdict"):
+                    bid = verdict_obj["belief_id"]
+                    existing_b = next((e for e in db._list_evidence_from_conn(conn) if e["id"] == bid), None)
+                    if existing_b:
+                        v_str = verdict_obj["verdict"]
+                        next_b_conf = "Verified" if v_str in ("supported", "verified") else ("Contradicted" if v_str in ("refuted", "contradicted") else existing_b["confidence"])
+                        if next_b_conf == "Verified" and not (existing_b.get("sourceUrl") or verdict_obj.get("source_urls")):
+                            next_b_conf = "Assumed"
+                        b_patch = {
+                            **existing_b,
+                            "confidence": next_b_conf,
+                            "sourceUrl": (verdict_obj.get("source_urls") or [existing_b.get("sourceUrl") or ""])[0],
+                            "actor": act,
+                        }
+                        if next_b_conf == "Contradicted" and committed_atoms:
+                            b_patch["contradictsId"] = committed_atoms[0]["id"]
+                        db._upsert_evidence_row(conn, b_patch, now=now)
+                        updated_belief_id = bid
+
+                if apply_contradiction_flips and preview["flippedAssumedIds"]:
+                    existing_all = db._list_evidence_from_conn(conn, opportunity_id=opp_id or None)
+                    for ex_id in preview["flippedAssumedIds"]:
+                        ex_atom = next((e for e in existing_all if e["id"] == ex_id), None)
+                        if ex_atom and ex_atom["confidence"] in ("Assumed", "Unknown"):
+                            matching_inc = next((c["incomingIndex"] for c in preview["contradictions"] if c["existingId"] == ex_id), None)
+                            link_inc_id = committed_atoms[matching_inc]["id"] if matching_inc is not None and matching_inc < len(committed_atoms) else None
+                            db._upsert_evidence_row(conn, {**ex_atom, "confidence": "Contradicted", "contradictsId": link_inc_id, "actor": act}, now=now)
+                            flipped_ids.append(ex_id)
+
+                updates = norm.get("opportunity_updates") or {}
+                triggered_kc_ids: list[str] = []
+                trig_preview = preview.get("triggeredKillCriteria") or []
+                if opp_id and (
+                    any(k in updates for k in ("problem_statement", "target_buyer", "kill_criteria_additions", "estimated_capital_usd", "required_weekly_hours", "payback_days"))
+                    or trig_preview
+                ):
+                    cur_cand = cand_map.get(opp_id)
+                    cur_kc_raw = list((cur_cand or {}).get("killCriteria") or [])
+                    cur_kc: list[dict[str, Any]] = []
+                    for kidx, x in enumerate(cur_kc_raw):
+                        if isinstance(x, dict):
+                            cur_kc.append({
+                                "id": str(x.get("id") or f"kc-{kidx + 1}"),
+                                "criterion": str(x.get("criterion") or "").strip(),
+                                "triggered": bool(x.get("triggered")),
+                            })
+                        elif str(x).strip():
+                            cur_kc.append({"id": f"kc-{kidx + 1}", "criterion": str(x).strip(), "triggered": False})
+
+                    existing_kc_texts = {x["criterion"].lower() for x in cur_kc if x["criterion"]}
+                    for add_kc in updates.get("kill_criteria_additions") or []:
+                        txt = str(add_kc).strip()
+                        if txt and txt.lower() not in existing_kc_texts:
+                            cur_kc.append({"id": f"kc-{len(cur_kc) + 1}", "criterion": txt, "triggered": False})
+                            existing_kc_texts.add(txt.lower())
+
+                    trig_id_set = {str(t.get("id") or "").strip().lower() for t in trig_preview if t.get("id")}
+                    trig_idx_set = {int(t["index"]) for t in trig_preview if isinstance(t.get("index"), int) and t["index"] >= 0}
+                    for kidx, kc_item in enumerate(cur_kc):
+                        if kidx in trig_idx_set or kc_item["id"].lower() in trig_id_set:
+                            kc_item["triggered"] = True
+                            if kc_item["id"] not in triggered_kc_ids:
+                                triggered_kc_ids.append(kc_item["id"])
+
+                    patch: dict[str, Any] = {"id": opp_id, "kill_criteria": cur_kc}
+                    for k in ("problem_statement", "target_buyer", "estimated_capital_usd", "required_weekly_hours", "payback_days"):
+                        if k in updates and updates[k] is not None:
+                            if k == "estimated_capital_usd":
+                                patch["capital_required"] = float(updates[k])
+                            else:
+                                patch[k] = updates[k]
+                    _, merged_upd, _ = domain_service.build_merged_candidate(patch, prev=cur_cand)
+                    db._upsert_idea_row(conn, merged_upd, sort_order=0, now=now, profile=profile_before, meta=meta_bundle)
+                    cand_map[opp_id] = merged_upd
+
+                for lk in norm.get("suggested_links") or []:
+                    lk_id = db._upsert_idea_link_row(conn, {**lk, "origin": "gemini"}, now=now)
+                    created_links.append({"id": lk_id})
+
+                if create_bets and opp_id:
+                    for b in norm.get("suggested_validation_bets") or []:
+                        l_idx = b.get("linked_claim_index")
+                        ev_id = ""
+                        if isinstance(l_idx, int) and 0 <= l_idx < len(committed_atoms):
+                            ev_id = committed_atoms[l_idx]["id"]
+                        elif updated_belief_id:
+                            ev_id = updated_belief_id
+                        elif committed_atoms:
+                            ev_id = committed_atoms[0]["id"]
+                        dl = (dt.date.today() + dt.timedelta(days=int(b.get("deadlineDays") or 5))).isoformat()
+                        bet_id = db._upsert_validation_bet_row(
+                            conn,
+                            {
+                                "opportunityId": opp_id,
+                                "evidenceId": ev_id,
+                                "hypothesis": b["hypothesis"],
+                                "successMetric": b["successMetric"],
+                                "timeBoxHours": b["timeBoxHours"],
+                                "budgetUsd": b["budgetUsd"],
+                                "deadline": dl,
+                                "status": "planned",
+                            },
+                            now=now,
+                        )
+                        created_bets.append({"id": bet_id})
+
+                db._record_agent_run_in_conn(
+                    conn,
+                    actor=act,
+                    action="gemini_ingest",
+                    dry_run=False,
+                    affected_count=len(committed_atoms) + len(flipped_ids) + len(created_bets) + len(created_opps) + len(created_links) + len(triggered_kc_ids),
+                    summary=(
+                        f"Ingested {len(committed_atoms)} Evidence atom(s), {len(created_opps)} new idea(s), {len(created_links)} link(s); "
+                        f"flagged {len(preview['contradictions'])} contradiction(s)."
+                    ),
+                    details={
+                        "opportunityId": opp_id,
+                        "beliefId": updated_belief_id,
+                        "evidenceIds": [a["id"] for a in committed_atoms],
+                        "createdOpportunityIds": created_opps,
+                        "createdLinkIds": [l["id"] for l in created_links],
+                        "contradictions": preview["contradictions"],
+                        "flippedAssumedIds": flipped_ids,
+                        "triggeredKillCriteria": triggered_kc_ids,
+                    },
+                    now=now,
+                )
+                conn.commit()
+                db.export_snapshot(conn)
+            except Exception:
+                conn.rollback()
+                raise
 
     ds = domain_service.get_decision_state()
     return {
         "ok": True,
         "commitSummary": {
             "opportunityId": opp_id,
+            "updatedBeliefId": updated_belief_id,
             "committedEvidenceCount": len(committed_atoms),
+            "createdEvidenceIds": [a["id"] for a in committed_atoms],
             "createdOpportunitiesCount": len(created_opps),
+            "createdOpportunityIds": created_opps,
             "createdLinksCount": len(created_links),
+            "createdLinkIds": [l["id"] for l in created_links],
             "contradictionsFlagged": len(preview["contradictions"]),
+            "contradictions": preview["contradictions"],
             "flippedAssumedIds": flipped_ids,
+            "triggeredKillCriteria": triggered_kc_ids,
             "createdBetsCount": len(created_bets),
+            "createdBetIds": [b["id"] for b in created_bets],
+            "syntheticNextGapEvidenceId": synthetic_next_gap_ev_id,
+            "syntheticNextGapMode": synthetic_next_gap_mode,
             "recommendKill": preview["recommendKill"],
             "recommendedKillReason": preview["recommendedKillReason"],
+            "beforeScores": preview["beforeScores"],
             "afterScores": next((o["scores"] for o in ds["opportunities"] if o["id"] == opp_id), preview["afterScores"]),
         },
         "decisionState": ds,
     }
 
 
-def compile_thought_synthesis_prompt(thought_ids: list[str] | None = None) -> dict[str, Any]:
+def ingest_research_payload(
+    raw_text_or_payload: str | dict[str, Any],
+    dry_run: bool = False,
+    apply_contradiction_flips: bool = True,
+    create_bets: bool = True,
+    actor: str = "gemini",
+) -> dict[str, Any]:
+    """Validate and optionally commit research output cleanly (used by POST /api/ingest/research & ./inbox/ watcher)."""
+    raw_str = raw_text_or_payload if isinstance(raw_text_or_payload, str) else json.dumps(raw_text_or_payload)
+    if dry_run:
+        prev = preview_gemini_ingestion(raw_str)
+        if not prev["ok"]:
+            raise ValueError("; ".join(prev["errors"]))
+        return {"ok": True, "dryRun": True, "preview": prev["preview"], "warnings": prev["warnings"]}
+    return commit_gemini_ingestion(
+        raw_str,
+        apply_contradiction_flips=apply_contradiction_flips,
+        create_bets=create_bets,
+        actor=actor,
+    )
+
+
+def compile_thought_synthesis_prompt(
+    thought_ids: list[str] | None = None,
+    constraint_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Compile raw Thoughts + Founder Ground Realities, Interests & Anti-Goals into a Spark-to-Opportunity Gemini prompt."""
-    ds = domain_service.get_decision_state()
-    sg = ds["selfGraph"]
+    ds = domain_service.get_decision_state(constraint_overrides=constraint_overrides or None)
+    sg = ds.get("effectiveConstraints") or ds["selfGraph"]
+    currency_symbol = meta_loader.get_currency_symbol()
     all_thoughts = ds.get("thoughts") or []
     sel_set = {str(x).strip() for x in (thought_ids or []) if str(x).strip()}
     chosen = [t for t in all_thoughts if (not sel_set or t["id"] in sel_set) and t["status"] != "archived"][:10]
@@ -854,45 +1273,47 @@ def compile_thought_synthesis_prompt(thought_ids: list[str] | None = None) -> di
     ] or ["  - (None yet)"]
 
     schema_obj = load_response_schema()
-    prompt = "\n".join([
-        "# Aibo — Spark-to-Opportunity Synthesis & Pattern Structuring Request",
-        "",
-        "## Your Mission",
-        "Turn the founder's raw thoughts below into **1–2 realistic, testable Opportunity Nodes** (`new_opportunities`) grounded in their real budget, hours, skills, and personal interests—while strictly avoiding all Anti-Goals.",
-        "Also connect each synthesized idea back to its inspiration thought (`suggested_links`) and surface the biggest initial `evidence_atoms` to test first.",
-        "",
-        "## 1. Founder Self-Graph (Ground Realities, Interests & Anti-Goals)",
-        f"- **Capital Ceiling:** ${sg['capitalCeiling']:,.0f} | **Runway:** {sg['runwayMonths']}m | **Hours:** {sg['weeklyHoursAvailable']}h/wk | **Payback:** <= {sg['paybackHorizonDays']}d",
-        f"- **Skills:** {skills_str}",
-        f"- **Personal Interests:** {interests_str}",
-        f"- **Anti-Goals (DO NOT PROPOSE):** {anti_goals_str}",
-        f"- **Ground Realities Note:** {ground_note}",
-        "",
-        "## 2. Raw Thoughts / Sparks to Synthesize",
-        *th_lines,
-        "",
-        "## 3. Existing Ideas in Workspace (Cross-Link if Related / Do Not Duplicate)",
-        *existing_opps,
-        "",
-        "## 4. Required Output (Strict Fenced JSON v1.1)",
-        "End with **exactly ONE fenced ```json block** populating `new_opportunities`, `evidence_atoms`, `suggested_links`, and `suggested_validation_bets` conforming to:",
-        "```json",
-        json.dumps(schema_obj, ensure_ascii=False, indent=2),
-        "```",
-    ])
+    first_tid = chosen[0]["id"] if chosen else "thought-1"
+    rendered_tpl = prompt_templates.render_template(
+        "synthesize_thoughts",
+        {
+            "currency_symbol": currency_symbol,
+            "capital_ceiling": _format_amount_no_symbol(sg["capitalCeiling"], currency_symbol),
+            "runway_months": sg["runwayMonths"],
+            "weekly_hours": sg["weeklyHoursAvailable"],
+            "payback_horizon_days": sg["paybackHorizonDays"],
+            "risk_tolerance": sg["riskTolerance"],
+            "skills": skills_str,
+            "assets": ", ".join(str(x.get("name") or x) for x in (sg.get("ownedAssets") or [])) or "None logged",
+            "social_agency": ", ".join(str(x.get("network") or x.get("name") or x) for x in (sg.get("socialAgency") or [])) or "None logged",
+            "interests": interests_str,
+            "anti_goals": anti_goals_str,
+            "ground_realities_note": ground_note,
+            "thought_count": len(chosen),
+            "thoughts_block": "\n".join(th_lines),
+            "existing_opps_block": "\n".join(existing_opps),
+            "first_thought_id": first_tid,
+            "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
+        },
+    )
     return {
         "ok": True,
         "mode": "thought_synthesis",
+        "templatePath": rendered_tpl["path"],
         "thoughtCount": len(chosen),
-        "schemaVersion": "1.1",
-        "promptText": prompt,
+        "schemaVersion": "1.2",
+        "promptText": rendered_tpl["rendered"],
     }
 
 
-def compile_pattern_synthesis_prompt(opportunity_ids: list[str] | None = None) -> dict[str, Any]:
+def compile_pattern_synthesis_prompt(
+    opportunity_ids: list[str] | None = None,
+    constraint_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Compile multi-idea portfolio + existing cross-links + Graveyard lessons for Cross-Idea Pattern Discovery."""
-    ds = domain_service.get_decision_state()
-    sg = ds["selfGraph"]
+    ds = domain_service.get_decision_state(constraint_overrides=constraint_overrides or None)
+    sg = ds.get("effectiveConstraints") or ds["selfGraph"]
+    currency_symbol = meta_loader.get_currency_symbol()
     sel_set = {str(x).strip() for x in (opportunity_ids or []) if str(x).strip()}
     opps = [o for o in ds["activeOpportunities"] if not sel_set or o["id"] in sel_set][:12]
     dead = ds["graveyard"][:6]
@@ -905,42 +1326,135 @@ def compile_pattern_synthesis_prompt(opportunity_ids: list[str] | None = None) -
     ] or ["  - (No active opportunities yet)"]
     dead_lines = [f"  - [KILLED {d['id']}]: {d['title']} -> Reason: {d['kill_reason']}" for d in dead] or ["  - (None)"]
     link_lines = [f"  - {l['sourceId']} --[{l['relation']}]--> {l['targetId']} ({l['note']})" for l in links[:12]] or ["  - (None)"]
-    themes_str = ", ".join(f"{t['theme']} ({t['count']})" for t in (pat.get("recurringThemes") or [])[:8]) or "None"
 
     schema_obj = load_response_schema()
-    prompt = "\n".join([
-        "# Aibo — Cross-Idea Pattern & Portfolio Leverage Analysis",
-        "",
-        "## Your Mission",
-        "Analyze the founder's active opportunities, buried Graveyard lessons, recurring themes, Interests, and Ground Realities below.",
-        "1. Spot hidden **synergies, shared buyer channels, shared technical engines, or sequential stepping stones** (`suggested_links`).",
-        "2. Recommend whether combining two ideas creates a stronger wedge (`new_opportunities` optional) and output sharp portfolio-level `evidence_atoms` / `suggested_validation_bets`.",
-        "",
-        "## 1. Self-Graph Snapshot",
-        f"- **Limits:** ${sg['capitalCeiling']:,.0f} | {sg['weeklyHoursAvailable']}h/wk | <= {sg['paybackHorizonDays']}d payback",
-        f"- **Interests:** {', '.join(str(x.get('name') or x) for x in (sg.get('interests') or [])) or 'None'}",
-        f"- **Anti-Goals:** {', '.join(str(x.get('name') or x) for x in (sg.get('antiGoals') or [])) or 'None'}",
-        f"- **Detected Themes:** {themes_str}",
-        "",
-        "## 2. Active Opportunities",
-        *opp_lines,
-        "",
-        "## 3. Existing Cross-Links",
-        *link_lines,
-        "",
-        "## 4. Graveyard Lessons (Never Repeat)",
-        *dead_lines,
-        "",
-        "## 5. Required Output (Strict Fenced JSON v1.1)",
-        "End with **exactly ONE fenced ```json block** populating `suggested_links`, `evidence_atoms`, and optional `new_opportunities` conforming to:",
-        "```json",
-        json.dumps(schema_obj, ensure_ascii=False, indent=2),
-        "```",
-    ])
+    rendered_tpl = prompt_templates.render_template(
+        "analyze_patterns",
+        {
+            "currency_symbol": currency_symbol,
+            "capital_ceiling": _format_amount_no_symbol(sg["capitalCeiling"], currency_symbol),
+            "weekly_hours": sg["weeklyHoursAvailable"],
+            "payback_horizon_days": sg["paybackHorizonDays"],
+            "risk_tolerance": sg["riskTolerance"],
+            "interests": ", ".join(str(x.get("name") or x) for x in (sg.get("interests") or [])) or "None",
+            "anti_goals": ", ".join(str(x.get("name") or x) for x in (sg.get("antiGoals") or [])) or "None",
+            "skills": ", ".join(str(x.get("name") or x) for x in (sg.get("verifiableSkills") or [])) or "None",
+            "assets": ", ".join(str(x.get("name") or x) for x in (sg.get("ownedAssets") or [])) or "None",
+            "social_agency": ", ".join(str(x.get("network") or x.get("name") or x) for x in (sg.get("socialAgency") or [])) or "None",
+            "opportunity_count": len(opps),
+            "portfolio_block": "\n".join(opp_lines),
+            "existing_links_block": "\n".join(link_lines),
+            "graveyard_block": "\n".join(dead_lines),
+            "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
+        },
+    )
     return {
         "ok": True,
         "mode": "pattern_synthesis",
+        "templatePath": rendered_tpl["path"],
         "opportunityCount": len(opps),
-        "schemaVersion": "1.1",
-        "promptText": prompt,
+        "schemaVersion": "1.2",
+        "promptText": rendered_tpl["rendered"],
     }
+
+
+def compile_custom_research_prompt(
+    brief: str,
+    opportunity_id: str | None = None,
+    constraint_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compile a founder-authored custom research brief with active Self-Graph and optional Opportunity context."""
+    clean_brief = str(brief or "").strip()
+    if len(clean_brief) < 6:
+        raise ValueError("Custom research brief must be at least 6 characters.")
+
+    ds = domain_service.get_decision_state(constraint_overrides=constraint_overrides or None)
+    sg = ds.get("effectiveConstraints") or ds["selfGraph"]
+    currency_symbol = meta_loader.get_currency_symbol()
+
+    opp_block = "- (Workspace-wide brief — no specific Opportunity ID locked; create `new_opportunities` or `suggested_links` if warranted.)"
+    oid = str(opportunity_id or "").strip()
+    if oid:
+        opp = next((o for o in ds["opportunities"] if o["id"] == oid), None)
+        if opp is None:
+            raise KeyError(f"Opportunity '{oid}' not found.")
+        opp_block = (
+            f"- **Opportunity ID:** `{opp['id']}` — {opp['title']} (`{opp['status']}`)\n"
+            f"- **Target Buyer:** {opp['target_buyer'] or 'Unspecified'}\n"
+            f"- **Problem Statement:** {opp['problem_statement'] or opp.get('whatItIs') or 'Unspecified'}\n"
+            f"- **Scores:** Pull={opp['scores']['market_pull']}, Edge={opp['scores']['personal_edge']}, Confidence={opp['scores']['confidence']}%"
+        )
+
+    schema_obj = load_response_schema()
+    rendered_tpl = prompt_templates.render_template(
+        "custom_research",
+        {
+            "currency_symbol": currency_symbol,
+            "capital_ceiling": _format_amount_no_symbol(sg["capitalCeiling"], currency_symbol),
+            "runway_months": sg["runwayMonths"],
+            "weekly_hours": sg["weeklyHoursAvailable"],
+            "payback_horizon_days": sg["paybackHorizonDays"],
+            "risk_tolerance": sg["riskTolerance"],
+            "skills": ", ".join(str(x.get("name") or x) for x in (sg.get("verifiableSkills") or [])) or "None logged",
+            "assets": ", ".join(str(x.get("name") or x) for x in (sg.get("ownedAssets") or [])) or "None logged",
+            "social_agency": ", ".join(str(x.get("network") or x.get("name") or x) for x in (sg.get("socialAgency") or [])) or "None logged",
+            "interests": ", ".join(str(x.get("name") or x) for x in (sg.get("interests") or [])) or "None logged",
+            "anti_goals": ", ".join(str(x.get("name") or x) for x in (sg.get("antiGoals") or [])) or "None",
+            "ground_realities_note": str(sg.get("groundRealitiesNote") or "").strip() or "None",
+            "target_opportunity_block": opp_block,
+            "research_brief": clean_brief,
+            "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
+        },
+    )
+    return {
+        "ok": True,
+        "mode": "custom",
+        "templatePath": rendered_tpl["path"],
+        "opportunityId": oid,
+        "schemaVersion": "1.2",
+        "promptText": rendered_tpl["rendered"],
+    }
+
+
+def compile_autonomous_job_prompt(job: dict[str, Any]) -> str:
+    """Freshly compile a job's inner prompt from live SQLite state and wrap it with autonomous_worker_preamble.md."""
+    jtype = str(job.get("jobType") or job.get("job_type") or "research_gap").strip().lower()
+    opp_id = str(job.get("opportunityId") or job.get("opportunity_id") or "").strip()
+    ev_id = str(job.get("evidenceId") or job.get("evidence_id") or "").strip() or None
+    th_ids = job.get("thoughtIds") or job.get("thought_ids") or []
+    opp_ids = job.get("opportunityIds") or job.get("opportunity_ids") or []
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+
+    inner_prompt = str(job.get("promptText") or job.get("prompt_text") or "").strip()
+    try:
+        if jtype in ("research_gap", "ask_gemini", "log_validation_bet") and opp_id:
+            inner_prompt = compile_research_prompt(opp_id, focus_evidence_id=ev_id, mode=jtype)["promptText"]
+        elif jtype == "synthesize_thoughts":
+            inner_prompt = compile_thought_synthesis_prompt(thought_ids=th_ids or None)["promptText"]
+        elif jtype == "analyze_patterns":
+            inner_prompt = compile_pattern_synthesis_prompt(opportunity_ids=opp_ids or None)["promptText"]
+        elif jtype == "custom":
+            brief = str(params.get("customBrief") or params.get("brief") or job.get("title") or "").strip()
+            if brief:
+                inner_prompt = compile_custom_research_prompt(brief, opportunity_id=opp_id or None)["promptText"]
+        elif jtype == "gap_6d_shard":
+            inner_prompt = str(params.get("workerPrompt") or inner_prompt or "").strip()
+    except Exception:
+        if not inner_prompt:
+            raise
+
+    jid = str(job.get("id") or "job-unknown")
+    wrapped = prompt_templates.render_template(
+        "autonomous_worker_preamble",
+        {
+            "job_id": jid,
+            "lease_token": str(job.get("leaseToken") or job.get("lease_token") or "(none — use Connected Folders Path B)"),
+            "job_type": jtype,
+            "chain_depth": int(job.get("chainDepth") if job.get("chainDepth") is not None else job.get("chain_depth", 0)),
+            "target_runner": str(job.get("targetRunner") or job.get("target_runner") or "gemini_app"),
+            "output_filename": f"{jid}_result.md",
+            "inner_prompt": inner_prompt,
+        },
+        fallback_body=inner_prompt,
+    )
+    return wrapped["rendered"]

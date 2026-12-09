@@ -14,8 +14,9 @@
 | **Domain Services** | `domain_service.py` | 6-entity coordination, Thought promotion, Cross-Link graph, full-text `search_workspace()`, and deterministic `analyze_patterns()`. |
 | **Gemini Research Bridge** | `gemini_bridge.py` | Prompt compilation (Gap, Spark Synthesis, Portfolio Patterns), fenced JSON extraction, v1.0/v1.1 schema validation, contradiction detection, preview diffing, and atomic commit. |
 | **Local Offline Gemma** | `scripts/local_hygiene.py`, `scripts/gemma_correlate.py` | RAM-aware Ollama host integration (`compact_16gb`, `balanced_24gb`, `full_32gb_plus`), semantic embeddings, Buyer-Problem Wedge clustering, near-duplicate & synergy detection, and resource canonicalization. |
-| **HTTP Server** | `server.py` (`http://127.0.0.1:8790`) | Zero-dependency stdlib `ThreadingHTTPServer` serving static console UI + JSON REST endpoints. |
-| **MCP Server** | `scripts/aibo_mcp.py` | Stdio JSON-RPC 2.0 server (6 tools) using live HTTP API with transparent SQLite fallback. |
+| **HTTP Server** | `server.py` (`http://127.0.0.1:8790`) | Zero-dependency stdlib `ThreadingHTTPServer` serving static console UI, JSON REST endpoints, SSE `/api/events`, background `inbox/` watcher, and Streamable HTTP `POST /mcp`. |
+| **MCP Server** | `scripts/aibo_mcp.py` | 20-tool dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) using live HTTP API with transparent SQLite fallback. |
+| **Research Queue & Worker** | `research_queue.py`, `scripts/research_worker.py`, `scripts/setup_automation.py` | Dual-lane SQLite queue (`gemini_app` outbox/inbox + `antigravity` MCP), lease fencing, Auto-Pilot planner, headless `agy -p` runner, and automation installer. |
 
 ---
 
@@ -32,7 +33,7 @@ All state lives inside `data/aibo.db`:
 3. **Opportunity Nodes (`ideas`)**
    - Stored as canonical structured rows with `opp_status` (`exploring | validating | active | killed`), `review_status` (`inbox | shortlisted | dismissed`), `kill_criteria_json`, `kill_reason` (mandatory when `opp_status == "killed"`), `required_weekly_hours`, `payback_days`, `leverage_tags_json`, plus `scores`, `econ`, `knockouts`, `resources`, `dossier`, `sources`, `data_provenance` (`ai_ballpark | url_scraped | vendor_quote | buyer_confirmed`), and `desk_price_verified`.
 4. **Evidence Ledger (`evidence_ledger` + `evidence_opportunity_links`)**
-   - Many-to-many linkable atomic claims (`opportunity_id` + `opportunity_ids[]`): `id`, `claim`, `category` (`demand | pricing | buyer_access | feasibility | unit_economics | competition | regulatory`), `confidence` (`Verified | Assumed | Contradicted | Unknown`), `risk_weight` (`1–5`), `evidence_mode` (`desk | market`), `source_url`, `contradicts_id`, `actor`, `created_at`, `updated_at`.
+   - Many-to-many linkable atomic claims (`opportunity_id` + `opportunity_ids[]`): `id`, `claim`, `category` (`demand | pricing | buyer_access | feasibility | unit_economics | competition | regulatory`), `confidence` (`Verified | Assumed | Contradicted | Unknown`), `risk_weight` (`1–5`), `evidence_mode` (`desk | market`), `commitment_tier` (`"" | opinion | desk | time | cash`, camelCase `commitmentTier`), `bayesian_prior_pct` (`bayesianPriorPct`), `bayesian_posterior_pct` (`bayesianPosteriorPct`), `source_url`, `contradicts_id`, `stance` (`supports | refutes | neutral`), `actor`, `created_at`, `updated_at`.
 5. **Validation Bets (`validation_bets`)**
    - Offline tests linked to an opportunity (and optionally a specific `evidence_id`): `id`, `opportunity_id`, `evidence_id`, `title`, `hypothesis`, `success_metric`, `deadline`, `time_box_hours`, `budget_usd`, `status` (`planned | running | passed | failed`), `outcome`, `created_at`, `updated_at`.
 6. **Knowledge Graph Cross-Links (`idea_links`)**
@@ -103,11 +104,13 @@ Pass optional header `X-Aibo-Actor: <founder|gemini|antigravity|local_gemma>` (o
 ### Bidirectional Gemini Loop & Batch / Gemma Offline Tools
 | Method & Path | Purpose & Key Query/Body Parameters |
 | :--- | :--- |
-| `GET /api/gemini/prompt` | Compile Mode B Gap Research prompt (`?opportunityId=<id>&evidenceId=<opt>`). |
+| `GET /api/gemini/prompt` | Compile Mode B Gap Research prompt (`?opportunityId=<id>&evidenceId=<opt>&mode=research_gap\|ask_gemini\|log_validation_bet`). Accepts live slider constraint overrides (`?capitalCeiling=...&weeklyHoursAvailable=...&paybackHorizonDays=...&riskTolerance=...&runwayMonths=...`) and injects `{{existing_beliefs_block}}` + `{{currency_symbol}}`. |
 | `POST /api/gemini/prompt/thoughts` | Compile Mode A Spark-to-Opportunity synthesis prompt (`{"thoughtIds": [...]}`). |
 | `POST /api/gemini/prompt/patterns` | Compile Mode C Portfolio Pattern & Cross-Link prompt (`{"opportunityIds": [...]}`). |
-| `POST /api/gemini/preview` | Parse fenced ```` ```json ```` block from `{"rawText": "..."}`, validate against v1.0/v1.1 schema, detect contradictions, and return score + entity preview diff (`400` on schema errors). |
-| `POST /api/gemini/commit` | Commit validated Gemini JSON (`applyContradictionFlips`, `createBets`, `actor`), upserting `new_opportunities`, `evidence_atoms`, `suggested_links`, `suggested_validation_bets`, and `opportunity_updates`. |
+| `POST /api/gemini/preview` | Parse fenced ```` ```json ```` block from `{"rawText": "..."}`, validate against v1.0–v1.3 schema (including `commitment_tier`, `bayesian_prior_pct`, `bayesian_posterior_pct`, and `triggered_kill_criteria[]` / `recommended_kill_criteria_triggered[]`), detect contradictions, and return score + entity preview diff (`400` on schema errors). |
+| `POST /api/gemini/commit` | Commit validated Gemini JSON (`applyContradictionFlips`, `createBets`, `actor`), atomically upserting `new_opportunities`, `evidence_atoms`, `suggested_links`, `suggested_validation_bets`, `opportunity_updates`, and setting `killCriteria[i].triggered = true` for matched `triggered_kill_criteria[]`. |
+| `POST /api/ingest/research` | Direct structured research JSON ingestion endpoint (same v1.2/v1.3 contract & atomic rollback as `/api/gemini/commit`). |
+| `POST /api/gemma/preprocess-ingest` | Local Gemma Mom-Test & Bayesian pre-processor (with deterministic offline fallback): returns clean unmutated `claim` strings, `commitment_tier`, `bayesian_prior_pct`, `bayesian_posterior_pct`, `availableBeliefs[]`, and a staged `geminiPayload`. |
 | `POST /api/ingest` | Validate & ingest bulk batch matching `meta/schemas/idea_batch.schema.json`. |
 | `GET /api/gemma/status` | Probe Ollama reachability, pulled models, RAM profile (`?profile=auto\|compact_16gb\|balanced_24gb\|full_32gb_plus&ollamaUrl=...`). |
 | `POST /api/gemma/correlate` | Run local Gemma correlation (`dryRun`, `profile`, `embedModel`, `llmModel`, `applyCorrelations`). |
@@ -115,16 +118,43 @@ Pass optional header `X-Aibo-Actor: <founder|gemini|antigravity|local_gemma>` (o
 | `POST /api/hygiene/apply` | Non-destructively apply hygiene/duplicate `DECISION` audit notes. |
 | `GET/POST /api/ideas/...` | Legacy idea CRUD (`/api/ideas/<id>/notes`, `/api/ideas/<id>/links`, `PUT/DELETE /api/ideas/<id>`). |
 
+### Autonomous Research Queue, Dual-Lane Routing & Auto-Pilot
+| Method & Path | Purpose & Key Query/Body Parameters |
+| :--- | :--- |
+| `GET /api/research/queue` | List research jobs (`?status=...&lane=...&limit=...`), summary counts, unread alerts, Auto-Pilot config, and `geminiAppBatchPrompt`. |
+| `POST /api/research/queue` | Enqueue a research job (`jobType`, `opportunityId`, `evidenceId`, `thoughtIds`, `customBrief`, `targetRunner`: `gemini_app \| antigravity \| any`, `runNow`). |
+| `GET /api/research/queue/<id>` | Full job record including compiled prompt, `events[]` (MCP consultation trace), `alerts[]`, and `commitSummary`. |
+| `POST /api/research/queue/<id>/cancel` | Cancel a queued or running job. |
+| `POST /api/research/queue/<id>/retry` | Re-queue a failed, dead-lettered, or cancelled job. |
+| `POST /api/research/queue/<id>/lane` | Switch a queued job's `targetRunner` (`gemini_app \| antigravity \| any`). |
+| `POST /api/research/queue/<id>/ack-alerts` | Acknowledge unread high-severity alerts on a completed job. |
+| `POST /api/research/alerts/ack-all` | Acknowledge all unread research alerts. |
+| `POST /api/research/queue/run-now` | Launch a non-blocking on-demand `research_worker.py --once` pass (HTTP `202 Accepted`). |
+| `GET /PUT /POST /api/research/autopilot` | Read or update Auto-Pilot config (`enabled`, `defaultTargetRunner`, `maxJobsPerDay`, `maxAntigravityJobsPerDay`, `maxChainDepth`). |
+| `POST /api/research/autopilot/plan` | Preview (`dryRun: true`) or materialize (`dryRun: false`) Auto-Pilot candidate jobs. |
+| `GET /api/research/workers` | List active/recent worker heartbeats (`antigravity`, `gemini_app_inbox`, etc.). |
+| `POST /mcp` | Streamable HTTP JSON-RPC 2.0 MCP endpoint (optional `Authorization: Bearer $AIBO_MCP_TOKEN`). |
+
 ---
 
-## 4. MCP Server (`scripts/aibo_mcp.py`)
+## 4. MCP Server (`scripts/aibo_mcp.py` — 20 Tools)
 
-Run headless via stdio JSON-RPC `2024-11-05`:
+Run headless via stdio JSON-RPC (`2024-11-05` / `2025-03-26`) or Streamable HTTP `POST /mcp`:
 ```bash
-python3 scripts/aibo_mcp.py --base-url http://127.0.0.1:8790 --actor gemini
+python3 scripts/aibo_mcp.py --base-url http://127.0.0.1:8790 --actor antigravity
 python3 scripts/aibo_mcp.py --self-test
 ```
 
+### Queue Orchestration (6 Tools)
+- `aibo_list_research_queue`, `aibo_claim_next_research_job`, `aibo_heartbeat_research_job`, `aibo_enqueue_research_job`, `aibo_submit_research_result`, `aibo_fail_research_job`
+
+### Mid-Research Consultation (6 Tools — logs `mcp_consult` events when `job_id` is passed)
+- `aibo_get_self_graph`, `aibo_search_workspace`, `aibo_get_opportunity_context`, `aibo_get_thoughts`, `aibo_get_patterns_and_graveyard`, `aibo_preview_research_findings`
+
+### Direct Structured Writes (2 Tools)
+- `aibo_upsert_evidence_or_bet`, `aibo_ingest_research`
+
+### Legacy `vos_*` Tools (6 Preserved Tools)
 | Tool Name | Required Inputs | Description |
 | :--- | :--- | :--- |
 | `vos_get_capabilities` | None | Returns `/api/capabilities`, live counts, and `/api/hygiene/report`. |
@@ -138,21 +168,22 @@ python3 scripts/aibo_mcp.py --self-test
 
 ## 5. Deterministic Formulas & Matching Rules (`meta_loader.py` & `engine.js`)
 
-1. **`interest_fit` (`0–100`) & `personal_edge` (`0–100`)**:
+1. **`interest_fit` (`0–100`), `effectiveScores` & `personal_edge` (`0–100`)**:
+   - **Effective Rubric Resolution (`effectiveScores`)**: When an opportunity has empty `{}` or all-zero rubric scores (e.g., promoted thoughts), `evaluate_candidate` / `evaluateCandidate` resolves `effectiveScores` via `computeHeuristicDetails()` so `market_pull`, `personal_edge`, `rawScore`, `FEASIBILITY`, and `MOAT` reflect deterministic unit-econ/track heuristics.
    - Execution Fit (`0–45`): `(blackBoxPurity + gate0SpeedCost + ipPilotFit) / 25 * 45`.
-   - Leverage Overlap (`0–45`): token overlap across `verifiableSkills` (`0–20`), `socialAgency` (`0–15`), and `ownedAssets` (`0–10`); defaults to `24.75` if all three lists are empty.
+   - Leverage Overlap (`0–45`): **word-boundary token overlap** (`[a-z0-9]{3,}` + trailing-`s` singularization, preventing substring false positives such as `"ops"` matching `"devops"` or `"api"` matching `"capital"`) across `verifiableSkills` (`0–20`), `socialAgency` (`0–15`), and `ownedAssets` (`0–10`); defaults to `24.75` if all three lists are empty.
    - Interest Fit (`0–100`): fraction of `selfGraph.interests[]` (weighted denominator capped at `min(3, len(interests))`) matching opportunity text tokens (`50` neutral when no interests defined). Applies `interest_delta = (interest_fit - 50) * 0.16` (`-8` to `+8` pts) to `personal_edge`.
    - Constraint Fit Bonus: `+10` if `evaluateCandidate().mismatches` is empty, else `-15 * mismatches.length`.
 2. **`ANTI_GOAL_CONFLICT` Matching (Whole-Word `>= 4`-Char Tokens)**:
    - Extracts lowercase alphanumeric tokens of **length `>= 4`** (excluding stopwords `"and"`, `"the"`, `"for"`, `"with"`) from each `antiGoals[]` item and checks exact **whole-word set membership** against `[a-z0-9]{4,}` tokens in opportunity text (`name`, `track`, `whatItIs`, `buyer`, `riskCatch`, `blackbox`, `moat`, `leverageTags`, `tags`). Prevents short substring false positives (e.g., `"low"` inside `"workflow"`).
 3. **Market Pull (`0–100`)**:
    - Commercial Rubric (`0–78`): `(bleedingBudget + speedToCash + channelReach + unitEcon + volumeSafety) / 65 * 78` + Gross Margin bonus (`+12` at `>=55%`, `+6` at `>=35%`) + market evidence delta (`+6 * verifiedMarketAtoms` capped at `+18`, minus `12 * contradictedMarketAtoms` capped at `-30`).
-4. **Confidence (`0–100`)**:
-   - Risk-weighted evidence completion: `Verified = 1.0`, `Assumed = 0.35`, `Unknown | Contradicted = 0.0`, divided by `max(5, sum(riskWeight))`, minus `15 * contradictedCount`.
+4. **Confidence (`0–100`, Evidence-Tiered)**:
+   - Risk-weighted evidence completion: `Verified` scales by `commitment_tier` (`opinion = 0.25`, `desk = 0.45`, `time = 0.75`, `cash = 1.0`; inferred from `evidenceMode` as `"time"` for `"market"` else `"desk"` when omitted), `Assumed = 0.05`, `Unknown | Contradicted | stance=="refutes" = 0.0`, divided by `max(5, sum(riskWeight))`, minus `15 * contradictedCount + 10 * activeRefuteOnlyCount`.
 5. **Value-of-Information (`VoI`) Priority Queue (`rank_next_best_actions`)**:
    - For each non-`Verified` evidence atom linked to active (non-killed) opportunities:
-     $$\text{VoI} = \frac{\text{round}\!\left(\max\left(0.25, \frac{\text{market\_pull} + \text{personal\_edge}}{200}\right) \cdot \text{riskWeight}^2 \cdot U \cdot C_{\text{fit}} \cdot 100\right)}{10}$$
-     where urgency multiplier $U = 1.6$ (`Contradicted`), $1.25$ (`Unknown`), $0.85$ (`Assumed`), and constraint factor $C_{\text{fit}} = 1.0$ if `passes` else $0.45$.
+     $$\text{VoI} = \frac{\text{round}\!\left(\frac{\max\left(0.25, \frac{\text{market\_pull} + \text{personal\_edge}}{200}\right) \cdot \text{riskWeight}^2 \cdot U \cdot C_{\text{fit}} \cdot B_{\text{run}}}{\sqrt{\max(0.5, \text{effortHours})}} \cdot 100\right)}{10}$$
+     where urgency multiplier $U = 1.6$ (`Contradicted`), $1.25$ (`Unknown`), $0.85$ (`Assumed`), constraint factor $C_{\text{fit}} = 1.0$ if `passes` else $0.45$, running-bet discount $B_{\text{run}} = 0.4$ if `hasRunningBet` else $1.0$, and `effortHours` uses the linked bet's `timeBoxHours` if positive else `2.0` (`desk`) / `4.0` (`market`). Each NBA item exposes `effortHours` and `hasRunningBet`.
    - Routes `evidenceMode == "desk"` → **`Research This Gap` (Gemini)**; `evidenceMode == "market"` → **`Log Validation Bet` (Offline)**.
 6. **Three-Tier Break-Even & Conservative Stress Test**:
    - Unit Contribution Margin $= \text{sellPrice} - \text{VariableCost/Unit}$ (where variable cost adds landed BoM, outsourced mfg, packaging/shipping, and scrap overhead).
@@ -165,6 +196,6 @@ python3 scripts/aibo_mcp.py --self-test
 
 1. **Kill Gate Invariant:** Transitioning an opportunity to `killed` requires a non-empty `kill_reason`.
 2. **Evidence Citation Discipline:** Gemini prompts and ingestion audit flag `Verified` claims lacking a valid `source_url`.
-3. **Schema Versioning:** Accept both `schema_version: "1.0"` and `"1.1"`; always provide `new_opportunities[]` when `target_opportunity_id` is `null` in Spark Synthesis.
+3. **Schema Versioning:** Accept `schema_version` `"1.0"`, `"1.1"`, `"1.2"`, and `"1.3"`; always provide `new_opportunities[]` when `target_opportunity_id` is `null` in Spark Synthesis. Optional `commitment_tier` (`desk|opinion|time|cash`), `bayesian_prior_pct`, `bayesian_posterior_pct`, and `triggered_kill_criteria[]` (alias `recommended_kill_criteria_triggered[]`) persist atomically across preview/commit and SQLite snapshots.
 4. **Zero-Leakage & USD Blank-Slate:** [data/seed_data.json](../data/seed_data.json) stays `0`-record empty; [tests/test_blank_slate_and_sanitization.py](../tests/test_blank_slate_and_sanitization.py) rejects any personal/regional/legacy terms across all project files and SQLite dumps.
 5. **Deterministic Parity (`maxDiff: 0`):** Every scoring or constraint rule added to `meta_loader.py` MUST be mirrored identically in `engine.js` and pass `node tests/test_engine_parity.mjs`.

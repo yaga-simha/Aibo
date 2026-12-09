@@ -15,14 +15,20 @@ files = [
     "meta_loader.py",
     "db.py",
     "domain_service.py",
+    "prompt_templates.py",
     "gemini_bridge.py",
+    "gemma_preprocessor.py",
+    "research_queue.py",
     "server.py",
     "cache_store.py",
     "research/ingest_ideas.py",
     "research/gap_planner.py",
     "scripts/local_hygiene.py",
     "scripts/gemma_correlate.py",
+    "scripts/ingest_research.py",
     "scripts/aibo_mcp.py",
+    "scripts/research_worker.py",
+    "scripts/setup_automation.py",
     "scripts/check_meta_coherence.py",
     "scripts/reindex_all.py",
     "scripts/seed_sample_data.py",
@@ -35,7 +41,7 @@ for rel in files:
 PY
 
 if command -v node >/dev/null 2>&1; then
-  for js in engine.js cache.js spline.js seed_data.js atlas.js ecosystem.js idea_detail.js resources.js decision_ui.js knowledge_ui.js demo_tour.js app.js; do
+  for js in engine.js cache.js spline.js seed_data.js atlas.js ecosystem.js idea_detail.js resources.js decision_ui.js knowledge_ui.js queue_ui.js demo_tour.js app.js; do
     if [[ -f "$js" ]]; then
       node --check "$js"
       echo "  [node --check OK] $js"

@@ -3,7 +3,7 @@
 This workspace is a local-first **Aibo (Partner #1 · Entrepreneur Brain-to-Business OS)** governed declaratively by `meta/*.json` and persisted in SQLite (`data/aibo.db`).
 
 Deep specifications & contracts:
-- [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) — Complete REST endpoints, SQLite tables, 6 MCP tools, exact MCDA/VoI/break-even formulas, and invariants.
+- [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) — Complete REST endpoints, SQLite tables, 20 MCP tools (stdio + Streamable HTTP `/mcp`), Dual-Lane Research Queue, exact MCDA/VoI/break-even formulas, and invariants.
 - [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md) — 10 end-to-end recipes for founders and autonomous agents.
 - [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) — Batch JSON onboarding schema & local Gemma CLI workflows.
 - [SPEC.md](SPEC.md) — Full product architecture & 6-entity specification.
@@ -24,12 +24,18 @@ Deep specifications & contracts:
    python3 scripts/gemma_correlate.py --profile compact_16gb --dry-run
    # Or POST /api/gemma/correlate on http://127.0.0.1:8790
    ```
-6. **Preserve Existing Data:** Never delete user thoughts, ideas, notes, buyers, or ledger rows autonomously; hygiene audits attach append-only `DECISION` notes.
+6. **Dual-Lane Autonomous Research Queue:**
+   - Primary lane (`target_runner="gemini_app"`): jobs are persisted in SQLite (`research_jobs`) and mirrored to `outbox/pending/<job_id>__<slug>.md` + `outbox/QUEUE_INDEX.md`. Results dropped in `inbox/` with matching `job_id` are auto-ingested via `scripts/ingest_research.py`.
+   - Secondary lane (`target_runner="antigravity"` / `"any"`): Antigravity Scheduled Automation or `python3 scripts/research_worker.py --once` claims jobs via MCP (`aibo_claim_next_research_job`), consults mid-research via `aibo_*` tools, and commits via `aibo_submit_research_result` (Full Auto-Commit with alert badges; NEVER auto-kills an opportunity).
+   - Setup & status: `python3 scripts/setup_automation.py --status`
+7. **Preserve Existing Data:** Never delete user thoughts, ideas, notes, buyers, or ledger rows autonomously; hygiene audits attach append-only `DECISION` notes.
 
 ## Quick Verification
 ```bash
 python3 scripts/check_meta_coherence.py
 node tests/test_engine_parity.mjs
 python3 -W default -m unittest discover -s tests -v
+node tests/test_ui_contracts.mjs
 python3 scripts/aibo_mcp.py --self-test
+python3 scripts/research_worker.py --self-test
 ```

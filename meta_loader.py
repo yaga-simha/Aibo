@@ -2527,6 +2527,34 @@ def compute_evidence_level(
     return tier_obj
 
 
+def _resolve_effective_scores(
+    candidate: dict[str, Any],
+    profile: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+    buyers: list[dict[str, Any]] | None = None,
+) -> dict[str, int]:
+    """Resolve effective 9-key rubric scores, falling back to heuristic scores when empty or all-zero."""
+    m = meta or load_meta_bundle()
+    rubric_items = m.get("rubric", {}).get("rubric", [])
+    stored = candidate.get("scores") if isinstance(candidate.get("scores"), dict) else {}
+    all_zero_or_missing = not stored or all(float(stored.get(item["key"]) or 0) <= 0 for item in rubric_items)
+    if all_zero_or_missing:
+        heur = compute_heuristic_details(candidate, profile=profile, meta=m, buyers=buyers)
+        base = dict(heur.get("scores") or {})
+        for item in rubric_items:
+            k = str(item["key"])
+            val = stored.get(k)
+            if val is not None and float(val or 0) > 0:
+                base[k] = int(max(0, min(int(item["max"]), round(float(val)))))
+        return base
+    out: dict[str, int] = {}
+    for item in rubric_items:
+        k = str(item["key"])
+        raw_v = stored.get(k, 0)
+        out[k] = int(max(0, min(int(item["max"]), round(float(0 if raw_v is None else raw_v)))))
+    return out
+
+
 def evaluate_candidate(
     candidate: dict[str, Any],
     profile: dict[str, Any] | None = None,
@@ -2547,9 +2575,9 @@ def evaluate_candidate(
     evidence = compute_evidence_level(candidate, buyers=buyers, experiments=experiments, meta=m)
 
     rubric_items = m.get("rubric", {}).get("rubric", [])
-    scores = candidate.get("scores") if isinstance(candidate.get("scores"), dict) else {}
+    effective_scores = _resolve_effective_scores(candidate, profile=active_profile, meta=m, buyers=buyers)
     raw_score = sum(
-        int(max(0, min(int(item["max"]), round(float(scores.get(item["key"], 0))))))
+        int(max(0, min(int(item["max"]), round(float(effective_scores.get(item["key"], 0))))))
         for item in rubric_items
     )
     effective_readiness = min(raw_score, int(evidence.get("cap", 25))) if all_ko_pass else 0
@@ -2666,6 +2694,7 @@ def evaluate_candidate(
         "limitStatus": limit_status,
         "limitReasons": limit_reasons,
         "rawScore": raw_score,
+        "effectiveScores": effective_scores,
         "evidence": evidence,
         "effectiveReadiness": effective_readiness,
         "unitEcon": ue,
@@ -2921,10 +2950,36 @@ def evaluate_self_graph_constraints(
     }
 
 
+_STOP_LEV = {"and", "the", "for", "with"}
+_COMMITMENT_TIER_WEIGHTS = {
+    "opinion": 0.25,
+    "desk": 0.45,
+    "time": 0.75,
+    "cash": 1.0,
+}
+
+
+def _tokenize_with_singulars(raw: str, filter_stop: bool = True) -> list[str]:
+    parts = re.findall(r"[a-z0-9]{3,}", str(raw or "").lower())
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        if filter_stop and p in _STOP_LEV:
+            continue
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+        if len(p) >= 4 and p.endswith("s"):
+            sing = p[:-1]
+            if len(sing) >= 3 and (not filter_stop or sing not in _STOP_LEV) and sing not in seen:
+                seen.add(sing)
+                out.append(sing)
+    return out
+
+
 def _extract_leverage_tokens(item: Any) -> list[str]:
     if isinstance(item, str):
-        parts = re.findall(r"[a-z0-9]{3,}", item.lower())
-        return [p for p in parts if p not in {"and", "the", "for", "with"}]
+        return _tokenize_with_singulars(item, filter_stop=True)
     if isinstance(item, dict):
         raw = " ".join(
             str(item.get(k) or "")
@@ -2932,8 +2987,7 @@ def _extract_leverage_tokens(item: Any) -> list[str]:
         )
         kws = item.get("keywords") if isinstance(item.get("keywords"), list) else []
         raw = f"{raw} {' '.join(str(x) for x in kws)}"
-        parts = re.findall(r"[a-z0-9]{3,}", raw.lower())
-        return [p for p in parts if p not in {"and", "the", "for", "with"}]
+        return _tokenize_with_singulars(raw, filter_stop=True)
     return []
 
 
@@ -2951,7 +3005,7 @@ def compute_opportunity_mcda(
     sg = self_graph if isinstance(self_graph, dict) else get_default_self_graph(m)
     oid = str(opp.get("id") or "")
     ev = evaluate_candidate(opp, profile=profile, meta=m, buyers=buyers, experiments=experiments)
-    scores = opp.get("scores") if isinstance(opp.get("scores"), dict) else {}
+    scores = ev.get("effectiveScores") if isinstance(ev.get("effectiveScores"), dict) else (opp.get("scores") if isinstance(opp.get("scores"), dict) else {})
     ue = ev.get("unitEcon") or {}
 
     linked_atoms: list[dict[str, Any]] = []
@@ -2986,6 +3040,7 @@ def compute_opportunity_mcda(
         " ".join(str(x) for x in lev_raw),
         " ".join(str(x) for x in (opp.get("tags") or [])),
     ]).lower()
+    opp_tokens = set(_tokenize_with_singulars(opp_hay, filter_stop=False))
 
     skills = sg.get("verifiableSkills") or sg.get("verifiable_skills") or []
     assets = sg.get("ownedAssets") or sg.get("owned_assets") or []
@@ -2995,16 +3050,16 @@ def compute_opportunity_mcda(
     if not skills and not assets and not agency:
         lev_score = 24.75
     else:
-        skill_hits = sum(1 for it in skills if any(tok in opp_hay for tok in _extract_leverage_tokens(it)))
-        asset_hits = sum(1 for it in assets if any(tok in opp_hay for tok in _extract_leverage_tokens(it)))
-        agency_hits = sum(1 for it in agency if any(tok in opp_hay for tok in _extract_leverage_tokens(it)))
+        skill_hits = sum(1 for it in skills if any(tok in opp_tokens for tok in _extract_leverage_tokens(it)))
+        asset_hits = sum(1 for it in assets if any(tok in opp_tokens for tok in _extract_leverage_tokens(it)))
+        agency_hits = sum(1 for it in agency if any(tok in opp_tokens for tok in _extract_leverage_tokens(it)))
         s_part = 20.0 * min(1.0, skill_hits / max(1, min(2, len(skills)))) if skills else 10.0
         ag_part = 15.0 * min(1.0, agency_hits / max(1, min(2, len(agency)))) if agency else 7.5
         as_part = 10.0 * min(1.0, asset_hits / max(1, min(2, len(assets)))) if assets else 5.0
         lev_score = s_part + ag_part + as_part
 
     if interests:
-        int_hits = sum(1 for it in interests if any(tok in opp_hay for tok in _extract_leverage_tokens(it)))
+        int_hits = sum(1 for it in interests if any(tok in opp_tokens for tok in _extract_leverage_tokens(it)))
         interest_fit = int(round(max(0.0, min(100.0, (int_hits / max(1, min(3, len(interests)))) * 100.0))))
         interest_delta = (interest_fit - 50.0) * 0.16
     else:
@@ -3032,22 +3087,51 @@ def compute_opportunity_mcda(
     mkt_ev_delta = min(18.0, 6.0 * ver_mkt) - min(30.0, 12.0 * con_mkt)
     market_pull = int(round(max(0.0, min(100.0, comm_score + gm_bonus + mkt_ev_delta))))
 
-    # 3. Confidence (0..100)
-    contradicted_cnt = sum(1 for a in linked_atoms if a.get("confidence") == "Contradicted")
+    # 3. Confidence (0..100) & Research Coverage (0..100)
+    contradicted_ids = {
+        str(a.get("id") or "")
+        for a in linked_atoms
+        if str(a.get("confidence") or "") == "Contradicted" and a.get("id")
+    }
+    contradicted_cnt = sum(1 for a in linked_atoms if str(a.get("confidence") or "") == "Contradicted")
+    active_refute_only_cnt = 0
+    resolved_w = 0.0
+    total_w = 0.0
     if linked_atoms:
-        total_w = 0.0
         weighted_sum = 0.0
         for a in linked_atoms:
-            w = max(1.0, min(5.0, float(a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight", 3))))
+            rw_raw = a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight")
+            w = max(1.0, min(5.0, float(3 if rw_raw is None else rw_raw)))
             conf_s = str(a.get("confidence") or "Unknown")
-            coef = 1.0 if conf_s == "Verified" else (0.35 if conf_s == "Assumed" else 0.0)
+            stance = str(a.get("stance") or "neutral").strip().lower()
+            if conf_s == "Contradicted" or stance == "refutes":
+                coef = 0.0
+            elif conf_s == "Verified":
+                mode = str(a.get("evidenceMode") or a.get("evidence_mode") or "desk").strip().lower()
+                tier = str(a.get("commitmentTier") or a.get("commitment_tier") or "").strip().lower()
+                if tier not in _COMMITMENT_TIER_WEIGHTS:
+                    tier = "time" if mode == "market" else "desk"
+                coef = _COMMITMENT_TIER_WEIGHTS[tier]
+            elif conf_s == "Assumed":
+                coef = 0.05
+            else:
+                coef = 0.0
+            if conf_s in ("Verified", "Contradicted"):
+                resolved_w += w
+            if stance == "refutes" and conf_s != "Contradicted":
+                c_target = str(a.get("contradictsId") or a.get("contradicts_id") or "").strip()
+                if not c_target or c_target not in contradicted_ids:
+                    active_refute_only_cnt += 1
             total_w += w
             weighted_sum += w * coef
-        conf_raw = (weighted_sum / max(5.0, total_w)) * 100.0 - 15.0 * contradicted_cnt
+        penalty = 15.0 * contradicted_cnt + 10.0 * active_refute_only_cnt
+        conf_raw = (weighted_sum / max(5.0, total_w)) * 100.0 - penalty
+        research_coverage = int(round(max(0.0, min(100.0, (resolved_w / max(5.0, total_w)) * 100.0))))
     else:
         passed_bets = sum(1 for b in linked_bets if str(b.get("status") or "").lower() == "passed")
         ev_lvl = int((ev.get("evidence") or {}).get("level") or 0)
         conf_raw = min(40.0, ev_lvl * 10.0 + passed_bets * 15.0)
+        research_coverage = 0
     confidence = int(round(max(0.0, min(100.0, conf_raw))))
 
     # 4. Effort (0..100)
@@ -3074,7 +3158,7 @@ def compute_opportunity_mcda(
     unresolved.sort(
         key=lambda a: (
             -(2 if a.get("confidence") == "Contradicted" else (1 if a.get("confidence") == "Unknown" else 0)),
-            -int(a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight", 3)),
+            -int(3 if (a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight")) is None else (a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight"))),
             str(a.get("id") or ""),
         )
     )
@@ -3083,6 +3167,7 @@ def compute_opportunity_mcda(
         "personal_edge": personal_edge,
         "market_pull": market_pull,
         "confidence": confidence,
+        "research_coverage": research_coverage,
         "effort": effort,
         "interest_fit": interest_fit,
         "quadrant": quadrant,
@@ -3123,10 +3208,15 @@ def rank_next_best_actions(
 
     bet_by_ev: dict[str, dict[str, Any]] = {}
     for b in bets or []:
-        if isinstance(b, dict) and b.get("evidenceId") or isinstance(b, dict) and b.get("evidence_id"):
-            eid = str(b.get("evidenceId") or b.get("evidence_id"))
-            if eid not in bet_by_ev:
-                bet_by_ev[eid] = b
+        if not isinstance(b, dict):
+            continue
+        eid = str(b.get("evidenceId") or b.get("evidence_id") or "").strip()
+        if not eid:
+            continue
+        b_status = str(b.get("status") or "").strip().lower()
+        prev_b = bet_by_ev.get(eid)
+        if prev_b is None or (b_status == "running" and str(prev_b.get("status") or "").strip().lower() != "running"):
+            bet_by_ev[eid] = b
 
     ranked: list[dict[str, Any]] = []
     for a in evidence_atoms or []:
@@ -3146,16 +3236,29 @@ def rank_next_best_actions(
         mcda = mcda_by_id[best_oid]
         c_chk = c_by_id[best_oid]
 
-        rw = max(1, min(5, int(a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight", 3))))
+        rw_raw = a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight")
+        rw = max(1, min(5, int(3 if rw_raw is None else rw_raw)))
         conf = str(a.get("confidence") or "Unknown")
         u = 1.6 if conf == "Contradicted" else (1.25 if conf == "Unknown" else 0.85)
         viability = max(0.25, (0.5 * mcda["market_pull"] + 0.5 * mcda["personal_edge"]) / 100.0)
         c_fit = 1.0 if c_chk["passes"] else 0.45
-        voi_score = round(viability * float(rw * rw) * u * c_fit * 100.0) / 10.0
 
         mode = str(a.get("evidenceMode") or a.get("evidence_mode") or "desk").strip().lower()
         action_type = "gemini_research" if mode == "desk" else "validation_bet"
         ex_bet = bet_by_ev.get(str(a.get("id") or ""))
+        has_running_bet = bool(ex_bet and str(ex_bet.get("status") or "").strip().lower() == "running")
+
+        raw_tbh = None
+        if ex_bet is not None:
+            raw_tbh = ex_bet.get("timeBoxHours") if ex_bet.get("timeBoxHours") is not None else ex_bet.get("time_box_hours")
+        try:
+            tbh_val = float(raw_tbh) if raw_tbh is not None else 0.0
+        except (TypeError, ValueError):
+            tbh_val = 0.0
+        effort_hours = tbh_val if tbh_val > 0.0 else (2.0 if mode == "desk" else 4.0)
+        effort_divisor = math.sqrt(max(0.5, effort_hours))
+        bet_multiplier = 0.4 if has_running_bet else 1.0
+        voi_score = round((viability * float(rw * rw) * u * c_fit * bet_multiplier / effort_divisor) * 100.0) / 10.0
 
         ranked.append({
             "id": f"nba-{a.get('id')}",
@@ -3168,6 +3271,8 @@ def rank_next_best_actions(
             "riskWeight": rw,
             "evidenceMode": mode,
             "voiScore": voi_score,
+            "effortHours": round(effort_hours, 1),
+            "hasRunningBet": has_running_bet,
             "actionType": action_type,
             "constraintPasses": bool(c_chk["passes"]),
             "existingBetId": str(ex_bet.get("id") or "") if ex_bet else None,

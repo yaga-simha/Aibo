@@ -69,6 +69,7 @@
 
       <div class="bar-right">
         <button class="btn btn-sm btn-ghost mono" id="headerSearchBtn" type="button" title="Search across Thoughts, Ideas, Evidence &amp; Graveyard (⌘K or /)">⌘K Search</button>
+        <button class="btn btn-sm btn-ghost mono" id="headerResearchQueueBtn" type="button" title="Open Autonomous Research Queue &amp; Auto-Pilot (#/queue)">⚡ Queue <span class="tab-count mono" id="navQueueCount">0</span><span class="rq-alert-dot hidden" id="navAlertDot" aria-label="Unread high-priority research alerts"></span></button>
         <button class="btn btn-sm btn-primary" id="headerGeminiIngestBtn" type="button" title="Paste or drop structured Gemini research JSON">+ Ingest</button>
         <button class="btn btn-sm btn-ghost" id="headerDemoBtn" type="button" title="Start Interactive 7-Step Guided Demo Tour">▶ Demo</button>
         <button class="btn btn-sm btn-ghost" id="headerHelpBtn" type="button" title="Open Simple 5-Step How-to-Use Guide &amp; Glossary">?</button>
@@ -76,6 +77,10 @@
           <summary class="btn btn-sm btn-ghost" title="Resources, Ecosystem, Telemetry, Local Gemma, Theme &amp; Backup" aria-label="More Tools">⋯</summary>
           <div class="header-more-dropdown">
             <div class="more-menu-section-lbl mono">WORKSPACE VIEWS</div>
+            <button class="more-menu-item more-menu-nav" type="button" data-more-tab="queue">
+              <span>⚡ Research Queue &amp; Auto-Pilot</span>
+              <span class="tab-count mono" id="navQueueMoreCount">0</span>
+            </button>
             <button class="more-menu-item more-menu-nav" type="button" data-more-tab="resources">
               <span>📦 Resources Repository</span>
               <span class="tab-count mono" id="navResCount">0</span>
@@ -110,8 +115,11 @@
       </div>
     </header>
 
-    <!-- PERSISTENT SELF-GRAPH CONSTRAINT FILTER BAR -->
-    <section class="constraint-filter-bar" id="constraintFilterBar" aria-label="Self-Graph Constraint Filter Bar"></section>
+    <!-- PERSISTENT MY LIMITS CONSTRAINT FILTER BAR -->
+    <div class="cfb-shell" id="constraintBarShell">
+      <button type="button" class="btn btn-sm btn-ghost mono cfb-mobile-toggle" id="cfbMobileToggleBtn" aria-expanded="false" aria-controls="constraintFilterBar">⚙ Limits &amp; Filters ▾</button>
+      <section class="constraint-filter-bar" id="constraintFilterBar" aria-label="My Limits Constraint Filter Bar"></section>
+    </div>
 
     <main class="console-main" id="mainContent">
       <!-- ==================== VIEW 1: OVERVIEW ==================== -->
@@ -135,7 +143,7 @@
             <div class="panel-head">
               <div>
                 <h2 id="matrixTitle">6D Parallel Axes <span class="mono-dim" id="ovMatrixCountTag"></span></h2>
-                <p class="panel-sub">Higher curves fit stronger · Dashed strands breach active limits · Click any strand for Kill Tree.</p>
+                <p class="panel-sub" id="ovMatrixSubtitle">Higher curves fit stronger · Dashed strands breach active limits · Click any strand for Kill Tree.</p>
               </div>
               <div class="head-actions">
                 <div class="filter-group" role="group" aria-label="Overview Plot Mode">
@@ -187,6 +195,9 @@
               <div>
                 <h2 id="queueTitle">Next-Best Action</h2>
                 <p class="panel-sub">Highest-leverage gap to research or test next.</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" class="btn btn-sm btn-ghost mono" id="nbaMatchChartBtn" aria-pressed="false" title="Filter Next-Best Actions to match active Parallel Axes brush">Match Chart</button>
               </div>
             </div>
             <ol class="vector-list" id="actionQueueList"></ol>
@@ -289,13 +300,13 @@
       <section class="tab-panel" id="tab-tasks" aria-labelledby="tasksHeading">
         <div class="section-head">
           <div>
-            <div class="eyebrow mono">SYS.02 // TASK EXECUTION MATRIX · KILL-TESTS &amp; BUYER OUTREACH</div>
+            <div class="eyebrow mono">TASKS // EXECUTION MATRIX · KILL-TESTS, BETS &amp; BUYER OUTREACH</div>
             <h1 id="tasksHeading">Task Execution Matrix</h1>
           </div>
           <div class="head-actions">
-            <button class="btn btn-ghost mono" id="tasksLogBeliefBtn" type="button" title="Log a real-world buyer contradiction, vendor quote shock, or field surprise">+ LOG_BELIEF</button>
-            <button class="btn btn-ghost mono" id="addExperimentBtn" type="button">+ NEW_KILL_TEST</button>
-            <button class="btn btn-primary mono" id="addBuyerBtn" type="button">+ ADD_BUYER</button>
+            <button class="btn btn-ghost mono" id="tasksLogBeliefBtn" type="button" title="Log a real-world buyer contradiction, vendor quote shock, or field surprise">+ Log Belief</button>
+            <button class="btn btn-ghost mono" id="addExperimentBtn" type="button">+ New Kill-Test</button>
+            <button class="btn btn-primary mono" id="addBuyerBtn" type="button">+ Add Buyer</button>
           </div>
         </div>
 
@@ -320,18 +331,56 @@
         <!-- FILTER & CONTROL TOOLBAR -->
         <div class="toolbar mt-12">
           <div class="filter-group" id="taskFilterPills" role="group" aria-label="Filter tasks">
-            <button type="button" class="filter-btn active mono" data-task-filter="shortlist">SHORTLIST</button>
-            <button type="button" class="filter-btn mono" data-task-filter="kill-test">KILL_TESTS</button>
+            <button type="button" class="filter-btn mono" data-task-filter="shortlist">SHORTLIST</button>
+            <button type="button" class="filter-btn mono" data-task-filter="kill-test">KILL TESTS</button>
+            <button type="button" class="filter-btn mono" data-task-filter="bet">BETS</button>
             <button type="button" class="filter-btn mono" data-task-filter="outreach">OUTREACH</button>
             <button type="button" class="filter-btn mono" data-task-filter="open">OPEN</button>
-            <button type="button" class="filter-btn mono" data-task-filter="active">IN_PROGRESS</button>
+            <button type="button" class="filter-btn mono" data-task-filter="active">IN PROGRESS</button>
             <button type="button" class="filter-btn mono" data-task-filter="verified">VERIFIED</button>
-            <button type="button" class="filter-btn mono" data-task-filter="all">ALL</button>
+            <button type="button" class="filter-btn active mono" data-task-filter="all">ALL</button>
           </div>
           <label class="select-field mono">
             <span>TRACK</span>
             <select id="taskCandFilter"></select>
           </label>
+          <label class="toggle-pill mono" title="Show archived tasks &amp; bets belonging to killed Graveyard ideas">
+            <input type="checkbox" id="taskShowGraveyardToggle" />
+            <span>Show Graveyard</span>
+          </label>
+        </div>
+
+        <div id="betResolvePopover" class="bet-resolve-popover panel hidden" hidden role="dialog" aria-labelledby="betResolveTitle">
+          <form id="betResolveForm" class="modal-form">
+            <div class="bet-resolve-head">
+              <strong id="betResolveTitle" class="mono">Resolve Validation Bet</strong>
+              <button type="button" class="icon-close mono" id="betResolveCancelBtn" aria-label="Close resolve popover">✕</button>
+            </div>
+            <div class="field">
+              <label for="betResolveStatusSelect">Outcome Status</label>
+              <select id="betResolveStatusSelect">
+                <option value="passed">PASSED</option>
+                <option value="failed">FAILED</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="betResolveOutcome">Outcome Notes</label>
+              <input type="text" id="betResolveOutcome" placeholder="What happened in the real-world test?" />
+            </div>
+            <div class="field" id="betResolveEvidenceField">
+              <label for="betResolveEvidenceSelect">Update Linked Evidence Atom</label>
+              <select id="betResolveEvidenceSelect">
+                <option value="">Keep current confidence</option>
+                <option value="Verified">Mark Verified</option>
+                <option value="Contradicted">Mark Contradicted</option>
+                <option value="Assumed">Mark Assumed</option>
+              </select>
+            </div>
+            <div class="dialog-actions">
+              <button type="button" class="btn btn-sm btn-ghost mono" id="betResolveDismissBtn">CANCEL</button>
+              <button type="submit" class="btn btn-sm btn-primary mono" id="betResolveSubmitBtn">Confirm Outcome</button>
+            </div>
+          </form>
         </div>
 
         <!-- SPLIT WORKBENCH: EXECUTION MATRIX + CALL/EMAIL/WHATSAPP PREP -->
@@ -346,7 +395,7 @@
                     <th scope="col">PRI</th>
                     <th scope="col">TYPE</th>
                     <th scope="col">TASK / TARGET</th>
-                    <th scope="col">CANDIDATE</th>
+                    <th scope="col">IDEA</th>
                     <th scope="col">UPDATED</th>
                     <th scope="col" title="Click status pill to advance">STATUS</th>
                     <th scope="col">ACT</th>
@@ -412,12 +461,12 @@
       <section class="tab-panel" id="tab-ideas" aria-labelledby="findingsHeading">
         <div class="section-head">
           <div>
-            <div class="eyebrow mono">SYS.03 // MULTI-DIMENSIONAL IDEA CLUSTER ATLAS · COMMONALITY &amp; WORKSPACES</div>
+            <div class="eyebrow mono">IDEAS // MULTI-DIMENSIONAL CLUSTER ATLAS · COMMONALITY &amp; WORKSPACES</div>
             <h1 id="findingsHeading" tabindex="-1">Idea Cluster Atlas</h1>
           </div>
           <div class="head-actions">
-            <button class="btn btn-ghost mono" id="importIdeasBtn" type="button">+ IMPORT_IDEAS</button>
-            <button class="btn btn-primary mono" id="addCandidateBtn" type="button">+ NEW_CANDIDATE</button>
+            <button class="btn btn-ghost mono" id="importIdeasBtn" type="button">+ Import Ideas</button>
+            <button class="btn btn-primary mono" id="addCandidateBtn" type="button">+ New Idea</button>
           </div>
         </div>
 
@@ -433,6 +482,10 @@
             <button type="button" class="filter-btn mono" data-filter="killed">KILLED_DISMISSED</button>
           </div>
           <div class="toolbar-right-group">
+            <label class="toggle-pill mono" title="Include killed Graveyard ideas in Atlas ALL view">
+              <input type="checkbox" id="atlasIncludeGraveyardToggle" />
+              <span>Include Graveyard</span>
+            </label>
             <button type="button" class="btn btn-sm btn-ghost mono" id="atlasSuspectFilterBtn" aria-pressed="false" title="Click to hide local Gemma knockout suspects · Click again to isolate suspects only · Click 3rd time to show all">⚠ HIDE SUSPECTS</button>
             <button type="button" class="btn btn-sm btn-ghost mono" id="atlasFilterDrawerToggle" aria-expanded="false" aria-controls="atlasFilterDrawer">⚙ FILTERS &amp; TAGS <span id="atlasActiveFilterBadge" class="mono-dim"></span></button>
             <label class="select-field mono">
@@ -512,10 +565,16 @@
               <button type="button" class="btn btn-sm btn-ghost mono" id="atlasZoomOut" title="Zoom out">−</button>
               <button type="button" class="btn btn-sm btn-ghost mono" id="atlasZoomReset" title="Reset view">RST</button>
             </div>
-            <div class="filter-group atlas-plot-only" id="atlasLayoutToggle" role="group" aria-label="Atlas viewport size">
-              <button type="button" class="filter-btn active mono" data-atlas-layout="split" aria-pressed="true" title="Default split view">SPLIT</button>
-              <button type="button" class="filter-btn mono" data-atlas-layout="wide" aria-pressed="false" title="Full-width tall canvas">⤢ WIDE</button>
-              <button type="button" class="filter-btn mono" data-atlas-layout="fullscreen" aria-pressed="false" title="Full-screen 6D studio (Esc to exit)">⛶ FULL</button>
+            <div class="atlas-view-options-wrap atlas-plot-only">
+              <button type="button" class="btn btn-sm btn-ghost mono" id="atlasViewOptionsBtn" aria-expanded="false" aria-controls="atlasViewOptionsPopover">⚙ View Options</button>
+              <div id="atlasViewOptionsPopover" class="atlas-view-options-popover hidden" role="region" aria-label="Ideas View Options">
+                <div id="atlasViewOptionsDynamic" class="atlas-view-options-dynamic"></div>
+                <div class="filter-group atlas-plot-only" id="atlasLayoutToggle" role="group" aria-label="Atlas viewport size">
+                  <button type="button" class="filter-btn active mono" data-atlas-layout="split" aria-pressed="true" title="Default split view">SPLIT</button>
+                  <button type="button" class="filter-btn mono" data-atlas-layout="wide" aria-pressed="false" title="Full-width tall canvas">⤢ WIDE</button>
+                  <button type="button" class="filter-btn mono" data-atlas-layout="fullscreen" aria-pressed="false" title="Full-screen 6D studio (Esc to exit)">⛶ FULL</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -574,12 +633,12 @@
       <section class="tab-panel" id="tab-ecosystem" aria-labelledby="ecosystemHeading">
         <div class="section-head">
           <div>
-            <div class="eyebrow mono">SYS.04 // SUPPLY &amp; DEMAND ECOSYSTEM REGISTRY · MULTI-SCALE COMPARATOR</div>
+            <div class="eyebrow mono">ECOSYSTEM // SUPPLY &amp; DEMAND REGISTRY · MULTI-SCALE COMPARATOR</div>
             <h1 id="ecosystemHeading" tabindex="-1">Ecosystem Directory &amp; Multi-Scale Comparator</h1>
           </div>
           <div class="head-actions">
-            <a class="btn btn-ghost mono" href="#/resources">RESOURCE_REPOSITORY →</a>
-            <button class="btn btn-primary mono" id="addEntityBtn" type="button">+ ADD_ENTITY</button>
+            <a class="btn btn-ghost mono" href="#/resources">Resource Repository →</a>
+            <button class="btn btn-primary mono" id="addEntityBtn" type="button">+ Add Entity</button>
           </div>
         </div>
 
@@ -655,11 +714,11 @@
       <section class="tab-panel" id="tab-telemetry" aria-labelledby="telemetryHeading">
         <div class="section-head">
           <div>
-            <div class="eyebrow mono">SYS.04 // UNIT ECONOMICS, RISK ASYMMETRY, STAGE-GATE LEDGER &amp; CALIBRATION</div>
+            <div class="eyebrow mono">TELEMETRY // UNIT ECONOMICS, RISK ASYMMETRY &amp; STAGE-GATE LEDGER</div>
             <h1 id="telemetryHeading">Economics &amp; System Telemetry</h1>
           </div>
           <div class="head-actions">
-            <button class="btn btn-primary mono" id="addLedgerBtn" type="button">+ LOG_TRANSACTION</button>
+            <button class="btn btn-primary mono" id="addLedgerBtn" type="button">+ Log Transaction</button>
           </div>
         </div>
 
@@ -978,7 +1037,7 @@
             <ul class="archive-links">
               <li>
                 <a href="specs/03_IDEA_OUTPUT_JSON_SCHEMA.json" target="_blank" rel="noopener noreferrer">03_IDEA_OUTPUT_JSON_SCHEMA.json</a>
-                <span class="mono-dim">Strict JSON schema accepted by + IMPORT_IDEAS and ingest_ideas.py</span>
+                <span class="mono-dim">Strict JSON schema accepted by + Import Ideas and ingest_ideas.py</span>
               </li>
               <li>
                 <a href="specs/04_AGENT_AND_LLM_TASK_PROMPTS.md" target="_blank" rel="noopener noreferrer">04_AGENT_AND_LLM_TASK_PROMPTS.md</a>
@@ -1067,14 +1126,19 @@
       <section class="tab-panel" id="tab-graveyard" aria-labelledby="graveyardHeading">
         <div class="section-head">
           <div>
-            <div class="eyebrow mono">SYS.05 // PERMANENT FALSIFICATION ARCHIVE · TRIGGERED KILL CRITERIA</div>
+            <div class="eyebrow mono">GRAVEYARD // ARCHIVED IDEAS &amp; TRIGGERED KILL REASONS</div>
             <h1 id="graveyardHeading" tabindex="-1">Graveyard Log</h1>
           </div>
           <div class="head-actions">
-            <a class="btn btn-ghost mono" href="#/overview">&larr; DECISION RADAR</a>
+            <a class="btn btn-ghost mono" href="#/overview">&larr; Overview</a>
           </div>
         </div>
         <div id="graveyardRoot"></div>
+      </section>
+
+      <!-- ==================== VIEW 6: RESEARCH QUEUE & AUTO-PILOT (#/queue) ==================== -->
+      <section class="tab-panel" id="tab-queue" aria-labelledby="queueViewHeading">
+        <div id="queueViewHost"></div>
       </section>
     </main>
   </div>
@@ -1179,7 +1243,7 @@
 
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="candidateDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_CANDIDATE</button>
+        <button type="submit" class="btn btn-primary mono">Save Idea</button>
       </div>
     </form>
   </dialog>
@@ -1254,7 +1318,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="experimentDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_KILL_TEST</button>
+        <button type="submit" class="btn btn-primary mono">Save Kill-Test</button>
       </div>
     </form>
   </dialog>
@@ -1323,7 +1387,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="buyerDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_EVIDENCE</button>
+        <button type="submit" class="btn btn-primary mono">Save Evidence</button>
       </div>
     </form>
   </dialog>
@@ -1376,7 +1440,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="ledgerDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">COMMIT_TX</button>
+        <button type="submit" class="btn btn-primary mono">Save Transaction</button>
       </div>
     </form>
   </dialog>
@@ -1407,7 +1471,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="focusLogDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">RECORD_LOG</button>
+        <button type="submit" class="btn btn-primary mono">Save Time Log</button>
       </div>
     </form>
   </dialog>
@@ -1447,7 +1511,7 @@
       <div class="mono-dim" id="importBatchResult" role="status" aria-live="polite"></div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="importIdeasDialog">CLOSE</button>
-        <button type="submit" class="btn btn-primary mono">INGEST_INTO_INBOX</button>
+        <button type="submit" class="btn btn-primary mono">Import to Inbox</button>
       </div>
     </form>
   </dialog>
@@ -1488,7 +1552,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="weeklyRetroDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_RETRO</button>
+        <button type="submit" class="btn btn-primary mono">Save Retro</button>
       </div>
     </form>
   </dialog>
@@ -1514,7 +1578,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="coherenceNoteDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_AUDIT</button>
+        <button type="submit" class="btn btn-primary mono">Save Audit</button>
       </div>
     </form>
   </dialog>
@@ -1611,7 +1675,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="entityDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_TO_SQLITE</button>
+        <button type="submit" class="btn btn-primary mono">Save to Workspace</button>
       </div>
     </form>
   </dialog>
@@ -1656,7 +1720,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="beliefUpdateDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE_BELIEF_UPDATE</button>
+        <button type="submit" class="btn btn-primary mono">Save Belief Update</button>
       </div>
     </form>
   </dialog>
@@ -1747,9 +1811,9 @@
   </dialog>
 
   <!-- OPPORTUNITY DETAIL + ASSUMPTION / KILL TREE DRAWER -->
-  <dialog id="opportunityDrawerDialog" class="dup-dialog" closedby="any" aria-label="Opportunity Kill Tree and Evidence Drawer">
+  <dialog id="opportunityDrawerDialog" class="dup-dialog" closedby="any" aria-label="Idea Dossier and Kill Tree Drawer">
     <div class="help-dialog-head">
-      <div class="mono-dim" style="font-size:11px">OPPORTUNITY DECISION TREE // FALSIFICATION GATES &amp; VALIDATION BETS</div>
+      <div class="mono-dim" style="font-size:11px">Idea Dossier · Kill Tree</div>
       <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="opportunityDrawerDialog">ESC / CLOSE</button>
     </div>
     <div class="dup-dialog-body" id="opportunityDrawerBody"></div>
@@ -1765,10 +1829,18 @@
       <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="geminiPromptDialog">ESC / CLOSE</button>
     </div>
     <div class="modal-form">
+      <div class="gemini-micro-guide mono">1. Open Gemini ↗ · 2. Paste Prompt · 3. Copy Reply &amp; Return</div>
       <textarea id="geminiPromptTextarea" rows="16" class="mono" style="font-size:11.5px" readonly></textarea>
       <div class="dialog-actions">
+        <select id="geminiPromptLaneSelect" class="select-compact mono" aria-label="Target research lane">
+          <option value="gemini_app">Lane: Gemini App (Outbox)</option>
+          <option value="antigravity">Lane: Antigravity (MCP)</option>
+          <option value="any">Lane: Any Runner</option>
+        </select>
+        <button type="button" class="btn btn-primary mono" id="geminiEnqueuePromptBtn">⚡ QUEUE JOB</button>
+        <button type="button" class="btn btn-ghost mono" id="geminiEnqueueRunBtn">▶ RUN W/ ANTIGRAVITY</button>
         <button type="button" class="btn btn-ghost mono" id="geminiCopyPromptBtn">COPY PROMPT</button>
-        <button type="button" class="btn btn-primary mono" id="geminiOpenIngestFromPromptBtn">PASTE GEMINI RESPONSE &rarr;</button>
+        <button type="button" class="btn btn-ghost mono" id="geminiOpenIngestFromPromptBtn">PASTE GEMINI RESPONSE &rarr;</button>
       </div>
     </div>
   </dialog>
@@ -1777,12 +1849,13 @@
   <dialog id="geminiIngestDialog" class="dup-dialog" closedby="any" aria-labelledby="geminiIngestTitle">
     <div class="help-dialog-head">
       <div>
-        <h1 id="geminiIngestTitle" class="dup-dialog-title">Gemini Structured Response Ingestion &amp; Contradiction Check</h1>
-        <div class="mono-dim" style="font-size:11px">Paste raw Gemini markdown (fenced <code>json</code> extracted automatically) or drop a <code>.json</code>/<code>.md</code> file. Preview diffs &amp; contradictions before SQLite commit.</div>
+        <h1 id="geminiIngestTitle" class="dup-dialog-title">Ingest Research Reply or Raw Call Notes</h1>
+        <div class="mono-dim" style="font-size:11px">Paste a Gemini reply or raw buyer call notes/emails to extract claims, check contradictions, and preview before saving.</div>
       </div>
       <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="geminiIngestDialog">ESC / CLOSE</button>
     </div>
     <div class="modal-form">
+      <div class="gemini-micro-guide mono">1. Open Gemini ↗ · 2. Paste Prompt · 3. Copy Reply &amp; Return</div>
       <div class="gemini-drop-zone" id="geminiDropZone">
         <span>Drop Gemini <code>.json</code> / <code>.md</code> output here, or </span>
         <label class="btn btn-sm btn-ghost mono file-btn">
@@ -1790,31 +1863,33 @@
           <input type="file" id="geminiIngestFileInput" accept=".json,.md,.txt,application/json,text/markdown,text/plain" hidden />
         </label>
       </div>
-      <textarea id="geminiIngestTextarea" rows="8" class="mono" style="font-size:11.5px" placeholder='Paste raw Gemini response containing ```json { "schema_version": "1.0", ... } ```'></textarea>
+      <textarea id="geminiIngestTextarea" rows="8" class="mono" style="font-size:11.5px" placeholder='Paste Gemini reply OR raw call notes / emails / transcripts to pre-process before saving'></textarea>
       <div class="head-actions">
-        <label class="toggle-pill mono"><input type="checkbox" id="geminiFlipContradictedToggle" checked /><span>Auto-flag conflicted Assumed claims as Contradicted</span></label>
+        <label class="toggle-pill mono"><input type="checkbox" id="geminiFlipContradictedToggle" checked /><span>Auto-flag conflicted claims as Contradicted</span></label>
         <label class="toggle-pill mono"><input type="checkbox" id="geminiCreateBetsToggle" checked /><span>Queue suggested Validation Bets</span></label>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="geminiGemmaPreprocessBtn" title="Extract claims, classify Mom-Test commitment (Opinion/Time/Cash), map belief IDs & compute confidence">✦ PRE-PROCESS RAW NOTES (LOCAL GEMMA)</button>
         <button type="button" class="btn btn-sm btn-ghost mono" id="geminiPreviewBtn">PREVIEW &amp; CHECK CONTRADICTIONS</button>
-        <button type="button" class="btn btn-sm btn-primary mono" id="geminiCommitBtn" disabled>COMMIT TO SQLITE</button>
+        <button type="button" class="btn btn-sm btn-primary mono" id="geminiCommitBtn" disabled>Save to Workspace</button>
       </div>
       <div id="geminiPreviewHost" class="mt-8"></div>
     </div>
   </dialog>
 
-  <!-- SELF-GRAPH EDITOR MODAL -->
+  <!-- MY LIMITS (SELF-GRAPH) EDITOR MODAL -->
   <dialog id="selfGraphDialog" class="dup-dialog" closedby="any" aria-labelledby="selfGraphTitle">
     <div class="dialog-header">
-      <h1 id="selfGraphTitle">Self-Graph: Baseline Constraints &amp; Leverage Inventory</h1>
+      <h1 id="selfGraphTitle">My Limits: Baseline Constraints &amp; Leverage Inventory</h1>
       <button type="button" class="icon-close mono" data-close-dialog="selfGraphDialog" aria-label="Close dialog">✕</button>
     </div>
-    <form id="selfGraphForm" class="modal-form">
+    <form id="selfGraphForm" class="modal-form" novalidate>
+      <div id="sgFormError" class="sg-form-error" role="alert" hidden></div>
       <div class="form-grid-3">
-        <div class="field"><label for="sgCap">Capital Ceiling ($)</label><input type="number" id="sgCap" min="0" step="500" required /></div>
-        <div class="field"><label for="sgRunway">Runway (Months)</label><input type="number" id="sgRunway" min="1" step="0.5" required /></div>
+        <div class="field"><label for="sgCap">Capital Ceiling ($)</label><input type="number" id="sgCap" min="0" step="1" required /></div>
+        <div class="field"><label for="sgRunway">Runway (Months)</label><input type="number" id="sgRunway" min="0" step="0.5" required /></div>
         <div class="field"><label for="sgHours">Weekly Hours Available</label><input type="number" id="sgHours" min="1" max="80" step="1" required /></div>
       </div>
       <div class="form-grid-2">
-        <div class="field"><label for="sgPayback">Max Payback Horizon (Days)</label><input type="number" id="sgPayback" min="1" step="5" required /></div>
+        <div class="field"><label for="sgPayback">Max Payback Horizon (Days)</label><input type="number" id="sgPayback" min="1" step="1" required /></div>
         <div class="field"><label for="sgRisk">Risk Tolerance</label>
           <select id="sgRisk">
             <option value="conservative">Conservative</option>
@@ -1854,7 +1929,52 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="selfGraphDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">SAVE SELF-GRAPH</button>
+        <button type="submit" class="btn btn-primary mono">Save Limits</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- PROMOTE THOUGHT TO IDEA MODAL -->
+  <dialog id="promoteThoughtDialog" class="dup-dialog promote-dialog" closedby="any" aria-labelledby="promoteThoughtTitle">
+    <div class="dialog-header">
+      <h1 id="promoteThoughtTitle">Promote Thought to Idea</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="promoteThoughtDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="promoteThoughtForm" class="modal-form" novalidate>
+      <input type="hidden" id="promThoughtId" />
+      <p class="panel-sub" id="promThoughtPreview"></p>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="promTrack">Track / Archetype</label>
+          <select id="promTrack">
+            <option value="SaaS &amp; Workflow">SaaS &amp; Workflow</option>
+            <option value="AI &amp; Automation">AI &amp; Automation</option>
+            <option value="Developer &amp; Data Tools">Developer &amp; Data Tools</option>
+            <option value="Connected Hardware &amp; IoT">Connected Hardware &amp; IoT</option>
+            <option value="Hybrid HW/SW System">Hybrid HW/SW System</option>
+            <option value="Physical Product &amp; Supply">Physical Product &amp; Supply</option>
+            <option value="Marketplace &amp; Distribution">Marketplace &amp; Distribution</option>
+            <option value="Tech-Enabled Service">Tech-Enabled Service</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="promCapital">Est. Capital ($)</label>
+          <input type="number" id="promCapital" min="0" step="1" value="500" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="promHours">Weekly Hours</label>
+          <input type="number" id="promHours" min="1" max="80" step="1" value="10" />
+        </div>
+        <div class="field">
+          <label for="promBuyer">Core Buyer &amp; Price</label>
+          <input type="text" id="promBuyer" placeholder="e.g., B2B SaaS engineering VPs · $299/mo" />
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="promoteThoughtDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">Promote to Idea</button>
       </div>
     </form>
   </dialog>
@@ -1867,7 +1987,7 @@
     </div>
     <form id="evidenceAtomForm" class="modal-form">
       <input type="hidden" id="evId" />
-      <div class="field"><label for="evOppSelect">Target Opportunity</label><select id="evOppSelect" required></select></div>
+      <div class="field"><label for="evOppSelect">Target Idea</label><select id="evOppSelect" required></select></div>
       <div class="field"><label for="evClaim">Atomic Claim / Finding</label><textarea id="evClaim" rows="3" required minlength="6" placeholder="State a discrete, falsifiable claim…"></textarea></div>
       <div class="form-grid-3">
         <div class="field"><label for="evCategory">Category</label>
@@ -1899,7 +2019,7 @@
       <button type="button" class="icon-close mono" data-close-dialog="validationBetDialog" aria-label="Close dialog">✕</button>
     </div>
     <form id="validationBetForm" class="modal-form">
-      <div class="field"><label for="betOppSelect">Opportunity Node</label><select id="betOppSelect" required></select></div>
+      <div class="field"><label for="betOppSelect">Idea</label><select id="betOppSelect" required></select></div>
       <div class="field"><label for="betEvSelect">Linked Evidence Gap</label><select id="betEvSelect"></select></div>
       <div class="field"><label for="betHypothesis">Falsifiable Hypothesis</label><input type="text" id="betHypothesis" required minlength="6" placeholder="e.g., 5 buyer calls confirm >= $400/mo willingness to pay" /></div>
       <div class="field"><label for="betMetric">Pass / Fail Success Metric</label><input type="text" id="betMetric" required minlength="4" placeholder="e.g., >= 3/5 agree to LOI or paid pilot" /></div>
@@ -1910,7 +2030,7 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="validationBetDialog">CANCEL</button>
-        <button type="submit" class="btn btn-primary mono">LAUNCH BET</button>
+        <button type="submit" class="btn btn-primary mono">Launch Bet</button>
       </div>
     </form>
   </dialog>
@@ -1918,7 +2038,7 @@
   <!-- KILL OPPORTUNITY CONFIRMATION MODAL -->
   <dialog id="killOpportunityDialog" closedby="any" aria-labelledby="killOppDialogTitle">
     <div class="dialog-header">
-      <h1 id="killOppDialogTitle">Kill Opportunity &rarr; Move to Graveyard</h1>
+      <h1 id="killOppDialogTitle">Kill Idea &rarr; Move to Graveyard</h1>
       <button type="button" class="icon-close mono" data-close-dialog="killOpportunityDialog" aria-label="Close dialog">✕</button>
     </div>
     <form id="killOpportunityForm" class="modal-form">
@@ -1987,6 +2107,53 @@
     </form>
   </dialog>
 
+  <!-- CUSTOM AUTONOMOUS RESEARCH JOB MODAL -->
+  <dialog id="customResearchJobDialog" closedby="any" aria-labelledby="customResearchJobTitle">
+    <div class="dialog-header">
+      <h1 id="customResearchJobTitle">Queue Custom Research Job</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="customResearchJobDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="customResearchJobForm" class="modal-form">
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="crjOppSelect">Target Opportunity (Optional)</label>
+          <select id="crjOppSelect"></select>
+        </div>
+        <div class="field">
+          <label for="crjLaneSelect">Target Lane</label>
+          <select id="crjLaneSelect">
+            <option value="gemini_app">Gemini Mac App (Outbox — Default)</option>
+            <option value="antigravity">Antigravity (MCP)</option>
+            <option value="any">Any Runner</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="crjBriefInput">Research Question / Brief</label>
+        <textarea id="crjBriefInput" rows="4" required minlength="6" placeholder="e.g., Benchmark real B2B pricing, buyer objections, and regulatory blockers for standalone compliance drift monitoring…"></textarea>
+      </div>
+      <label class="toggle-pill mono"><input type="checkbox" id="crjRunNowCheck" /><span>Run immediately with Antigravity (agy) instead of waiting</span></label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="customResearchJobDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">⚡ ENQUEUE RESEARCH</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- RESEARCH JOB TRACE & MCP CONSULTATION INSPECTOR -->
+  <dialog id="researchJobTraceDialog" class="dup-dialog" closedby="any" aria-labelledby="rjtTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h1 id="rjtTitle" class="dup-dialog-title">Research Job Trace</h1>
+        <div class="mono-dim" id="rjtMeta" style="font-size:11px"></div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="researchJobTraceDialog">ESC / CLOSE</button>
+    </div>
+    <div class="dup-dialog-body" id="rjtBody"></div>
+  </dialog>
+
+  <div id="aiboToastHost" class="aibo-toast-host" role="region" aria-label="Notifications" aria-live="polite" aria-atomic="true"></div>
+
   <script src="spline.js"></script>
   <script src="cache.js"></script>
   <script src="engine.js"></script>
@@ -1997,6 +2164,7 @@
   <script src="ecosystem.js"></script>
   <script src="decision_ui.js"></script>
   <script src="knowledge_ui.js"></script>
+  <script src="queue_ui.js"></script>
   <script src="demo_tour.js"></script>
   <script src="app.js"></script>
 </body>

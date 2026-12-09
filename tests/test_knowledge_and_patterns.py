@@ -52,15 +52,14 @@ class KnowledgeAndPatternsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self.tmpdir.name)
-        db.init_db()
         tmp_db = self.tmp_path / "aibo.db"
-        shutil.copy2(db.DB_PATH, tmp_db)
 
         self._orig_db = (db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR)
         db.DATA_DIR = self.tmp_path
         db.DB_PATH = tmp_db
         db.SNAPSHOT_PATH = self.tmp_path / "aibo_snapshot.json"
         db.BACKUPS_DIR = self.tmp_path / "backups"
+        db.init_db()
         db.reset_to_seed()
 
         self.app_srv = server.create_server("127.0.0.1", 0)
@@ -178,15 +177,41 @@ class KnowledgeAndPatternsTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(grv_sr["results"][0]["id"], "opp-ecom-returns")
 
-        # 2. Spark & Pattern Prompt Compilers
-        code, th_pr = _http_json(f"{self.app_url}/api/gemini/prompt/thoughts", method="POST", body={"thoughtIds": ["th-dental-pdf-pivot"]})
+        # 2. Spark & Pattern Prompt Compilers (including constraintOverrides & 400 validation)
+        code, th_pr = _http_json(
+            f"{self.app_url}/api/gemini/prompt/thoughts",
+            method="POST",
+            body={"thoughtIds": ["th-dental-pdf-pivot"], "constraintOverrides": {"capitalCeiling": 42000, "weeklyHoursAvailable": 33}},
+        )
         self.assertEqual(code, 200)
         self.assertIn("th-dental-pdf-pivot", th_pr["promptText"])
         self.assertIn("new_opportunities", th_pr["promptText"])
+        self.assertIn("42,000", th_pr["promptText"])
 
-        code, pat_pr = _http_json(f"{self.app_url}/api/gemini/prompt/patterns", method="POST", body={})
+        code, pat_pr = _http_json(
+            f"{self.app_url}/api/gemini/prompt/patterns",
+            method="POST",
+            body={"constraintOverrides": {"capitalCeiling": 42000, "weeklyHoursAvailable": 33}},
+        )
         self.assertEqual(code, 200)
         self.assertIn("suggested_links", pat_pr["promptText"])
+        self.assertIn("42,000", pat_pr["promptText"])
+
+        bad_th_code, bad_th_res = _http_json(
+            f"{self.app_url}/api/gemini/prompt/thoughts",
+            method="POST",
+            body={"thoughtIds": ["th-dental-pdf-pivot"], "constraintOverrides": {"capitalCeiling": "not-a-number"}},
+        )
+        self.assertEqual(bad_th_code, 400)
+        self.assertFalse(bad_th_res["ok"])
+
+        bad_pat_code, bad_pat_res = _http_json(
+            f"{self.app_url}/api/gemini/prompt/patterns",
+            method="POST",
+            body={"constraintOverrides": {"weeklyHoursAvailable": "abc"}},
+        )
+        self.assertEqual(bad_pat_code, 400)
+        self.assertFalse(bad_pat_res["ok"])
 
         # 3. Preview & Commit v1.1 Gemini Synthesis Payload creating new_opportunities + suggested_links
         gem_md = """
@@ -244,6 +269,73 @@ Synthesized from the zero-egress EDI 835 spark:
         self.assertEqual(code, 200)
         self.assertEqual(comm["commitSummary"]["createdOpportunitiesCount"], 1)
         self.assertGreaterEqual(comm["commitSummary"]["createdLinksCount"], 2)
+
+    def test_03_promote_starter_beliefs_neutral_buyer_and_patterns_exclude_killed(self) -> None:
+        # 1. BUG-05 & BUG-10: Promoting SaaS & Hardware thoughts without target_buyer synthesizes neutral buyer,
+        # seeds 2 starter Unknown Risk-4/5 beliefs (demand & pricing), and gives non-zero track-differentiated scores.
+        _http_json(
+            f"{self.app_url}/api/thoughts",
+            method="POST",
+            body={
+                "id": "th-cold-pharma",
+                "title": "Cold-chain Pharma Vial Temperature Logger",
+                "body": "USB-C hardware telemetry logger for clinic vaccine refrigerators.",
+                "kind": "spark",
+                "tags": ["hardware", "iot"],
+            },
+        )
+        _http_json(
+            f"{self.app_url}/api/thoughts",
+            method="POST",
+            body={
+                "id": "th-devops-saas",
+                "title": "Zero-egress DevOps IAM Policy Drift Guard",
+                "body": "Automated SaaS workflow alerts for cloud IAM changes.",
+                "kind": "spark",
+                "tags": ["saas", "cloud"],
+            },
+        )
+
+        p_hw_code, p_hw = _http_json(
+            f"{self.app_url}/api/thoughts/th-cold-pharma/promote",
+            method="POST",
+            body={"track": "Connected Hardware & IoT"},
+        )
+        p_sw_code, p_sw = _http_json(
+            f"{self.app_url}/api/thoughts/th-devops-saas/promote",
+            method="POST",
+            body={"track": "SaaS & Workflow"},
+        )
+        self.assertEqual(p_hw_code, 200)
+        self.assertEqual(p_sw_code, 200)
+
+        hw_opp = p_hw["opportunity"]
+        sw_opp = p_sw["opportunity"]
+        self.assertTrue(hw_opp["target_buyer"])
+        self.assertNotIn("e-commerce", hw_opp["target_buyer"].lower())
+        self.assertGreater(hw_opp["scores"]["market_pull"], 0)
+        self.assertGreater(hw_opp["scores"]["personal_edge"], 0)
+        self.assertGreater(sw_opp["scores"]["market_pull"], 0)
+        self.assertNotEqual(hw_opp["scores"]["market_pull"], sw_opp["scores"]["market_pull"])
+
+        # Both promoted opportunities should have 2 starter Unknown Risk-4/5 beliefs (demand & pricing) and appear in NBA
+        _, ds = _http_json(f"{self.app_url}/api/decision/state")
+        for opp in (hw_opp, sw_opp):
+            atoms = [e for e in ds["evidenceLedger"] if opp["id"] in (e.get("opportunityIds") or [e.get("opportunityId")])]
+            self.assertEqual(len(atoms), 2, msg=f"Expected 2 starter beliefs for {opp['id']}, got {atoms}")
+            self.assertEqual({a["category"] for a in atoms}, {"demand", "pricing"})
+            self.assertTrue(all(a["confidence"] == "Unknown" and a["riskWeight"] >= 4 for a in atoms))
+            self.assertTrue(any(n["opportunityId"] == opp["id"] for n in ds["nextBestActions"]))
+
+        # 2. BUG-07: Killed Graveyard ideas excluded from Patterns blindSpotPatterns
+        domain_service.seed_sample_dataset()
+        pat_code, pat_res = _http_json(f"{self.app_url}/api/patterns")
+        self.assertEqual(pat_code, 200)
+        killed_ids = {g["id"] for g in domain_service.get_decision_state()["graveyard"]}
+        self.assertIn("opp-ecom-returns", killed_ids)
+        for bs in pat_res["patterns"]["blindSpotPatterns"]:
+            overlap = set(bs.get("ideaIds") or []) & killed_ids
+            self.assertEqual(overlap, set(), msg=f"Killed Graveyard IDs leaked into blindSpotPatterns: {overlap}")
 
 
 if __name__ == "__main__":

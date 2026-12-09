@@ -1,19 +1,38 @@
 #!/usr/bin/env python3
 """
-Aibo — Thin Stdio JSON-RPC 2.0 MCP Server (100% Python stdlib)
-Bridges external agents (Gemini, Antigravity, local Gemma runners) directly to
-Aibo HTTP API (http://127.0.0.1:8790) with clean SQLite fallback.
+Aibo — Stdio & Streamable HTTP JSON-RPC 2.0 MCP Server (100% Python stdlib)
+Bridges external agents (Antigravity Scheduled Tasks, agy CLI, Gemini CLI, local Gemma)
+directly to Aibo HTTP API (http://127.0.0.1:8790) with transparent SQLite fallback so
+scheduled research runs 24/7 even when server.py is not running.
 
-Exposed MCP Tools (6):
-  1. vos_get_capabilities
-  2. vos_query_ideas
-  3. vos_get_idea_dossier
-  4. vos_log_belief_update
-  5. vos_log_buyer_signal
-  6. vos_get_agent_runs
+Exposed MCP Tools (20):
+  Queue Lifecycle (6):
+    1. aibo_list_research_queue
+    2. aibo_claim_next_research_job
+    3. aibo_heartbeat_research_job
+    4. aibo_enqueue_research_job
+    5. aibo_submit_research_result
+    6. aibo_fail_research_job
+  Mid-Research Consultation (6 — auto-logs mcp_consult when job_id is supplied):
+    7. aibo_get_self_graph
+    8. aibo_search_workspace
+    9. aibo_get_opportunity_context
+   10. aibo_get_thoughts
+   11. aibo_get_patterns_and_graveyard
+   12. aibo_preview_research_findings
+  Direct Knowledge Writes (2):
+   13. aibo_upsert_evidence_or_bet
+   14. aibo_ingest_research
+  Preserved Legacy Tools (6):
+   15. vos_get_capabilities
+   16. vos_query_ideas
+   17. vos_get_idea_dossier
+   18. vos_log_belief_update
+   19. vos_log_buyer_signal
+   20. vos_get_agent_runs
 
 Usage:
-  python3 scripts/aibo_mcp.py [--base-url http://127.0.0.1:8790] [--actor gemini]
+  python3 scripts/aibo_mcp.py [--base-url http://127.0.0.1:8790] [--actor antigravity]
   python3 scripts/aibo_mcp.py --self-test
 """
 
@@ -34,15 +53,246 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 APP_DIR = SCRIPT_DIR.parent
 DEFAULT_BASE_URL = "http://127.0.0.1:8790"
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26"}
 
-sys.path.insert(0, str(APP_DIR))
+for sub in (APP_DIR, APP_DIR / "research", APP_DIR / "scripts"):
+    if str(sub) not in sys.path:
+        sys.path.insert(0, str(sub))
+
 import db  # noqa: E402
+import domain_service  # noqa: E402
+import gap_planner  # noqa: E402
+import gemini_bridge  # noqa: E402
 import meta_loader  # noqa: E402
+import research_queue  # noqa: E402
 
 NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 ACTOR_ENUM = list(db.VALID_AGENT_ACTORS)
+JOB_TYPE_ENUM = list(research_queue.VALID_JOB_TYPES)
+TARGET_RUNNER_ENUM = list(db.VALID_TARGET_RUNNERS)
 
 TOOLS: list[dict[str, Any]] = [
+    # --- Group A: Queue Lifecycle (6) ---
+    {
+        "name": "aibo_list_research_queue",
+        "description": "List Aibo research_jobs with optional filters (status, job_type, target_runner, opportunity_id), plus queue summary counts and autopilot_config.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["queued", "leased", "running", "completed", "failed", "cancelled", "dead_letter", "active", "failed_all"]},
+                "job_type": {"type": "string", "enum": JOB_TYPE_ENUM},
+                "target_runner": {"type": "string", "enum": TARGET_RUNNER_ENUM},
+                "opportunity_id": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_claim_next_research_job",
+        "description": "Atomically claim the highest-priority eligible queued research job with a fencing lease_token and freshly compiled MCP prompt. Defaults to allowed_targets=['antigravity','any'] for Antigravity workers so Gemini App jobs are never stolen.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "worker_id": {"type": "string", "default": "antigravity-sidecar"},
+                "runner_type": {"type": "string", "default": "antigravity_sidecar"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+                "allowed_targets": {"type": "array", "items": {"type": "string", "enum": TARGET_RUNNER_ENUM}},
+                "job_types": {"type": "array", "items": {"type": "string", "enum": JOB_TYPE_ENUM}},
+                "job_id": {"type": "string", "description": "Optional specific job_id to claim directly."},
+                "lease_minutes": {"type": "integer", "minimum": 2, "maximum": 120, "default": 15},
+                "run_autopilot_if_empty": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_heartbeat_research_job",
+        "description": "Extend lease_expires_at on a claimed job and post a live progress message visible in Aibo's Research Queue trace.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "lease_token": {"type": "string"},
+                "status": {"type": "string", "enum": ["leased", "running"], "default": "running"},
+                "progress_message": {"type": "string"},
+                "extend_minutes": {"type": "integer", "minimum": 2, "maximum": 120, "default": 15},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["job_id", "lease_token"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_enqueue_research_job",
+        "description": "Enqueue a new or follow-up research job into SQLite + outbox/ mirror. Defaults to autopilot_config.defaultTargetRunner ('gemini_app').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_type": {"type": "string", "enum": JOB_TYPE_ENUM, "default": "research_gap"},
+                "opportunity_id": {"type": "string"},
+                "evidence_id": {"type": "string"},
+                "thought_ids": {"type": "array", "items": {"type": "string"}},
+                "opportunity_ids": {"type": "array", "items": {"type": "string"}},
+                "custom_brief": {"type": "string"},
+                "title": {"type": "string"},
+                "priority": {"type": "number"},
+                "target_runner": {"type": "string", "enum": TARGET_RUNNER_ENUM},
+                "parent_job_id": {"type": "string"},
+                "force": {"type": "boolean", "default": False},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_submit_research_result",
+        "description": "Validate, Full-Auto-Commit, extract contradiction/kill alerts, archive outbox, and optionally chain next gap for a claimed research job. On schema errors returns retryableInTurn=true with exact errors without failing the job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "lease_token": {"type": "string"},
+                "payload": {"type": "object", "description": "Structured JSON object matching gemini_research_response.schema.json (or idea_batch.schema.json for gap_6d_shard)."},
+                "raw_markdown": {"type": "string", "description": "Alternative raw Markdown containing a fenced ```json block."},
+                "summary_markdown": {"type": "string"},
+                "apply_contradiction_flips": {"type": "boolean", "default": True},
+                "create_bets": {"type": "boolean", "default": True},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_fail_research_job",
+        "description": "Explicitly mark a claimed job failed or requeue with exponential backoff when research cannot be completed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "lease_token": {"type": "string"},
+                "error_message": {"type": "string"},
+                "retryable": {"type": "boolean", "default": True},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["job_id", "error_message"],
+            "additionalProperties": False,
+        },
+    },
+    # --- Group B: Mid-Research Consultation (6) ---
+    {
+        "name": "aibo_get_self_graph",
+        "description": "Read the founder's live Self-Graph: capitalCeiling, runwayMonths, weeklyHoursAvailable, paybackHorizonDays, riskTolerance, skills, ownedAssets, socialAgency, interests, antiGoals, and groundRealitiesNote.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation in the job trace."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_search_workspace",
+        "description": "Full-text ranked search across Thoughts, Ideas, Graveyard lessons, Evidence Ledger, Validation Bets, Buyers/Entities, and Resources.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "types": {"type": "array", "items": {"type": "string", "enum": ["thought", "idea", "graveyard", "evidence", "bet", "entity", "resource"]}},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_get_opportunity_context",
+        "description": "Retrieve deep mid-research context for one opportunity_id: OpportunityNode, MCDA scores, constraint checks, Kill Criteria, all Evidence atoms, Validation Bets, Cross-Links, linked Thoughts, Buyers/Vendors, and Audit Notes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "string"},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "required": ["opportunity_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_get_thoughts",
+        "description": "List and filter founder's Thought Inbox (sparks, buyer observations, market notes, questions).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["raw", "incubating", "promoted", "archived"]},
+                "kind": {"type": "string", "enum": ["spark", "observation", "market_note", "interest", "question", "gemini_snippet"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                "job_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_get_patterns_and_graveyard",
+        "description": "Return deterministic Pattern Engine summary (convergenceSweetSpots, recurringThemes, sharedLeverage, blindSpotPatterns), Cross-Links, Graveyard killed opportunities with kill_reason, and optional 6D coverage gaps.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_6d_gaps": {"type": "boolean", "default": False},
+                "job_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_preview_research_findings",
+        "description": "Dry-run schema validation, contradiction detection, and MCDA before/after delta simulation on draft findings BEFORE calling aibo_submit_research_result.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "payload": {"type": "object"},
+                "raw_markdown": {"type": "string"},
+                "job_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    # --- Group C: Direct Knowledge Writes (2) ---
+    {
+        "name": "aibo_upsert_evidence_or_bet",
+        "description": "Create or update an individual evidence atom, validation bet, cross-link (idea_link), or append-only note on an opportunity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entity_type": {"type": "string", "enum": ["evidence", "bet", "idea_link", "note"]},
+                "data": {"type": "object"},
+                "job_id": {"type": "string"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["entity_type", "data"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_ingest_research",
+        "description": "Standalone atomic validation/ingestion of a Schema v1.0-v1.3 research payload for ad-hoc interactive sessions not tied to a queued job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "payload": {"type": "object"},
+                "raw_markdown": {"type": "string"},
+                "dry_run": {"type": "boolean", "default": False},
+                "apply_contradiction_flips": {"type": "boolean", "default": True},
+                "create_bets": {"type": "boolean", "default": True},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "additionalProperties": False,
+        },
+    },
+    # --- Preserved Legacy Tools (6) ---
     {
         "name": "vos_get_capabilities",
         "description": "Return Aibo machine-readable capability manifest (/api/capabilities), participant role matrix, CLI contracts, live SQLite counts, and live hygiene/correlation summary (/api/hygiene/report).",
@@ -135,9 +385,9 @@ TOOLS: list[dict[str, Any]] = [
 
 
 class VentureOSBridge:
-    def __init__(self, base_url: str = DEFAULT_BASE_URL, default_actor: str = "gemini", use_http: bool = True) -> None:
+    def __init__(self, base_url: str = DEFAULT_BASE_URL, default_actor: str = "antigravity", use_http: bool = True) -> None:
         self.base_url = base_url.rstrip("/")
-        self.default_actor = db.normalize_actor(default_actor, default="gemini")
+        self.default_actor = db.normalize_actor(default_actor, default="antigravity")
         self.use_http = use_http
 
     def _http_json(
@@ -152,7 +402,7 @@ class VentureOSBridge:
         url = self.base_url + path
         headers = {"Accept": "application/json"}
         if actor:
-            headers["X-Venture-Actor"] = actor
+            headers["X-Aibo-Actor"] = actor
         data = None
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -179,6 +429,259 @@ class VentureOSBridge:
         if isinstance(res, dict) and isinstance(res.get("state"), dict):
             return res["state"]
         return db.read_state_readonly()
+
+    # ---------------- Group A: Queue Lifecycle ----------------
+
+    def aibo_list_research_queue(self, args: dict[str, Any]) -> dict[str, Any]:
+        jobs = db.list_research_jobs(
+            status=args.get("status"),
+            job_type=args.get("job_type"),
+            target_runner=args.get("target_runner"),
+            opportunity_id=args.get("opportunity_id"),
+            limit=int(args.get("limit") or 30),
+            include_prompt=False,
+        )
+        return {
+            "ok": True,
+            "count": len(jobs),
+            "jobs": jobs,
+            "summary": db.get_research_queue_summary(),
+            "autopilotConfig": db.get_autopilot_config(),
+        }
+
+    def aibo_claim_next_research_job(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        return research_queue.claim_next_job(
+            worker_id=str(args.get("worker_id") or "antigravity-sidecar"),
+            runner_type=str(args.get("runner_type") or "antigravity_sidecar"),
+            actor=actor,
+            job_types=args.get("job_types"),
+            allowed_targets=args.get("allowed_targets"),
+            job_id=args.get("job_id"),
+            lease_minutes=args.get("lease_minutes"),
+            run_autopilot_if_empty=bool(args.get("run_autopilot_if_empty", False)),
+            recompile=True,
+        )
+
+    def aibo_heartbeat_research_job(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        return research_queue.heartbeat_job(
+            job_id=str(args.get("job_id") or ""),
+            lease_token=str(args.get("lease_token") or ""),
+            status=str(args.get("status") or "running"),
+            progress_message=str(args.get("progress_message") or ""),
+            extend_minutes=int(args.get("extend_minutes") or 15),
+            actor=actor,
+        )
+
+    def aibo_enqueue_research_job(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        return research_queue.enqueue_job(
+            job_type=str(args.get("job_type") or "research_gap"),
+            opportunity_id=str(args.get("opportunity_id") or ""),
+            evidence_id=str(args.get("evidence_id") or ""),
+            thought_ids=args.get("thought_ids"),
+            opportunity_ids=args.get("opportunity_ids"),
+            custom_brief=str(args.get("custom_brief") or ""),
+            title=str(args.get("title") or ""),
+            priority=args.get("priority"),
+            target_runner=args.get("target_runner"),
+            source="mcp",
+            parent_job_id=str(args.get("parent_job_id") or ""),
+            actor=actor,
+            force=bool(args.get("force", False)),
+        )
+
+    def aibo_submit_research_result(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        payload = args.get("payload") if args.get("payload") is not None else args.get("raw_markdown")
+        if payload is None:
+            raise ValueError("Provide either 'payload' (JSON object) or 'raw_markdown' (string).")
+        return research_queue.submit_job_result(
+            job_id=str(args.get("job_id") or ""),
+            payload_or_raw_text=payload,
+            lease_token=args.get("lease_token"),
+            summary_markdown=str(args.get("summary_markdown") or ""),
+            actor=actor,
+            apply_contradiction_flips=bool(args.get("apply_contradiction_flips", True)),
+            create_bets=bool(args.get("create_bets", True)),
+        )
+
+    def aibo_fail_research_job(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        return research_queue.fail_job(
+            job_id=str(args.get("job_id") or ""),
+            error_message=str(args.get("error_message") or "Worker reported failure"),
+            lease_token=args.get("lease_token"),
+            retryable=bool(args.get("retryable", True)),
+            actor=actor,
+        )
+
+    # ---------------- Group B: Mid-Research Consultation ----------------
+
+    def aibo_get_self_graph(self, args: dict[str, Any]) -> dict[str, Any]:
+        sg = db.get_self_graph()
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_get_self_graph",
+            summary=f"Checked Self-Graph (Cap<={sg.get('capitalCeiling')}, {sg.get('weeklyHoursAvailable')}h/wk)",
+            actor=self.default_actor,
+        )
+        return {"ok": True, "selfGraph": sg}
+
+    def aibo_search_workspace(self, args: dict[str, Any]) -> dict[str, Any]:
+        q = str(args.get("query") or "")
+        out = domain_service.search_workspace(
+            q,
+            types=args.get("types"),
+            tags=args.get("tags"),
+            limit=int(args.get("limit") or 25),
+        )
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_search_workspace",
+            summary=f"Searched '{q[:80]}' -> {len(out.get('results') or [])} hit(s)",
+            details={"query": q, "types": args.get("types"), "hits": len(out.get("results") or [])},
+            actor=self.default_actor,
+        )
+        return out
+
+    def aibo_get_opportunity_context(self, args: dict[str, Any]) -> dict[str, Any]:
+        opp_id = str(args.get("opportunity_id") or "").strip()
+        if not opp_id:
+            raise ValueError("opportunity_id is required.")
+        ds = domain_service.get_decision_state()
+        opp = next((o for o in ds["opportunities"] if o["id"] == opp_id), None)
+        if opp is None:
+            raise ValueError(f"Opportunity not found: {opp_id}")
+        ev = [
+            e for e in ds["evidenceLedger"]
+            if e.get("opportunityId") == opp_id or opp_id in (e.get("opportunityIds") or [])
+        ]
+        bets = [b for b in ds["validationBets"] if b.get("opportunityId") == opp_id]
+        links = [lk for lk in (ds.get("ideaLinks") or []) if lk.get("sourceId") == opp_id or lk.get("targetId") == opp_id]
+        thoughts = [t for t in (ds.get("thoughts") or []) if t.get("promotedIdeaId") == opp_id or opp_id in (t.get("linkedIdeaIds") or [])]
+        notes = db.list_notes(opp_id)
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_get_opportunity_context",
+            summary=f"Inspected '{opp['title'][:60]}' ({len(ev)} evidence, {len(bets)} bets, {len(links)} links)",
+            details={"opportunityId": opp_id},
+            actor=self.default_actor,
+        )
+        return {
+            "ok": True,
+            "opportunity": opp,
+            "evidence": ev,
+            "validationBets": bets,
+            "crossLinks": links,
+            "linkedThoughts": thoughts,
+            "auditNotes": notes,
+        }
+
+    def aibo_get_thoughts(self, args: dict[str, Any]) -> dict[str, Any]:
+        items = domain_service.list_thoughts(status=args.get("status"), kind=args.get("kind"))
+        lim = max(1, min(200, int(args.get("limit") or 50)))
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_get_thoughts",
+            summary=f"Read {min(lim, len(items))}/{len(items)} thoughts",
+            details={"status": args.get("status"), "kind": args.get("kind")},
+            actor=self.default_actor,
+        )
+        return {"ok": True, "total": len(items), "thoughts": items[:lim]}
+
+    def aibo_get_patterns_and_graveyard(self, args: dict[str, Any]) -> dict[str, Any]:
+        ds = domain_service.get_decision_state()
+        pat = domain_service.analyze_patterns()
+        out: dict[str, Any] = {
+            "ok": True,
+            "patterns": pat.get("patterns") or pat,
+            "graveyard": [
+                {
+                    "id": g["id"],
+                    "title": g["title"],
+                    "track": g["track"],
+                    "killReason": g["kill_reason"],
+                    "killCriteria": g["kill_criteria"],
+                }
+                for g in (ds.get("graveyard") or [])
+            ],
+            "crossLinks": ds.get("ideaLinks") or [],
+        }
+        if args.get("include_6d_gaps"):
+            out["gaps6d"] = gap_planner.compute_6d_gap_plan(count=12, shards=3, include_dedup=False)
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_get_patterns_and_graveyard",
+            summary=f"Consulted patterns & {len(out['graveyard'])} graveyard lesson(s)",
+            details={"include6dGaps": bool(args.get("include_6d_gaps"))},
+            actor=self.default_actor,
+        )
+        return out
+
+    def aibo_preview_research_findings(self, args: dict[str, Any]) -> dict[str, Any]:
+        payload = args.get("payload") if args.get("payload") is not None else args.get("raw_markdown")
+        if payload is None:
+            raise ValueError("Provide either 'payload' or 'raw_markdown'.")
+        raw_str = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        prev = gemini_bridge.preview_gemini_ingestion(raw_str)
+        contradictions = ((prev.get("preview") or {}).get("contradictions") or []) if prev.get("ok") else []
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_preview_research_findings",
+            summary=f"Dry-run preview ok={prev.get('ok')} ({len(contradictions)} contradiction(s), {len(prev.get('errors') or [])} error(s))",
+            details={"ok": prev.get("ok"), "contradictionsCount": len(contradictions), "errorsCount": len(prev.get("errors") or [])},
+            actor=self.default_actor,
+        )
+        return prev
+
+    # ---------------- Group C: Direct Knowledge Writes ----------------
+
+    def aibo_upsert_evidence_or_bet(self, args: dict[str, Any]) -> dict[str, Any]:
+        etype = str(args.get("entity_type") or "").strip().lower()
+        data = args.get("data")
+        if not isinstance(data, dict):
+            raise ValueError("'data' must be a JSON object.")
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        if etype == "evidence":
+            res = domain_service.upsert_evidence(data, actor=actor)
+        elif etype == "bet":
+            res = domain_service.upsert_validation_bet(data, actor=actor)
+        elif etype == "idea_link":
+            res = domain_service.upsert_idea_link(data, actor=actor)
+        elif etype == "note":
+            idea_id = str(data.get("ideaId") or data.get("opportunityId") or data.get("idea_id") or "").strip()
+            if not idea_id:
+                raise ValueError("data.ideaId (or opportunityId) is required for entity_type='note'.")
+            note = db.add_note(idea_id=idea_id, body=str(data.get("body") or ""), category=str(data.get("category") or "DECISION"))
+            db.record_agent_run(actor=actor, action="add_note", dry_run=False, affected_count=1, summary=f"Added {note['category']} note to {idea_id}.", details={"ideaId": idea_id, "noteId": note["id"]})
+            res = {"ok": True, "note": note}
+        else:
+            raise ValueError(f"Unsupported entity_type '{etype}'.")
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_upsert_evidence_or_bet",
+            summary=f"Saved {etype} via MCP",
+            details={"entityType": etype},
+            actor=actor,
+        )
+        return res
+
+    def aibo_ingest_research(self, args: dict[str, Any]) -> dict[str, Any]:
+        payload = args.get("payload") if args.get("payload") is not None else args.get("raw_markdown")
+        if payload is None:
+            raise ValueError("Provide either 'payload' or 'raw_markdown'.")
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        return gemini_bridge.ingest_research_payload(
+            payload,
+            dry_run=bool(args.get("dry_run", False)),
+            apply_contradiction_flips=bool(args.get("apply_contradiction_flips", True)),
+            create_bets=bool(args.get("create_bets", True)),
+            actor=actor,
+        )
+
+    # ---------------- Preserved Legacy Tools (6) ----------------
 
     def vos_get_capabilities(self, _args: dict[str, Any]) -> dict[str, Any]:
         res = self._http_json("GET", "/api/capabilities")
@@ -464,6 +967,20 @@ class VentureOSBridge:
 
     def dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         handlers = {
+            "aibo_list_research_queue": self.aibo_list_research_queue,
+            "aibo_claim_next_research_job": self.aibo_claim_next_research_job,
+            "aibo_heartbeat_research_job": self.aibo_heartbeat_research_job,
+            "aibo_enqueue_research_job": self.aibo_enqueue_research_job,
+            "aibo_submit_research_result": self.aibo_submit_research_result,
+            "aibo_fail_research_job": self.aibo_fail_research_job,
+            "aibo_get_self_graph": self.aibo_get_self_graph,
+            "aibo_search_workspace": self.aibo_search_workspace,
+            "aibo_get_opportunity_context": self.aibo_get_opportunity_context,
+            "aibo_get_thoughts": self.aibo_get_thoughts,
+            "aibo_get_patterns_and_graveyard": self.aibo_get_patterns_and_graveyard,
+            "aibo_preview_research_findings": self.aibo_preview_research_findings,
+            "aibo_upsert_evidence_or_bet": self.aibo_upsert_evidence_or_bet,
+            "aibo_ingest_research": self.aibo_ingest_research,
             "vos_get_capabilities": self.vos_get_capabilities,
             "vos_query_ideas": self.vos_query_ideas,
             "vos_get_idea_dossier": self.vos_get_idea_dossier,
@@ -477,6 +994,9 @@ class VentureOSBridge:
         return fn(arguments if isinstance(arguments, dict) else {})
 
 
+AiboMCPBridge = VentureOSBridge
+
+
 def handle_rpc_message(msg: dict[str, Any], bridge: VentureOSBridge) -> dict[str, Any] | None:
     method = str(msg.get("method") or "")
     req_id = msg.get("id")
@@ -486,13 +1006,15 @@ def handle_rpc_message(msg: dict[str, Any], bridge: VentureOSBridge) -> dict[str
         return None
 
     if method == "initialize":
+        req_ver = str(params.get("protocolVersion") or "").strip()
+        chosen_ver = req_ver if req_ver in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": chosen_ver,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "aibo-mcp", "version": "1.0.0"},
+                "serverInfo": {"name": "aibo-mcp", "version": "2.0.0"},
             },
         }
 
@@ -563,158 +1085,108 @@ def _write_stdio_message(stream: Any, payload: dict[str, Any], mode: str) -> Non
 
 
 def run_self_test(base_url: str, actor: str) -> int:
-    """Verify JSON-RPC handshake, tools/list, and all 6 tools on isolated temp DB (works on 0-idea blank DB)."""
+    """Verify JSON-RPC handshake, tools/list, and all 20 tools on isolated temp DB + temp outbox."""
     db.init_db()
-    bridge = VentureOSBridge(base_url=base_url, default_actor=actor, use_http=True)
+    bridge = VentureOSBridge(base_url=base_url, default_actor=actor, use_http=False)
 
-    init_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, bridge)
+    init_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}, bridge)
     assert init_resp and init_resp["result"]["serverInfo"]["name"] == "aibo-mcp"
+    assert init_resp["result"]["protocolVersion"] == "2025-03-26"
 
     list_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bridge)
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    expected = [
-        "vos_get_capabilities",
-        "vos_query_ideas",
-        "vos_get_idea_dossier",
-        "vos_log_belief_update",
-        "vos_log_buyer_signal",
-        "vos_get_agent_runs",
-    ]
-    assert tool_names == expected, f"Tool mismatch: {tool_names} != {expected}"
-
-    cap_resp = handle_rpc_message(
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "vos_get_capabilities", "arguments": {}}},
-        bridge,
-    )
-    cap_data = cap_resp["result"]["structuredContent"]
-    assert cap_data["ok"] is True and "participantRoleMatrix" in cap_data["capabilities"]
+    assert len(tool_names) == 20, f"Expected 20 tools, got {len(tool_names)}: {tool_names}"
+    for req_t in ("aibo_claim_next_research_job", "aibo_submit_research_result", "aibo_search_workspace", "vos_get_capabilities", "vos_log_buyer_signal"):
+        assert req_t in tool_names
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
         tmp_db = tmp_path / "aibo.db"
         shutil.copy2(db.DB_PATH, tmp_db)
-        orig = (db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR)
+        orig_db = (db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR)
+        orig_outbox = research_queue.OUTBOX_DIR
         try:
             db.DATA_DIR = tmp_path
             db.DB_PATH = tmp_db
             db.SNAPSHOT_PATH = tmp_path / "aibo_snapshot.json"
             db.BACKUPS_DIR = tmp_path / "backups"
-            iso_bridge = VentureOSBridge(base_url=base_url, default_actor="gemini", use_http=False)
+            research_queue.OUTBOX_DIR = tmp_path / "outbox"
+            db.reset_to_seed()
+            domain_service.seed_sample_dataset(actor="founder")
+            db.save_autopilot_config({"enabled": True, "autoChainRecommendedGaps": True, "maxChainDepth": 2})
 
-            sample_id = "cand-mcp-self-test-widget"
-            db.upsert_idea(
-                {
-                    "id": sample_id,
-                    "name": "Self-Test B2B Telemetry Adapter for Modular Labs",
-                    "track": "Connected Hardware & IoT",
-                    "ideaKind": "product",
-                    "whatItIs": "Modular USB-C telemetry adapter for testing lab equipment benches.",
-                    "buyer": "Hardware QA lab managers",
-                    "knockouts": {"k1": True, "k2": True, "k3": True, "k4": True, "k5": True},
-                    "scores": {
-                        "bleedingBudget": 16,
-                        "speedToCash": 12,
-                        "channelReach": 11,
-                        "unitEcon": 8,
-                        "blackBoxPurity": 8,
-                        "gate0SpeedCost": 8,
-                        "ipPilotFit": 4,
-                        "softwareAiMoat": 8,
-                        "volumeSafety": 4,
-                    },
-                    "econ": {
-                        "sellPrice": 900,
-                        "landedBom": 200,
-                        "outsourcedMfg": 80,
-                        "pkgShip": 40,
-                        "capex": 1200,
-                        "initialInventory": 800,
-                        "targetMonthlyUnits": 12,
-                    },
-                },
-                prepend=True,
-            )
+            iso = VentureOSBridge(base_url=base_url, default_actor="antigravity", use_http=False)
 
-            q_resp = handle_rpc_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "tools/call",
-                    "params": {"name": "vos_query_ideas", "arguments": {"limit_status": "IN_LIMITS", "min_raw_score": 50, "limit": 5}},
-                },
-                iso_bridge,
-            )
-            q_data = q_resp["result"]["structuredContent"]
-            assert q_data["ok"] is True and q_data["returned"] >= 1
+            def _call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+                resp = handle_rpc_message(
+                    {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": name, "arguments": args}},
+                    iso,
+                )
+                assert resp and not resp["result"].get("isError"), f"{name} failed: {resp}"
+                return resp["result"]["structuredContent"]
 
-            dos_resp = handle_rpc_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 5,
-                    "method": "tools/call",
-                    "params": {"name": "vos_get_idea_dossier", "arguments": {"idea_id": sample_id}},
-                },
-                iso_bridge,
-            )
-            dos_data = dos_resp["result"]["structuredContent"]
-            assert dos_data["ok"] is True and dos_data["idea"]["id"] == sample_id
+            assert _call("vos_get_capabilities", {})["ok"] is True
+            assert _call("vos_query_ideas", {"limit": 10})["returned"] >= 1
+            assert _call("vos_get_idea_dossier", {"idea_id": "opp-soc2-drift"})["ok"] is True
+            assert _call("vos_log_belief_update", {"raw_observation": "Self-test surprise", "linked_idea_id": "opp-soc2-drift", "actor": "antigravity"})["ok"] is True
+            assert _call("vos_log_buyer_signal", {"name": "Example QA Co", "idea_id": "opp-soc2-drift", "status": "Pain Confirmed", "past_behavior": True, "spend_confirmed": True, "actor": "antigravity"})["momTestVerified"] is True
+            assert _call("vos_get_agent_runs", {"limit": 10})["count"] >= 2
 
-            b_resp = handle_rpc_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 6,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "vos_log_belief_update",
-                        "arguments": {
-                            "source_type": "buyer_call",
-                            "raw_observation": "Self-test buyer observation",
-                            "challenged_assumption": "Assumed 60-day payment terms",
-                            "rule_change_proposed": "Require 50% deposit PO",
-                            "linked_idea_id": sample_id,
-                            "actor": "gemini",
-                        },
-                    },
-                },
-                iso_bridge,
-            )
-            b_data = b_resp["result"]["structuredContent"]
-            assert b_data["ok"] is True and b_data["agentRun"]["actor"] == "gemini"
+            # Queue + Consultation + Schema-error recovery + Commit + Chaining
+            enq = _call("aibo_enqueue_research_job", {"job_type": "research_gap", "opportunity_id": "opp-soc2-drift", "target_runner": "antigravity"})
+            assert enq["ok"] and not enq["deduplicated"]
+            jid = enq["job"]["id"]
+            assert _call("aibo_list_research_queue", {"status": "queued"})["count"] >= 1
 
-            sig_resp = handle_rpc_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 7,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "vos_log_buyer_signal",
-                        "arguments": {
-                            "name": "Example Lab QA Partner LLC",
-                            "idea_id": sample_id,
-                            "status": "Pain Confirmed",
-                            "pain_quote": "Spending 6 hours/week logging bench runs manually",
-                            "budget_signal": 2500,
-                            "past_behavior": True,
-                            "spend_confirmed": True,
-                            "concrete_commitment": False,
-                            "actor": "gemini",
-                        },
-                    },
-                },
-                iso_bridge,
-            )
-            sig_data = sig_resp["result"]["structuredContent"]
-            assert sig_data["ok"] is True and sig_data["momTestVerified"] is True
-            assert sig_data["agentRun"]["action"] == "buyer_signal"
+            clm = _call("aibo_claim_next_research_job", {"worker_id": "self-test-worker", "runner_type": "antigravity_sidecar", "actor": "antigravity"})
+            assert clm["claimed"] is True and clm["jobId"] == jid
+            tok = clm["leaseToken"]
 
-            iso_runs = iso_bridge.vos_get_agent_runs({"limit": 10})
-            assert iso_runs["count"] >= 2
+            assert _call("aibo_heartbeat_research_job", {"job_id": jid, "lease_token": tok, "progress_message": "Self-test consulting Aibo"})["ok"] is True
+            assert _call("aibo_get_self_graph", {"job_id": jid})["ok"] is True
+            assert _call("aibo_search_workspace", {"query": "SOC2", "job_id": jid})["ok"] is True
+            assert _call("aibo_get_opportunity_context", {"opportunity_id": "opp-soc2-drift", "job_id": jid})["ok"] is True
+            assert _call("aibo_get_thoughts", {"job_id": jid})["ok"] is True
+            assert _call("aibo_get_patterns_and_graveyard", {"include_6d_gaps": True, "job_id": jid})["ok"] is True
+
+            # Invalid submit returns retryableInTurn=True without failing job
+            bad_sub = _call("aibo_submit_research_result", {"job_id": jid, "lease_token": tok, "payload": {"schema_version": "1.2", "verdict": "bogus"}})
+            assert bad_sub["ok"] is False and bad_sub["retryableInTurn"] is True
+
+            valid_payload = {
+                "schema_version": "1.2",
+                "job_id": jid,
+                "target_opportunity_id": "opp-soc2-drift",
+                "belief_id": "ev-soc2-assumed-price",
+                "verdict": "refuted",
+                "confidence_delta": -25,
+                "evidence_quotes": ["Incumbents bundle drift checks at $250/mo."],
+                "source_urls": ["https://example.org/soc2-pricing-study"],
+                "recommended_next_gap": "Audit whether SOC2 teams pay for standalone evidence exports.",
+            }
+            assert _call("aibo_preview_research_findings", {"payload": valid_payload, "job_id": jid})["ok"] is True
+            sub = _call("aibo_submit_research_result", {"job_id": jid, "lease_token": tok, "payload": valid_payload, "summary_markdown": "Verified pricing ceiling."})
+            assert sub["ok"] is True and sub["chainedJob"] is not None
+
+            # Direct write & fail tool check
+            assert _call("aibo_upsert_evidence_or_bet", {"entity_type": "note", "data": {"ideaId": "opp-soc2-drift", "body": "Self-test MCP note", "category": "DECISION"}})["ok"] is True
+            assert _call("aibo_ingest_research", {"payload": valid_payload, "dry_run": True})["ok"] is True
+            enq2 = _call("aibo_enqueue_research_job", {"job_type": "custom", "custom_brief": "Check SOC2 audit pricing tiers", "target_runner": "antigravity"})
+            clm2 = _call("aibo_claim_next_research_job", {"worker_id": "self-test-worker", "job_id": enq2["job"]["id"]})
+            assert _call("aibo_fail_research_job", {"job_id": clm2["jobId"], "lease_token": clm2["leaseToken"], "error_message": "Self-test fail", "retryable": False})["status"] == "failed"
+
+            # Verify consultation events were logged
+            full_j = db.get_research_job(jid, include_events=True)
+            consult_cnt = sum(1 for e in (full_j.get("events") or []) if e["eventType"] == "mcp_consult")
+            assert consult_cnt >= 6, f"Expected >=6 mcp_consult events, got {consult_cnt}"
         finally:
-            db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR = orig
+            db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR = orig_db
+            research_queue.OUTBOX_DIR = orig_outbox
 
     summary = {
         "ok": True,
-        "protocolVersion": PROTOCOL_VERSION,
+        "protocolVersion": "2025-03-26",
+        "toolsCount": len(tool_names),
         "toolsVerified": tool_names,
         "isolatedToolsCheck": "passed",
     }
@@ -725,8 +1197,8 @@ def run_self_test(base_url: str, actor: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Aibo Stdio JSON-RPC 2.0 MCP Server (stdlib only).")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"HTTP server base URL (default: {DEFAULT_BASE_URL}).")
-    parser.add_argument("--actor", default="gemini", help="Default actor for agent_runs traceability (default: gemini).")
-    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 6-tool self-test (zero live DB mutation) and exit.")
+    parser.add_argument("--actor", default="antigravity", help="Default actor for agent_runs traceability (default: antigravity).")
+    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 20-tool self-test (zero live DB mutation) and exit.")
     args = parser.parse_args(argv)
 
     if args.self_test:

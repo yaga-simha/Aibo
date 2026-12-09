@@ -37,6 +37,7 @@ const JS_FILES = [
   "resources.js",
   "decision_ui.js",
   "knowledge_ui.js",
+  "queue_ui.js",
   "demo_tour.js",
   "app.js",
 ];
@@ -227,6 +228,28 @@ synthetic_fixtures = [
         "flags": {},
         "scores": {},
         "econ": {"sellPrice": 90000, "landedBom": 35000, "outsourcedMfg": 12000, "pkgShip": 3000, "scrapPct": 5, "capex": 60000, "initialInventory": 40000, "liquidationPct": 40, "targetMonthlyUnits": 1}
+    },
+    {
+        "id": "cand-parity-promoted-empty",
+        "name": "Promoted Cloud DevOps Compliance Helper",
+        "track": "Developer & Data Tools",
+        "ideaKind": "product",
+        "reviewStatus": "inbox",
+        "parametricCell": "L01-A2-G1",
+        "timeToCash": "30 days",
+        "whatItIs": "DevOps pipeline compliance helper for capital markets teams.",
+        "buyer": "Engineering Leads ($400/mo)",
+        "competitors": "Manual scripts",
+        "demandSupply": "Teams lack automated audit trails",
+        "blackbox": "CLI exporter",
+        "moat": "Schema rules",
+        "sra": "Teams adopt CLI compliance checks",
+        "riskCatch": "Low ACV",
+        "sources": [],
+        "knockouts": {"k1": True, "k2": True, "k3": True, "k4": True, "k5": True},
+        "flags": {"isSoftwareOrDigital": True},
+        "scores": {},
+        "econ": {"sellPrice": 400, "landedBom": 30, "outsourcedMfg": 0, "pkgShip": 0, "scrapPct": 0, "capex": 800, "initialInventory": 0, "liquidationPct": 50, "targetMonthlyUnits": 10}
     }
 ]
 
@@ -249,6 +272,8 @@ synthetic_evidence = [
     {"id": "ev-p-1", "opportunityId": "cand-parity-saas-1", "opportunityIds": ["cand-parity-saas-1"], "claim": "Enterprise GRC costs $15k+/yr.", "category": "pricing", "confidence": "Verified", "riskWeight": 4, "evidenceMode": "desk"},
     {"id": "ev-p-2", "opportunityId": "cand-parity-saas-1", "opportunityIds": ["cand-parity-saas-1"], "claim": "CTOs pay $500/mo standalone.", "category": "pricing", "confidence": "Unknown", "riskWeight": 5, "evidenceMode": "market"},
     {"id": "ev-p-3", "opportunityId": "cand-parity-hw-1", "opportunityIds": ["cand-parity-hw-1"], "claim": "RS485 isolation fits enclosure.", "category": "feasibility", "confidence": "Contradicted", "riskWeight": 4, "evidenceMode": "desk"},
+    {"id": "ev-p-4", "opportunityId": "cand-parity-saas-1", "opportunityIds": ["cand-parity-saas-1"], "claim": "Seed CTOs reject $500/mo standalone pricing.", "category": "pricing", "confidence": "Verified", "riskWeight": 4, "evidenceMode": "market", "stance": "refutes", "contradictsId": "ev-p-2"},
+    {"id": "ev-p-5", "opportunityId": "cand-parity-ai-1", "opportunityIds": ["cand-parity-ai-1"], "claim": "Ops leads use spreadsheet macros weekly.", "category": "demand", "confidence": "Verified", "riskWeight": None, "evidenceMode": "desk"},
 ]
 synthetic_bets = [
     {"id": "bet-p-1", "opportunityId": "cand-parity-saas-1", "evidenceId": "ev-p-2", "hypothesis": "Test $500/mo CTO demand", "successMetric": ">= 2/5 pay", "status": "running"}
@@ -340,6 +365,7 @@ function main() {
 
     const jsEv = fromVm(Engine.evaluateCandidate(cand, fakeState));
     assert.equal(jsEv.rawScore, pyEv.rawScore, `${cand.id}.rawScore`);
+    assert.deepEqual(jsEv.effectiveScores, pyEv.effectiveScores, `${cand.id}.effectiveScores`);
     assert.equal(jsEv.effectiveScore, pyEv.effectiveScore, `${cand.id}.effectiveScore`);
     assert.equal(jsEv.effectiveReadiness, pyEv.effectiveReadiness, `${cand.id}.effectiveReadiness`);
     assert.equal(jsEv.limitStatus, pyEv.limitStatus, `${cand.id}.limitStatus`);
@@ -381,6 +407,7 @@ function main() {
     assertNumericEqual(jsMcda.personal_edge, py.mcda.personal_edge, `${cand.id}.mcda.personal_edge`);
     assertNumericEqual(jsMcda.market_pull, py.mcda.market_pull, `${cand.id}.mcda.market_pull`);
     assertNumericEqual(jsMcda.confidence, py.mcda.confidence, `${cand.id}.mcda.confidence`);
+    assertNumericEqual(jsMcda.research_coverage, py.mcda.research_coverage, `${cand.id}.mcda.research_coverage`);
     assertNumericEqual(jsMcda.effort, py.mcda.effort, `${cand.id}.mcda.effort`);
     assertNumericEqual(jsMcda.interest_fit, py.mcda.interest_fit, `${cand.id}.mcda.interest_fit`);
     assert.equal(jsMcda.quadrant, py.mcda.quadrant, `${cand.id}.mcda.quadrant`);
@@ -405,6 +432,8 @@ function main() {
   for (let i = 0; i < jsNba.length; i += 1) {
     assert.equal(jsNba[i].id, pyRef.nba[i].id, `nba[${i}].id`);
     assertNumericEqual(jsNba[i].voiScore, pyRef.nba[i].voiScore, `nba[${i}].voiScore`);
+    assertNumericEqual(jsNba[i].effortHours, pyRef.nba[i].effortHours, `nba[${i}].effortHours`);
+    assert.equal(Boolean(jsNba[i].hasRunningBet), Boolean(pyRef.nba[i].hasRunningBet), `nba[${i}].hasRunningBet`);
     assert.equal(jsNba[i].actionType, pyRef.nba[i].actionType, `nba[${i}].actionType`);
   }
 
@@ -416,10 +445,145 @@ function main() {
     assertNumericEqual(jsRepo[i].unitCost, pyRef.repo[i].unitCost, `repo[${i}].unitCost`);
   }
 
+  // P1-1 & 20-idea / 200-atom Scale Parity (Python meta_loader <-> Node engine.js)
+  const scalePy = `
+import json, sys
+sys.path.insert(0, ".")
+import meta_loader
+
+meta = meta_loader.load_meta_bundle()
+opp_substr = {
+    "id": "opp-wb-substr",
+    "name": "DevOps Capital Pipeline Monitor",
+    "track": "Developer & Data Tools",
+    "whatItIs": "DevOps workflow automation for capital markets engineering teams.",
+    "buyer": "DevOps Directors",
+    "scores": {"blackBoxPurity": 8, "gate0SpeedCost": 8, "ipPilotFit": 4, "bleedingBudget": 16, "speedToCash": 12, "channelReach": 11, "unitEcon": 8, "softwareAiMoat": 8, "volumeSafety": 4},
+    "econ": {"sellPrice": 500, "landedBom": 30, "capex": 500, "targetMonthlyUnits": 10},
+}
+opp_exact = {
+    **opp_substr,
+    "id": "opp-wb-exact",
+    "name": "Ops API Gateway Monitor",
+    "whatItIs": "Dedicated ops team API telemetry.",
+}
+sg_tok = {
+    "capitalCeiling": 15000, "runwayMonths": 9, "weeklyHoursAvailable": 18, "paybackHorizonDays": 45, "riskTolerance": "balanced",
+    "verifiableSkills": [{"id": "s1", "name": "ops"}],
+    "ownedAssets": [{"id": "a1", "name": "api"}],
+    "socialAgency": [],
+}
+sg_empty = {
+    "capitalCeiling": 15000, "runwayMonths": 9, "weeklyHoursAvailable": 18, "paybackHorizonDays": 45, "riskTolerance": "balanced",
+    "verifiableSkills": [], "ownedAssets": [], "socialAgency": [],
+}
+assumed_5 = [
+    {"id": f"ev-as-{i}", "opportunityId": "opp-wb-exact", "opportunityIds": ["opp-wb-exact"], "claim": f"Assumed claim {i}", "category": "demand", "confidence": "Assumed", "riskWeight": 5, "evidenceMode": "desk"}
+    for i in range(5)
+]
+desk_1 = [
+    {"id": "ev-desk-1", "opportunityId": "opp-wb-exact", "opportunityIds": ["opp-wb-exact"], "claim": "Desk stat", "category": "demand", "confidence": "Verified", "riskWeight": 5, "evidenceMode": "desk", "commitmentTier": "desk"}
+]
+cash_1 = [
+    {"id": "ev-cash-1", "opportunityId": "opp-wb-exact", "opportunityIds": ["opp-wb-exact"], "claim": "Signed PO", "category": "pricing", "confidence": "Verified", "riskWeight": 5, "evidenceMode": "market", "commitmentTier": "cash"}
+]
+
+# 20-idea / 200-atom scale set
+scale_opps = []
+scale_atoms = []
+for i in range(20):
+    oid = f"opp-scale-{i:02d}"
+    scale_opps.append({
+        "id": oid,
+        "name": f"Scale Venture {i} Telemetry",
+        "track": "SaaS & Workflow" if i % 2 == 0 else "Connected Hardware & IoT",
+        "oppStatus": "exploring",
+        "whatItIs": "Scale parity benchmark.",
+        "buyer": "Ops leads",
+        "requiredWeeklyHours": 10 + (i % 6),
+        "paybackDays": 20 + i,
+        "econ": {"sellPrice": 600 + i * 25, "landedBom": 40 + i * 5, "capex": 800 + i * 150, "targetMonthlyUnits": 10},
+        "scores": {},
+    })
+    for j in range(10):
+        aid = f"ev-scale-{i:02d}-{j}"
+        scale_atoms.append({
+            "id": aid,
+            "opportunityId": oid,
+            "opportunityIds": [oid],
+            "claim": f"Scale belief {i}-{j}",
+            "category": "pricing" if j % 2 == 0 else "demand",
+            "confidence": ["Unknown", "Assumed", "Verified", "Contradicted"][(i + j) % 4],
+            "riskWeight": 3 + ((i + j) % 3),
+            "evidenceMode": "market" if j % 2 == 0 else "desk",
+            "commitmentTier": "cash" if (i + j) % 4 == 2 and j == 0 else "",
+        })
+scale_bets = [
+    {"id": "bet-scale-run", "opportunityId": "opp-scale-00", "evidenceId": "ev-scale-00-0", "hypothesis": "Run pilot", "successMetric": ">=2", "timeBoxHours": 8, "status": "running"}
+]
+
+print(json.dumps({
+    "oppSubstr": opp_substr,
+    "oppExact": opp_exact,
+    "sgTok": sg_tok,
+    "sgEmpty": sg_empty,
+    "assumed5": assumed_5,
+    "desk1": desk_1,
+    "cash1": cash_1,
+    "mcdaSubstr": meta_loader.compute_opportunity_mcda(opp_substr, self_graph=sg_tok, evidence_atoms=[], meta=meta),
+    "mcdaExact": meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg_tok, evidence_atoms=[], meta=meta),
+    "mcdaNeutral": meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg_empty, evidence_atoms=[], meta=meta),
+    "mcdaAssumed5": meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg_tok, evidence_atoms=assumed_5, meta=meta),
+    "mcdaDesk1": meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg_tok, evidence_atoms=desk_1, meta=meta),
+    "mcdaCash1": meta_loader.compute_opportunity_mcda(opp_exact, self_graph=sg_tok, evidence_atoms=cash_1, meta=meta),
+    "scaleOpps": scale_opps,
+    "scaleAtoms": scale_atoms,
+    "scaleBets": scale_bets,
+    "scaleMcda": {o["id"]: meta_loader.compute_opportunity_mcda(o, self_graph=sg_tok, evidence_atoms=scale_atoms, bets=scale_bets, meta=meta) for o in scale_opps},
+    "scaleNba": meta_loader.rank_next_best_actions(scale_opps, self_graph=sg_tok, evidence_atoms=scale_atoms, bets=scale_bets, meta=meta),
+}, ensure_ascii=False))
+`;
+  const p1 = JSON.parse(execFileSync("python3", ["-c", scalePy], { cwd: APP_DIR, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 }));
+  const jsSubstr = fromVm(Engine.computeOpportunityMcda(p1.oppSubstr, p1.sgTok, []));
+  const jsExact = fromVm(Engine.computeOpportunityMcda(p1.oppExact, p1.sgTok, []));
+  const jsNeutral = fromVm(Engine.computeOpportunityMcda(p1.oppExact, p1.sgEmpty, []));
+  assert.equal(jsSubstr.personal_edge, p1.mcdaSubstr.personal_edge, "word-boundary substr personal_edge parity");
+  assert.equal(jsExact.personal_edge, p1.mcdaExact.personal_edge, "word-boundary exact personal_edge parity");
+  assert.ok(jsExact.personal_edge > jsSubstr.personal_edge, "Whole-word ops/api must score higher than false substring devops/capital");
+  assert.equal(jsNeutral.personal_edge, p1.mcdaNeutral.personal_edge, "empty leverage baseline parity");
+
+  const jsAssumed5 = fromVm(Engine.computeOpportunityMcda(p1.oppExact, p1.sgTok, p1.assumed5));
+  const jsDesk1 = fromVm(Engine.computeOpportunityMcda(p1.oppExact, p1.sgTok, p1.desk1));
+  const jsCash1 = fromVm(Engine.computeOpportunityMcda(p1.oppExact, p1.sgTok, p1.cash1));
+  assert.equal(jsAssumed5.confidence, p1.mcdaAssumed5.confidence);
+  assert.ok(jsAssumed5.confidence < 10, `5 Assumed atoms must stay <10% confidence, got ${jsAssumed5.confidence}`);
+  assert.equal(jsDesk1.confidence, p1.mcdaDesk1.confidence);
+  assert.equal(jsCash1.confidence, p1.mcdaCash1.confidence);
+  assert.ok(jsCash1.confidence > jsDesk1.confidence * 2, `Cash PO (${jsCash1.confidence}%) must lift confidence >2x Desk (${jsDesk1.confidence}%)`);
+
+  for (const so of p1.scaleOpps) {
+    const jsM = fromVm(Engine.computeOpportunityMcda(so, p1.sgTok, p1.scaleAtoms, p1.scaleBets));
+    const pyM = p1.scaleMcda[so.id];
+    assert.equal(jsM.personal_edge, pyM.personal_edge, `${so.id}.personal_edge`);
+    assert.equal(jsM.market_pull, pyM.market_pull, `${so.id}.market_pull`);
+    assert.equal(jsM.confidence, pyM.confidence, `${so.id}.confidence`);
+    assert.equal(jsM.effort, pyM.effort, `${so.id}.effort`);
+  }
+  const jsScaleNba = fromVm(Engine.rankNextBestActions(p1.scaleOpps, p1.sgTok, p1.scaleAtoms, p1.scaleBets));
+  assert.equal(jsScaleNba.length, p1.scaleNba.length, "20-idea/200-atom NBA count parity");
+  for (let i = 0; i < jsScaleNba.length; i += 1) {
+    assert.equal(jsScaleNba[i].id, p1.scaleNba[i].id, `scaleNba[${i}].id`);
+    assertNumericEqual(jsScaleNba[i].voiScore, p1.scaleNba[i].voiScore, `scaleNba[${i}].voiScore`);
+    assertNumericEqual(jsScaleNba[i].effortHours, p1.scaleNba[i].effortHours, `scaleNba[${i}].effortHours`);
+    assert.equal(Boolean(jsScaleNba[i].hasRunningBet), Boolean(p1.scaleNba[i].hasRunningBet), `scaleNba[${i}].hasRunningBet`);
+  }
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,
     candidatesVerified: testedCount,
+    scaleIdeasVerified: p1.scaleOpps.length,
+    scaleAtomsVerified: p1.scaleAtoms.length,
     resourceRepoVerified: jsRepo.length,
     maxDiff: 0,
   }, null, 2));

@@ -220,23 +220,42 @@ def update_self_graph(patch: dict[str, Any], actor: str = "founder") -> dict[str
     return saved
 
 
-def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
-    """Create or update an OpportunityNode. Strictly enforces non-empty kill_reason when status='killed'."""
-    if not isinstance(payload, dict):
-        raise ValueError("Opportunity payload must be a JSON object.")
-    oid = str(payload.get("id") or f"opp-{uuid.uuid4().hex[:8]}").strip()
-    existing_state = db.read_state_readonly()
-    prev = next((c for c in (existing_state.get("candidates") or []) if c.get("id") == oid), None)
-
-    merged: dict[str, Any] = copy.deepcopy(prev) if prev else {
-        "id": oid,
-        "track": "SaaS & Workflow",
-        "reviewStatus": "inbox",
-        "knockouts": {"k1": True, "k2": True, "k3": True, "k4": True, "k5": True},
-        "scores": {},
-        "econ": {
+def _default_econ_and_payback_for_track(track: str | None) -> tuple[dict[str, Any], int]:
+    t = str(track or "SaaS & Workflow").strip().lower()
+    if any(k in t for k in ("hardware", "iot", "hybrid", "physical", "supply")):
+        return (
+            {
+                "sellPrice": 600,
+                "landedBom": 220,
+                "outsourcedMfg": 45,
+                "pkgShip": 21,
+                "scrapPct": 5,
+                "capex": 2500,
+                "initialInventory": 1000,
+                "liquidationPct": 50,
+                "targetMonthlyUnits": 8,
+            },
+            60,
+        )
+    if any(k in t for k in ("service", "marketplace", "distribution")):
+        return (
+            {
+                "sellPrice": 600,
+                "landedBom": 100,
+                "outsourcedMfg": 100,
+                "pkgShip": 0,
+                "scrapPct": 5,
+                "capex": 1000,
+                "initialInventory": 0,
+                "liquidationPct": 50,
+                "targetMonthlyUnits": 8,
+            },
+            30,
+        )
+    return (
+        {
             "sellPrice": 500,
-            "landedBom": 20,
+            "landedBom": 88,
             "outsourcedMfg": 0,
             "pkgShip": 0,
             "scrapPct": 2,
@@ -245,6 +264,49 @@ def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[
             "liquidationPct": 50,
             "targetMonthlyUnits": 10,
         },
+        30,
+    )
+
+
+def _default_flags_and_cell_for_track(track: str | None) -> tuple[dict[str, bool], str]:
+    t = str(track or "SaaS & Workflow").strip().lower()
+    if any(k in t for k in ("hardware", "iot", "hybrid", "physical", "supply")):
+        return ({"requiresPhysicalHardwareOps": True, "isSoftwareOrDigital": False}, "L06-A5-G2")
+    if any(k in t for k in ("service", "marketplace", "distribution")):
+        return ({"requiresPhysicalHardwareOps": False, "isSoftwareOrDigital": False}, "L07-A8-G2")
+    return ({"requiresPhysicalHardwareOps": False, "isSoftwareOrDigital": True}, "L01-A2-G1")
+
+
+def _default_buyer_for_track(track: str | None) -> str:
+    t = str(track or "SaaS & Workflow").strip().lower()
+    if any(k in t for k in ("hardware", "iot", "hybrid", "physical", "supply")):
+        return "Operations & engineering team leads (pilot price TBD)"
+    if any(k in t for k in ("service", "marketplace", "distribution")):
+        return "B2B operations & procurement leads (pilot price TBD)"
+    if "developer" in t or "data" in t:
+        return "Engineering & platform team leads (pilot price TBD)"
+    if "ai" in t or "automation" in t:
+        return "Domain workflow & operations managers (pilot price TBD)"
+    return "Target B2B decision-makers (pilot price TBD)"
+
+
+def build_merged_candidate(payload: dict[str, Any], prev: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], str]:
+    """Build normalized candidate dictionary from OpportunityNode payload without committing."""
+    oid = str(payload.get("id") or (prev.get("id") if prev else "") or f"opp-{uuid.uuid4().hex[:8]}").strip()
+    init_track = str(payload.get("track") or (prev.get("track") if prev else "") or "SaaS & Workflow").strip()
+    default_econ, default_payback = _default_econ_and_payback_for_track(init_track)
+    default_flags, default_cell = _default_flags_and_cell_for_track(init_track)
+    merged: dict[str, Any] = copy.deepcopy(prev) if prev else {
+        "id": oid,
+        "track": init_track,
+        "reviewStatus": "inbox",
+        "parametricCell": default_cell,
+        "flags": default_flags,
+        "knockouts": {"k1": True, "k2": True, "k3": True, "k4": True, "k5": True},
+        "scores": {},
+        "econ": default_econ,
+        "paybackDays": default_payback,
+        "timeToCash": f"{default_payback} days",
         "dossier": {},
     }
 
@@ -252,6 +314,16 @@ def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[
         merged["name"] = str(payload.get("title") or payload.get("name") or merged.get("name") or "Untitled Opportunity").strip()
     if "track" in payload and payload["track"]:
         merged["track"] = str(payload["track"]).strip()
+    if isinstance(payload.get("flags"), dict):
+        merged["flags"] = {**(merged.get("flags") or {}), **payload["flags"]}
+    elif not isinstance(merged.get("flags"), dict) or not merged.get("flags"):
+        merged["flags"], _ = _default_flags_and_cell_for_track(merged.get("track"))
+    if "parametricCell" in payload or "parametric_cell" in payload:
+        cell_val = str(payload.get("parametricCell") or payload.get("parametric_cell") or "").strip()
+        if cell_val:
+            merged["parametricCell"] = cell_val
+    elif not str(merged.get("parametricCell") or "").strip():
+        _, merged["parametricCell"] = _default_flags_and_cell_for_track(merged.get("track"))
     if "problem_statement" in payload or "problemSolved" in payload or "whatItIs" in payload:
         prob = str(payload.get("problem_statement") or payload.get("problemSolved") or payload.get("whatItIs") or "").strip()
         if prob:
@@ -294,6 +366,22 @@ def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[
         merged["reviewStatus"] = "shortlisted"
     else:
         merged["reviewStatus"] = "inbox"
+
+    cur_scores = merged.get("scores")
+    if not isinstance(cur_scores, dict) or len(cur_scores) == 0 or not any(float(v or 0) > 0 for v in cur_scores.values()):
+        merged["scores"] = meta_loader.compute_heuristic_scores(merged)
+
+    return oid, merged, status
+
+
+def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    """Create or update an OpportunityNode. Strictly enforces non-empty kill_reason when status='killed'."""
+    if not isinstance(payload, dict):
+        raise ValueError("Opportunity payload must be a JSON object.")
+    oid = str(payload.get("id") or f"opp-{uuid.uuid4().hex[:8]}").strip()
+    existing_state = db.read_state_readonly()
+    prev = next((c for c in (existing_state.get("candidates") or []) if c.get("id") == oid), None)
+    oid, merged, status = build_merged_candidate({**payload, "id": oid}, prev=prev)
 
     saved_cand = db.upsert_idea(merged, prepend=(prev is None))
     act = db.normalize_actor(actor, default="founder")
@@ -376,6 +464,7 @@ def upsert_evidence(
     contradictions_found: list[dict[str, Any]] = []
     opp_id = str(payload.get("opportunityId") or payload.get("opportunity_id") or "").strip()
     existing_all = db.list_evidence(opp_id) if opp_id else []
+    existing_self = next((e for e in existing_all if e["id"] == payload.get("id")), None) if payload.get("id") else None
 
     if auto_detect_contradictions and opp_id and conf in ("Verified", "Contradicted", "Assumed"):
         import gemini_bridge  # local lazy import keeps clean layer DAG
@@ -385,15 +474,41 @@ def upsert_evidence(
         if contradictions_found and not payload.get("contradictsId") and not payload.get("contradicts_id"):
             payload = {**payload, "contradictsId": contradictions_found[0]["existingId"]}
 
-    saved = db.upsert_evidence({**payload, "confidence": conf, "category": cat, "evidenceMode": mode, "actor": act})
+    if "commitmentTier" in payload or "commitment_tier" in payload:
+        raw_tier = payload.get("commitmentTier") if payload.get("commitmentTier") is not None else payload.get("commitment_tier")
+        tier_norm = str(raw_tier or "").strip().lower()
+        commitment_tier = tier_norm if tier_norm in ("desk", "opinion", "time", "cash") else ""
+    else:
+        commitment_tier = str((existing_self or {}).get("commitmentTier") or "").strip().lower()
 
-    # If caller explicitly created a conflicting Verified/Contradicted fact, mark conflicting Assumed atoms as Contradicted
+    if "bayesianPriorPct" in payload or "bayesian_prior_pct" in payload:
+        bay_prior = payload.get("bayesianPriorPct") if "bayesianPriorPct" in payload else payload.get("bayesian_prior_pct")
+    else:
+        bay_prior = (existing_self or {}).get("bayesianPriorPct")
+
+    if "bayesianPosteriorPct" in payload or "bayesian_posterior_pct" in payload:
+        bay_post = payload.get("bayesianPosteriorPct") if "bayesianPosteriorPct" in payload else payload.get("bayesian_posterior_pct")
+    else:
+        bay_post = (existing_self or {}).get("bayesianPosteriorPct")
+
+    saved = db.upsert_evidence({
+        **payload,
+        "confidence": conf,
+        "category": cat,
+        "evidenceMode": mode,
+        "commitmentTier": commitment_tier,
+        "bayesianPriorPct": bay_prior,
+        "bayesianPosteriorPct": bay_post,
+        "actor": act,
+    })
+
+    # If caller explicitly created a conflicting Verified/Contradicted/refuting fact, mark conflicting Assumed/Unknown atoms as Contradicted
     flipped_ids: list[str] = []
-    if contradictions_found and conf in ("Verified", "Contradicted"):
+    if contradictions_found and (conf in ("Verified", "Contradicted") or str(payload.get("stance") or "").strip().lower() == "refutes"):
         for c_item in contradictions_found:
             ex_id = c_item["existingId"]
             ex_atom = next((e for e in existing_all if e["id"] == ex_id), None)
-            if ex_atom and ex_atom["confidence"] == "Assumed":
+            if ex_atom and ex_atom["confidence"] in ("Assumed", "Unknown"):
                 db.upsert_evidence({**ex_atom, "confidence": "Contradicted", "contradictsId": saved["id"], "actor": act})
                 flipped_ids.append(ex_id)
 
@@ -437,6 +552,7 @@ def resolve_validation_bet(
     status: str,
     outcome: str,
     update_evidence_confidence: str | None = None,
+    commitment_tier: str | None = None,
     actor: str = "founder",
 ) -> dict[str, Any]:
     bets = db.list_validation_bets()
@@ -453,8 +569,19 @@ def resolve_validation_bet(
         ev_list = db.list_evidence()
         target_ev = next((e for e in ev_list if e["id"] == cur["evidenceId"]), None)
         if target_ev:
+            ev_patch: dict[str, Any] = {
+                **target_ev,
+                "confidence": update_evidence_confidence,
+                "commitmentTier": (
+                    str(commitment_tier).strip().lower()
+                    if commitment_tier is not None and str(commitment_tier).strip()
+                    else target_ev.get("commitmentTier", "")
+                ),
+                "bayesianPriorPct": target_ev.get("bayesianPriorPct"),
+                "bayesianPosteriorPct": target_ev.get("bayesianPosteriorPct"),
+            }
             ev_res = upsert_evidence(
-                {**target_ev, "confidence": update_evidence_confidence},
+                ev_patch,
                 actor=actor,
                 auto_detect_contradictions=True,
             )
@@ -545,30 +672,39 @@ def promote_thought_to_opportunity(
 
     ov = overrides if isinstance(overrides, dict) else {}
     opp_id = str(ov.get("id") or f"opp-{uuid.uuid4().hex[:8]}").strip()
+    track = str(ov.get("track") or "SaaS & Workflow").strip()
     title = str(ov.get("title") or th["title"]).strip()
     prob = str(ov.get("problem_statement") or th["body"] or th["title"]).strip()
-    buyer = str(ov.get("target_buyer") or "Target B2B Buyers (to be defined)").strip()
+    raw_buyer = str(ov.get("target_buyer") or ov.get("coreBuyer") or ov.get("buyer") or "").strip()
+    buyer = raw_buyer or _default_buyer_for_track(track)
     tags = list(dict.fromkeys([*(th.get("tags") or []), *(ov.get("leverage_tags") or [])]))
     kc = ov.get("kill_criteria") or [
         {"id": "kc-1", "criterion": "Fewer than 3 of 8 target buyers confirm acute recurring pain", "triggered": False}
     ]
 
-    opp_res = upsert_opportunity(
-        {
-            "id": opp_id,
-            "title": title,
-            "problem_statement": prob,
-            "target_buyer": buyer,
-            "track": ov.get("track") or "SaaS & Workflow",
-            "status": ov.get("status") or "exploring",
-            "kill_criteria": kc,
-            "leverage_tags": tags,
-            "capital_required": ov.get("estimated_capital_usd", 1500),
-            "required_weekly_hours": ov.get("required_weekly_hours", 12),
-            "payback_days": ov.get("payback_days", 45),
-        },
-        actor=actor,
-    )
+    opp_payload: dict[str, Any] = {
+        "id": opp_id,
+        "title": title,
+        "problem_statement": prob,
+        "target_buyer": buyer,
+        "track": track,
+        "status": ov.get("status") or "exploring",
+        "kill_criteria": kc,
+        "leverage_tags": tags,
+        "required_weekly_hours": ov.get("required_weekly_hours", 12),
+    }
+    if "estimated_capital_usd" in ov and ov["estimated_capital_usd"] is not None:
+        opp_payload["capital_required"] = ov["estimated_capital_usd"]
+    elif "capital_required" in ov and ov["capital_required"] is not None:
+        opp_payload["capital_required"] = ov["capital_required"]
+    if "payback_days" in ov and ov["payback_days"] is not None:
+        opp_payload["payback_days"] = ov["payback_days"]
+    elif "paybackDays" in ov and ov["paybackDays"] is not None:
+        opp_payload["payback_days"] = ov["paybackDays"]
+    if isinstance(ov.get("econ"), dict):
+        opp_payload["econ"] = ov["econ"]
+
+    opp_res = upsert_opportunity(opp_payload, actor=actor)
 
     linked_ids = list(dict.fromkeys([*(th.get("linkedIdeaIds") or []), opp_id]))
     updated_th = db.upsert_thought({
@@ -589,11 +725,45 @@ def promote_thought_to_opportunity(
         "origin": "manual",
     })
 
+    seeded_evidence: list[dict[str, Any]] = []
+    if len(db.list_evidence(opp_id)) == 0:
+        for cat, rw, claim in (
+            (
+                "demand",
+                5,
+                "Target buyers experience recurring acute pain with this workflow and actively seek a better alternative.",
+            ),
+            (
+                "pricing",
+                4,
+                "Target buyers will pay the proposed pilot price standalone without requiring free bundling.",
+            ),
+        ):
+            ev_res = upsert_evidence(
+                {
+                    "opportunityId": opp_id,
+                    "opportunityIds": [opp_id],
+                    "claim": claim,
+                    "category": cat,
+                    "confidence": "Unknown",
+                    "riskWeight": rw,
+                    "evidenceMode": "market",
+                    "stance": "neutral",
+                },
+                actor=actor,
+                auto_detect_contradictions=False,
+            )
+            seeded_evidence.append(ev_res["evidence"])
+
+    ds = get_decision_state()
+    opp_view = next((o for o in ds["opportunities"] if o["id"] == opp_id), opp_res["opportunity"])
+
     return {
         "ok": True,
         "thought": updated_th,
-        "opportunity": opp_res["opportunity"],
+        "opportunity": opp_view,
         "link": link_rec,
+        "seededEvidence": seeded_evidence,
     }
 
 
@@ -661,6 +831,24 @@ def sync_gemma_synergies_to_links(actor: str = "local_gemma") -> dict[str, Any]:
     return {"ok": True, "importedCount": len(created), "links": created}
 
 
+def _join_parts(parts: list[Any], *, exclude: str = "", sep: str = " · ") -> str:
+    ex_low = str(exclude or "").strip().lower()
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in parts:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        low = s.lower()
+        if ex_low and low == ex_low:
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(s)
+    return sep.join(out)
+
+
 def _score_text_match(terms: list[str], hay_title: str, hay_body: str, tags: list[str] | None = None) -> tuple[int, str]:
     title_low = hay_title.lower()
     body_low = hay_body.lower()
@@ -684,9 +872,10 @@ def _score_text_match(terms: list[str], hay_title: str, hay_body: str, tags: lis
     if idx >= 0:
         start = max(0, idx - 55)
         end = min(len(hay_body), idx + 125)
-        snippet = ("..." if start > 0 else "") + hay_body[start:end].strip() + ("..." if end < len(hay_body) else "")
+        core = hay_body[start:end].strip(" \t\n\r·|")
+        snippet = (("..." if start > 0 and core else "") + core + ("..." if end < len(hay_body) and core else "")).strip()
     else:
-        snippet = hay_body[:160].strip()
+        snippet = hay_body[:160].strip(" \t\n\r·|")
     return score, snippet
 
 
@@ -714,16 +903,18 @@ def search_workspace(
             th_tags = [str(x).lower() for x in (th.get("tags") or [])]
             if tag_filter and not (tag_filter & set(th_tags)):
                 continue
-            body_txt = " | ".join([th.get("body") or "", th.get("kind") or "", th.get("status") or ""])
+            th_title = str(th.get("title") or "").strip()
+            body_txt = _join_parts([th.get("body"), th.get("kind"), th.get("status")], exclude=th_title)
             if not terms:
-                sc, snip = 10 + int(th.get("energyScore") or 3), (th.get("body") or th.get("title") or "")[:150]
+                sc = 10 + int(th.get("energyScore") or 3)
+                snip = (_join_parts([th.get("body")], exclude=th_title) or _join_parts([th.get("kind"), th.get("status")]))[:150]
             else:
-                sc, snip = _score_text_match(terms, th.get("title") or "", body_txt, th_tags)
+                sc, snip = _score_text_match(terms, th_title, body_txt, th_tags)
             if sc > 0:
                 results.append({
                     "type": "thought",
                     "id": th["id"],
-                    "title": th["title"],
+                    "title": th_title or th["id"],
                     "snippet": snip,
                     "badge": f"{th['kind']} · {th['status']}",
                     "status": th["status"],
@@ -744,24 +935,27 @@ def search_workspace(
         if tag_filter and not (tag_filter & set(c_tags)):
             continue
         dos = c.get("dossier") if isinstance(c.get("dossier"), dict) else {}
-        body_txt = " | ".join([
-            c.get("whatItIs") or "",
-            dos.get("problemSolved") or "",
-            dos.get("solutionDetail") or "",
-            c.get("buyer") or "",
-            c.get("moat") or "",
-            c.get("killReason") or "",
-            " ".join(str(kc.get("criterion") if isinstance(kc, dict) else kc) for kc in (c.get("killCriteria") or [])),
-        ])
+        opp_title = str(c.get("name") or c["id"]).strip()
+        kc_txt = " ".join(str(kc.get("criterion") if isinstance(kc, dict) else kc) for kc in (c.get("killCriteria") or []))
+        body_txt = _join_parts([
+            c.get("whatItIs"),
+            dos.get("problemSolved"),
+            dos.get("solutionDetail"),
+            c.get("buyer"),
+            c.get("moat"),
+            c.get("killReason"),
+            kc_txt,
+        ], exclude=opp_title)
         if not terms:
-            sc, snip = 15, (dos.get("problemSolved") or c.get("whatItIs") or "")[:150]
+            sc = 15
+            snip = _join_parts([dos.get("problemSolved"), c.get("whatItIs"), c.get("buyer")], exclude=opp_title)[:150]
         else:
-            sc, snip = _score_text_match(terms, c.get("name") or "", body_txt, c_tags)
+            sc, snip = _score_text_match(terms, opp_title, body_txt, c_tags)
         if sc > 0:
             results.append({
                 "type": ent_type,
                 "id": c["id"],
-                "title": c.get("name") or c["id"],
+                "title": opp_title,
                 "snippet": snip,
                 "badge": f"{'KILLED' if is_dead else st.upper()} · {c.get('track') or ''}",
                 "status": st,
@@ -774,17 +968,29 @@ def search_workspace(
     cand_name_map = {str(c.get("id") or ""): str(c.get("name") or "") for c in (state.get("candidates") or [])}
     if _want("evidence"):
         for ev in state.get("evidenceLedger") or []:
-            parent_names = " ".join(cand_name_map.get(oid, "") for oid in (ev.get("opportunityIds") or [ev.get("opportunityId") or ""]))
-            body_txt = " | ".join([ev.get("claim") or "", ev.get("category") or "", ev.get("confidence") or "", ev.get("sourceUrl") or "", ev.get("opportunityId") or "", parent_names])
+            claim_full = str(ev.get("claim") or "").strip()
+            ev_title = claim_full[:92]
+            parent_names = _join_parts(
+                [cand_name_map.get(oid, "") for oid in (ev.get("opportunityIds") or [ev.get("opportunityId") or ""])],
+                sep=", ",
+            )
+            body_txt = _join_parts([
+                claim_full if len(claim_full) > 92 else "",
+                parent_names,
+                ev.get("sourceUrl"),
+                ev.get("category"),
+                ev.get("confidence"),
+            ], exclude=ev_title)
             if not terms:
-                sc, snip = 12, (ev.get("claim") or "")[:150]
+                sc = 12
+                snip = (_join_parts([claim_full if len(claim_full) > 92 else "", parent_names, ev.get("sourceUrl")], exclude=ev_title) or _join_parts([ev.get("category"), ev.get("confidence")]))[:150]
             else:
-                sc, snip = _score_text_match(terms, ev.get("claim") or "", body_txt, [ev.get("category") or "", ev.get("confidence") or ""])
+                sc, snip = _score_text_match(terms, ev_title, body_txt, [ev.get("category") or "", ev.get("confidence") or ""])
             if sc > 0:
                 results.append({
                     "type": "evidence",
                     "id": ev["id"],
-                    "title": (ev.get("claim") or "")[:92],
+                    "title": ev_title,
                     "snippet": snip,
                     "badge": f"{ev.get('confidence')} · R{ev.get('riskWeight')}/5 · {ev.get('category')}",
                     "status": ev.get("confidence"),
@@ -797,17 +1003,24 @@ def search_workspace(
     if _want("bet"):
         for b in state.get("validationBets") or []:
             parent_name = cand_name_map.get(str(b.get("opportunityId") or ""), "")
-            body_txt = " | ".join([b.get("hypothesis") or "", b.get("successMetric") or "", b.get("outcome") or "", b.get("opportunityId") or "", parent_name])
-            title = b.get("title") or b.get("hypothesis") or b["id"]
+            title_full = str(b.get("title") or b.get("hypothesis") or b["id"]).strip()
+            b_title = title_full[:92]
+            body_txt = _join_parts([
+                b.get("hypothesis"),
+                b.get("successMetric"),
+                b.get("outcome"),
+                parent_name,
+            ], exclude=title_full)
             if not terms:
-                sc, snip = 9, (b.get("hypothesis") or "")[:150]
+                sc = 9
+                snip = (_join_parts([b.get("hypothesis"), b.get("successMetric"), parent_name], exclude=title_full))[:150]
             else:
-                sc, snip = _score_text_match(terms, title, body_txt, [b.get("status") or ""])
+                sc, snip = _score_text_match(terms, b_title, body_txt, [b.get("status") or ""])
             if sc > 0:
                 results.append({
                     "type": "bet",
                     "id": b["id"],
-                    "title": title[:92],
+                    "title": b_title,
                     "snippet": snip,
                     "badge": f"BET · {str(b.get('status') or 'planned').upper()}",
                     "status": b.get("status"),
@@ -819,16 +1032,18 @@ def search_workspace(
     # 5. Buyers & Entities
     if _want("entity"):
         for ent in state.get("entities") or []:
-            body_txt = " | ".join([ent.get("productOrReq") or "", ent.get("painQuote") or "", ent.get("notes") or "", ent.get("location") or ""])
+            ent_title = str(ent.get("name") or ent["id"]).strip()
+            body_txt = _join_parts([ent.get("productOrReq"), ent.get("painQuote"), ent.get("notes"), ent.get("location")], exclude=ent_title)
             if not terms:
-                sc, snip = 8, (ent.get("productOrReq") or ent.get("painQuote") or "")[:150]
+                sc = 8
+                snip = _join_parts([ent.get("productOrReq"), ent.get("painQuote"), ent.get("location")], exclude=ent_title)[:150]
             else:
-                sc, snip = _score_text_match(terms, ent.get("name") or "", body_txt, [ent.get("role") or ""])
+                sc, snip = _score_text_match(terms, ent_title, body_txt, [ent.get("role") or ""])
             if sc > 0:
                 results.append({
                     "type": "entity",
                     "id": ent["id"],
-                    "title": ent.get("name") or ent["id"],
+                    "title": ent_title,
                     "snippet": snip,
                     "badge": f"{ent.get('role') or 'Entity'} · {ent.get('status') or ''}",
                     "status": ent.get("status") or "",
@@ -840,16 +1055,17 @@ def search_workspace(
     # 6. Resources
     if _want("resource"):
         for r in state.get("resources") or []:
-            body_txt = " | ".join([r.get("spec") or "", r.get("category") or "", r.get("supplierHint") or ""])
+            r_title = str(r.get("name") or r["id"]).strip()
+            body_txt = _join_parts([r.get("spec"), r.get("category"), r.get("supplierHint")], exclude=r_title)
             if not terms:
                 sc, snip = 7, f"{r.get('category') or 'item'} · ${r.get('unitCost') or 0}"
             else:
-                sc, snip = _score_text_match(terms, r.get("name") or "", body_txt, [r.get("category") or ""])
+                sc, snip = _score_text_match(terms, r_title, body_txt, [r.get("category") or ""])
             if sc > 0:
                 results.append({
                     "type": "resource",
                     "id": r["id"],
-                    "title": r.get("name") or r["id"],
+                    "title": r_title,
                     "snippet": snip,
                     "badge": f"RESOURCE · ${r.get('unitCost') or 0}",
                     "status": r.get("category") or "",
@@ -872,17 +1088,22 @@ def _build_pattern_summary(
     idea_links: list[dict[str, Any]],
     state: dict[str, Any],
 ) -> dict[str, Any]:
+    opp_title_map = {str(o["id"]): str(o.get("title") or o["id"]) for o in opportunities}
+    th_title_map = {str(t["id"]): str(t.get("title") or t["id"]) for t in thoughts}
+
     # 1. Recurring Themes across Thoughts + Opportunities
     theme_map: dict[str, dict[str, Any]] = {}
     def _touch_theme(tag_raw: str, kind: str, item_id: str, item_title: str) -> None:
         tok = str(tag_raw or "").strip().lower()
         if len(tok) < 2:
             return
-        bucket = theme_map.setdefault(tok, {"theme": tok, "count": 0, "ideaIds": [], "thoughtIds": [], "titles": []})
+        bucket = theme_map.setdefault(tok, {"theme": tok, "count": 0, "ideaIds": [], "thoughtIds": [], "ideaTitles": [], "thoughtTitles": [], "titles": []})
         bucket["count"] += 1
         key = "ideaIds" if kind == "idea" else "thoughtIds"
+        tkey = "ideaTitles" if kind == "idea" else "thoughtTitles"
         if item_id not in bucket[key]:
             bucket[key].append(item_id)
+            bucket[tkey].append(item_title or item_id)
         if item_title and item_title not in bucket["titles"] and len(bucket["titles"]) < 5:
             bucket["titles"].append(item_title)
 
@@ -937,25 +1158,43 @@ def _build_pattern_summary(
                 if any(t in (f"{o['title']} {o['problem_statement']} {' '.join(o.get('leverageTags') or [])}".lower()) for t in toks)
             ]
             if len(matched) >= 2:
-                shared_leverage.append({"type": label, "label": txt, "ideaIds": matched, "count": len(matched)})
+                shared_leverage.append({
+                    "type": label,
+                    "label": txt,
+                    "ideaIds": matched,
+                    "ideaTitles": [opp_title_map.get(oid, oid) for oid in matched],
+                    "count": len(matched),
+                })
     for r in state.get("resources") or []:
         deps = r.get("dependentIdeaIds") or []
         if len(deps) >= 2:
-            shared_leverage.append({"type": "resource", "label": r["name"], "ideaIds": deps, "count": len(deps)})
+            shared_leverage.append({
+                "type": "resource",
+                "label": r["name"],
+                "ideaIds": deps,
+                "ideaTitles": [opp_title_map.get(oid, oid) for oid in deps],
+                "count": len(deps),
+            })
     shared_leverage.sort(key=lambda x: (-x["count"], x["type"], x["label"]))
 
-    # 4. Blind-Spot Patterns (recurring unknown/contradicted risk categories + constraint breaches)
+    # 4. Blind-Spot Patterns (recurring unknown/contradicted risk categories for active ideas only)
+    active_opp_ids = {str(o["id"]) for o in active}
     cat_risks: dict[str, dict[str, Any]] = {}
     for ev in evidence:
         if ev["confidence"] in ("Unknown", "Contradicted", "Assumed") and int(ev.get("riskWeight") or 3) >= 4:
+            raw_oids = ev.get("opportunityIds") or [ev.get("opportunityId")]
+            active_ev_oids = [str(oid) for oid in raw_oids if oid and str(oid) in active_opp_ids]
+            if not active_ev_oids:
+                continue
             cat = ev["category"]
-            b = cat_risks.setdefault(cat, {"category": cat, "gapCount": 0, "contradictions": 0, "ideaIds": []})
+            b = cat_risks.setdefault(cat, {"category": cat, "gapCount": 0, "contradictions": 0, "ideaIds": [], "ideaTitles": []})
             b["gapCount"] += 1
             if ev["confidence"] == "Contradicted":
                 b["contradictions"] += 1
-            for oid in (ev.get("opportunityIds") or [ev.get("opportunityId")]):
-                if oid and oid not in b["ideaIds"]:
+            for oid in active_ev_oids:
+                if oid not in b["ideaIds"]:
                     b["ideaIds"].append(oid)
+                    b["ideaTitles"].append(opp_title_map.get(oid, oid))
     blind_spots = sorted(cat_risks.values(), key=lambda x: (-x["contradictions"], -x["gapCount"], x["category"]))
 
     # 5. Constellation Graph Nodes & Edges

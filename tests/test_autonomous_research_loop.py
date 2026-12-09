@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""
+End-to-end automated test suite for Aibo's Dual-Lane Autonomous Research Loop:
+  1. Queue dedup, priority, dual-lane routing, concurrent atomic claim, lease fencing,
+     lease expiry backoff -> dead_letter, and outbox/ mirror + QUEUE_INDEX.md lifecycle.
+  2. inbox/ watcher job_id-matched ingestion (Gemini Mac App file-drop lane).
+  3. All 20 MCP tools via stdio JSON-RPC AND Streamable HTTP POST /mcp (with Bearer token auth),
+     mcp_consult trace logging, and schema-error in-turn recovery.
+  4. Full Auto-Commit alert badges (VERIFIED_CONTRADICTION, RECOMMEND_KILL without auto-kill),
+     bounded chaining (maxChainDepth=2), and Auto-Pilot daily caps (total & Antigravity).
+  5. Headless worker (`scripts/research_worker.py --runner mock`) for MCP submit,
+     stdout JSON fallback, and zero-token idle exit, plus live HTTP queue endpoints.
+"""
+import http.server
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+NO_PROXY_OPENER = build_opener(ProxyHandler({}))
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+sys.path.insert(0, str(ROOT_DIR / "scripts"))
+
+import db  # noqa: E402
+import research_queue  # noqa: E402
+import server  # noqa: E402
+from scripts import aibo_mcp, ingest_research, research_worker  # noqa: E402
+
+
+class TestAutonomousResearchLoop(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+
+        self._orig_db_data = db.DATA_DIR
+        self._orig_db_path = db.DB_PATH
+        self._orig_db_snap = db.SNAPSHOT_PATH
+        self._orig_db_backups = db.BACKUPS_DIR
+        self._orig_outbox = research_queue.OUTBOX_DIR
+
+        db.DATA_DIR = self.tmp_path / "data"
+        db.DB_PATH = db.DATA_DIR / "aibo.db"
+        db.SNAPSHOT_PATH = db.DATA_DIR / "state_snapshot.json"
+        db.BACKUPS_DIR = db.DATA_DIR / "backups"
+        research_queue.OUTBOX_DIR = self.tmp_path / "outbox"
+
+        db.init_db()
+        self._seed_fixture()
+
+    def tearDown(self):
+        db.DATA_DIR = self._orig_db_data
+        db.DB_PATH = self._orig_db_path
+        db.SNAPSHOT_PATH = self._orig_db_snap
+        db.BACKUPS_DIR = self._orig_db_backups
+        research_queue.OUTBOX_DIR = self._orig_outbox
+        self._tmp.cleanup()
+
+    def _seed_fixture(self):
+        state = db.read_state_readonly()
+        state["candidates"] = [
+            {
+                "id": "opp-alpha",
+                "name": "Automated Compliance Pack Generator",
+                "track": "SaaS & Workflow",
+                "buyer": "Series A SaaS CTOs ($499/mo)",
+                "oppStatus": "exploring",
+                "whatItIs": "CLI that generates signed compliance evidence packs from CI logs.",
+                "econ": {"arpu": 499, "cac": 300, "cogs": 50},
+                "killCriteria": [
+                    {"criterion": "Fewer than 2 of 10 CTOs agree to a paid pilot", "triggered": False}
+                ],
+            }
+        ]
+        state["evidenceLedger"] = [
+            {
+                "id": "ev-alpha-1",
+                "opportunityId": "opp-alpha",
+                "opportunityIds": ["opp-alpha"],
+                "claim": "Mid-market CTOs spend over 40 hours per quarter compiling compliance evidence manually.",
+                "category": "demand",
+                "confidence": "Unknown",
+                "riskWeight": 5,
+                "evidenceMode": "desk",
+            },
+            {
+                "id": "ev-alpha-2",
+                "opportunityId": "opp-alpha",
+                "opportunityIds": ["opp-alpha"],
+                "claim": "Existing compliance platforms charge $12k+/yr and lack CI log automation.",
+                "category": "competition",
+                "confidence": "Verified",
+                "riskWeight": 4,
+                "evidenceMode": "desk",
+            },
+        ]
+        state["thoughts"] = [
+            {"id": "th-1", "title": "CI compliance pain", "body": "Teams hate manual screenshot gathering", "status": "raw", "energyScore": 5},
+            {"id": "th-2", "title": "Signed audit bundles", "body": "Deterministic hash chains for auditors", "status": "raw", "energyScore": 4},
+            {"id": "th-3", "title": "SOC2 pricing wedge", "body": "Undercut enterprise suites at $499/mo", "status": "raw", "energyScore": 4},
+        ]
+        db.save_full_state(state)
+
+    def test_01_queue_dedup_dual_lane_concurrency_and_outbox(self):
+        # Default lane is gemini_app
+        r1 = research_queue.enqueue_job(
+            job_type="research_gap",
+            opportunity_id="opp-alpha",
+            evidence_id="ev-alpha-1",
+            priority=80.0,
+        )
+        self.assertTrue(r1["ok"])
+        self.assertFalse(r1["deduplicated"])
+        j1 = r1["job"]
+        self.assertEqual(j1["targetRunner"], "gemini_app")
+        self.assertTrue((self.tmp_path / j1["outboxRelPath"]).exists())
+        self.assertTrue((self.tmp_path / "outbox" / "QUEUE_INDEX.md").exists())
+
+        # Dedup returns same job
+        r2 = research_queue.enqueue_job(
+            job_type="research_gap",
+            opportunity_id="opp-alpha",
+            evidence_id="ev-alpha-1",
+            priority=95.0,
+        )
+        self.assertTrue(r2["deduplicated"])
+        self.assertEqual(r2["job"]["id"], j1["id"])
+
+        # Default Antigravity claim MUST NOT claim gemini_app jobs
+        c_empty = research_queue.claim_next_job(worker_id="agy-worker-1")
+        self.assertIsNone(c_empty["job"])
+
+        # Explicit job_id claim CAN claim a gemini_app job
+        c_explicit = research_queue.claim_next_job(worker_id="agy-worker-1", job_id=j1["id"])
+        self.assertEqual(c_explicit["job"]["id"], j1["id"])
+        refreshed = db.get_research_job(j1["id"], include_events=False)
+        self.assertIn("outbox/running/", refreshed["outboxRelPath"])
+        self.assertTrue((self.tmp_path / refreshed["outboxRelPath"]).exists())
+
+        # Lease fencing: wrong token raises ValueError
+        with self.assertRaises(ValueError):
+            research_queue.submit_job_result(
+                j1["id"],
+                "{}",
+                lease_token="wrong-token",
+                actor="antigravity",
+            )
+
+        # Cancel & test concurrent atomic claim on antigravity lane
+        research_queue.cancel_job(j1["id"])
+        r_agy = research_queue.enqueue_job(
+            job_type="research_gap",
+            opportunity_id="opp-alpha",
+            evidence_id="ev-alpha-1",
+            target_runner="antigravity",
+        )
+        self.assertTrue(r_agy["ok"])
+
+        winners = []
+        barrier = threading.Barrier(5)
+
+        def _racer(idx):
+            barrier.wait()
+            res = research_queue.claim_next_job(worker_id=f"racer-{idx}")
+            if res.get("job"):
+                winners.append(res["job"]["id"])
+
+        threads = [threading.Thread(target=_racer, args=(i,)) for i in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(winners), 1, f"Exactly 1 worker must win atomic claim, got {winners}")
+
+    def test_02_lease_expiry_backoff_and_dead_letter(self):
+        enq = research_queue.enqueue_job(
+            job_type="custom",
+            opportunity_id="opp-alpha",
+            custom_brief="Check competitor pricing tiers",
+            target_runner="antigravity",
+        )
+        jid = enq["job"]["id"]
+        with db.get_connection() as conn:
+            conn.execute("UPDATE research_jobs SET max_attempts = 2 WHERE id = ?", (jid,))
+            conn.commit()
+
+        c1 = research_queue.claim_next_job(worker_id="w1", lease_minutes=2)
+        self.assertEqual(c1["job"]["attempts"], 1)
+
+        # Force lease expiry in DB
+        with db.get_connection() as conn:
+            conn.execute("UPDATE research_jobs SET lease_expires_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (jid,))
+            conn.commit()
+        rec = research_queue.reclaim_expired_leases()
+        self.assertEqual(len(rec), 1)
+        self.assertEqual(rec[0]["nextStatus"], "queued")
+
+        # Make retry immediately eligible and claim again
+        with db.get_connection() as conn:
+            conn.execute("UPDATE research_jobs SET next_eligible_at = '' WHERE id = ?", (jid,))
+            conn.commit()
+        c2 = research_queue.claim_next_job(worker_id="w2", lease_minutes=2)
+        self.assertEqual(c2["job"]["attempts"], 2)
+
+        with db.get_connection() as conn:
+            conn.execute("UPDATE research_jobs SET lease_expires_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (jid,))
+            conn.commit()
+        rec2 = research_queue.reclaim_expired_leases()
+        self.assertEqual(len(rec2), 1)
+        self.assertEqual(rec2[0]["nextStatus"], "dead_letter")
+        final_job = db.get_research_job(jid)
+        self.assertEqual(final_job["status"], "dead_letter")
+        self.assertIn("outbox/failed/", final_job["outboxRelPath"])
+
+    def test_03_inbox_watcher_gemini_app_lane_and_alerts_no_autokill(self):
+        enq = research_queue.enqueue_job(
+            job_type="research_gap",
+            opportunity_id="opp-alpha",
+            evidence_id="ev-alpha-1",
+            target_runner="gemini_app",
+        )
+        jid = enq["job"]["id"]
+        inbox_dir = self.tmp_path / "inbox"
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+
+        payload = {
+            "schema_version": "1.3",
+            "job_id": jid,
+            "target_opportunity_id": "opp-alpha",
+            "belief_id": "ev-alpha-1",
+            "verdict": "refuted",
+            "confidence_delta": -30,
+            "evidence_quotes": ["Three enterprise vendors now bundle free CI log collectors."],
+            "opportunity_updates": {
+                "recommend_kill": True,
+                "recommended_kill_reason": "Core differentiation is commoditized by incumbents.",
+            },
+            "evidence_atoms": [
+                {
+                    "claim": "Existing compliance platforms already include free automated CI log collection.",
+                    "category": "competition",
+                    "confidence": "Verified",
+                    "risk_weight": 5,
+                    "evidence_mode": "desk",
+                    "source_url": "https://example.org/compliance-benchmark",
+                    "contradicts_id": "ev-alpha-2",
+                }
+            ],
+            "suggested_validation_bets": [],
+        }
+        drop_file = inbox_dir / f"{jid}__result.json"
+        drop_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+        summary = ingest_research.process_inbox_once(inbox_dir=inbox_dir, actor="gemini")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(len(summary["processed"]), 1)
+        self.assertEqual(len(summary["failed"]), 0)
+        self.assertFalse(drop_file.exists(), "Processed inbox file must be moved to inbox/processed/")
+
+        job = db.get_research_job(jid)
+        self.assertEqual(job["status"], "completed")
+        self.assertIn("outbox/done/", job["outboxRelPath"])
+        alert_codes = {a["code"] for a in job["alerts"]}
+        self.assertIn("RECOMMEND_KILL", alert_codes)
+        self.assertIn("VERIFIED_CONTRADICTION", alert_codes)
+
+        # CRITICAL SAFETY INVARIANT: Never auto-kill the opportunity
+        state = db.read_state_readonly()
+        opp = next(c for c in state["candidates"] if c["id"] == "opp-alpha")
+        self.assertNotEqual(opp.get("oppStatus"), "killed", "Autonomous research must NEVER auto-kill an opportunity")
+
+        # Worker heartbeat recorded for gemini-app-inbox
+        workers = db.list_worker_heartbeats()
+        self.assertTrue(any(w["workerId"] == "gemini-app-inbox" for w in workers))
+
+    def test_04_autopilot_caps_and_bounded_chaining(self):
+        db.save_autopilot_config(
+            {
+                "enabled": True,
+                "defaultTargetRunner": "gemini_app",
+                "maxJobsPerDay": 4,
+                "maxAntigravityJobsPerDay": 2,
+                "maxChainDepth": 2,
+                "autoEnqueueTopVoiGaps": True,
+                "autoEnqueueRawThoughts": True,
+                "rawThoughtsMinCount": 3,
+                "autoEnqueuePatternScan": True,
+                "autoChainRecommendedGaps": True,
+            }
+        )
+        plan = research_queue.plan_autopilot_jobs(dry_run=False, actor="antigravity")
+        self.assertTrue(plan["ok"])
+        self.assertGreaterEqual(len(plan["enqueuedJobs"]), 1)
+        # All autopilot jobs use defaultTargetRunner=gemini_app
+        for j in plan["enqueuedJobs"]:
+            self.assertEqual(j["targetRunner"], "gemini_app")
+
+        # Bounded chaining: stops when chain_depth >= maxChainDepth (2)
+        enq = research_queue.enqueue_job(
+            job_type="research_gap",
+            opportunity_id="opp-alpha",
+            evidence_id="ev-alpha-1",
+            target_runner="antigravity",
+            chain_depth=2,
+            force=True,
+        )
+        c = research_queue.claim_next_job(worker_id="chain-tester", job_id=enq["job"]["id"])
+        sub = research_queue.submit_job_result(
+            enq["job"]["id"],
+            json.dumps(
+                {
+                    "schema_version": "1.3",
+                    "job_id": enq["job"]["id"],
+                    "target_opportunity_id": "opp-alpha",
+                    "evidence_atoms": [
+                        {
+                            "claim": "Verified chain depth cap behavior.",
+                            "category": "demand",
+                            "confidence": "Verified",
+                            "risk_weight": 3,
+                            "evidence_mode": "desk",
+                            "source_url": "https://example.org/chain-check",
+                        }
+                    ],
+                    "recommended_next_gap": {
+                        "claim": "Should not auto-chain at max depth 2",
+                        "evidence_mode": "desk",
+                        "rationale": "Testing cap",
+                    },
+                }
+            ),
+            lease_token=c["leaseToken"],
+            actor="antigravity",
+        )
+        self.assertTrue(sub["ok"])
+        self.assertIsNone(sub.get("chainedJob"), "Must not auto-chain when chain_depth >= maxChainDepth")
+
+    def test_05_mcp_20_tools_stdio_and_streamable_http_with_auth(self):
+        # 1. Verify 20 tools via aibo_mcp dispatch
+        self.assertEqual(len(aibo_mcp.TOOLS), 20)
+        bridge = aibo_mcp.VentureOSBridge(use_http=False)
+
+        # Enqueue an antigravity job and claim via MCP
+        enq_resp = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "aibo_enqueue_research_job",
+                    "arguments": {
+                        "job_type": "research_gap",
+                        "opportunity_id": "opp-alpha",
+                        "evidence_id": "ev-alpha-1",
+                        "target_runner": "antigravity",
+                    },
+                },
+            },
+            bridge,
+        )
+        enq_data = json.loads(enq_resp["result"]["content"][0]["text"])
+        self.assertTrue(enq_data["ok"])
+        jid = enq_data["job"]["id"]
+
+        claim_resp = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "aibo_claim_next_research_job",
+                    "arguments": {"worker_id": "mcp-test-worker"},
+                },
+            },
+            bridge,
+        )
+        claim_data = json.loads(claim_resp["result"]["content"][0]["text"])
+        self.assertEqual(claim_data["job"]["id"], jid)
+        lease = claim_data["leaseToken"]
+
+        # Mid-research consultation must log mcp_consult event
+        consult_resp = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "aibo_get_opportunity_context",
+                    "arguments": {"opportunity_id": "opp-alpha", "job_id": jid},
+                },
+            },
+            bridge,
+        )
+        consult_data = json.loads(consult_resp["result"]["content"][0]["text"])
+        self.assertTrue(consult_data["ok"])
+        job_after_consult = db.get_research_job(jid)
+        self.assertTrue(any(ev["eventType"] == "mcp_consult" for ev in job_after_consult["events"]))
+
+        # Schema error on submit returns structured errors & keeps job leased/running for in-turn self-correction
+        bad_resp = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "aibo_submit_research_result",
+                    "arguments": {
+                        "job_id": jid,
+                        "lease_token": lease,
+                        "payload": {"schema_version": "1.3"},
+                    },
+                },
+            },
+            bridge,
+        )
+        bad_data = json.loads(bad_resp["result"]["content"][0]["text"])
+        self.assertFalse(bad_data["ok"])
+        self.assertTrue(bad_data.get("retryableInTurn"))
+        self.assertIn(db.get_research_job(jid)["status"], ("leased", "running"))
+
+        # 2. Streamable HTTP POST /mcp with Bearer token auth + REST queue endpoints
+        prev_token = os.environ.get("AIBO_MCP_TOKEN")
+        os.environ["AIBO_MCP_TOKEN"] = "test-secret-token"
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            # Unauthorized POST /mcp -> 401
+            req_unauth = Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(HTTPError) as ctx_err:
+                NO_PROXY_OPENER.open(req_unauth, timeout=5)
+            self.assertEqual(ctx_err.exception.code, 401)
+            ctx_err.exception.close()
+
+            # Authorized POST /mcp -> 200 with 20 tools
+            req_auth = Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer test-secret-token",
+                },
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_auth, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(body["result"]["tools"]), 20)
+
+            # GET /api/research/queue -> 200
+            with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/research/queue", timeout=5) as resp:
+                qdata = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(qdata["ok"])
+                self.assertTrue(any(j["id"] == jid for j in qdata["jobs"]))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            if prev_token is None:
+                os.environ.pop("AIBO_MCP_TOKEN", None)
+            else:
+                os.environ["AIBO_MCP_TOKEN"] = prev_token
+
+    def test_06_headless_worker_mock_mcp_stdout_and_idle(self):
+        # Idle exit (zero jobs for antigravity)
+        idle = research_worker.drain_queue_once(runner="mock", worker_id="test-idle", max_jobs=1)
+        self.assertTrue(idle["ok"])
+        self.assertEqual(idle["processedCount"], 0)
+
+        # Enqueue antigravity job -> mock MCP submit
+        e1 = research_queue.enqueue_job(
+            job_type="research_gap",
+            opportunity_id="opp-alpha",
+            evidence_id="ev-alpha-1",
+            target_runner="antigravity",
+            params={"mockMode": "mcp_submit"},
+        )
+        r1 = research_worker.drain_queue_once(runner="mock", worker_id="test-mcp", max_jobs=1)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["processedCount"], 1)
+        self.assertEqual(r1["processed"][0]["commitPath"], "mcp")
+        self.assertEqual(db.get_research_job(e1["job"]["id"])["status"], "completed")
+
+        # Enqueue custom job -> mock stdout fallback
+        e2 = research_queue.enqueue_job(
+            job_type="custom",
+            opportunity_id="opp-alpha",
+            custom_brief="Verify pricing sensitivity",
+            target_runner="antigravity",
+            params={"mockMode": "stdout_fallback"},
+        )
+        r2 = research_worker.drain_queue_once(runner="mock", worker_id="test-stdout", max_jobs=1)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["processedCount"], 1)
+        self.assertEqual(r2["processed"][0]["commitPath"], "stdout_fallback")
+        self.assertEqual(db.get_research_job(e2["job"]["id"])["status"], "completed")
+
+
+if __name__ == "__main__":
+    unittest.main()

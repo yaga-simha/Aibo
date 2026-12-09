@@ -1747,6 +1747,31 @@
     };
   }
 
+  function resolveEffectiveScores(candidate, profile, buyers) {
+    const c = candidate || {};
+    const stored = (c.scores && typeof c.scores === "object") ? c.scores : {};
+    const allZeroOrMissing = !Object.keys(stored).length || RUBRIC.every((item) => Number(stored[item.key] || 0) <= 0);
+    if (allZeroOrMissing) {
+      const heur = computeHeuristicDetails(c, profile, buyers);
+      const base = { ...(heur.scores || {}) };
+      for (const item of RUBRIC) {
+        const k = item.key;
+        const val = stored[k];
+        if (val !== undefined && val !== null && Number(val || 0) > 0) {
+          base[k] = pyRound(clamp(val, 0, item.max));
+        }
+      }
+      return base;
+    }
+    const out = {};
+    for (const item of RUBRIC) {
+      const k = item.key;
+      const val = stored[k];
+      out[k] = pyRound(clamp(val ?? 0, 0, item.max));
+    }
+    return out;
+  }
+
   function evaluateCandidate(candidate, stateOrProfile, buyersArg, experimentsArg) {
     const isStateObj =
       stateOrProfile &&
@@ -1776,7 +1801,8 @@
     const mismatchDetails = detectProfileMismatchDetails(c, profile);
     const mismatches = mismatchDetails.map((d) => d.message);
     const limitInfo = classifyLimitStatus(c, profile);
-    const scoreBreakdown = computeRawScore(c);
+    const effectiveScores = resolveEffectiveScores(c, profile, buyers);
+    const scoreBreakdown = computeRawScore({ ...c, scores: effectiveScores });
     const evidence = computeEvidenceLevel(c, buyers, experiments);
 
     const rawScore = scoreBreakdown.total;
@@ -1913,6 +1939,7 @@
       limitStatus: limitInfo.limitStatus,
       limitReasons: limitInfo.limitReasons,
       rawScore,
+      effectiveScores,
       scoreBreakdown,
       evidence,
       effectiveReadiness,
@@ -2061,7 +2088,16 @@
       }
     }
 
-    const totalPhase1Cap = Number(CAPITAL_BREACH_CURVE.baselineCap ?? PROFILE_DEFAULTS.hardCap ?? 25000);
+    const rawSgCap = state?.selfGraph?.capitalCeiling ?? state?.selfGraph?.capital_ceiling;
+    const rawProfCap = state?.profile?.hardCap;
+    const resolvedCap = Number(
+      rawSgCap !== undefined && rawSgCap !== null && rawSgCap !== ""
+        ? rawSgCap
+        : (rawProfCap !== undefined && rawProfCap !== null && rawProfCap !== ""
+          ? rawProfCap
+          : (CAPITAL_BREACH_CURVE.baselineCap ?? PROFILE_DEFAULTS.hardCap ?? 25000))
+    );
+    const totalPhase1Cap = Number.isFinite(resolvedCap) && resolvedCap >= 0 ? resolvedCap : 25000;
     const businessCap = totalPhase1Cap;
     const netBusinessBalance = Math.max(0, businessCap + pilotRevenue - totalBusinessOutflow);
 
@@ -2079,6 +2115,7 @@
     });
 
     return {
+      hardCap: businessCap,
       totalPhase1Cap,
       businessCap,
       survivalReserve: Number(PROFILE_DEFAULTS.survivalReserve ?? 0),
@@ -2209,24 +2246,54 @@
   }
 
   const _STOP_LEV = new Set(["and", "the", "for", "with"]);
-  function _extractLeverageTokens(item) {
-    let raw = "";
-    if (typeof item === "string") {
-      raw = item;
-    } else if (item && typeof item === "object") {
-      const keys = ["name", "domain", "category", "network", "distribution_reach", "distributionReach", "notes"];
-      raw = keys.map((k) => String(item[k] || "")).join(" ");
-      if (Array.isArray(item.keywords)) raw += " " + item.keywords.map((x) => String(x)).join(" ");
+  const _COMMITMENT_TIER_WEIGHTS = {
+    opinion: 0.25,
+    desk: 0.45,
+    time: 0.75,
+    cash: 1.0
+  };
+
+  function _tokenizeWithSingulars(raw, filterStop = true) {
+    const parts = String(raw || "").toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+    const out = [];
+    const seen = new Set();
+    for (const p of parts) {
+      if (filterStop && _STOP_LEV.has(p)) continue;
+      if (!seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+      if (p.length >= 4 && p.endsWith("s")) {
+        const sing = p.slice(0, -1);
+        if (sing.length >= 3 && (!filterStop || !_STOP_LEV.has(sing)) && !seen.has(sing)) {
+          seen.add(sing);
+          out.push(sing);
+        }
+      }
     }
-    const matches = raw.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
-    return matches.filter((p) => !_STOP_LEV.has(p));
+    return out;
+  }
+
+  function _extractLeverageTokens(item) {
+    if (typeof item === "string") {
+      return _tokenizeWithSingulars(item, true);
+    }
+    if (item && typeof item === "object") {
+      const keys = ["name", "domain", "category", "network", "distribution_reach", "distributionReach", "notes"];
+      let raw = keys.map((k) => String(item[k] || "")).join(" ");
+      if (Array.isArray(item.keywords)) raw += " " + item.keywords.map((x) => String(x)).join(" ");
+      return _tokenizeWithSingulars(raw, true);
+    }
+    return [];
   }
 
   function computeOpportunityMcda(opp, selfGraph, evidenceAtoms, bets, profile, buyers, experiments) {
     const sg = selfGraph && typeof selfGraph === "object" ? selfGraph : getDefaultSelfGraph();
     const oid = String(opp?.id || "");
     const ev = evaluateCandidate(opp, { profile, buyers: buyers || [], experiments: experiments || [] });
-    const scores = (opp && typeof opp.scores === "object" && opp.scores) || {};
+    const scores = (ev.effectiveScores && typeof ev.effectiveScores === "object")
+      ? ev.effectiveScores
+      : ((opp && typeof opp.scores === "object" && opp.scores) || {});
     const ue = ev.unitEcon || {};
 
     const linkedAtoms = [];
@@ -2259,6 +2326,7 @@
       levRaw.map((x) => String(x)).join(" "),
       (opp?.tags || []).map((x) => String(x)).join(" ")
     ].join(" ").toLowerCase();
+    const oppTokens = new Set(_tokenizeWithSingulars(oppHay, false));
 
     const skills = sg.verifiableSkills || sg.verifiable_skills || [];
     const assets = sg.ownedAssets || sg.owned_assets || [];
@@ -2267,9 +2335,9 @@
 
     let levScore = 24.75;
     if (skills.length || assets.length || agency.length) {
-      const skillHits = skills.filter((it) => _extractLeverageTokens(it).some((t) => oppHay.includes(t))).length;
-      const assetHits = assets.filter((it) => _extractLeverageTokens(it).some((t) => oppHay.includes(t))).length;
-      const agencyHits = agency.filter((it) => _extractLeverageTokens(it).some((t) => oppHay.includes(t))).length;
+      const skillHits = skills.filter((it) => _extractLeverageTokens(it).some((t) => oppTokens.has(t))).length;
+      const assetHits = assets.filter((it) => _extractLeverageTokens(it).some((t) => oppTokens.has(t))).length;
+      const agencyHits = agency.filter((it) => _extractLeverageTokens(it).some((t) => oppTokens.has(t))).length;
       const sPart = skills.length ? 20 * Math.min(1, skillHits / Math.max(1, Math.min(2, skills.length))) : 10;
       const agPart = agency.length ? 15 * Math.min(1, agencyHits / Math.max(1, Math.min(2, agency.length))) : 7.5;
       const asPart = assets.length ? 10 * Math.min(1, assetHits / Math.max(1, Math.min(2, assets.length))) : 5;
@@ -2279,14 +2347,14 @@
     let interestFit = 50;
     let interestDelta = 0;
     if (interests.length) {
-      const intHits = interests.filter((it) => _extractLeverageTokens(it).some((t) => oppHay.includes(t))).length;
-      interestFit = Math.round(Math.max(0, Math.min(100, (intHits / Math.max(1, Math.min(3, interests.length))) * 100)));
+      const intHits = interests.filter((it) => _extractLeverageTokens(it).some((t) => oppTokens.has(t))).length;
+      interestFit = pyRound(Math.max(0, Math.min(100, (intHits / Math.max(1, Math.min(3, interests.length))) * 100)));
       interestDelta = (interestFit - 50) * 0.16;
     }
 
     const mismatches = ev.mismatches || [];
     const edgeFitBonus = mismatches.length === 0 ? 10 : -15 * mismatches.length;
-    const personalEdge = Math.round(Math.max(0, Math.min(100, execScore + levScore + edgeFitBonus + interestDelta)));
+    const personalEdge = pyRound(Math.max(0, Math.min(100, execScore + levScore + edgeFitBonus + interestDelta)));
 
     const commPts =
       Math.max(0, Math.min(20, Number(scores.bleedingBudget || 0))) +
@@ -2301,27 +2369,60 @@
     const verMkt = linkedAtoms.filter((a) => mktCats.has(String(a.category || "").toLowerCase()) && a.confidence === "Verified").length;
     const conMkt = linkedAtoms.filter((a) => mktCats.has(String(a.category || "").toLowerCase()) && a.confidence === "Contradicted").length;
     const mktEvDelta = Math.min(18, 6 * verMkt) - Math.min(30, 12 * conMkt);
-    const marketPull = Math.round(Math.max(0, Math.min(100, commScore + gmBonus + mktEvDelta)));
+    const marketPull = pyRound(Math.max(0, Math.min(100, commScore + gmBonus + mktEvDelta)));
 
-    const contradictedCnt = linkedAtoms.filter((a) => a.confidence === "Contradicted").length;
+    const contradictedIds = new Set(
+      linkedAtoms
+        .filter((a) => String(a.confidence || "") === "Contradicted" && a.id)
+        .map((a) => String(a.id))
+    );
+    const contradictedCnt = linkedAtoms.filter((a) => String(a.confidence || "") === "Contradicted").length;
+    let activeRefuteOnlyCnt = 0;
+    let resolvedW = 0;
+    let totalW = 0;
     let confRaw = 0;
+    let researchCoverage = 0;
     if (linkedAtoms.length) {
-      let totalW = 0;
       let weightedSum = 0;
       for (const a of linkedAtoms) {
-        const w = Math.max(1, Math.min(5, Number(a.riskWeight !== undefined ? a.riskWeight : (a.risk_weight ?? 3))));
+        const w = Math.max(1, Math.min(5, Number(a.riskWeight ?? a.risk_weight ?? 3)));
         const confS = String(a.confidence || "Unknown");
-        const coef = confS === "Verified" ? 1 : (confS === "Assumed" ? 0.35 : 0);
+        const stance = String(a.stance || "neutral").trim().toLowerCase();
+        let coef = 0;
+        if (confS === "Contradicted" || stance === "refutes") {
+          coef = 0;
+        } else if (confS === "Verified") {
+          const mode = String(a.evidenceMode || a.evidence_mode || "desk").trim().toLowerCase();
+          let tier = String(a.commitmentTier || a.commitment_tier || "").trim().toLowerCase();
+          if (!(tier in _COMMITMENT_TIER_WEIGHTS)) {
+            tier = mode === "market" ? "time" : "desk";
+          }
+          coef = _COMMITMENT_TIER_WEIGHTS[tier];
+        } else if (confS === "Assumed") {
+          coef = 0.05;
+        }
+        if (confS === "Verified" || confS === "Contradicted") {
+          resolvedW += w;
+        }
+        if (stance === "refutes" && confS !== "Contradicted") {
+          const cTarget = String(a.contradictsId || a.contradicts_id || "").trim();
+          if (!cTarget || !contradictedIds.has(cTarget)) {
+            activeRefuteOnlyCnt += 1;
+          }
+        }
         totalW += w;
         weightedSum += w * coef;
       }
-      confRaw = (weightedSum / Math.max(5, totalW)) * 100 - 15 * contradictedCnt;
+      const penalty = 15 * contradictedCnt + 10 * activeRefuteOnlyCnt;
+      confRaw = (weightedSum / Math.max(5, totalW)) * 100 - penalty;
+      researchCoverage = pyRound(Math.max(0, Math.min(100, (resolvedW / Math.max(5, totalW)) * 100)));
     } else {
       const passedBets = linkedBets.filter((b) => String(b.status || "").toLowerCase() === "passed").length;
       const evLvl = Number(ev.evidence?.level || 0);
       confRaw = Math.min(40, evLvl * 10 + passedBets * 15);
+      researchCoverage = 0;
     }
-    const confidence = Math.round(Math.max(0, Math.min(100, confRaw)));
+    const confidence = pyRound(Math.max(0, Math.min(100, confRaw)));
 
     const cEval = evaluateSelfGraphConstraints(opp, sg, profile);
     const met = cEval.metrics;
@@ -2331,7 +2432,7 @@
     const capRatio = Math.min(1.5, Number(met.capitalRequired) / capLim);
     const hrsRatio = Math.min(1.5, Number(met.weeklyHours) / hrsLim);
     const pbRatio = Math.min(1.5, Number(met.paybackDays) / pbLim);
-    const effort = Math.round(Math.max(0, Math.min(100, (0.4 * capRatio + 0.35 * hrsRatio + 0.25 * pbRatio) * 66.6667)));
+    const effort = pyRound(Math.max(0, Math.min(100, (0.4 * capRatio + 0.35 * hrsRatio + 0.25 * pbRatio) * 66.6667)));
 
     let quadrant = "ELIMINATE_OR_DEFER";
     if (marketPull >= 50 && personalEdge >= 50) quadrant = "PRIME_WEDGE";
@@ -2343,8 +2444,8 @@
       const ra = a.confidence === "Contradicted" ? 2 : (a.confidence === "Unknown" ? 1 : 0);
       const rb = b.confidence === "Contradicted" ? 2 : (b.confidence === "Unknown" ? 1 : 0);
       if (rb !== ra) return rb - ra;
-      const wa = Number(a.riskWeight !== undefined ? a.riskWeight : (a.risk_weight ?? 3));
-      const wb = Number(b.riskWeight !== undefined ? b.riskWeight : (b.risk_weight ?? 3));
+      const wa = Number(a.riskWeight ?? a.risk_weight ?? 3);
+      const wb = Number(b.riskWeight ?? b.risk_weight ?? 3);
       if (wb !== wa) return wb - wa;
       return String(a.id || "").localeCompare(String(b.id || ""));
     });
@@ -2353,6 +2454,7 @@
       personal_edge: personalEdge,
       market_pull: marketPull,
       confidence,
+      research_coverage: researchCoverage,
       effort,
       interest_fit: interestFit,
       quadrant,
@@ -2380,9 +2482,13 @@
 
     const betByEv = new Map();
     for (const b of bets || []) {
-      if (b && typeof b === "object" && (b.evidenceId || b.evidence_id)) {
-        const eid = String(b.evidenceId || b.evidence_id);
-        if (!betByEv.has(eid)) betByEv.set(eid, b);
+      if (!b || typeof b !== "object") continue;
+      const eid = String(b.evidenceId || b.evidence_id || "").trim();
+      if (!eid) continue;
+      const bStatus = String(b.status || "").trim().toLowerCase();
+      const prevB = betByEv.get(eid);
+      if (!prevB || (bStatus === "running" && String(prevB.status || "").trim().toLowerCase() !== "running")) {
+        betByEv.set(eid, b);
       }
     }
 
@@ -2408,16 +2514,22 @@
       const mcda = mcdaById.get(bestOid);
       const cChk = cById.get(bestOid);
 
-      const rw = Math.max(1, Math.min(5, Math.round(Number(a.riskWeight !== undefined ? a.riskWeight : (a.risk_weight ?? 3)))));
+      const rw = Math.max(1, Math.min(5, Math.round(Number(a.riskWeight ?? a.risk_weight ?? 3))));
       const conf = String(a.confidence || "Unknown");
       const u = conf === "Contradicted" ? 1.6 : (conf === "Unknown" ? 1.25 : 0.85);
       const viability = Math.max(0.25, (0.5 * mcda.market_pull + 0.5 * mcda.personal_edge) / 100);
       const cFit = cChk.passes ? 1 : 0.45;
-      const voiScore = Math.round(viability * (rw * rw) * u * cFit * 100) / 10;
 
       const mode = String(a.evidenceMode || a.evidence_mode || "desk").trim().toLowerCase();
       const actionType = mode === "desk" ? "gemini_research" : "validation_bet";
       const exBet = betByEv.get(String(a.id || ""));
+      const hasRunningBet = Boolean(exBet && String(exBet.status || "").trim().toLowerCase() === "running");
+      const rawTbh = exBet ? (exBet.timeBoxHours ?? exBet.time_box_hours) : null;
+      const tbhNum = rawTbh !== null && rawTbh !== undefined && Number.isFinite(Number(rawTbh)) ? Number(rawTbh) : 0;
+      const effortHours = tbhNum > 0 ? tbhNum : (mode === "desk" ? 2.0 : 4.0);
+      const effortDivisor = Math.sqrt(Math.max(0.5, effortHours));
+      const betMultiplier = hasRunningBet ? 0.4 : 1.0;
+      const voiScore = pyRound((viability * (rw * rw) * u * cFit * betMultiplier / effortDivisor) * 100) / 10;
 
       ranked.push({
         id: `nba-${a.id}`,
@@ -2430,6 +2542,8 @@
         riskWeight: rw,
         evidenceMode: mode,
         voiScore,
+        effortHours: pyRound(effortHours, 1),
+        hasRunningBet,
         actionType,
         constraintPasses: Boolean(cChk.passes),
         existingBetId: exBet ? String(exBet.id || "") : null
@@ -2484,6 +2598,7 @@
     detectProfileMismatches,
     detectProfileMismatchDetails,
     computeRawScore,
+    resolveEffectiveScores,
     computeEvidenceLevel,
     computeCapitalCeiling,
     computeConservativeAlive,
