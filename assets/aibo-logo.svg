@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 224 56" fill="none" role="img" aria-label="Aibo Partner #1 Logo">
+  <style>
+    .tile { fill: #0F172A; stroke: #334155; }
+    .tile-ink { stroke: #F8FAFC; }
+    .tile-dot { fill: #F8FAFC; }
+    .wordmark { fill: #0F172A; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; font-weight: 700; font-size: 23px; letter-spacing: -0.03em; }
+    .sub { fill: #475569; font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace; font-weight: 600; font-size: 9.5px; letter-spacing: 0.14em; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #F8FAFC; stroke: #CBD5E1; }
+      .tile-ink { stroke: #0F172A; }
+      .tile-dot { fill: #0F172A; }
+      .wordmark { fill: #F8FAFC; }
+      .sub { fill: #94A3B8; }
+    }
+  </style>
+  <rect class="tile" x="4" y="6" width="44" height="44" rx="10" stroke-width="1"/>
+  <path class="tile-ink" d="M26 16.5L15.5 39M26 16.5L36.5 39" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="tile-ink" d="M20.4 32.2H31.6" stroke-width="2.9" stroke-linecap="round"/>
+  <circle class="tile-dot" cx="26" cy="25.8" r="1.9"/>
+  <text class="wordmark" x="62" y="30">Aibo</text>
+  <text class="sub" x="63" y="43.5">PARTNER #1</text>
+</svg>

@@ -1,0 +1,111 @@
+{
+  "version": "1.0.0",
+  "description": "Generic ecosystem entity roles, relations, 5-scale scoring rubric, weight presets, integration sequence templates, and cluster rules.",
+  "validRoles": ["Supplier", "Vendor", "Distributor", "Buyer", "Integrator"],
+  "validRelations": ["supplier", "vendor", "distributor", "buyer", "integrator"],
+  "roleToDefaultRelation": {
+    "Supplier": "supplier",
+    "Vendor": "vendor",
+    "Distributor": "distributor",
+    "Buyer": "buyer",
+    "Integrator": "integrator"
+  },
+  "entityScoreDimensions": [
+    { "key": "priceValue", "short": "P", "label": "Price Value (1-5)", "min": 1, "max": 5, "default": 3 },
+    { "key": "reliability", "short": "R", "label": "Reliability / SLA (1-5)", "min": 1, "max": 5, "default": 3 },
+    { "key": "responsiveness", "short": "S", "label": "Responsiveness (1-5)", "min": 1, "max": 5, "default": 3 },
+    { "key": "moqFlex", "short": "M", "label": "Low-MoQ / Flexibility (1-5)", "min": 1, "max": 5, "default": 3 },
+    { "key": "proximitySafety", "short": "L", "label": "Strategic & Channel Fit (1-5)", "min": 1, "max": 5, "default": 3 }
+  ],
+  "weightPresets": {
+    "balanced": {
+      "label": "BALANCED (Default)",
+      "weights": { "priceValue": 0.25, "reliability": 0.25, "responsiveness": 0.15, "moqFlex": 0.15, "proximitySafety": 0.20 }
+    },
+    "lowest_cost": {
+      "label": "COST_PRIORITY (Margin Focus)",
+      "weights": { "priceValue": 0.45, "reliability": 0.15, "responsiveness": 0.10, "moqFlex": 0.20, "proximitySafety": 0.10 }
+    },
+    "proto_speed": {
+      "label": "PROTOTYPE_SPEED (Lead & Response)",
+      "weights": { "priceValue": 0.10, "reliability": 0.25, "responsiveness": 0.35, "moqFlex": 0.15, "proximitySafety": 0.15 }
+    },
+    "low_moq": {
+      "label": "LOW_MOQ_FLEX (Small-Batch Friendly)",
+      "weights": { "priceValue": 0.15, "reliability": 0.20, "responsiveness": 0.15, "moqFlex": 0.40, "proximitySafety": 0.10 }
+    },
+    "channel_fit": {
+      "label": "STRATEGIC_FIT (Channel & Risk)",
+      "weights": { "priceValue": 0.15, "reliability": 0.20, "responsiveness": 0.15, "moqFlex": 0.10, "proximitySafety": 0.40 }
+    }
+  },
+  "integrationSequenceTemplates": {
+    "mechanicalKeywords": ["physical", "machined", "cad", "enclosure", "packaging", "hardware", "kitting"],
+    "mechanical": [
+      {
+        "step": 1,
+        "phase": "Design Spec & 3-Supplier Quotes",
+        "partyRole": "Supplier",
+        "detail": "Benchmark unit pricing, tolerances, and small-batch MOQs."
+      },
+      {
+        "step": 2,
+        "phase": "Finishing & Standard Components",
+        "partyRole": "Vendor / Distributor",
+        "detail": "Source off-the-shelf fasteners, packaging, and finishing."
+      },
+      {
+        "step": 3,
+        "phase": "Assembly & Proof Demo",
+        "partyRole": "Founder / Team",
+        "detail": "Assemble evaluation unit and record repeatable quality demo."
+      },
+      {
+        "step": 4,
+        "phase": "Pilot Delivery & Feedback",
+        "partyRole": "Buyer / Integrator",
+        "detail": "Ship pilot batch and log empirical customer feedback."
+      }
+    ],
+    "hybrid": [
+      {
+        "step": 1,
+        "phase": "Core Stack & API / Module Sourcing",
+        "partyRole": "Distributor / Vendor",
+        "detail": "Provision cloud APIs, datasets, or off-the-shelf modules."
+      },
+      {
+        "step": 2,
+        "phase": "Integration & Packaging",
+        "partyRole": "Supplier / Vendor",
+        "detail": "Build core workflow, connector, or enclosure assembly."
+      },
+      {
+        "step": 3,
+        "phase": "End-to-End Verification",
+        "partyRole": "Founder / Team",
+        "detail": "Run reproducible QA checks and generate buyer-ready output."
+      },
+      {
+        "step": 4,
+        "phase": "Controlled Customer Pilot",
+        "partyRole": "Buyer / Integrator",
+        "detail": "Deploy shadow or low-risk pilot to confirm willingness to pay."
+      }
+    ]
+  },
+  "linkingRules": [],
+  "fallbackSupplyLinks": [],
+  "fallbackDemandLinks": [],
+  "ecosystemClusterRules": [
+    {
+      "whenAllKnockoutsPass": false,
+      "clusterKey": "eco-archived",
+      "clusterLabel": "ARCHIVED // KNOCKOUT FAILED"
+    }
+  ],
+  "defaultEcosystemCluster": {
+    "clusterKey": "eco-general",
+    "clusterLabel": "ECO // GENERAL NETWORK"
+  }
+}

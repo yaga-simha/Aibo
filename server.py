@@ -1,0 +1,838 @@
+#!/usr/bin/env python3
+"""
+Aibo — Zero-Dependency Local HTTP API & Dashboard Server (Python stdlib)
+Serves the dashboard UI directly at `/` on port 8790 and persists all state in SQLite +
+offline Ollama Gemma local correlation endpoints.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import sys
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+APP_DIR = Path(__file__).resolve().parent
+DATA_DIR = APP_DIR / "data"
+HYGIENE_REPORT_PATH = DATA_DIR / "hygiene_report.json"
+DEFAULT_PORT = 8790
+WORKSPACE_ID = hashlib.sha1(str(APP_DIR).encode("utf-8")).hexdigest()[:12]
+
+for sub in (APP_DIR, APP_DIR / "research", APP_DIR / "scripts"):
+    if str(sub) not in sys.path:
+        sys.path.insert(0, str(sub))
+
+import cache_store  # noqa: E402
+import db  # noqa: E402
+import domain_service  # noqa: E402
+import gap_planner  # noqa: E402
+import gemini_bridge  # noqa: E402
+import ingest_ideas  # noqa: E402
+import local_hygiene  # noqa: E402
+import meta_loader  # noqa: E402
+
+
+def _sha1_etag(payload_bytes: bytes) -> str:
+    return '"' + hashlib.sha1(payload_bytes).hexdigest()[:16] + '"'
+
+
+def _compute_state_etag(state: dict[str, Any]) -> str:
+    raw = json.dumps(state, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return _sha1_etag(raw)
+
+
+class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, directory=str(APP_DIR), **kwargs)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        if os.environ.get("VOS_QUIET_LOGS") == "1":
+            return
+        super().log_message(format, *args)
+
+    def end_headers(self) -> None:
+        self.send_header("X-Workspace-Id", WORKSPACE_ID)
+        super().end_headers()
+
+    def _send_json(
+        self,
+        data: Any,
+        status: int = 200,
+        etag: str | None = None,
+        cache_control: str = "no-store",
+    ) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        if etag is None and status == 200:
+            etag = _sha1_etag(raw)
+        if etag and status == 200:
+            inm = str(self.headers.get("If-None-Match") or "").strip()
+            if inm == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_control)
+                self.end_headers()
+                return
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        if not raw:
+            return {}
+        obj = json.loads(raw.decode("utf-8"))
+        return obj if isinstance(obj, dict) else {"payload": obj}
+
+    def _actor_from_req(self, body: dict[str, Any] | None = None, default: str = "founder") -> str:
+        hdr = str(self.headers.get("X-Aibo-Actor") or self.headers.get("X-Venture-Actor") or "").strip()
+        raw = hdr or (str((body or {}).get("actor") or "").strip()) or default
+        return db.normalize_actor(raw, default=default)
+
+    def _clean_path(self) -> tuple[str, dict[str, list[str]]]:
+        parsed = urllib.parse.urlparse(self.path)
+        clean = parsed.path
+        if clean.startswith("/Aibo/"):
+            clean = clean[len("/Aibo") :]
+        elif clean == "/Aibo":
+            clean = "/"
+        return clean, urllib.parse.parse_qs(parsed.query)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path, qs = self._clean_path()
+        try:
+            if path == "/api/health":
+                stats = db.get_stats()
+                self._send_json({
+                    "ok": True,
+                    "service": "aibo",
+                    "workspaceId": WORKSPACE_ID,
+                    "appDir": str(APP_DIR),
+                    "dbPath": str(db.DB_PATH),
+                    "stats": stats,
+                })
+                return
+
+            if path == "/api/meta":
+                meta = meta_loader.load_meta_bundle()
+                self._send_json({"ok": True, "meta": meta, "workspaceId": WORKSPACE_ID}, cache_control="no-cache")
+                return
+
+            if path == "/api/capabilities":
+                caps = meta_loader.load_capabilities()
+                stats = db.get_stats()
+                self._send_json({"ok": True, "capabilities": caps, "stats": stats, "workspaceId": WORKSPACE_ID})
+                return
+
+            if path == "/api/state":
+                state = db.get_full_state()
+                etag = _compute_state_etag(state)
+                self._send_json({"ok": True, "exists": True, "state": state, "workspaceId": WORKSPACE_ID}, etag=etag, cache_control="no-cache")
+                return
+
+            if path == "/api/cache/status":
+                state = db.read_state_readonly()
+                res_items = db.list_resources()
+                st_etag = _compute_state_etag(state)
+                rs_etag = _sha1_etag(json.dumps(res_items, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+                self._send_json({
+                    "ok": True,
+                    "workspaceId": WORKSPACE_ID,
+                    "stateEtag": st_etag,
+                    "resourcesEtag": rs_etag,
+                    "ideasCount": len(state.get("candidates") or []),
+                })
+                return
+
+            if path == "/api/research-cursor":
+                cur_path = APP_DIR / "research" / "research_cursor.json"
+                if not cur_path.is_file():
+                    self._send_json({"ok": True, "exists": False, "cursor": None})
+                    return
+                cur_obj = json.loads(cur_path.read_text(encoding="utf-8"))
+                self._send_json({"ok": True, "exists": True, "cursor": cur_obj})
+                return
+
+            if path == "/api/clusters":
+                summary = db.get_cluster_summary()
+                self._send_json({"ok": True, **summary})
+                return
+
+            if path == "/api/resources":
+                items = db.list_resources()
+                self._send_json({"ok": True, "resources": items, "count": len(items)})
+                return
+
+            if path == "/api/entities":
+                role_filter = str((qs.get("role") or [""])[0] or "").strip()
+                items = db.list_entities(role=role_filter or None)
+                self._send_json({"ok": True, "entities": items, "count": len(items)})
+                return
+
+            if path == "/api/belief-updates":
+                limit = int((qs.get("limit") or ["100"])[0] or 100)
+                items = db.list_belief_updates(limit=limit)
+                self._send_json({"ok": True, "beliefUpdates": items, "count": len(items)})
+                return
+
+            if path == "/api/agent-runs":
+                limit = int((qs.get("limit") or ["50"])[0] or 50)
+                actor = str((qs.get("actor") or [""])[0] or "").strip() or None
+                action = str((qs.get("action") or [""])[0] or "").strip() or None
+                runs = db.list_agent_runs(limit=limit, actor=actor, action=action)
+                self._send_json({"ok": True, "agentRuns": runs, "count": len(runs)})
+                return
+
+            if path in ("/api/gaps", "/api/gaps/6d"):
+                count = int((qs.get("count") or ["40"])[0] or 40)
+                shards = int((qs.get("shards") or ["8"])[0] or 8)
+                bins = int((qs.get("bins") or ["5"])[0] or 5)
+                plan = gap_planner.compute_6d_gap_plan(count=count, shards=shards, bins=bins)
+                self._send_json(plan)
+                return
+
+            if path == "/api/gemma/status":
+                ollama_url = str((qs.get("ollamaUrl") or [local_hygiene.DEFAULT_OLLAMA_URL])[0])
+                embed_model = str((qs.get("embedModel") or [""])[0] or "").strip() or None
+                llm_model = str((qs.get("llmModel") or [""])[0] or "").strip() or None
+                memory_profile = str((qs.get("profile") or qs.get("memoryProfile") or ["auto"])[0] or "auto").strip()
+                st = local_hygiene.check_ollama_status(
+                    ollama_url=ollama_url,
+                    embed_model=embed_model,
+                    llm_model=llm_model,
+                    memory_profile=memory_profile,
+                )
+                self._send_json(st)
+                return
+
+            if path == "/api/hygiene/report":
+                if not HYGIENE_REPORT_PATH.is_file():
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "available": False,
+                            "wedges": [],
+                            "wedgeChampions": [],
+                            "correlatedPairs": [],
+                            "nearDuplicates": [],
+                            "knockoutSuspects": [],
+                            "resourceCanonicalization": {"proposedFamilies": []},
+                        },
+                        cache_control="no-cache",
+                    )
+                    return
+                raw_txt = HYGIENE_REPORT_PATH.read_text(encoding="utf-8")
+                obj = json.loads(raw_txt)
+                if isinstance(obj, dict):
+                    obj.setdefault("ok", True)
+                    obj["available"] = True
+                self._send_json(obj, cache_control="no-cache")
+                return
+
+            if path == "/api/decision/state":
+                overrides: dict[str, Any] = {}
+                if "capitalCeiling" in qs:
+                    overrides["capitalCeiling"] = float(qs["capitalCeiling"][0])
+                if "weeklyHoursAvailable" in qs:
+                    overrides["weeklyHoursAvailable"] = float(qs["weeklyHoursAvailable"][0])
+                if "paybackHorizonDays" in qs:
+                    overrides["paybackHorizonDays"] = int(float(qs["paybackHorizonDays"][0]))
+                if "riskTolerance" in qs:
+                    overrides["riskTolerance"] = str(qs["riskTolerance"][0])
+                if "runwayMonths" in qs:
+                    overrides["runwayMonths"] = float(qs["runwayMonths"][0])
+                ds = domain_service.get_decision_state(constraint_overrides=overrides or None)
+                self._send_json(ds, cache_control="no-cache")
+                return
+
+            if path == "/api/gemini/prompt":
+                opp_id = str((qs.get("opportunityId") or [""])[0] or "").strip()
+                if not opp_id:
+                    self._send_json({"ok": False, "error": "opportunityId query parameter is required."}, status=400)
+                    return
+                ev_id = str((qs.get("evidenceId") or [""])[0] or "").strip() or None
+                try:
+                    out = gemini_bridge.compile_research_prompt(opp_id, focus_evidence_id=ev_id)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                    return
+                self._send_json(out, cache_control="no-cache")
+                return
+
+            if path == "/api/search":
+                q = str((qs.get("q") or [""])[0] or "")
+                types_raw = [x.strip() for x in str((qs.get("types") or [""])[0] or "").split(",") if x.strip()]
+                tags_raw = [x.strip() for x in str((qs.get("tags") or [""])[0] or "").split(",") if x.strip()]
+                limit_val = int((qs.get("limit") or ["40"])[0] or 40)
+                self._send_json(domain_service.search_workspace(q, types=types_raw or None, tags=tags_raw or None, limit=limit_val), cache_control="no-cache")
+                return
+
+            if path == "/api/patterns":
+                self._send_json(domain_service.analyze_patterns(), cache_control="no-cache")
+                return
+
+            if path == "/api/thoughts":
+                st_f = str((qs.get("status") or [""])[0] or "").strip() or None
+                kd_f = str((qs.get("kind") or [""])[0] or "").strip() or None
+                items = domain_service.list_thoughts(status=st_f, kind=kd_f)
+                self._send_json({"ok": True, "thoughts": items}, cache_control="no-cache")
+                return
+
+            if path == "/api/links":
+                item_id = str((qs.get("itemId") or qs.get("opportunityId") or [""])[0] or "").strip() or None
+                items = domain_service.list_idea_links(item_id=item_id)
+                self._send_json({"ok": True, "links": items}, cache_control="no-cache")
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/links"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
+                lk = db.link_entity(
+                    idea_id=idea_id,
+                    entity_id=str(body.get("entityId") or ""),
+                    relation=str(body.get("relation") or "supplier"),
+                    sequence_step=int(body.get("sequenceStep") or 1),
+                    role_note=str(body.get("roleNote") or ""),
+                )
+                self._send_json({"ok": True, "link": lk})
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/notes"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/notes")]).strip("/")
+                notes = db.list_notes(idea_id)
+                self._send_json({"ok": True, "ideaId": idea_id, "notes": notes})
+                return
+
+            if path.startswith("/api/"):
+                self._send_json({"ok": False, "error": f"Unknown GET endpoint: {path}"}, status=404)
+                return
+
+            # Static files (rewrite normalized path if needed)
+            if path == "/":
+                self.path = "/index.html"
+            else:
+                self.path = path
+            super().do_GET()
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path, qs = self._clean_path()
+        try:
+            body = self._read_json_body()
+        except Exception as exc:
+            self._send_json({"ok": False, "error": f"Invalid JSON body: {exc}"}, status=400)
+            return
+
+        actor = self._actor_from_req(body, default="founder")
+
+        try:
+            if path == "/api/state":
+                saved = db.save_full_state(body)
+                self._send_json({"ok": True, "state": saved, "workspaceId": WORKSPACE_ID})
+                return
+
+            if path == "/api/reset":
+                reset_state = db.reset_to_seed()
+                db.record_agent_run(
+                    actor=actor,
+                    action="reset_blank_slate",
+                    dry_run=False,
+                    affected_count=0,
+                    summary="Reset workspace to clean blank-slate seed.",
+                    details={},
+                )
+                self._send_json({"ok": True, "state": reset_state})
+                return
+
+            if path == "/api/cache/refresh":
+                cache_store.invalidate_all() if hasattr(cache_store, "invalidate_all") else None
+                self._send_json({"ok": True, "workspaceId": WORKSPACE_ID})
+                return
+
+            if path == "/api/backup":
+                b_info = db.backup_db()
+                self._send_json({"ok": True, "path": b_info.get("backupPath") or str(db.BACKUPS_DIR), "backup": b_info})
+                return
+
+            if path == "/api/export-markdown":
+                md_text = str(body.get("markdown") or "")
+                out_md = DATA_DIR / "aibo_snapshot.md"
+                out_md.parent.mkdir(parents=True, exist_ok=True)
+                out_md.write_text(md_text, encoding="utf-8")
+                self._send_json({"ok": True, "path": "data/aibo_snapshot.md"})
+                return
+
+            if path in ("/api/ideas", "/api/ingest", "/api/candidates/ingest"):
+                dry_run = bool(body.get("dryRun")) or str((qs.get("dryRun") or [""])[0]).lower() == "true"
+                if "candidates" in body or "entities" in body or "links" in body or "payload" in body:
+                    payload = body.get("payload") if "payload" in body else body
+                    res = ingest_ideas.onboard_payload(
+                        payload,
+                        advance_cursor=bool(body.get("advanceCursor", False)),
+                        archive_file=False if dry_run else bool(body.get("archiveFile", True)),
+                        dry_run=dry_run,
+                        human_verified=bool(body.get("humanVerified", False)),
+                        actor=actor,
+                    )
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                else:
+                    saved_cand = db.upsert_idea(body, prepend=True)
+                    db.record_agent_run(
+                        actor=actor,
+                        action="upsert_idea",
+                        dry_run=False,
+                        affected_count=1,
+                        summary=f"Created/updated idea '{saved_cand['name']}'",
+                        details={"ideaId": saved_cand["id"]},
+                    )
+                    self._send_json({"ok": True, "idea": saved_cand, "state": db.get_full_state()})
+                return
+
+            if path == "/api/entities":
+                ent = db.upsert_entity(body)
+                db.record_agent_run(
+                    actor=actor,
+                    action="buyer_signal" if ent.get("role") == "Buyer" else "upsert_entity",
+                    dry_run=False,
+                    affected_count=1,
+                    summary=f"Saved entity '{ent['name']}' ({ent['role']}, status={ent.get('status')}).",
+                    details={"entityId": ent["id"], "role": ent["role"]},
+                )
+                self._send_json({"ok": True, "entity": ent})
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/links"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
+                ent_id = str((qs.get("entityId") or [""])[0] or "").strip()
+                ok = db.unlink_entity(idea_id, ent_id)
+                self._send_json({"ok": ok})
+                return
+
+            if path == "/api/links":
+                if body.get("sourceId") or body.get("source_id"):
+                    res = domain_service.upsert_idea_link(body, actor=actor)
+                    self._send_json(res)
+                else:
+                    lk = db.link_entity(
+                        idea_id=str(body.get("ideaId") or ""),
+                        entity_id=str(body.get("entityId") or ""),
+                        relation=str(body.get("relation") or "supplier"),
+                        sequence_step=int(body.get("sequenceStep") or 1),
+                        role_note=str(body.get("roleNote") or ""),
+                    )
+                    self._send_json({"ok": True, "link": lk})
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/links"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
+                lk = db.link_entity(
+                    idea_id=idea_id,
+                    entity_id=str(body.get("entityId") or ""),
+                    relation=str(body.get("relation") or "supplier"),
+                    sequence_step=int(body.get("sequenceStep") or 1),
+                    role_note=str(body.get("roleNote") or ""),
+                )
+                self._send_json({"ok": True, "link": lk})
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/notes"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/notes")]).strip("/")
+                note = db.add_note(
+                    idea_id=idea_id,
+                    body=str(body.get("body") or ""),
+                    category=str(body.get("category") or "FIELD_NOTE"),
+                )
+                db.record_agent_run(
+                    actor=actor,
+                    action="add_note",
+                    dry_run=False,
+                    affected_count=1,
+                    summary=f"Added {note['category']} note to {idea_id}.",
+                    details={"ideaId": idea_id, "noteId": note["id"]},
+                )
+                self._send_json({"ok": True, "note": note})
+                return
+
+            if path == "/api/belief-updates":
+                saved = db.add_belief_update(body)
+                run_rec = db.record_agent_run(
+                    actor=actor,
+                    action="belief_update",
+                    dry_run=False,
+                    affected_count=1,
+                    summary=f"[{saved['sourceType']}] {saved['rawObservation'][:120]}",
+                    details={"beliefId": saved["id"], "sourceType": saved["sourceType"], "linkedIdeaId": saved["linkedIdeaId"]},
+                )
+                self._send_json({"ok": True, "beliefUpdate": saved, "agentRun": run_rec})
+                return
+
+            if path == "/api/gemma/correlate":
+                gemma_actor = db.normalize_actor(body.get("actor") or "local_gemma", default="local_gemma")
+                ollama_url = str(body.get("ollamaUrl") or local_hygiene.DEFAULT_OLLAMA_URL)
+                embed_model = str(body.get("embedModel") or "").strip() or None
+                llm_model = str(body.get("llmModel") or "").strip() or None
+                memory_profile = str(body.get("memoryProfile") or body.get("profile") or "auto").strip()
+                raw_num_ctx = body.get("numCtx")
+                num_ctx = int(raw_num_ctx) if raw_num_ctx is not None and str(raw_num_ctx).strip() else None
+                limit = int(body.get("limit") or 0)
+                target_wedges = int(body.get("wedges") or 12)
+                corr_threshold = float(body.get("corrThreshold") or 0.72)
+                dup_threshold = float(body.get("dupThreshold") or 0.88)
+                res_threshold = float(body.get("resourceThreshold") or 0.82)
+                min_raw_score = float(body.get("minRawScore") or 65.0)
+                apply_now = bool(body.get("apply", False))
+                apply_dups = bool(body.get("applyDuplicates", True))
+                apply_corrs = bool(body.get("applyCorrelations", False))
+
+                try:
+                    report = local_hygiene.run_correlation_pipeline(
+                        ollama_url=ollama_url,
+                        embed_model=embed_model,
+                        llm_model=llm_model,
+                        memory_profile=memory_profile,
+                        num_ctx=num_ctx,
+                        limit=limit,
+                        target_wedges=target_wedges,
+                        corr_threshold=corr_threshold,
+                        dup_threshold=dup_threshold,
+                        resource_threshold=res_threshold,
+                        min_raw_score=min_raw_score,
+                        actor=gemma_actor,
+                        apply=apply_now,
+                        apply_duplicates=apply_dups,
+                        apply_correlations=apply_corrs,
+                        output_path=HYGIENE_REPORT_PATH,
+                    )
+                except local_hygiene.OllamaSetupError as exc:
+                    self._send_json(
+                        {"ok": False, "error": str(exc), "setupCommands": exc.commands},
+                        status=503,
+                    )
+                    return
+
+                if not apply_now:
+                    db.record_agent_run(
+                        actor=gemma_actor,
+                        action="gemma_correlate",
+                        dry_run=True,
+                        affected_count=len((report.get("wedgeDiscovery") or {}).get("wedges") or []),
+                        summary=(
+                            f"Local Gemma correlation analyzed {report['scope']['ideasProcessed']} ideas "
+                            f"({len(report.get('correlatedPairs') or [])} synergy pairs, "
+                            f"{len(report.get('nearDuplicates') or [])} near-dups, "
+                            f"{len((report.get('wedgeDiscovery') or {}).get('wedges') or [])} wedges)."
+                        ),
+                        details={
+                            "models": report.get("models"),
+                            "timingsMs": report.get("timingsMs"),
+                        },
+                    )
+                report["available"] = True
+                self._send_json(report)
+                return
+
+            if path == "/api/hygiene/apply":
+                report = body.get("report")
+                if report is None:
+                    if not HYGIENE_REPORT_PATH.is_file():
+                        self._send_json({"ok": False, "error": "No hygiene_report.json found. Run /api/gemma/correlate first."}, status=404)
+                        return
+                    report = json.loads(HYGIENE_REPORT_PATH.read_text(encoding="utf-8"))
+                hyg_actor = db.normalize_actor(body.get("actor") or "local_gemma", default="local_gemma", strict=True)
+                res = db.apply_hygiene_report(
+                    report,
+                    actor=hyg_actor,
+                    dry_run=bool(body.get("dryRun", False)),
+                    suspect_ids=body.get("suspectIds"),
+                    apply_duplicates=bool(body.get("applyDuplicates", True)),
+                    apply_correlations=bool(body.get("applyCorrelations", False)),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/decision/self-graph":
+                saved = domain_service.update_self_graph(body, actor=actor)
+                self._send_json({"ok": True, "selfGraph": saved})
+                return
+
+            if path == "/api/decision/opportunities":
+                res = domain_service.upsert_opportunity(body, actor=actor)
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/decision/opportunities/") and path.endswith("/kill"):
+                opp_id = urllib.parse.unquote(path[len("/api/decision/opportunities/") : -len("/kill")]).strip("/")
+                try:
+                    res = domain_service.kill_opportunity(
+                        opp_id=opp_id,
+                        kill_reason=str(body.get("kill_reason") or body.get("killReason") or ""),
+                        triggered_criteria=body.get("triggered_criteria") or body.get("triggeredCriteria"),
+                        actor=actor,
+                    )
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                    return
+                self._send_json(res)
+                return
+
+            if path == "/api/decision/evidence":
+                res = domain_service.upsert_evidence(
+                    body,
+                    actor=actor,
+                    auto_detect_contradictions=bool(body.get("autoDetectContradictions", True)),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/decision/bets":
+                res = domain_service.upsert_validation_bet(body, actor=actor)
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/decision/bets/") and path.endswith("/resolve"):
+                bet_id = urllib.parse.unquote(path[len("/api/decision/bets/") : -len("/resolve")]).strip("/")
+                try:
+                    res = domain_service.resolve_validation_bet(
+                        bet_id=bet_id,
+                        status=str(body.get("status") or "passed"),
+                        outcome=str(body.get("outcome") or ""),
+                        update_evidence_confidence=body.get("updateEvidenceConfidence"),
+                        actor=actor,
+                    )
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                    return
+                self._send_json(res)
+                return
+
+            if path == "/api/decision/seed-sample":
+                ds = domain_service.seed_sample_dataset(actor=actor)
+                self._send_json(ds)
+                return
+
+            if path == "/api/thoughts":
+                res = domain_service.upsert_thought(body, actor=actor)
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/thoughts/") and path.endswith("/promote"):
+                th_id = urllib.parse.unquote(path[len("/api/thoughts/") : -len("/promote")]).strip("/")
+                try:
+                    res = domain_service.promote_thought_to_opportunity(th_id, overrides=body, actor=actor)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                    return
+                self._send_json(res)
+                return
+
+            if path == "/api/links/sync-gemma":
+                res = domain_service.sync_gemma_synergies_to_links(actor="local_gemma")
+                self._send_json(res)
+                return
+
+            if path == "/api/gemini/prompt/thoughts":
+                th_ids = body.get("thoughtIds") if isinstance(body.get("thoughtIds"), list) else None
+                self._send_json(gemini_bridge.compile_thought_synthesis_prompt(thought_ids=th_ids))
+                return
+
+            if path == "/api/gemini/prompt/patterns":
+                opp_ids = body.get("opportunityIds") if isinstance(body.get("opportunityIds"), list) else None
+                self._send_json(gemini_bridge.compile_pattern_synthesis_prompt(opportunity_ids=opp_ids))
+                return
+
+            if path == "/api/gemini/preview":
+                raw_text = str(body.get("rawText") if "rawText" in body else json.dumps(body))
+                res = gemini_bridge.preview_gemini_ingestion(raw_text)
+                self._send_json(res, status=200 if res.get("ok") else 400)
+                return
+
+            if path == "/api/gemini/commit":
+                payload = body.get("rawText") if "rawText" in body else (body.get("payload") if "payload" in body else body)
+                gem_actor = db.normalize_actor(body.get("actor") or "gemini", default="gemini")
+                res = gemini_bridge.commit_gemini_ingestion(
+                    payload,
+                    apply_contradiction_flips=bool(body.get("applyContradictionFlips", True)),
+                    create_bets=bool(body.get("createBets", True)),
+                    actor=gem_actor,
+                )
+                self._send_json(res)
+                return
+
+            self._send_json({"ok": False, "error": f"Unknown POST endpoint: {path}"}, status=404)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        path, _ = self._clean_path()
+        try:
+            body = self._read_json_body()
+        except Exception as exc:
+            self._send_json({"ok": False, "error": f"Invalid JSON body: {exc}"}, status=400)
+            return
+
+        actor = self._actor_from_req(body, default="founder")
+        try:
+            if path == "/api/decision/self-graph":
+                saved = domain_service.update_self_graph(body, actor=actor)
+                self._send_json({"ok": True, "selfGraph": saved})
+                return
+
+            if path.startswith("/api/decision/evidence/"):
+                ev_id = urllib.parse.unquote(path[len("/api/decision/evidence/") :]).strip("/")
+                res = domain_service.upsert_evidence(
+                    {**body, "id": ev_id},
+                    actor=actor,
+                    auto_detect_contradictions=bool(body.get("autoDetectContradictions", True)),
+                )
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/ideas/"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") :]).strip("/")
+                body["id"] = idea_id
+                saved = db.upsert_idea(body, prepend=False)
+                db.record_agent_run(
+                    actor=actor,
+                    action="update_idea",
+                    dry_run=False,
+                    affected_count=1,
+                    summary=f"Updated idea '{saved['name']}'",
+                    details={"ideaId": idea_id},
+                )
+                self._send_json({"ok": True, "idea": saved})
+                return
+
+            if path.startswith("/api/entities/"):
+                ent_id = urllib.parse.unquote(path[len("/api/entities/") :]).strip("/")
+                body["id"] = ent_id
+                saved = db.upsert_entity(body)
+                db.record_agent_run(
+                    actor=actor,
+                    action="buyer_signal" if saved.get("role") == "Buyer" else "update_entity",
+                    dry_run=False,
+                    affected_count=1,
+                    summary=f"Updated entity '{saved['name']}' ({saved['role']}, status={saved.get('status')}).",
+                    details={"entityId": ent_id},
+                )
+                self._send_json({"ok": True, "entity": saved})
+                return
+
+            self._send_json({"ok": False, "error": f"Unknown PUT endpoint: {path}"}, status=404)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path, qs = self._clean_path()
+        try:
+            if path.startswith("/api/decision/evidence/"):
+                ev_id = urllib.parse.unquote(path[len("/api/decision/evidence/") :]).strip("/")
+                ok = db.delete_evidence(ev_id)
+                self._send_json({"ok": ok, "deletedId": ev_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/decision/bets/"):
+                bet_id = urllib.parse.unquote(path[len("/api/decision/bets/") :]).strip("/")
+                ok = db.delete_validation_bet(bet_id)
+                self._send_json({"ok": ok, "deletedId": bet_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/ideas/"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") :]).strip("/")
+                ok = db.delete_idea(idea_id)
+                self._send_json({"ok": ok, "deletedId": idea_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/entities/"):
+                ent_id = urllib.parse.unquote(path[len("/api/entities/") :]).strip("/")
+                ok = db.delete_entity(ent_id)
+                self._send_json({"ok": ok, "deletedId": ent_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/notes/"):
+                note_id = urllib.parse.unquote(path[len("/api/notes/") :]).strip("/")
+                ok = db.delete_note(note_id)
+                self._send_json({"ok": ok, "deletedId": note_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/belief-updates/"):
+                bid = urllib.parse.unquote(path[len("/api/belief-updates/") :]).strip("/")
+                ok = db.delete_belief_update(bid)
+                self._send_json({"ok": ok, "deletedId": bid}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/links"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
+                ent_id = str((qs.get("entityId") or [""])[0] or "").strip()
+                ok = db.unlink_entity(idea_id, ent_id)
+                self._send_json({"ok": ok})
+                return
+
+            if path == "/api/links":
+                idea_id = str((qs.get("ideaId") or [""])[0] or "").strip()
+                ent_id = str((qs.get("entityId") or [""])[0] or "").strip()
+                ok = db.unlink_entity(idea_id, ent_id)
+                self._send_json({"ok": ok})
+                return
+
+            if path.startswith("/api/thoughts/"):
+                th_id = urllib.parse.unquote(path[len("/api/thoughts/") :]).strip("/")
+                ok = domain_service.delete_thought(th_id, actor="founder")
+                self._send_json({"ok": ok, "deletedId": th_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/links/"):
+                lk_id = urllib.parse.unquote(path[len("/api/links/") :]).strip("/")
+                ok = domain_service.delete_idea_link(lk_id, actor="founder")
+                self._send_json({"ok": ok, "deletedId": lk_id}, status=200 if ok else 404)
+                return
+
+            self._send_json({"ok": False, "error": f"Unknown DELETE endpoint: {path}"}, status=404)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+
+class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def create_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ReusableThreadingHTTPServer:
+    db.init_db()
+    return ReusableThreadingHTTPServer((host, port), AiboHTTPHandler)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Aibo Entrepreneur Copilot HTTP Server")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("VOS_PORT", DEFAULT_PORT)), help=f"Bind port (default: {DEFAULT_PORT})")
+    args = parser.parse_args()
+
+    srv = create_server(host=args.host, port=args.port)
+    actual_port = srv.server_address[1]
+    print(f"Aibo (Partner #1) running at http://{args.host}:{actual_port}/ (workspaceId={WORKSPACE_ID})")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down...")
+        srv.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

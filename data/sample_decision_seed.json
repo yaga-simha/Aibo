@@ -1,0 +1,700 @@
+{
+  "schemaVersion": 4,
+  "selfGraph": {
+    "id": "default",
+    "capitalCeiling": 15000,
+    "runwayMonths": 9,
+    "weeklyHoursAvailable": 18,
+    "paybackHorizonDays": 45,
+    "riskTolerance": "balanced",
+    "verifiableSkills": [
+      { "id": "sk-1", "name": "Python & TypeScript Automation APIs", "domain": "software", "level": "strong" },
+      { "id": "sk-2", "name": "Cloud Security & IAM Audit Pipelines", "domain": "cloud", "level": "strong" },
+      { "id": "sk-3", "name": "B2B Workflow Integration & Webhooks", "domain": "saas", "level": "medium" }
+    ],
+    "ownedAssets": [
+      { "id": "as-1", "name": "Local Ollama GPU Workstation", "category": "compute" },
+      { "id": "as-2", "name": "Reusable Cloud Telemetry Connector SDK", "category": "software" }
+    ],
+    "socialAgency": [
+      { "id": "ag-1", "network": "25 Seed & Series A SaaS CTOs", "accessLevel": "direct", "distributionReach": "SaaS CTO warm intros" },
+      { "id": "ag-2", "network": "Independent SOC2 CPA Audit Partners", "accessLevel": "warm", "distributionReach": "compliance referrals" }
+    ],
+    "interests": [
+      { "id": "int-1", "name": "Developer Security & Cloud Automation", "weight": 5 },
+      { "id": "int-2", "name": "Local-First Privacy AI Workflows", "weight": 4 },
+      { "id": "int-3", "name": "High-Margin B2B Compliance Tools", "weight": 4 }
+    ],
+    "antiGoals": [
+      { "id": "ag-g1", "name": "Commercial warehouse leases & physical inventory logistics" },
+      { "id": "ag-g2", "name": "Low-margin manual labor fulfillment" },
+      { "id": "ag-g3", "name": "Multi-month healthcare EHR clearinghouse certification" }
+    ],
+    "groundRealitiesNote": "Solo builder with 18h/wk evenings + weekends, $15k hard cap, and warm access to Seed SaaS CTOs."
+  },
+  "candidates": [
+    {
+      "id": "opp-soc2-drift",
+      "name": "Automated SOC2 & ISO27001 Evidence Drift Monitor for Seed SaaS",
+      "track": "SaaS & Workflow",
+      "ideaKind": "product",
+      "reviewStatus": "shortlisted",
+      "oppStatus": "validating",
+      "parametricCell": "L01-A3-G1",
+      "timeToCash": "30 days",
+      "requiredWeeklyHours": 12,
+      "paybackDays": 30,
+      "leverageTags": ["python", "cloud", "iam", "saas", "cto", "telemetry", "compliance"],
+      "killCriteria": [
+        { "id": "kc-soc2-1", "criterion": "Fewer than 2 of 8 Seed CTOs pay >= $500/mo standalone for drift checks", "triggered": false },
+        { "id": "kc-soc2-2", "criterion": "Cloud IAM & CI API integrations exceed 4 weeks solo engineering effort", "triggered": false },
+        { "id": "kc-soc2-3", "criterion": "Incumbent compliance suites include continuous drift alerts free at base tier", "triggered": false }
+      ],
+      "whatItIs": "Lightweight read-only cloud and source-control telemetry collector that catches SOC2 and ISO27001 control drift before quarterly audits and exports signed auditor-ready evidence packets automatically.",
+      "buyer": "Seed & Series A SaaS CTOs ($650/mo)",
+      "competitors": "Heavy enterprise GRC suites ($15k+/yr)",
+      "demandSupply": "Engineers waste weeks rebuilding broken screenshots right before enterprise customer renewals.",
+      "blackbox": "Python read-only IAM/CI collectors + cryptographic timestamp archive",
+      "moat": "Deterministic offline evidence bundle + zero-credential agent",
+      "sra": "Seed CTOs will pay $650/mo standalone for lightweight continuous drift detection rather than buying full enterprise GRC bundles.",
+      "riskCatch": "Incumbent GRC suites bundling basic drift alerting at low tiers",
+      "sources": ["https://example.org/soc2-audit-benchmarks"],
+      "deskPriceVerified": true,
+      "dataProvenance": "url_scraped",
+      "knockouts": { "k1": true, "k2": true, "k3": true, "k4": true, "k5": true },
+      "scores": {
+        "bleedingBudget": 17,
+        "speedToCash": 13,
+        "channelReach": 13,
+        "unitEcon": 9,
+        "blackBoxPurity": 9,
+        "gate0SpeedCost": 9,
+        "ipPilotFit": 4,
+        "softwareAiMoat": 8,
+        "volumeSafety": 4
+      },
+      "econ": {
+        "sellPrice": 650,
+        "landedBom": 35,
+        "outsourcedMfg": 0,
+        "pkgShip": 0,
+        "scrapPct": 2,
+        "capex": 1800,
+        "initialInventory": 0,
+        "liquidationPct": 50,
+        "targetMonthlyUnits": 12
+      },
+      "resources": {
+        "capexItems": [
+          { "name": "Cloud Staging & Security Sandbox Setup", "category": "equipment", "qty": 1, "unitCost": 1200, "salvagePct": 0 }
+        ],
+        "bomItems": [
+          { "name": "Signed Audit Snapshot Storage & KMS Key", "category": "component", "qty": 1, "unitCost": 35, "salvagePct": 0 }
+        ],
+        "workingCapitalItems": [
+          { "name": "Compliance Template & Auditor Mapping Kit", "category": "working_capital", "qty": 1, "unitCost": 600, "salvagePct": 50 }
+        ]
+      },
+      "dossier": {
+        "problemSolved": "Seed and Series A B2B SaaS engineering teams lose two to three senior developer weeks every quarter chasing broken branch protections, IAM drifts, and outdated encryption screenshots when enterprise buyers demand Type II readiness reports.",
+        "solutionDetail": "Deploy a lightweight read-only cloud connector using our existing telemetry SDK that evaluates core trust criteria hourly, routes slack remediation diffs directly to PR owners, and compiles checksum-signed evidence bundles without storing production secrets.",
+        "physicalForm": "Containerized API collector + local web console deployable in customer VPC in 15 minutes.",
+        "customerWorkflow": [
+          "1. Authorize read-only cloud IAM, GitHub, and CI webhook tokens.",
+          "2. Receive instant Slack drift alerts when critical access controls regress.",
+          "3. Export signed evidence packs directly into external auditor portals."
+        ],
+        "replaces": "Manual compliance spreadsheets and rushed quarterly evidence screenshots."
+      }
+    },
+    {
+      "id": "opp-dental-denials",
+      "name": "Dental Clinic Insurance Denial Appeal Drafter",
+      "track": "AI & Automation",
+      "ideaKind": "product",
+      "reviewStatus": "inbox",
+      "oppStatus": "exploring",
+      "parametricCell": "L03-A2-G2",
+      "timeToCash": "40 days",
+      "requiredWeeklyHours": 16,
+      "paybackDays": 40,
+      "leverageTags": ["python", "workflow", "automation", "local"],
+      "killCriteria": [
+        { "id": "kc-den-1", "criterion": "Practice management EHR APIs block third-party appeal writeback", "triggered": false },
+        { "id": "kc-den-2", "criterion": "HIPAA BAA + SOC2 audit required upfront before first paid pilot", "triggered": false },
+        { "id": "kc-den-3", "criterion": "Clinic billing managers refuse >$300/mo SaaS fee", "triggered": false }
+      ],
+      "whatItIs": "Automated denial-code parser and payer-specific clinical narrative generator helping independent dental practices appeal rejected CDT claims in seconds using de-identified chart notes.",
+      "buyer": "Multi-chair Dental Practice Owners ($480/mo)",
+      "competitors": "Outsourced dental billing agencies (6-9% of collections)",
+      "demandSupply": "Unappealed dental claim denials cost mid-sized practices thousands of dollars per month.",
+      "blackbox": "EDI 835/837 remittance parser + local Gemma narrative drafting + payer templates",
+      "moat": "Automated CDT denial precedent mapping + practice billing template memory",
+      "sra": "Independent dental billing APIs allow automated claim status export without multi-month enterprise EHR partnerships.",
+      "riskCatch": "HIPAA compliance overhead and clearinghouse API restrictions",
+      "sources": ["https://example.org/dental-rcm-benchmark"],
+      "deskPriceVerified": true,
+      "dataProvenance": "url_scraped",
+      "knockouts": { "k1": true, "k2": true, "k3": true, "k4": true, "k5": true },
+      "scores": {
+        "bleedingBudget": 18,
+        "speedToCash": 11,
+        "channelReach": 10,
+        "unitEcon": 9,
+        "blackBoxPurity": 7,
+        "gate0SpeedCost": 7,
+        "ipPilotFit": 3,
+        "softwareAiMoat": 7,
+        "volumeSafety": 4
+      },
+      "econ": {
+        "sellPrice": 480,
+        "landedBom": 45,
+        "outsourcedMfg": 0,
+        "pkgShip": 0,
+        "scrapPct": 2,
+        "capex": 3500,
+        "initialInventory": 0,
+        "liquidationPct": 40,
+        "targetMonthlyUnits": 14
+      },
+      "dossier": {
+        "problemSolved": "Independent dental clinics write off 8-14% of submitted insurance claims because front-desk coordinators lack hours to assemble clinical radiographs, periodontal charting, and payer-specific appeal letters within tight filing windows.",
+        "solutionDetail": "Ingests EDI 835 denial remittances, extracts CDT rejection reasons locally, drafts evidence-backed appeal packets tailored to payer policy bulletins, and queues one-click clearinghouse resubmission.",
+        "physicalForm": "Local clinic desktop companion + encrypted billing clearinghouse adapter.",
+        "customerWorkflow": [
+          "1. Import weekly clearinghouse EDI 835 denial remittance batch.",
+          "2. Review AI-drafted payer appeal rationale paired with attached chart codes.",
+          "3. Submit appeal packet and track recovery recovery rate automatically."
+        ],
+        "replaces": "Manual billing coordinator letter drafting or expensive percentage-of-collections RCM agencies."
+      }
+    },
+    {
+      "id": "opp-cnc-spindle",
+      "name": "On-Premise CNC Spindle Vibration Predictive Maintenance Rig",
+      "track": "Connected Hardware & IoT",
+      "ideaKind": "product",
+      "reviewStatus": "inbox",
+      "oppStatus": "exploring",
+      "parametricCell": "L04-A5-G3",
+      "timeToCash": "75 days",
+      "requiredWeeklyHours": 26,
+      "paybackDays": 75,
+      "leverageTags": ["telemetry", "python", "hardware"],
+      "killCriteria": [
+        { "id": "kc-cnc-1", "criterion": "Total pilot tooling + inventory exceeds solo $15k capital ceiling", "triggered": false },
+        { "id": "kc-cnc-2", "criterion": "Field calibration per machine exceeds 6 hours onsite", "triggered": false }
+      ],
+      "whatItIs": "Magnet-mounted high-frequency triaxial accelerometer node + edge FFT gateway alerting precision job shops 48 hours before CNC spindle bearing failure ruins expensive aerospace or medical parts.",
+      "buyer": "Precision Machine Shop Directors ($3,200/cell)",
+      "competitors": "Industrial vibration OEM systems ($18,000+ per spindle)",
+      "demandSupply": "Unplanned spindle seizure scraps high-value workpieces and stalls 5-axis machines for two weeks.",
+      "blackbox": "Industrial IEPE accelerometers + DIN edge gateway + local FFT anomaly model",
+      "moat": "Bearing signature library across common Haas and DMG Mori spindle cartridges",
+      "sra": "Shops buy a $3,200 retrofit vibration box despite >$20k pilot inventory and 75-day sales cycle.",
+      "riskCatch": "Exceeds solo capital ceiling and weekly field hours until scaled down",
+      "sources": ["https://example.org/spindle-vibration-guide"],
+      "deskPriceVerified": false,
+      "dataProvenance": "ai_ballpark",
+      "knockouts": { "k1": true, "k2": true, "k3": true, "k4": true, "k5": true },
+      "scores": {
+        "bleedingBudget": 16,
+        "speedToCash": 8,
+        "channelReach": 8,
+        "unitEcon": 7,
+        "blackBoxPurity": 6,
+        "gate0SpeedCost": 5,
+        "ipPilotFit": 3,
+        "softwareAiMoat": 7,
+        "volumeSafety": 3
+      },
+      "econ": {
+        "sellPrice": 3200,
+        "landedBom": 950,
+        "outsourcedMfg": 250,
+        "pkgShip": 75,
+        "scrapPct": 5,
+        "capex": 16000,
+        "initialInventory": 6000,
+        "liquidationPct": 50,
+        "targetMonthlyUnits": 4
+      },
+      "resources": {
+        "capexItems": [
+          { "name": "IEPE Triaxial Accelerometer & Calibration Rig", "category": "equipment", "qty": 1, "unitCost": 12000, "salvagePct": 55 },
+          { "name": "DIN-Rail 4-Channel Edge FFT Gateway Prototypes", "category": "equipment", "qty": 1, "unitCost": 4000, "salvagePct": 45 }
+        ],
+        "bomItems": [
+          { "name": "Industrial IEPE Vibration Sensor Puck", "category": "component", "qty": 1, "unitCost": 650, "salvagePct": 40 },
+          { "name": "Shielded M12 Cable & Magnetic Mount", "category": "raw_material", "qty": 1, "unitCost": 300, "salvagePct": 30 }
+        ],
+        "workingCapitalItems": [
+          { "name": "Pilot Enclosure & Bearing Test Bench Inventory", "category": "working_capital", "qty": 1, "unitCost": 6000, "salvagePct": 50 }
+        ]
+      },
+      "dossier": {
+        "problemSolved": "Precision CNC job shops suffer catastrophic unscheduled spindle failures that scrap costly alloy billets mid-run and halt multi-axis machining centers for up to two weeks awaiting cartridge rebuilds.",
+        "solutionDetail": "Magnetic high-frequency vibration probes feed a local edge FFT gateway that establishes baseline harmonic envelopes per RPM range and triggers machine-controller stop alerts before micro-spalling cascades.",
+        "physicalForm": "IP67 machined sensor pucks + DIN-rail 4-channel acquisition enclosure.",
+        "customerWorkflow": [
+          "1. Mount magnetic vibration probe onto spindle nose housing.",
+          "2. Run 10-minute RPM sweep to fingerprint healthy baseline harmonics.",
+          "3. Receive shop-floor warning alerts when bearing fault frequencies exceed threshold."
+        ],
+        "replaces": "Reactive breakdown rebuilds and costly quarterly manual vibration contractor visits."
+      }
+    },
+    {
+      "id": "opp-ecom-returns",
+      "name": "Boutique E-Commerce Return Restocking Logistics Service",
+      "track": "Physical Product & Supply",
+      "ideaKind": "product",
+      "reviewStatus": "dismissed",
+      "oppStatus": "killed",
+      "parametricCell": "L07-A8-G2",
+      "timeToCash": "60 days",
+      "requiredWeeklyHours": 32,
+      "paybackDays": 90,
+      "leverageTags": ["ops", "logistics"],
+      "killCriteria": [
+        { "id": "kc-ret-1", "criterion": "Gross margin < 30% after 3PL labor and reverse shipping fees", "triggered": true },
+        { "id": "kc-ret-2", "criterion": "Requires > 20 hrs/wk manual warehouse inspection or commercial lease", "triggered": true }
+      ],
+      "killReason": "3PL vendor interviews confirmed 14% net margin and mandatory 12-month warehouse lease ($3,400/mo fixed floor), breaching both solo weekly hours (32h > 18h) and capital safety limits.",
+      "whatItIs": "Managed local return-inspection and re-bagging micro-hub helping online apparel brands grade returned inventory within 48 hours.",
+      "buyer": "DTC Apparel Operations Leads ($12/unit handled)",
+      "competitors": "Traditional 3PL reverse logistics ($6-$9/unit)",
+      "demandSupply": "High return rates clog brand cashflow waiting weeks for centralized warehouse grading.",
+      "blackbox": "Barcode scan bench + steaming/re-bagging station + Shopify inventory webhook",
+      "moat": "Localized 48h turnaround SLA",
+      "sra": "Brands pay $12/unit premium enough to support a micro-hub without owning real estate.",
+      "riskCatch": "Low unit contribution margin and heavy manual labor intensity",
+      "sources": [],
+      "deskPriceVerified": false,
+      "dataProvenance": "ai_ballpark",
+      "knockouts": { "k1": true, "k2": false, "k3": true, "k4": false, "k5": true },
+      "scores": {
+        "bleedingBudget": 11,
+        "speedToCash": 8,
+        "channelReach": 8,
+        "unitEcon": 4,
+        "blackBoxPurity": 4,
+        "gate0SpeedCost": 5,
+        "ipPilotFit": 2,
+        "softwareAiMoat": 3,
+        "volumeSafety": 2
+      },
+      "econ": {
+        "sellPrice": 1200,
+        "landedBom": 680,
+        "outsourcedMfg": 220,
+        "pkgShip": 90,
+        "scrapPct": 8,
+        "capex": 9000,
+        "initialInventory": 3000,
+        "liquidationPct": 25,
+        "targetMonthlyUnits": 8
+      },
+      "dossier": {
+        "problemSolved": "Independent DTC apparel stores wait 2-3 weeks for national fulfillment warehouses to inspect, steam, and relist seasonal returns, locking up working capital during peak selling weeks.",
+        "solutionDetail": "Local micro-depot intake scanning combined with apparel garment inspection and automated Shopify stock restoration within 48 hours of carrier drop-off.",
+        "physicalForm": "Leased warehouse intake bench, thermal label printer, and garment steaming rack.",
+        "customerWorkflow": [
+          "1. Route regional customer return labels to the local micro-hub address.",
+          "2. Operators inspect, steam, re-polybag, and scan grade tags within 48 hours.",
+          "3. Sync restocked SKU inventory directly back to merchant storefront."
+        ],
+        "replaces": "Slow bulk 3PL return pallets and deep liquidation write-offs."
+      }
+    }
+  ],
+  "evidenceLedger": [
+    {
+      "id": "ev-soc2-1",
+      "opportunityId": "opp-soc2-drift",
+      "opportunityIds": ["opp-soc2-drift"],
+      "claim": "Enterprise GRC incumbents charge $12,000-$18,000/yr annual contracts even for 10-person Seed startups.",
+      "category": "pricing",
+      "confidence": "Verified",
+      "riskWeight": 4,
+      "evidenceMode": "desk",
+      "sourceUrl": "https://example.org/grc-pricing-index",
+      "actor": "gemini"
+    },
+    {
+      "id": "ev-soc2-2",
+      "opportunityId": "opp-soc2-drift",
+      "opportunityIds": ["opp-soc2-drift"],
+      "claim": "Read-only AWS CloudTrail, GitHub Branch Protection, and Okta audit APIs expose all core Type II posture checks without write permissions.",
+      "category": "feasibility",
+      "confidence": "Verified",
+      "riskWeight": 4,
+      "evidenceMode": "desk",
+      "sourceUrl": "https://example.org/cloud-iam-audit-api-docs",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-soc2-assumed-price",
+      "opportunityId": "opp-soc2-drift",
+      "opportunityIds": ["opp-soc2-drift"],
+      "claim": "Seed SaaS CTOs willingly pay $650/month standalone for automated drift monitoring without bundled penetration testing.",
+      "category": "pricing",
+      "confidence": "Assumed",
+      "riskWeight": 5,
+      "evidenceMode": "desk",
+      "sourceUrl": "",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-soc2-4",
+      "opportunityId": "opp-soc2-drift",
+      "opportunityIds": ["opp-soc2-drift"],
+      "claim": "At least 3 of 10 warm CTO intros accept a 14-day pilot deployment inside staging VPCs.",
+      "category": "buyer_access",
+      "confidence": "Unknown",
+      "riskWeight": 4,
+      "evidenceMode": "market",
+      "sourceUrl": "",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-shared-llm",
+      "opportunityId": "opp-soc2-drift",
+      "opportunityIds": ["opp-soc2-drift", "opp-dental-denials"],
+      "claim": "Zero-egress customer VPC/local deployment removes primary enterprise Infosec redlines for telemetry & workflow AI tools.",
+      "category": "demand",
+      "confidence": "Verified",
+      "riskWeight": 3,
+      "evidenceMode": "desk",
+      "sourceUrl": "https://example.org/zero-egress-security-survey",
+      "actor": "gemini"
+    },
+    {
+      "id": "ev-dental-1",
+      "opportunityId": "opp-dental-denials",
+      "opportunityIds": ["opp-dental-denials"],
+      "claim": "Major dental EHR clearinghouses offer open REST APIs for automated appeal submission and fee-free onboarding.",
+      "category": "feasibility",
+      "confidence": "Contradicted",
+      "riskWeight": 5,
+      "evidenceMode": "desk",
+      "sourceUrl": "",
+      "contradictsId": "ev-dental-2",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-dental-2",
+      "opportunityId": "opp-dental-denials",
+      "opportunityIds": ["opp-dental-denials"],
+      "claim": "Top 2 dental practice EHR vendors restrict automated clearinghouse appeal APIs to certified partners requiring $10k annual certification + 90-day security review.",
+      "category": "feasibility",
+      "confidence": "Verified",
+      "riskWeight": 5,
+      "evidenceMode": "desk",
+      "sourceUrl": "https://example.org/dental-ehr-partner-program",
+      "contradictsId": "ev-dental-1",
+      "actor": "gemini"
+    },
+    {
+      "id": "ev-dental-3",
+      "opportunityId": "opp-dental-denials",
+      "opportunityIds": ["opp-dental-denials"],
+      "claim": "HIPAA Business Associate Agreement (BAA) insurance and third-party audit costs under $2,000 before signing first dental group pilot.",
+      "category": "regulatory",
+      "confidence": "Unknown",
+      "riskWeight": 5,
+      "evidenceMode": "desk",
+      "sourceUrl": "",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-dental-4",
+      "opportunityId": "opp-dental-denials",
+      "opportunityIds": ["opp-dental-denials"],
+      "claim": "Dental billing managers spend >6 hours weekly appealing CDT claim denials manually.",
+      "category": "demand",
+      "confidence": "Assumed",
+      "riskWeight": 4,
+      "evidenceMode": "market",
+      "sourceUrl": "",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-cnc-1",
+      "opportunityId": "opp-cnc-spindle",
+      "opportunityIds": ["opp-cnc-spindle"],
+      "claim": "Pilot inventory plus IEPE calibration fixtures requires $22,000 upfront capital and 75-day payback.",
+      "category": "unit_economics",
+      "confidence": "Verified",
+      "riskWeight": 5,
+      "evidenceMode": "desk",
+      "sourceUrl": "https://example.org/iepe-sensor-bom-sheet",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-cnc-2",
+      "opportunityId": "opp-cnc-spindle",
+      "opportunityIds": ["opp-cnc-spindle"],
+      "claim": "Machine shop maintenance leads approve external magnetic spindle sensors on in-warranty 5-axis mills.",
+      "category": "buyer_access",
+      "confidence": "Unknown",
+      "riskWeight": 4,
+      "evidenceMode": "market",
+      "sourceUrl": "",
+      "actor": "founder"
+    },
+    {
+      "id": "ev-ecom-1",
+      "opportunityId": "opp-ecom-returns",
+      "opportunityIds": ["opp-ecom-returns"],
+      "claim": "Warehouse lease quotes ($3,400/mo 12-month minimum) + carrier reverse postage cap gross margin at 14%, falsifying $12/unit unit economics.",
+      "category": "unit_economics",
+      "confidence": "Contradicted",
+      "riskWeight": 5,
+      "evidenceMode": "market",
+      "sourceUrl": "https://example.org/3pl-warehouse-lease-benchmark",
+      "actor": "founder"
+    }
+  ],
+  "validationBets": [
+    {
+      "id": "bet-soc2-1",
+      "opportunityId": "opp-soc2-drift",
+      "evidenceId": "ev-soc2-4",
+      "title": "Outreach 8 Seed CTOs with 5-Min Drift Scanner Demo",
+      "hypothesis": "At least 3 of 8 warm Seed CTOs book staging VPC install and confirm >= $500/mo budget.",
+      "successMetric": ">= 3/8 book install within 5 days",
+      "deadline": "2026-12-16",
+      "timeBoxHours": 4,
+      "budgetUsd": 0,
+      "status": "running",
+      "outcome": ""
+    },
+    {
+      "id": "bet-dental-1",
+      "opportunityId": "opp-dental-denials",
+      "evidenceId": "ev-dental-4",
+      "title": "Interview 5 Independent Dental Practice Billing Leads",
+      "hypothesis": "At least 3/5 dental billing leads confirm >= 6h/wk spent on manual CDT denial appeals and willingness to pay $450/mo for PDF packet drafting (bypassing direct EHR writeback).",
+      "successMetric": ">= 3/5 confirm weekly denial pain + $450/mo willingness",
+      "deadline": "2026-12-18",
+      "timeBoxHours": 5,
+      "budgetUsd": 0,
+      "status": "planned",
+      "outcome": ""
+    },
+    {
+      "id": "bet-ecom-1",
+      "opportunityId": "opp-ecom-returns",
+      "evidenceId": "ev-ecom-1",
+      "title": "Audit Commercial 3PL Lease & Reverse Shipping Unit Cost",
+      "hypothesis": "Can micro-hub restocking sustain >= 40% gross margin without 12-month fixed warehouse lease.",
+      "successMetric": "Signed flex space quote <= $800/mo + margin >= 40%",
+      "deadline": "2026-12-07",
+      "timeBoxHours": 3,
+      "budgetUsd": 0,
+      "status": "failed",
+      "outcome": "Falsified: minimum industrial bay quote was $3,400/mo with 12-month lock-in; net margin compressed to 14%."
+    }
+  ],
+  "entities": [
+    {
+      "id": "ent-seed-cto-1",
+      "name": "Northstar Cloud Infrastructure",
+      "role": "Buyer",
+      "location": "Remote / US",
+      "productOrReq": "Continuous SOC2 Type II drift evidence collection",
+      "status": "Replied",
+      "painQuote": "We spend two developer weeks before every SOC2 audit re-capturing IAM screenshots.",
+      "budgetSignal": 650,
+      "momTest": { "pastBehavior": true, "spendConfirmed": true, "concreteCommitment": false }
+    },
+    {
+      "id": "ent-dental-1",
+      "name": "Harbor Dental Group (4 Clinics)",
+      "role": "Buyer",
+      "location": "Regional US",
+      "productOrReq": "EDI 835 dental insurance claim denial appeal packet drafting",
+      "status": "Contacted",
+      "painQuote": "Our billing coordinator loses Friday afternoons rewriting rejected crown appeal letters.",
+      "budgetSignal": 450,
+      "momTest": { "pastBehavior": true, "spendConfirmed": false, "concreteCommitment": false }
+    }
+  ],
+  "buyers": [
+    {
+      "id": "ent-seed-cto-1",
+      "candidateId": "opp-soc2-drift",
+      "company": "Northstar Cloud Infrastructure",
+      "location": "Remote / US",
+      "channel": "Warm CTO Intro",
+      "status": "Replied",
+      "whyFit": "25-person Seed B2B SaaS entering Type II window",
+      "painQuote": "We spend two developer weeks before every SOC2 audit re-capturing IAM screenshots.",
+      "budgetSignal": 650,
+      "momTest": { "pastBehavior": true, "spendConfirmed": true, "concreteCommitment": false }
+    },
+    {
+      "id": "ent-dental-1",
+      "candidateId": "opp-dental-denials",
+      "company": "Harbor Dental Group",
+      "location": "Regional US",
+      "channel": "Direct Practice Intro",
+      "status": "Contacted",
+      "whyFit": "Multi-chair group practice losing 9% of submitted CDT claims to unworked denials",
+      "painQuote": "Our billing coordinator loses Friday afternoons rewriting rejected crown appeal letters.",
+      "budgetSignal": 450,
+      "momTest": { "pastBehavior": true, "spendConfirmed": false, "concreteCommitment": false }
+    }
+  ],
+  "experiments": [
+    {
+      "id": "exp-soc2-gate0",
+      "candidateId": "opp-soc2-drift",
+      "status": "Running",
+      "title": "Read-Only Cloud IAM & GitHub Drift Replay Benchmark",
+      "sra": "Seed CTOs will connect read-only IAM/CI tokens for a 14-day shadow drift audit.",
+      "testPlan": "Run shadow evidence collector across 3 staging accounts and measure setup friction.",
+      "timeCapHrs": 4,
+      "cashCap": 180,
+      "deadline": "2026-12-16",
+      "passCriteria": ">= 3/5 CTOs complete read-only hookup in < 15 min",
+      "killCriteria": "Requires write permissions or > 2h engineering onboarding",
+      "outcomeNotes": "Initial sandbox run captured AWS IAM and branch protection diffs cleanly."
+    }
+  ],
+  "ledger": [
+    {
+      "id": "tx-sample-1",
+      "date": "2026-12-05",
+      "gate": "Gate 0",
+      "item": "Staging cloud security sandbox & test domain",
+      "inflow": 0,
+      "outflow": 180,
+      "liquidationPct": 0,
+      "notes": "Low-cost Gate 0 smoke-test infrastructure for SOC2 drift prototype."
+    }
+  ],
+  "ideaNotes": [],
+  "beliefUpdates": [
+    {
+      "id": "bu-sample-dental-api",
+      "date": "2026-12-06",
+      "sourceType": "contradiction",
+      "rawObservation": "Top 2 dental EHR vendors require $10k/yr partner certification + 90-day security review before clearinghouse writeback API access.",
+      "challengedAssumption": "Assumed dental EHR clearinghouses offered open free REST APIs for direct appeal submission.",
+      "ruleChangeProposed": "Pivot dental workflow to standalone EDI 835 export + PDF appeal packet generation (no EHR writeback dependency).",
+      "linkedIdeaId": "opp-dental-denials"
+    }
+  ],
+  "weeklyRetros": [],
+  "thoughts": [
+    {
+      "id": "th-soc2-spark",
+      "title": "Why Seed CTOs panic 2 weeks before Type II renewal audits",
+      "body": "Multiple SaaS founders mentioned developers lose days capturing AWS IAM and GitHub branch protection screenshots manually.",
+      "kind": "spark",
+      "tags": ["compliance", "cloud", "saas", "automation"],
+      "energyScore": 5,
+      "status": "promoted",
+      "linkedIdeaIds": ["opp-soc2-drift"],
+      "promotedIdeaId": "opp-soc2-drift",
+      "sourceUrl": ""
+    },
+    {
+      "id": "th-zero-egress",
+      "title": "Pattern: Zero-egress local processing wins security review in half the time",
+      "body": "Both cloud compliance buyers and independent medical/dental practices hesitate when raw records leave their firewall.",
+      "kind": "observation",
+      "tags": ["local", "privacy", "workflow", "ai"],
+      "energyScore": 5,
+      "status": "incubating",
+      "linkedIdeaIds": ["opp-soc2-drift", "opp-dental-denials"],
+      "promotedIdeaId": "",
+      "sourceUrl": ""
+    },
+    {
+      "id": "th-dental-pdf-pivot",
+      "title": "Standalone EDI 835 + PDF appeal generator could bypass EHR gatekeeping",
+      "body": "If EHR APIs cost $10k/yr for partner certification, billing managers can drop exported 835 files into a local app instead.",
+      "kind": "market_note",
+      "tags": ["workflow", "automation", "dental"],
+      "energyScore": 4,
+      "status": "raw",
+      "linkedIdeaIds": ["opp-dental-denials"],
+      "promotedIdeaId": "",
+      "sourceUrl": ""
+    },
+    {
+      "id": "th-interest-devtools",
+      "title": "Long-term pull toward developer & audit infrastructure over ops-heavy logistics",
+      "body": "Prefer building software pipelines I enjoy maintaining solo for 3+ years without physical warehouse overhead.",
+      "kind": "interest",
+      "tags": ["python", "devtools", "saas"],
+      "energyScore": 4,
+      "status": "raw",
+      "linkedIdeaIds": [],
+      "promotedIdeaId": "",
+      "sourceUrl": ""
+    },
+    {
+      "id": "th-question-cpa",
+      "title": "Open question: Do independent SOC2 CPA auditors co-market continuous drift tools?",
+      "body": "Worth testing if referral rev-share beats cold outbound with Seed CTOs.",
+      "kind": "question",
+      "tags": ["compliance", "distribution", "cto"],
+      "energyScore": 3,
+      "status": "raw",
+      "linkedIdeaIds": ["opp-soc2-drift"],
+      "promotedIdeaId": "",
+      "sourceUrl": ""
+    }
+  ],
+  "ideaLinks": [
+    {
+      "id": "lk-th-soc2",
+      "sourceType": "thought",
+      "sourceId": "th-soc2-spark",
+      "targetType": "idea",
+      "targetId": "opp-soc2-drift",
+      "relation": "inspired_by",
+      "note": "Original founder spark promoted into validating wedge.",
+      "strength": 5,
+      "origin": "manual"
+    },
+    {
+      "id": "lk-soc2-dental",
+      "sourceType": "idea",
+      "sourceId": "opp-soc2-drift",
+      "targetType": "idea",
+      "targetId": "opp-dental-denials",
+      "relation": "shared_tech",
+      "note": "Both share Python telemetry & zero-egress customer deployment architecture.",
+      "strength": 4,
+      "origin": "manual"
+    },
+    {
+      "id": "lk-soc2-cnc",
+      "sourceType": "idea",
+      "sourceId": "opp-soc2-drift",
+      "targetType": "idea",
+      "targetId": "opp-cnc-spindle",
+      "relation": "shared_tech",
+      "note": "Reusable anomaly telemetry ingestion SDK (hardware vs software delivery differ).",
+      "strength": 3,
+      "origin": "manual"
+    },
+    {
+      "id": "lk-ret-cnc",
+      "sourceType": "idea",
+      "sourceId": "opp-ecom-returns",
+      "targetType": "idea",
+      "targetId": "opp-cnc-spindle",
+      "relation": "conflicts_with",
+      "note": "Physical leases/inventory strain solo 18h/wk & $15k constraints.",
+      "strength": 4,
+      "origin": "manual"
+    }
+  ]
+}

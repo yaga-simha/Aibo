@@ -1,0 +1,58 @@
+{
+  "version": "1.0.0",
+  "standardName": "Self-Contained Plain-English Narrative Standard",
+  "description": "Enforces clear, self-contained problem, solution, and workflow explanations so any reader understands the domain, buyer pain, and exact product operation immediately.",
+  "enforceOnIngest": true,
+  "coherenceRule": {
+    "code": "THIN_NARRATIVE",
+    "severity": "warn",
+    "enabled": true
+  },
+  "fieldRules": {
+    "name": {
+      "path": "name",
+      "minLength": 40,
+      "maxLength": 120,
+      "guidance": "Clear plain-English product title communicating what it is and who uses it."
+    },
+    "whatItIs": {
+      "path": "whatItIs",
+      "minLength": 200,
+      "guidance": "Plain-English executive summary of what the product is, how it works, and what concrete outcome it delivers."
+    },
+    "dossier.problemSolved": {
+      "path": "dossier.problemSolved",
+      "minLength": 320,
+      "guidance": "Clear explanation of the customer workflow, who experiences the pain, why current alternatives fail, and quantified operational or financial impact."
+    },
+    "dossier.solutionDetail": {
+      "path": "dossier.solutionDetail",
+      "minLength": 380,
+      "guidance": "Step-by-step explanation of what the solution is, how it deploys and operates day-to-day from input to output, and why it outperforms incumbents."
+    },
+    "dossier.physicalForm": {
+      "path": "dossier.physicalForm",
+      "minLength": 100,
+      "guidance": "Clear description of deployment footprint (SaaS web app, CLI, API service, desktop app, or physical hardware enclosure/dimensions)."
+    },
+    "dossier.customerWorkflow": {
+      "path": "dossier.customerWorkflow",
+      "type": "array",
+      "minLength": 140,
+      "minItems": 2,
+      "guidance": "Concrete 3-4 step buyer usage loop from setup/input through execution to verified output."
+    },
+    "dossier.replaces": {
+      "path": "dossier.replaces",
+      "minLength": 60,
+      "guidance": "Exact incumbent tool, vendor, or manual workaround replaced plus ballpark cost and friction."
+    }
+  },
+  "plainEnglishPrinciples": [
+    "Self-contained clarity: an intelligent reader outside the niche must understand the domain, who hurts, and how the product works without looking up jargon.",
+    "Inline acronym expansion: expand domain acronyms, protocols, and standards inline on first use.",
+    "Concrete operational and financial stakes: quantify time wasted, error rates, or incumbent pricing instead of vague claims.",
+    "Step-by-step solution mechanics: explain setup, inputs, processing, and customer-facing outputs in plain English.",
+    "Honest sourcing: distinguish estimated assumptions from verified vendor quotes or customer commitments."
+  ]
+}

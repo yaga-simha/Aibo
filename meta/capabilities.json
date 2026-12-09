@@ -1,0 +1,385 @@
+{
+  "version": "1.0.0",
+  "service": {
+    "name": "Aibo",
+    "codename": "AIBO // PARTNER #1",
+    "defaultBaseUrl": "http://127.0.0.1:8790",
+    "sqliteDbPath": "data/aibo.db",
+    "snapshotPath": "data/aibo_snapshot.json",
+    "hygieneReportPath": "data/hygiene_report.json",
+    "ollamaBaseUrl": "http://127.0.0.1:11434"
+  },
+  "safetyContract": {
+    "zeroSilentMutations": true,
+    "defaultBatchMode": "dry-run",
+    "traceHeader": "X-Aibo-Actor",
+    "traceCliFlag": "--actor",
+    "validActors": ["founder", "gemini", "antigravity", "local_gemma"],
+    "auditLogEndpoint": "GET /api/agent-runs?limit=50",
+    "validDataProvenances": ["ai_ballpark", "url_scraped", "vendor_quote", "buyer_confirmed"],
+    "aiIngestDefaults": {
+      "dataProvenance": "ai_ballpark",
+      "deskPriceVerified": false,
+      "humanOverrideFlag": "--human-verified"
+    }
+  },
+  "participantRoleMatrix": {
+    "founder": {
+      "actor": "founder",
+      "runtime": "Founder / Decision Owner",
+      "owns": [
+        "Venture constraints, target markets, risk appetite, and go-to-market judgment",
+        "Real-world customer interviews, vendor quotes, and logging empirical surprises into belief_updates",
+        "Final shortlist, capital allocation, and pilot commitments"
+      ],
+      "honestLimitations": [
+        "Limited time and capital — must falsify riskiest assumptions cheaply before scaling",
+        "Desk enthusiasm is not market proof until customers pay or commit"
+      ],
+      "handoffWhen": "Delegates structured research, batch validation, and local Gemma correlation to automated tools and AI copilots."
+    },
+    "gemini_frontier": {
+      "actor": "gemini",
+      "runtime": "Frontier Research & Engineering Copilot",
+      "owns": [
+        "Web-grounded market, competitor, and pricing research",
+        "Structured idea batch drafting and unit-economics stress testing",
+        "Synthesizing field interviews and quotes into belief_updates and meta refinements"
+      ],
+      "honestLimitations": [
+        "Desk numbers are initial estimates until grounded by real quotes or customer evidence",
+        "Cannot replace live customer discovery or founder judgment"
+      ],
+      "handoffWhen": "Flags unverified estimates honestly and hands off real-world validation to the founder."
+    },
+    "local_gemma": {
+      "actor": "local_gemma",
+      "runtime": "Local Ollama Gemma Models (http://127.0.0.1:11434): Gemma Embeddings + Gemma LLM",
+      "owns": [
+        "Zero-cost offline semantic embeddings across all workspace ideas and resources",
+        "Idea-to-idea correlation discovery (0.72-0.88 synergy pairs), near-duplicate detection (>0.88), and Buyer-Problem Wedge clustering",
+        "Cross-project resource/component family correlation (>0.82) to surface shared dependencies",
+        "Dynamic knockout alignment pre-screening driven by active meta/knockouts.json"
+      ],
+      "honestLimitations": [
+        "Zero live web access — operates strictly on data stored in the local workspace",
+        "Cannot verify external market willingness to pay or live supplier pricing"
+      ],
+      "handoffWhen": "Writes results to data/hygiene_report.json and serves the dashboard via /api/gemma/correlate; applies audit notes only on explicit review."
+    },
+    "aibo_server": {
+      "actor": "founder",
+      "runtime": "Local Python HTTP server + SQLite + parity-locked Python/JS engine",
+      "owns": [
+        "Single source of truth (data/aibo.db + diffable data/aibo_snapshot.json)",
+        "Deterministic Python<->JS scoring, knockouts, unit economics, and canonical resource families",
+        "Stale-While-Revalidate RAM/IndexedDB cache with ETag/gzip/304",
+        "Atomic backups, append-only agent_runs traceability, and belief_updates persistence"
+      ],
+      "honestLimitations": [
+        "Deterministic math engine only — delegates semantic correlation to local Gemma and web research to external agents"
+      ],
+      "handoffWhen": "Exposes structured JSON endpoints (/api/capabilities, /api/meta, /api/state, /api/gemma/correlate) for the UI and agents."
+    }
+  },
+  "httpEndpoints": [
+    {
+      "method": "GET",
+      "path": "/api/capabilities",
+      "purpose": "Return this machine-readable capability manifest, role matrix, CLI contracts, and live DB counts.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "purpose": "Liveness check, workspace ID, SQLite integrity stats, and SWR cache telemetry.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "GET",
+      "path": "/api/gemma/status",
+      "purpose": "Check local Ollama reachability, installed Gemma embedding & LLM models, and latest correlation report summary.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "ollamaUrl": "optional URL override" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/gemma/correlate",
+      "purpose": "Run local Gemma correlation pipeline (semantic idea correlations, Buyer-Problem Wedges, near-duplicates, resource families, and dynamic knockout pre-screening).",
+      "mutates_db": false,
+      "payload_schema": {
+        "body": {
+          "ollamaUrl": "optional URL (default http://127.0.0.1:11434)",
+          "embedModel": "optional embedding model override",
+          "llmModel": "optional Gemma LLM model override",
+          "limit": "optional integer limit",
+          "wedges": "optional target wedge count",
+          "corrThreshold": "optional correlation cosine threshold (default 0.72)",
+          "dupThreshold": "optional near-duplicate cosine threshold (default 0.88)",
+          "resourceThreshold": "optional resource clustering cosine threshold (default 0.82)",
+          "apply": "optional boolean (default false)"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-runs",
+      "purpose": "Inspect append-only cross-agent audit trail of mutations and applied correlation/hygiene runs.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "limit": "integer (default 50)", "actor": "optional actor", "action": "optional action" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/cache/status",
+      "purpose": "Return server SWR cache ETags, age, TTL, and live DB counts.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "POST",
+      "path": "/api/cache/refresh",
+      "purpose": "Force rebuild of server in-memory SWR cache entries from SQLite.",
+      "mutates_db": false,
+      "payload_schema": { "body": {} }
+    },
+    {
+      "method": "GET",
+      "path": "/api/state",
+      "purpose": "Return full Aibo state with gzip + ETag + 304.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "refresh": "optional 0|1" } }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/state",
+      "purpose": "Persist full UI state payload to SQLite and refresh diffable snapshot.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "candidates": "array", "entities": "array", "profile": "object" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/meta",
+      "purpose": "Return unified 7-module meta bundle.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "refresh": "optional 0|1" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/clusters",
+      "purpose": "Return semantic cluster and orthogonal tag coverage statistics.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "refresh": "optional 0|1" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/gaps",
+      "purpose": "Compute 6D Atlas coverage gaps, resource backfill gaps, and disjoint worker shards.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "count": "integer", "shards": "integer", "bins": "integer", "format": "json|markdown" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/research-cursor",
+      "purpose": "Return current parametric matrix pointer.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "GET",
+      "path": "/api/resources",
+      "purpose": "Query normalized cross-project resource repository.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "category": "optional", "expenseGroup": "optional", "minProjects": "optional", "q": "optional" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/entities",
+      "purpose": "List all ecosystem entities and linked idea IDs.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "POST",
+      "path": "/api/entities",
+      "purpose": "Create or upsert an ecosystem entity/buyer.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "name": "string", "role": "Supplier|Vendor|Distributor|Buyer|Integrator" } }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/entities/<id>",
+      "purpose": "Update an existing ecosystem entity or buyer Mom-Test signal.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "status": "string", "painQuote": "string", "momTest": "object" } }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/entities/<id>",
+      "purpose": "Delete an ecosystem entity by ID.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "entity id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/entities/batch",
+      "purpose": "Validate (dryRun=true) or batch-upsert ecosystem entities and links.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "dryRun": "boolean", "entities": "array", "links": "array" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/ideas/<id>/notes",
+      "purpose": "List audit/field/quote notes attached to a specific idea.",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "idea id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ideas/<id>/notes",
+      "purpose": "Attach a note to an idea.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "category": "FIELD_NOTE|VENDOR_QUOTE|TECHNICAL|OBJECTION|DECISION", "body": "string" } }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/notes/<id>",
+      "purpose": "Delete a specific idea note by ID.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "note id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ideas/<id>/links",
+      "purpose": "Create or update an N:M idea-entity relationship link.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "entityId": "string", "relation": "string" } }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/ideas/<id>/links",
+      "purpose": "Remove an idea-entity relationship link.",
+      "mutates_db": true,
+      "payload_schema": { "query": { "entityId": "string" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/onboard",
+      "purpose": "Unified dry-run or live onboarding of entities[], candidates[], and links[].",
+      "mutates_db": true,
+      "payload_schema": { "body": { "dryRun": "boolean", "advanceCursor": "boolean", "humanVerified": "boolean", "payload": "object" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/candidates/ingest",
+      "purpose": "Validate or ingest idea batches.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "dryRun": "boolean", "advanceCursor": "boolean", "humanVerified": "boolean", "payload": "object|array" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/belief-updates",
+      "purpose": "List logged real-world surprises, vendor RFQ shocks, and buyer contradictions.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "sourceType": "optional", "ideaId": "optional" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/belief-updates",
+      "purpose": "Log a new real-world observation / belief update.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "source_type": "buyer_call|vendor_rfq|field_surprise", "raw_observation": "string" } }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/belief-updates/<id>",
+      "purpose": "Delete a belief update entry by ID.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "belief id" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/hygiene/report",
+      "purpose": "Serve latest local Gemma correlation & hygiene report with gzip + ETag + 304.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "refresh": "optional 0|1" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/hygiene/apply",
+      "purpose": "Preview (default dryRun=true) or apply a reviewed correlation/hygiene report as idempotent DECISION notes without deleting rows.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "dryRun": "boolean", "reportPath": "optional string", "report": "optional object" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/backup",
+      "purpose": "Create a verified timestamped SQLite backup under data/backups/ and refresh data/venture_snapshot.json.",
+      "mutates_db": false,
+      "payload_schema": { "body": {} }
+    },
+    {
+      "method": "POST",
+      "path": "/api/export-markdown",
+      "purpose": "Export a human-readable Markdown summary snapshot to data/aibo_snapshot.md.",
+      "mutates_db": false,
+      "payload_schema": { "body": { "markdown": "optional string" } }
+    }
+  ],
+  "cliScripts": [
+    {
+      "name": "verify_and_backup",
+      "path": "scripts/verify_and_backup.sh",
+      "purpose": "Check JS syntax, compile Python modules, validate JSON schemas/meta_loader, verify SQLite integrity, and refresh snapshot.",
+      "default_safety_mode": "read-only checks + atomic snapshot export",
+      "mutates_db": false,
+      "flags": [],
+      "example": "./scripts/verify_and_backup.sh"
+    },
+    {
+      "name": "gemma_correlate",
+      "path": "scripts/gemma_correlate.py",
+      "purpose": "Offline local Gemma correlation & hygiene pipeline via Ollama (semantic idea correlations, wedges, near-duplicates, resource families, dynamic knockout pre-screening).",
+      "default_safety_mode": "--dry-run (read-only SQLite, writes data/hygiene_report.json only)",
+      "mutates_db": false,
+      "flags": ["--dry-run", "--apply", "--from-report PATH", "--output PATH", "--limit N", "--embed-model NAME", "--llm-model NAME", "--ollama-url URL", "--corr-threshold FLOAT", "--dup-threshold FLOAT", "--actor ACTOR"],
+      "example": "python3 scripts/gemma_correlate.py --dry-run"
+    },
+    {
+      "name": "local_hygiene",
+      "path": "scripts/local_hygiene.py",
+      "purpose": "Core local Gemma correlation & hygiene module powering gemma_correlate.py and /api/gemma/correlate.",
+      "default_safety_mode": "--dry-run",
+      "mutates_db": false,
+      "flags": ["--dry-run", "--apply", "--from-report PATH", "--output PATH", "--limit N", "--embed-model NAME", "--llm-model NAME", "--ollama-url URL", "--actor ACTOR"],
+      "example": "python3 scripts/local_hygiene.py --dry-run"
+    },
+    {
+      "name": "ingest_ideas",
+      "path": "research/ingest_ideas.py",
+      "purpose": "Validate and atomically ingest idea, entity, and link batches into SQLite.",
+      "default_safety_mode": "always run --dry-run first before live ingest",
+      "mutates_db": true,
+      "flags": ["batch_file", "--entities FILE", "--dry-run", "--advance-cursor", "--human-verified", "--actor ACTOR"],
+      "example": "python3 research/ingest_ideas.py batch.json --dry-run --actor gemini"
+    },
+    {
+      "name": "aibo_mcp",
+      "path": "scripts/aibo_mcp.py",
+      "purpose": "Minimal stdlib-only stdio JSON-RPC 2.0 MCP server exposing 6 traceable Aibo tools to external agents.",
+      "default_safety_mode": "stdio JSON-RPC 2.0 bridge (--self-test is read-only/isolated)",
+      "mutates_db": false,
+      "flags": ["--base-url URL", "--actor ACTOR", "--self-test"],
+      "example": "python3 scripts/aibo_mcp.py --self-test"
+    }
+  ],
+  "mcpTools": [
+    { "name": "vos_get_capabilities", "mutates_db": false, "purpose": "Return live /api/capabilities manifest and DB stats." },
+    { "name": "vos_query_ideas", "mutates_db": false, "purpose": "Filter ideas by limit_status, review_status, min_raw_score, search, and limit." },
+    { "name": "vos_get_idea_dossier", "mutates_db": false, "purpose": "Fetch full Kill-Sheet, economics, provenance, linked entities, and audit notes for an idea." },
+    { "name": "vos_log_belief_update", "mutates_db": true, "purpose": "Log a real-world surprise or buyer contradiction into belief_updates with actor trace." },
+    { "name": "vos_log_buyer_signal", "mutates_db": true, "purpose": "Update buyer stage and Mom-Test proofs with actor trace." },
+    { "name": "vos_get_agent_runs", "mutates_db": false, "purpose": "Inspect recent append-only cross-agent actions." }
+  ]
+}

@@ -1,0 +1,314 @@
+{
+  "version": "1.0.0",
+  "description": "Canonical founder profile defaults, currency formatting, calibrator options, profile mismatch rules, capital ceiling breach curve, budget tranches, and unit economics defaults for Venture OS.",
+  "currency": {
+    "symbol": "$",
+    "code": "USD",
+    "locale": "en-US",
+    "scaleDivisor": 1000,
+    "scaleSuffix": "k"
+  },
+  "profileDefaults": {
+    "founderName": "Founder",
+    "baseLocation": "Remote / Global",
+    "runwayStart": "2026-01-01",
+    "runwayEnd": "2026-12-31",
+    "hardCap": 25000,
+    "survivalReserve": 0,
+    "monthlyDraw": 0,
+    "monthlyBusinessBurn": 500,
+    "livingFloorMonthly": 3000,
+    "targetIncomeMonthly": 6000,
+    "stressLiquidationPct": 50,
+    "maxShortlistWip": 3,
+    "shoppingFreezeDate": "2026-12-31",
+    "operatingMode": "discovery_and_validation",
+    "salesMotion": "direct-and-async",
+    "domainScope": "open-scope",
+    "cashBridge": "pilot-to-product",
+    "handsOnStyle": "full-stack-builder"
+  },
+  "calibratorOptions": {
+    "salesMotion": [
+      {
+        "value": "direct-and-async",
+        "label": "Direct Discovery & Prototype Demos (Async + Warm Calls)"
+      },
+      {
+        "value": "self-serve-online",
+        "label": "Self-Serve / Product-Led Online (Docs, Demos, Self-Checkout)"
+      },
+      {
+        "value": "outbound-b2b",
+        "label": "Outbound B2B & Field Sales"
+      },
+      {
+        "value": "channel-partners",
+        "label": "Channel / Partner Distribution"
+      }
+    ],
+    "domainScope": [
+      {
+        "value": "open-scope",
+        "label": "Open Scope (Software, AI, Hardware, Services)"
+      },
+      {
+        "value": "software-and-ai",
+        "label": "Software, SaaS & AI Only"
+      },
+      {
+        "value": "hardware-and-physical",
+        "label": "Connected Hardware & Physical Products"
+      },
+      {
+        "value": "services-and-ops",
+        "label": "Tech-Enabled Services & Marketplaces"
+      }
+    ],
+    "cashBridge": [
+      {
+        "value": "pilot-to-product",
+        "label": "Paid Pilot → Standardized Product"
+      },
+      {
+        "value": "standardized-only",
+        "label": "Standardized Product / Subscription Only"
+      },
+      {
+        "value": "service-bridge-first",
+        "label": "Paid Implementation / Service Bridge First"
+      }
+    ],
+    "handsOnStyle": [
+      {
+        "value": "full-stack-builder",
+        "label": "Full-Stack Product Generalist"
+      },
+      {
+        "value": "software-ai-focus",
+        "label": "Software & AI Engineering"
+      },
+      {
+        "value": "systems-and-hardware",
+        "label": "Systems & Hardware Prototyping"
+      },
+      {
+        "value": "commercial-and-ops",
+        "label": "Commercial, Ops & Distribution Focus"
+      }
+    ]
+  },
+  "profileMismatchRules": [
+    {
+      "flag": "requiresEnterpriseFieldSales",
+      "whenProfile": {
+        "salesMotion": [
+          "self-serve-online"
+        ]
+      },
+      "message": "Clashes with Self-Serve Online posture: requires enterprise field sales or on-site procurement."
+    },
+    {
+      "flag": "requiresDeepCustomRAndD",
+      "whenProfile": {
+        "handsOnStyle": [
+          "commercial-and-ops"
+        ]
+      },
+      "message": "Clashes with Commercial/Ops focus: requires deep custom technical R&D."
+    },
+    {
+      "flag": "requiresPhysicalHardwareOps",
+      "whenProfile": {
+        "domainScope": [
+          "software-and-ai"
+        ]
+      },
+      "message": "Outside Software/AI-only scope: requires physical hardware manufacturing or inventory operations."
+    },
+    {
+      "flag": "requiresPhysicalHardwareOps",
+      "whenProfile": {
+        "handsOnStyle": [
+          "software-ai-focus"
+        ]
+      },
+      "message": "Clashes with Software & AI Engineering focus: requires hands-on physical hardware logistics."
+    },
+    {
+      "flag": "requiresHighRegulatoryApproval",
+      "whenProfile": null,
+      "message": "Regulatory Gate Warning: requires formal clinical, statutory, or multi-month certification prior to first sale."
+    },
+    {
+      "flag": "isSoftwareOrDigital",
+      "whenProfile": {
+        "domainScope": [
+          "hardware-and-physical"
+        ]
+      },
+      "message": "Outside Connected Hardware & Physical scope (pure digital/software concept)."
+    },
+    {
+      "flag": "requiresBespokeServiceLabor",
+      "whenProfile": {
+        "cashBridge": [
+          "standardized-only"
+        ]
+      },
+      "message": "Clashes with Standardized-Only bridge: relies on non-reusable custom consulting labor."
+    }
+  ],
+  "capitalBreachCurve": {
+    "baselineCap": 25000,
+    "rawScoreThreshold": 85,
+    "maxScore": 100,
+    "multiplier": 1.5,
+    "exponent": 2.2,
+    "requiredEvidenceLevel": 4,
+    "requiredEvidenceCode": "L4",
+    "maxIngestableCapex": 10000000,
+    "sustenanceNote": "Personal living reserves are tracked separately outside the dedicated $25,000 venture capital pool.",
+    "referencePoints": [
+      {
+        "rawScore": 85,
+        "ceiling": 25000
+      },
+      {
+        "rawScore": 90,
+        "ceiling": 28363
+      },
+      {
+        "rawScore": 95,
+        "ceiling": 40338
+      },
+      {
+        "rawScore": 100,
+        "ceiling": 62500
+      }
+    ]
+  },
+  "budgetTranches": [
+    {
+      "gate": "Gate 0",
+      "label": "Gate 0: Discovery & Prototype Validation",
+      "cap": 1000,
+      "selectLabel": "Gate 0 (Cap $1,000)"
+    },
+    {
+      "gate": "Gate 1",
+      "label": "Gate 1: MVP & Paid Pilot Build",
+      "cap": 4000,
+      "selectLabel": "Gate 1 (Cap $4,000)"
+    },
+    {
+      "gate": "Gate 2",
+      "label": "Gate 2: Launch Tooling & Initial Batch",
+      "cap": 8000,
+      "selectLabel": "Gate 2 (Cap $8,000)"
+    },
+    {
+      "gate": "Working Capital",
+      "label": "Working Capital & Pivot Reserve",
+      "cap": 12000,
+      "selectLabel": "Working Capital ($12,000)"
+    }
+  ],
+  "nonTrancheLedgerGates": [
+    {
+      "gate": "Init",
+      "selectLabel": "Initial Venture Pool",
+      "countsAsOutflow": false
+    },
+    {
+      "gate": "Pilot Revenue",
+      "selectLabel": "Pilot Revenue (Inflow)",
+      "countsAsOutflow": false
+    },
+    {
+      "gate": "Personal Reserve",
+      "selectLabel": "Personal Living Draw (Outside Venture Pool)",
+      "countsAsOutflow": false
+    }
+  ],
+  "unitEconDefaults": {
+    "sellPrice": 1500,
+    "landedBom": 350,
+    "outsourcedMfg": 100,
+    "pkgShip": 50,
+    "scrapPct": 5,
+    "capex": 2000,
+    "initialInventory": 1500,
+    "liquidationPct": 50,
+    "targetMonthlyUnits": 5,
+    "annualRecurring": 0,
+    "fallbackManualSellPrice": 2500,
+    "fallbackManualCapex": 2000,
+    "fallbackManualInventory": 1500,
+    "workingDaysPerMonth": 22,
+    "distressLossPct": 50
+  },
+  "volumeSanityPolicy": {
+    "maxConservativeUnitsHighTicket": 3,
+    "highTicketThreshold": 2000,
+    "maxConservativeUnitsLowTicket": 8,
+    "optimismFlagUnits": 15,
+    "description": "Stress-tests default-alive status at realistic early-stage solo/small-team capacity (<=3 u/mo for ASP >= $2,000, <=8 u/mo for ASP < $2,000) and flags targetMonthlyUnits >= 15."
+  },
+  "resourcePolicy": {
+    "version": "1.0.0",
+    "enforceOnIngest": true,
+    "requireCapexItemsWhenCapexPositive": true,
+    "requireBomItemsWhenBomPositive": true,
+    "allowLegacyWithoutResources": true,
+    "reconcileIngestMaxDeltaRatio": 0.2,
+    "reconcileIngestMinTolerance": 100,
+    "reconcileIngestBomMinTolerance": 50,
+    "coherenceWarnDeltaRatio": 0.05,
+    "coherenceWarnMinTolerance": 50,
+    "coherenceWarnBomMinTolerance": 25,
+    "validCategories": [
+      "equipment",
+      "raw_material",
+      "component",
+      "working_capital"
+    ],
+    "validExpenseGroups": [
+      "capex",
+      "bom",
+      "working_capital"
+    ],
+    "atomicSkuPolicy": {
+      "preferAtomicSkus": true,
+      "compoundSeparators": [
+        "&",
+        "+",
+        ","
+      ],
+      "guidance": "List one purchasable component, tool, or subscription per resource line so cross-project reuse and cost correlation stay clear."
+    }
+  },
+  "scouringFreezePolicy": {
+    "recommendedMode": "discovery_and_validation",
+    "corpusStatus": "blank_slate_ready",
+    "minBuyerContactsBeforeNewGridFill": 0,
+    "minVendorRfqsBeforeNewGridFill": 0,
+    "rationale": "Start from a clean workspace. Add ideas, import structured research batches, run local Gemma correlation to spot buyer-problem wedges and shared resources, and validate top assumptions with real customers."
+  },
+  "operatingPrinciples": {
+    "version": "1.0.0",
+    "operatingMode": {
+      "active": "DISCOVERY_AND_VALIDATION",
+      "modes": [
+        "DISCOVERY_AND_VALIDATION",
+        "PROTOTYPE_AND_PILOT",
+        "SCALE_EXECUTION"
+      ],
+      "rule": "Aibo separates theoretical fit (Raw Score 0-100) from empirical proof (Evidence Tiers L0-L4) while enabling local Gemma correlation across ideas and resources."
+    },
+    "coPilotContract": {
+      "purpose": "Combines human judgment and customer reality with deterministic unit-economics modeling and zero-cost local Gemma semantic correlation.",
+      "corpusFraming": "Stored ideas are hypotheses until validated by real vendor quotes, prototype tests, and verifiable customer commitments."
+    }
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aibo.local/meta/schemas/entity_batch.schema.json",
+  "title": "Aibo Ecosystem Entity & Link Batch Schema",
+  "description": "Canonical JSON Schema for standalone onboarding of ecosystem entities (Suppliers, Vendors, Distributors, Buyers, Integrators) and idea-entity links.",
+  "type": "object",
+  "anyOf": [
+    { "required": ["entities"] },
+    { "required": ["links"] }
+  ],
+  "properties": {
+    "batchMeta": {
+      "type": "object",
+      "properties": {
+        "generatedAt": { "type": "string" },
+        "source": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "entities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/entity" }
+    },
+    "links": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/link" }
+    }
+  },
+  "$defs": {
+    "entity": {
+      "type": "object",
+      "required": ["name", "role"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Optional kebab-case ID (e.g., ent-supplier-01 or b-acme-corp). If omitted, generated deterministically and deduplicated by normalized (name, role)."
+        },
+        "name": { "type": "string", "minLength": 2 },
+        "role": {
+          "type": "string",
+          "enum": ["Supplier", "Vendor", "Distributor", "Buyer", "Integrator"]
+        },
+        "location": { "type": "string", "default": "Remote / Global" },
+        "corridor": { "type": "string" },
+        "productOrReq": { "type": "string", "description": "What this supplier offers or what this buyer/integrator needs." },
+        "moqQty": { "type": "string", "default": "1-5 pcs" },
+        "priceBand": { "type": "string", "default": "TBD" },
+        "minUnitPrice": { "type": "number", "minimum": 0, "default": 0 },
+        "leadTimeDays": { "type": "number", "minimum": 0, "default": 7 },
+        "contactInfo": { "type": "string" },
+        "url": { "type": "string" },
+        "channel": { "type": "string" },
+        "status": {
+          "type": "string",
+          "description": "For Supply: Active/Verified/Backup; For Buyers/Integrators: Not Sent | DM / Demo Sent | Replied | Call Done | Pain Confirmed | Spec & Price Confirmed | Pilot / LOI"
+        },
+        "painQuote": { "type": "string" },
+        "budgetSignal": { "type": "number", "minimum": 0, "default": 0 },
+        "momTest": {
+          "type": "object",
+          "properties": {
+            "pastBehavior": { "type": "boolean", "default": false },
+            "spendConfirmed": { "type": "boolean", "default": false },
+            "concreteCommitment": { "type": "boolean", "default": false }
+          }
+        },
+        "scores": {
+          "type": "object",
+          "properties": {
+            "priceValue": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+            "reliability": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+            "responsiveness": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+            "moqFlex": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+            "proximitySafety": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 }
+          }
+        },
+        "notes": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "linkedIdeaIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["ideaId", "entityId"],
+      "properties": {
+        "ideaId": { "type": "string", "minLength": 1 },
+        "entityId": { "type": "string", "minLength": 1 },
+        "relation": {
+          "type": "string",
+          "enum": ["supplier", "vendor", "distributor", "buyer", "integrator"]
+        },
+        "sequenceStep": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1 },
+        "roleNote": { "type": "string", "default": "" }
+      }
+    }
+  }
+}

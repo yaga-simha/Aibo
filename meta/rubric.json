@@ -1,0 +1,605 @@
+{
+  "version": "1.0.0",
+  "description": "Weighted 100-pt scoring rubric, evidence tiers (L0-L4), Mom-Test verification gate, co-pilot focus telemetry weights, verdict policies, and deterministic scoring heuristics.",
+  "rubric": [
+    {
+      "key": "bleedingBudget",
+      "group": "Commercial Feasibility (60)",
+      "label": "Customer Pain & Budget Urgency",
+      "shortLabel": "Pain & Budget",
+      "help": "Severity of buyer pain, active budget replacement (expensive incumbents or manual labor), and purchase urgency.",
+      "max": 20,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "speedToCash",
+      "group": "Commercial Feasibility (60)",
+      "label": "Speed to First Revenue (<=30-60d)",
+      "shortLabel": "Speed to Cash",
+      "help": "Calendar days to a testable prototype and first paid pilot or customer revenue (higher = faster payback).",
+      "max": 15,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "channelReach",
+      "group": "Commercial Feasibility (60)",
+      "label": "Distribution & Customer Reach",
+      "shortLabel": "Channel Reach",
+      "help": "Ease of reaching target buyers predictably via self-serve online (G1), direct outbound (G2), or partner channels (G3).",
+      "max": 15,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "unitEcon",
+      "group": "Commercial Feasibility (60)",
+      "label": "Unit Economics & Payback",
+      "shortLabel": "Unit Economics",
+      "help": "Gross margin %, break-even units/mo at lean burn and target income floors, capital at risk, and asset recovery.",
+      "max": 10,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "blackBoxPurity",
+      "group": "Execution Practicality (25)",
+      "label": "Modular / Off-the-Shelf Build Leverage",
+      "shortLabel": "Modular Leverage",
+      "help": "Degree to which the solution leverages proven APIs, off-the-shelf components, or standard tooling rather than bespoke R&D.",
+      "max": 10,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "gate0SpeedCost",
+      "group": "Execution Practicality (25)",
+      "label": "Gate-0 Prototype Speed & Cost",
+      "shortLabel": "Gate 0 Proof",
+      "help": "Low cost and short timeline (14-30d) to falsify the Single Riskiest Assumption before committing major CapEx.",
+      "max": 10,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "ipPilotFit",
+      "group": "Execution Practicality (25)",
+      "label": "Asset Reusability & Pilot Fit",
+      "shortLabel": "Pivot & Pilot Fit",
+      "help": "Salvageability on pivot plus suitability for reusable productized pilots instead of one-off custom contracting.",
+      "max": 5,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "softwareAiMoat",
+      "group": "Strategic Defensibility (15)",
+      "label": "Product, Data & Workflow Moat",
+      "shortLabel": "Defensible Moat",
+      "help": "Defensibility via proprietary workflows, switching costs, hardware-software integration, compliance records, or recurring lock-in.",
+      "max": 10,
+      "defaultRatio": 0.65
+    },
+    {
+      "key": "volumeSafety",
+      "group": "Strategic Defensibility (15)",
+      "label": "Market Depth & Multi-Buyer Resilience",
+      "shortLabel": "Multi-Buyer Safety",
+      "help": "Avoids single-buyer dependency, commodity price wars, and unrealistic unit-volume assumptions.",
+      "max": 5,
+      "defaultRatio": 0.65
+    }
+  ],
+  "evidenceTiers": {
+    "L0": {
+      "level": 0,
+      "code": "L0",
+      "cap": 25,
+      "label": "L0 · Hypothesis",
+      "short": "L0 Hypothesis",
+      "kbLocked": false,
+      "guidance": "Desk hypothesis — validate pricing, run vendor/supply checks, or build a prototype before scaling commitment.",
+      "promotionRule": "Default starting tier when no desk price verification, passed kill-test, or Mom-Test buyer proof exists."
+    },
+    "L1": {
+      "level": 1,
+      "code": "L1",
+      "cap": 45,
+      "label": "L1 · Desk / Price Verified",
+      "short": "L1 Desk Verified",
+      "kbLocked": false,
+      "guidance": "Costs and alternatives grounded with real references or a passed Gate-0 test.",
+      "promotionRule": "deskPriceVerified === true OR >= 1 Passed Kill-Test experiment."
+    },
+    "L2": {
+      "level": 2,
+      "code": "L2",
+      "cap": 65,
+      "label": "L2 · Pain Confirmed",
+      "short": "L2 Pain Confirmed",
+      "kbLocked": false,
+      "promotionRule": ">= 2 Mom-Test verified Pain/Spec/Pilot buyers OR (>= 1 Mom-Test verified Pain buyer AND >= 1 Passed Kill-Test)."
+    },
+    "L3": {
+      "level": 3,
+      "code": "L3",
+      "cap": 85,
+      "label": "L3 · Spec & Price Confirmed",
+      "short": "L3 Spec Confirmed",
+      "kbLocked": false,
+      "promotionRule": ">= 3 Mom-Test verified Spec/Pilot buyers OR (>= 2 Mom-Test verified Spec/Pilot buyers AND >= 1 Passed Kill-Test)."
+    },
+    "L4": {
+      "level": 4,
+      "code": "L4",
+      "cap": 100,
+      "label": "L4 · Paid Pilot / LOI",
+      "short": "L4 Paid Pilot",
+      "kbLocked": false,
+      "promotionRule": ">= 1 buyer at stage 'Pilot / LOI'. Unlocks L4-gated capital breach curve when rawScore > 85."
+    }
+  },
+  "momTestGate": {
+    "requiredProofs": 2,
+    "proofKeys": [
+      "pastBehavior",
+      "spendConfirmed",
+      "concreteCommitment"
+    ],
+    "bypassStages": [
+      "Pilot / LOI"
+    ],
+    "softComplimentLabel": "SOFT_COMPLIMENT",
+    "verifiedLabel": "MOM ✓"
+  },
+  "buyerStages": [
+    "Not Sent",
+    "DM / Demo Sent",
+    "Replied",
+    "Call Done",
+    "Pain Confirmed",
+    "Spec & Price Confirmed",
+    "Pilot / LOI"
+  ],
+  "focusMetricsPolicy": {
+    "weights": {
+      "contacted": 1.5,
+      "repliedOrFurther": 2.5,
+      "confirmedSignals": 4.0,
+      "completedExps": 5.0,
+      "beliefUpdates": 2.0
+    },
+    "thresholds": {
+      "dangerBelow": 35,
+      "warnBelow": 65
+    },
+    "messages": {
+      "zero": "Discovery Mode — Add ideas, run local Gemma correlation, or log initial market tests.",
+      "danger": "Research & Building Active — Balance internal work with external customer/vendor validation.",
+      "warn": "Validation Underway — Combining desk analysis with real market signals and belief updates.",
+      "success": "Evidence-Backed Momentum — Real-world quotes, belief updates, and buyer signals are compounding."
+    }
+  },
+  "verdictPolicies": {
+    "KILL": {
+      "tone": "danger",
+      "summary": "Fails one or more hard knockouts K1-K5; effective readiness is 0."
+    },
+    "MISMATCH": {
+      "tone": "warn",
+      "summary": "Passes K1-K5 but conflicts with active founder profile constraints."
+    },
+    "LOCK_READY": {
+      "tone": "success",
+      "summary": "Evidence L4 Pilot/LOI verified; eligible for capital ceiling breach if rawScore > 85."
+    },
+    "SPEC_CONFIRMED": {
+      "tone": "success",
+      "summary": "Evidence L3 Spec & Price confirmed; close paid pilot."
+    },
+    "VALIDATING": {
+      "tone": "info",
+      "summary": "Evidence L2 Pain confirmed; push to spec & price lock."
+    },
+    "HYPOTHESIS": {
+      "tone": "warn",
+      "summary": "Evidence L0 or L1; readiness capped at 25% or 45% until external Mom-Test proof arrives."
+    },
+    "shopperTiers": {
+      "STRONG_CONTENDER": {
+        "label": "STRONG CONTENDER",
+        "shopAction": "SHORTLIST_CANDIDATE",
+        "minEvidenceLevel": 1,
+        "minRawScore": 76,
+        "maxTimeToCashDays": 45,
+        "allowedConservativeAlive": [
+          "SAFE_TARGET",
+          "LIVING_FLOOR"
+        ],
+        "maxCoherenceWarnings": 0,
+        "tone": "success"
+      },
+      "SOLID_DESK_VERIFIED": {
+        "label": "DESK VERIFIED",
+        "shopAction": "RUN_48H_OUTREACH",
+        "minEvidenceLevel": 1,
+        "minRawScore": 64,
+        "tone": "info"
+      },
+      "NEEDS_PRICE_PROOF": {
+        "label": "NEEDS L1 SOURCES",
+        "shopAction": "VERIFY_SOURCES_L1",
+        "maxEvidenceLevel": 0,
+        "minRawScore": 64,
+        "tone": "warn"
+      },
+      "MARGIN_OR_VOLUME_WATCH": {
+        "label": "ECON / SCORE WATCH",
+        "shopAction": "STRESS_TEST_ECON",
+        "tone": "warn"
+      },
+      "KILL_STAGE2_OOL": {
+        "label": "OUT OF LIMITS",
+        "shopAction": "PARK_OR_REFRAME",
+        "tone": "danger"
+      },
+      "KILL_HARD": {
+        "label": "AUTO-KILL (HARD)",
+        "shopAction": "DROP_OR_REFRAME",
+        "tone": "danger"
+      }
+    }
+  },
+  "scoringHeuristics": {
+    "version": "1.0.0",
+    "description": "100% deterministic, idempotent scoring heuristics and keyword dictionaries shared between Python (meta_loader.py) and JS (engine.js).",
+    "parsing": {
+      "defaultTimeToCashDays": 90,
+      "defaultGate0Cost": 1000,
+      "secondaryCurrencyRate": 1,
+      "gate0CapexCopyThresholdRatio": 0.9,
+      "gate0CapexCopyMinCapex": 1000,
+      "gate0CapexCopyFallbackFraction": 0.25,
+      "gate0CapexCopyFallbackCap": 1000
+    },
+    "keywords": {
+      "otsModuleKeywords": [
+        "off-the-shelf",
+        "ots",
+        "cots",
+        "saas",
+        "api",
+        "cloud",
+        "open-source",
+        "open source",
+        "standard",
+        "modular",
+        "usb",
+        "din-rail",
+        "raspberry",
+        "esp32",
+        "stm32",
+        "plc",
+        "sensor",
+        "sdk"
+      ],
+      "customComplexBuildKeywords": [
+        "custom asic",
+        "custom fab",
+        "cleanroom",
+        "high voltage",
+        "clinical trial",
+        "fda",
+        "bespoke mold",
+        "injection mold",
+        "custom pcb",
+        "carrier board"
+      ],
+      "salvagePivotKeywords": [
+        "salvage",
+        "reusable",
+        "resale",
+        "modular",
+        "ots",
+        "standard",
+        "repurpose",
+        "universal",
+        "pivot",
+        "fabless",
+        "template",
+        "multi-tenant",
+        "zero tooling"
+      ],
+      "engineeringMoatStackKeywords": [
+        "local-first",
+        "offline",
+        "deterministic",
+        "pipeline",
+        "compiler",
+        "onnx",
+        "gemma",
+        "llm",
+        "sqlite",
+        "firmware",
+        "modbus",
+        "can",
+        "api",
+        "sdk",
+        "webhook",
+        "automation"
+      ],
+      "calibrationSigningTraceKeywords": [
+        "audit",
+        "compliance",
+        "traceab",
+        "calibrat",
+        "signed",
+        "certificate",
+        "report",
+        "pdf",
+        "csv",
+        "iso",
+        "soc2",
+        "hipaa",
+        "gdpr",
+        "sla"
+      ],
+      "workflowCouplingKeywords": [
+        "erp",
+        "crm",
+        "fixture",
+        "sensor",
+        "hardware",
+        "integration",
+        "connector",
+        "workflow",
+        "database",
+        "migration",
+        "telemetry",
+        "device"
+      ],
+      "physicalToolingKeywords": [
+        "cnc",
+        "3d print",
+        "cad",
+        "step",
+        "dxf",
+        "enclosure",
+        "aluminum",
+        "steel",
+        "machined",
+        "sheet-metal",
+        "fixture",
+        "packaging"
+      ],
+      "consumableEcosystemLockKeywords": [
+        "consumable",
+        "cartridge",
+        "refill",
+        "replenish",
+        "subscription",
+        "retainer",
+        "annual",
+        "seat",
+        "usage",
+        "kit",
+        "supply"
+      ],
+      "switchingCostFixtureKeywords": [
+        "workflow",
+        "erp",
+        "audit",
+        "system of record",
+        "history",
+        "calibration",
+        "drop-in",
+        "certification",
+        "archive"
+      ],
+      "commodityPenaltyKeywords": [
+        "wrapper",
+        "commodity",
+        "generic",
+        "dropship",
+        "price war",
+        "manual consulting",
+        "resell only"
+      ],
+      "directDemoChannelKeywords": [
+        "github",
+        "youtube",
+        "product hunt",
+        "self-serve",
+        "demo",
+        "video",
+        "direct",
+        "linkedin",
+        "benchmark",
+        "free trial",
+        "open-source",
+        "open source",
+        "marketplace"
+      ],
+      "incumbentPriceKeywords": [
+        "enterprise",
+        "legacy",
+        "incumbent",
+        "manual",
+        "excel",
+        "spreadsheet",
+        "agency",
+        "consultant",
+        "sap",
+        "oracle",
+        "salesforce",
+        "imported",
+        "national instruments",
+        "keysight",
+        "expensive"
+      ],
+      "bleedingPainGroups": [
+        [
+          "downtime",
+          "bottleneck",
+          "delay",
+          "outage",
+          "failure",
+          "fault",
+          "crash",
+          "lost"
+        ],
+        [
+          "manual",
+          "hours",
+          "tedious",
+          "spreadsheet",
+          "excel",
+          "labor",
+          "slow",
+          "error-prone",
+          "copy-paste"
+        ],
+        [
+          "scrap",
+          "defect",
+          "reject",
+          "rework",
+          "compliance",
+          "audit",
+          "iso",
+          "penalty",
+          "churn",
+          "waste"
+        ],
+        [
+          "expensive",
+          "lead time",
+          "lead-time",
+          "vendor lock",
+          "license",
+          "subscription",
+          "obsolete",
+          "overpay"
+        ]
+      ],
+      "recurringRevenueKeywords": [
+        "subscription",
+        "recurring",
+        "saas",
+        "annual",
+        "monthly",
+        "retainer",
+        "consumable",
+        "refill",
+        "replenish",
+        "renewal",
+        "usage-based",
+        "distribution"
+      ]
+    },
+    "rules": {
+      "unitEcon": {
+        "gmTiers": [
+          [72, 4],
+          [58, 3],
+          [42, 2],
+          [25, 1]
+        ],
+        "lowAspThreshold": 500,
+        "safeBeLowAspMaxUnits": 12,
+        "safeBeHighAspMaxUnits": 5,
+        "maxCarForSafetyPt": 5000,
+        "minAsymmetryForPt": 4.0,
+        "maxCarForAsymmetryPt": 15000,
+        "minLiquidationForPt": 50,
+        "maxUnrecoverableForPt": 5000,
+        "hardCapZeroCar": 25000
+      },
+      "speedToCash": {
+        "dayTiers": [
+          [14, 14],
+          [21, 12],
+          [30, 10],
+          [45, 8],
+          [60, 6],
+          [90, 4]
+        ],
+        "fallbackPts": 2,
+        "k5FailCap": 5
+      },
+      "gate0SpeedCost": {
+        "costTiers": [
+          [250, 5],
+          [500, 4],
+          [1000, 3],
+          [2500, 1]
+        ],
+        "dayTiers": [
+          [14, 4],
+          [30, 3],
+          [60, 2]
+        ],
+        "dayFallbackPts": 1,
+        "k5FailCap": 4
+      },
+      "blackBoxPurity": {
+        "physicalBase": 8,
+        "physicalMaxCapexForBonus": 3000,
+        "digitalBase": 7,
+        "digitalMaxCapexForBonus": 4000,
+        "digitalHighCapexPenaltyAbove": 12000
+      },
+      "ipPilotFit": {
+        "minLiquidationPct": 50,
+        "maxCapex": 5000,
+        "minLinkedEntities": 3,
+        "minSellPrice": 500,
+        "maxInvFallback": 2500,
+        "maxCapexFallback": 3000,
+        "k2FailCap": 2
+      },
+      "volumeSafety": {
+        "g2MinSellPrice": 500,
+        "g2MinSources": 2,
+        "minBuyerIntegratorLinks": 2,
+        "minMetaLinks": 2,
+        "maxReasonableMonthlyUnits": 15,
+        "k3OrRegFailCap": 1
+      },
+      "softwareAiMoat": {
+        "digitalBase": 3,
+        "physicalBase": 3,
+        "k4FailCap": 4,
+        "penaltyCap": 3
+      },
+      "bleedingBudget": {
+        "desirabilityBaseline": {
+          "LOW": 5,
+          "MED": 2,
+          "HIGH": 1
+        },
+        "minScore": 2,
+        "maxScore": 20,
+        "k4FailPenalty": 3
+      },
+      "channelReach": {
+        "geoBaseline": {
+          "G1": 10,
+          "G2": 8,
+          "G3": 7,
+          "DEFAULT": 7
+        },
+        "minScore": 2,
+        "maxScore": 15,
+        "fieldSalesPenalty": 3,
+        "customRdPenalty": 2,
+        "regulatoryPenalty": 2
+      }
+    }
+  },
+  "calibrationPolicy": {
+    "ideaKinds": [
+      "product",
+      "meta"
+    ],
+    "defaultIdeaKind": "product",
+    "inboxStaleDays": 30,
+    "trackCalibrationOutcomes": true,
+    "requiresEmpiricalOutcomeToReweight": true,
+    "description": "Distinguishes direct product/service offerings from reusable platform meta-ideas, flags stale inbox items, and requires empirical evidence before reweighting."
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aibo.local/meta/schemas/gemini_research_response.schema.json",
+  "title": "Aibo Gemini Bidirectional Research Response Schema",
+  "description": "Strict JSON contract returned by Gemini inside a fenced json code block for gap research, spark-to-opportunity synthesis, and cross-idea pattern analysis.",
+  "type": "object",
+  "required": ["schema_version", "evidence_atoms"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0", "1.1"]
+    },
+    "target_opportunity_id": {
+      "type": ["string", "null"]
+    },
+    "opportunity_updates": {
+      "type": "object",
+      "properties": {
+        "problem_statement": { "type": "string" },
+        "target_buyer": { "type": "string" },
+        "kill_criteria_additions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "estimated_capital_usd": { "type": "number", "minimum": 0 },
+        "required_weekly_hours": { "type": "number", "minimum": 0 },
+        "payback_days": { "type": "integer", "minimum": 1 },
+        "recommend_kill": { "type": "boolean" },
+        "recommended_kill_reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "new_opportunities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "problem_statement", "target_buyer"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string", "minLength": 4 },
+          "problem_statement": { "type": "string", "minLength": 10 },
+          "target_buyer": { "type": "string", "minLength": 3 },
+          "track": { "type": "string" },
+          "estimated_capital_usd": { "type": "number", "minimum": 0 },
+          "required_weekly_hours": { "type": "number", "minimum": 0 },
+          "payback_days": { "type": "integer", "minimum": 1 },
+          "kill_criteria": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "leverage_tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "source_thought_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "evidence_atoms": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "required": ["claim", "category", "confidence", "risk_weight"],
+        "properties": {
+          "id": { "type": "string" },
+          "claim": { "type": "string", "minLength": 8 },
+          "category": {
+            "type": "string",
+            "enum": ["demand", "pricing", "buyer_access", "feasibility", "unit_economics", "competition", "regulatory"]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": ["Verified", "Assumed", "Contradicted", "Unknown"]
+          },
+          "risk_weight": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "evidence_mode": {
+            "type": "string",
+            "enum": ["desk", "market"],
+            "default": "desk"
+          },
+          "source_url": { "type": "string" },
+          "contradicts_id": { "type": ["string", "null"] },
+          "stance": {
+            "type": "string",
+            "enum": ["supports", "refutes", "neutral"],
+            "default": "neutral"
+          },
+          "kill_criterion_index": {
+            "type": "integer",
+            "minimum": -1,
+            "default": -1
+          },
+          "opportunity_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggested_links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source_id", "target_id", "relation"],
+        "properties": {
+          "source_type": { "type": "string", "enum": ["idea", "thought"], "default": "idea" },
+          "source_id": { "type": "string", "minLength": 1 },
+          "target_type": { "type": "string", "enum": ["idea", "thought"], "default": "idea" },
+          "target_id": { "type": "string", "minLength": 1 },
+          "relation": {
+            "type": "string",
+            "enum": ["synergy", "builds_on", "variant_of", "prerequisite", "shared_buyer", "shared_tech", "conflicts_with", "inspired_by"]
+          },
+          "note": { "type": "string" },
+          "strength": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggested_validation_bets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["hypothesis", "success_metric"],
+        "properties": {
+          "linked_claim_index": { "type": "integer", "minimum": 0 },
+          "opportunity_id": { "type": "string" },
+          "hypothesis": { "type": "string", "minLength": 8 },
+          "success_metric": { "type": "string", "minLength": 5 },
+          "time_box_hours": { "type": "number", "minimum": 0.5, "default": 4 },
+          "deadline_days": { "type": "integer", "minimum": 1, "default": 5 },
+          "budget_usd": { "type": "number", "minimum": 0, "default": 0 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

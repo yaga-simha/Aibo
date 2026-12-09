@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" role="img" aria-label="Aibo Favicon">
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+  <path d="M16 7L7.5 24.5M16 7L24.5 24.5" stroke="#F8FAFC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M11.6 19.2H20.4" stroke="#F8FAFC" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="16" cy="14.3" r="1.5" fill="#F8FAFC"/>
+</svg>

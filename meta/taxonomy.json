@@ -1,0 +1,631 @@
+{
+  "version": "1.0.0",
+  "description": "Generic Aibo taxonomy: tracks, track clusters, parametric matrix (12 lenses x 8 archetypes x 3 geos), candidate flags, orthogonal tags, semantic clusters, and Atlas scatter/parallel dimensions.",
+  "tracks": [
+    "SaaS & Workflow",
+    "AI & Automation",
+    "Developer & Data Tools",
+    "Connected Hardware & IoT",
+    "Hybrid HW/SW System",
+    "Physical Product & Supply",
+    "Marketplace & Distribution",
+    "Tech-Enabled Service"
+  ],
+  "trackClusters": [
+    {
+      "key": "trk-saas",
+      "label": "CLUSTER // SAAS & WORKFLOW",
+      "tracks": ["SaaS & Workflow"]
+    },
+    {
+      "key": "trk-ai",
+      "label": "CLUSTER // AI & AUTOMATION",
+      "tracks": ["AI & Automation"]
+    },
+    {
+      "key": "trk-devtools",
+      "label": "CLUSTER // DEVELOPER & DATA TOOLS",
+      "tracks": ["Developer & Data Tools"]
+    },
+    {
+      "key": "trk-hw",
+      "label": "CLUSTER // HARDWARE & HYBRID SYSTEMS",
+      "tracks": ["Connected Hardware & IoT", "Hybrid HW/SW System"]
+    },
+    {
+      "key": "trk-physical",
+      "label": "CLUSTER // PHYSICAL PRODUCT & DISTRIBUTION",
+      "tracks": ["Physical Product & Supply", "Marketplace & Distribution"]
+    },
+    {
+      "key": "trk-service",
+      "label": "CLUSTER // TECH-ENABLED SERVICES",
+      "tracks": ["Tech-Enabled Service"],
+      "isDefault": true
+    }
+  ],
+  "killedCluster": {
+    "key": "trk-killed",
+    "label": "CLUSTER // AUTO-KILLED & ARCHIVE"
+  },
+  "lenses": [
+    {
+      "code": "L01",
+      "name": "B2B Workflow & Operations Automation",
+      "shortName": "L01 · B2B Workflow Ops",
+      "huntFor": "Internal operational bottlenecks, reporting automation, approval routing, and back-office time sinks."
+    },
+    {
+      "code": "L02",
+      "name": "SMB & Local Business Modernization",
+      "shortName": "L02 · SMB Modernization",
+      "huntFor": "Affordable scheduling, quoting, inventory, and compliance software or toolkits for small businesses."
+    },
+    {
+      "code": "L03",
+      "name": "Developer Tools, APIs & Infrastructure",
+      "shortName": "L03 · DevTools & Infra",
+      "huntFor": "Testing harnesses, observability, SDKs, local-first tooling, CI/CD accelerators, and data connectors."
+    },
+    {
+      "code": "L04",
+      "name": "Applied AI Agents & Vertical Copilots",
+      "shortName": "L04 · Applied AI Copilots",
+      "huntFor": "Domain-specific extraction, QA review, triage, and local/private AI workflows with measurable ROI."
+    },
+    {
+      "code": "L05",
+      "name": "Data Pipelines, Analytics & Governance",
+      "shortName": "L05 · Data & Analytics",
+      "huntFor": "ETL reliability, schema validation, reconciliation, audit trails, and specialized reporting."
+    },
+    {
+      "code": "L06",
+      "name": "Connected Hardware, Sensors & Edge Systems",
+      "shortName": "L06 · Hardware & Edge",
+      "huntFor": "Off-the-shelf modular hardware + software appliances solving monitoring, QA, or lab/field automation."
+    },
+    {
+      "code": "L07",
+      "name": "Supply Chain, Procurement & Value-Add Distribution",
+      "shortName": "L07 · Supply & Distribution",
+      "huntFor": "Kitting, specialized sourcing, vendor quoting tools, replenishment automation, and niche B2B distribution."
+    },
+    {
+      "code": "L08",
+      "name": "Compliance, Quality Assurance & Audit Tooling",
+      "shortName": "L08 · Compliance & QA",
+      "huntFor": "Automated audit readiness, calibration/inspection logs, regulatory evidence collection, and certification kits."
+    },
+    {
+      "code": "L09",
+      "name": "Climate, Energy & Resource Efficiency",
+      "shortName": "L09 · Energy & Climate",
+      "huntFor": "Energy sub-metering, load optimization, water/waste reduction, and commercial sustainability tracking."
+    },
+    {
+      "code": "L10",
+      "name": "Health, Wellness & Life Sciences Operations",
+      "shortName": "L10 · Health & Bio Ops",
+      "huntFor": "Non-diagnostic clinic scheduling, lab logistics, sample tracking, and billing/intake automation."
+    },
+    {
+      "code": "L11",
+      "name": "Consumer & Prosumer Utility Products",
+      "shortName": "L11 · Prosumer Utility",
+      "huntFor": "Focused physical or digital tools with clear direct-to-buyer demand and repeat usage."
+    },
+    {
+      "code": "L12",
+      "name": "Contrarian & Legacy Replacement Wildcards",
+      "shortName": "L12 · Legacy Replacement",
+      "huntFor": "Expensive or outdated legacy systems ripe for modular, lower-cost modern alternatives."
+    }
+  ],
+  "archetypes": [
+    {
+      "code": "A1",
+      "name": "Self-Serve SaaS / Micro-SaaS ($29-$299/mo)",
+      "revenueModel": "recurring_saas"
+    },
+    {
+      "code": "A2",
+      "name": "B2B Workflow Platform ($500-$3,000/mo)",
+      "revenueModel": "recurring_b2b"
+    },
+    {
+      "code": "A3",
+      "name": "Developer / API / Usage-Based Tool",
+      "revenueModel": "recurring_usage"
+    },
+    {
+      "code": "A4",
+      "name": "Turnkey HW/SW System or Physical Product",
+      "revenueModel": "one_time_with_support"
+    },
+    {
+      "code": "A5",
+      "name": "Paid Pilot -> Standardized Product",
+      "revenueModel": "pilot_bridge"
+    },
+    {
+      "code": "A6",
+      "name": "Consumables / Recurring Replenishment",
+      "revenueModel": "recurring_physical"
+    },
+    {
+      "code": "A7",
+      "name": "Hardware + Annual Software / Support License",
+      "revenueModel": "recurring_hybrid"
+    },
+    {
+      "code": "A8",
+      "name": "Value-Add Distribution / Kitting / Marketplace",
+      "revenueModel": "recurring_distribution"
+    }
+  ],
+  "geos": [
+    {
+      "code": "G1",
+      "name": "Global Self-Serve / Online",
+      "clusterLabel": "CHANNEL // G1 GLOBAL SELF-SERVE"
+    },
+    {
+      "code": "G2",
+      "name": "Direct B2B Outbound / Regional",
+      "clusterLabel": "CHANNEL // G2 DIRECT B2B"
+    },
+    {
+      "code": "G3",
+      "name": "Partner & Integrator Channel",
+      "clusterLabel": "CHANNEL // G3 PARTNER CHANNEL"
+    }
+  ],
+  "rejectedThemes": [],
+  "flagDefinitions": [
+    {
+      "key": "requiresEnterpriseFieldSales",
+      "label": "Requires enterprise field sales / long procurement",
+      "default": false
+    },
+    {
+      "key": "requiresDeepCustomRAndD",
+      "label": "Requires deep custom technical R&D",
+      "default": false
+    },
+    {
+      "key": "requiresPhysicalHardwareOps",
+      "label": "Requires physical hardware manufacturing / inventory",
+      "default": false
+    },
+    {
+      "key": "requiresHighRegulatoryApproval",
+      "label": "Requires multi-month regulatory or clinical approval",
+      "default": false
+    },
+    {
+      "key": "isSoftwareOrDigital",
+      "label": "Pure software / digital / AI offering",
+      "default": true
+    },
+    {
+      "key": "requiresBespokeServiceLabor",
+      "label": "Risks drifting into non-reusable custom consulting",
+      "default": false
+    }
+  ],
+  "atlasDimensions": [
+    {
+      "key": "rawScore",
+      "label": "Raw Feasibility [0-100 pts]",
+      "title": "RAW FEASIBILITY",
+      "unit": "pts (0-100)",
+      "hint": "Higher -> stronger constraint & rubric fit",
+      "min": 0,
+      "max": 100,
+      "fmtType": "score100",
+      "tickType": "int"
+    },
+    {
+      "key": "grossMarginPct",
+      "label": "Gross Margin [%]",
+      "title": "GROSS MARGIN",
+      "unit": "% of sell price",
+      "hint": "Higher -> healthier per-unit cash buffer",
+      "min": 0,
+      "max": 95,
+      "fmtType": "pct1",
+      "tickType": "pct0"
+    },
+    {
+      "key": "effectiveReadiness",
+      "label": "Evidence Readiness [%]",
+      "title": "EVIDENCE READINESS",
+      "unit": "% (L0-L4 cap)",
+      "hint": "Higher -> more buyer-verified empirical proof",
+      "min": 0,
+      "max": 100,
+      "fmtType": "pct0",
+      "tickType": "pct0"
+    },
+    {
+      "key": "timeToCashDays",
+      "label": "Time to Cash [Days]",
+      "title": "TIME TO CASH",
+      "unit": "days to first revenue",
+      "hint": "Lower <- faster working proof & first revenue",
+      "min": 0,
+      "max": 180,
+      "fmtType": "days",
+      "tickType": "days"
+    },
+    {
+      "key": "capitalAtRiskK",
+      "label": "CapEx + Inv Risk [$k]",
+      "title": "CAPEX + INV RISK",
+      "unit": "$k",
+      "hint": "Lower <- less capital locked up front",
+      "min": 0,
+      "max": 30,
+      "fmtType": "currencyK2",
+      "tickType": "currencyK1"
+    },
+    {
+      "key": "annualSurplusK",
+      "label": "12-Mo OP Surplus [$k/yr]",
+      "title": "12-MO NET SURPLUS",
+      "unit": "$k / year",
+      "hint": "Higher -> larger annual operating cash surplus",
+      "min": -10,
+      "max": 250,
+      "fmtType": "currencyK1",
+      "tickType": "currencyK0"
+    },
+    {
+      "key": "livingBe",
+      "label": "Living Floor Break-Even [u/mo]",
+      "title": "LIVING FLOOR BREAK-EVEN",
+      "unit": "units / month",
+      "hint": "Lower <- fewer monthly units to fund living floor",
+      "min": 0,
+      "max": 30,
+      "fmtType": "umo",
+      "tickType": "u"
+    },
+    {
+      "key": "moat",
+      "label": "Defensible Moat [0-10 pts]",
+      "title": "DEFENSIBLE MOAT",
+      "unit": "pts (0-10)",
+      "hint": "Higher -> stronger workflow / data / lock-in moat",
+      "min": 0,
+      "max": 10,
+      "fmtType": "score10",
+      "tickType": "int"
+    },
+    {
+      "key": "channelReach",
+      "label": "Channel Reach [0-15 pts]",
+      "title": "CHANNEL REACH",
+      "unit": "pts (0-15)",
+      "hint": "Higher -> easier direct / self-serve buyer reach",
+      "min": 0,
+      "max": 15,
+      "fmtType": "score15",
+      "tickType": "int"
+    }
+  ],
+  "parallelAxes": [
+    {
+      "key": "rawScore",
+      "label": "FEASIBILITY",
+      "unit": "pts (0-100)",
+      "hint": "Higher = better fit",
+      "min": 0,
+      "max": 100,
+      "invert": false,
+      "fmtType": "int"
+    },
+    {
+      "key": "grossMarginPct",
+      "label": "GROSS MARGIN",
+      "unit": "% of price",
+      "hint": "Higher = fatter buffer",
+      "min": 0,
+      "max": 95,
+      "invert": false,
+      "fmtType": "pct0"
+    },
+    {
+      "key": "timeToCashDays",
+      "label": "SPEED TO CASH",
+      "unit": "days",
+      "hint": "Top = fewer days",
+      "min": 7,
+      "max": 180,
+      "invert": true,
+      "fmtType": "days"
+    },
+    {
+      "key": "capitalAtRiskK",
+      "label": "CAPITAL SAFETY",
+      "unit": "$k risk",
+      "hint": "Top = lower $k locked",
+      "min": 0,
+      "max": 30,
+      "invert": true,
+      "fmtType": "currencyK1"
+    },
+    {
+      "key": "moat",
+      "label": "MOAT",
+      "unit": "pts (0-10)",
+      "hint": "Higher = deeper moat",
+      "min": 0,
+      "max": 10,
+      "invert": false,
+      "fmtType": "score10"
+    },
+    {
+      "key": "annualSurplusK",
+      "label": "12M SURPLUS",
+      "unit": "$k/yr",
+      "hint": "Higher = more cash",
+      "min": -10,
+      "max": 250,
+      "invert": false,
+      "fmtType": "currencyK0"
+    }
+  ],
+  "noteCategories": [
+    "FIELD_NOTE",
+    "VENDOR_QUOTE",
+    "TECHNICAL",
+    "OBJECTION",
+    "DECISION"
+  ],
+  "experimentStatuses": [
+    "Queued",
+    "Running",
+    "Passed",
+    "Pivoted",
+    "Killed"
+  ],
+  "reviewStatuses": [
+    "inbox",
+    "shortlisted",
+    "dismissed"
+  ],
+  "fourRiskLevels": [
+    "LOW",
+    "MED",
+    "HIGH"
+  ],
+  "mergedIdeaAliases": {},
+  "tagDefinitions": {
+    "domain": [
+      {
+        "tag": "b2b-workflow-saas",
+        "label": "B2B Workflow & SaaS",
+        "keywords": ["saas", "workflow", "crm", "erp", "dashboard", "portal", "invoicing", "scheduling", "automation"]
+      },
+      {
+        "tag": "ai-copilot-agents",
+        "label": "AI & Automation",
+        "keywords": ["ai", "llm", "gemma", "agent", "copilot", "extract", "classify", "summarize", "rag", "embedding"]
+      },
+      {
+        "tag": "devtools-api",
+        "label": "DevTools & APIs",
+        "keywords": ["api", "sdk", "cli", "github", "ci/cd", "testing", "observability", "database", "webhook", "developer"]
+      },
+      {
+        "tag": "hardware-iot",
+        "label": "Hardware & IoT",
+        "keywords": ["hardware", "sensor", "iot", "embedded", "pcb", "enclosure", "device", "gateway", "edge"]
+      },
+      {
+        "tag": "compliance-qa",
+        "label": "Compliance & QA",
+        "keywords": ["compliance", "audit", "iso", "soc2", "hipaa", "gdpr", "qa", "inspection", "traceability", "certificate"]
+      },
+      {
+        "tag": "supply-distribution",
+        "label": "Supply & Distribution",
+        "keywords": ["supply", "logistics", "inventory", "procurement", "distributor", "kitting", "fulfillment", "marketplace"]
+      }
+    ],
+    "stack": [
+      {
+        "tag": "cloud-web-saas",
+        "label": "Cloud / Web App",
+        "keywords": ["web", "cloud", "postgres", "typescript", "react", "next", "python", "multi-tenant"]
+      },
+      {
+        "tag": "local-first-offline",
+        "label": "Local-First / On-Prem",
+        "keywords": ["local-first", "offline", "on-prem", "sqlite", "ollama", "gemma", "private", "air-gapped"]
+      },
+      {
+        "tag": "ots-modular-hw",
+        "label": "Modular / OTS Hardware",
+        "keywords": ["off-the-shelf", "ots", "cots", "modular", "raspberry", "esp32", "stm32", "usb", "din-rail"]
+      }
+    ],
+    "channel": [
+      {
+        "tag": "global-self-serve",
+        "label": "Global Self-Serve (G1)",
+        "cellGeo": "G1",
+        "keywords": ["self-serve", "online", "product hunt", "github", "docs", "free trial", "global"]
+      },
+      {
+        "tag": "direct-b2b",
+        "label": "Direct B2B (G2)",
+        "cellGeo": "G2",
+        "keywords": ["outbound", "b2b", "direct", "linkedin", "pilot", "demo"]
+      },
+      {
+        "tag": "partner-channel",
+        "label": "Partner Channel (G3)",
+        "cellGeo": "G3",
+        "keywords": ["partner", "integrator", "channel", "reseller", "agency", "marketplace"]
+      },
+      {
+        "tag": "recurring-revenue",
+        "label": "Recurring Revenue",
+        "keywords": ["subscription", "recurring", "saas", "annual", "monthly", "retainer", "replenishment"]
+      }
+    ],
+    "fit": [
+      {
+        "tag": "fast-proof-30d",
+        "label": "Fast Proof <=30d",
+        "maxTimeToCashDays": 30
+      },
+      {
+        "tag": "low-capex-5k",
+        "label": "Low CapEx <=$5k",
+        "maxCapex": 5000
+      },
+      {
+        "tag": "living-floor-alive",
+        "label": "Conservative Living Floor+",
+        "requireConservativeAliveIn": [
+          "SAFE_TARGET",
+          "LIVING_FLOOR"
+        ]
+      },
+      {
+        "tag": "meta-multiplier",
+        "label": "Meta Platform Multiplier",
+        "requireIdeaKind": "meta"
+      },
+      {
+        "tag": "out-of-limits",
+        "label": "Out-of-Limits",
+        "requireLimitStatus": "OUT_OF_LIMITS"
+      },
+      {
+        "tag": "needs-l1-sources",
+        "label": "Needs L1 Sources",
+        "requireMissingSources": true
+      }
+    ]
+  },
+  "semanticClusters": [
+    {
+      "key": "sem-meta-platforms",
+      "label": "CLUSTER // META-PLATFORMS & TOOLKITS",
+      "description": "Reusable platforms, SDKs, internal engines, and multiplier assets.",
+      "priority": 1,
+      "matchIdeaKind": "meta"
+    },
+    {
+      "key": "sem-ool-stretch",
+      "label": "CLUSTER // OUT-OF-LIMITS & STRETCH",
+      "description": "Concepts exceeding current capital ceiling, knockouts, or profile constraints.",
+      "priority": 2,
+      "matchLimitStatus": "OUT_OF_LIMITS"
+    },
+    {
+      "key": "sem-ai-automation",
+      "label": "AI Copilots & Intelligent Automation",
+      "description": "Applied AI, extraction, classification, local LLM pipelines, and smart workflows.",
+      "priority": 3,
+      "matchTracks": ["AI & Automation"],
+      "matchLenses": ["L04"],
+      "keywords": ["ai", "llm", "gemma", "copilot", "agent", "rag", "ocr", "vision"]
+    },
+    {
+      "key": "sem-devtools-data",
+      "label": "Developer Tools, APIs & Data Pipelines",
+      "description": "SDKs, testing tools, analytics, ETL pipelines, and developer infrastructure.",
+      "priority": 4,
+      "matchTracks": ["Developer & Data Tools"],
+      "matchLenses": ["L03", "L05"],
+      "keywords": ["api", "sdk", "developer", "cli", "database", "etl", "telemetry", "observability"]
+    },
+    {
+      "key": "sem-hw-iot",
+      "label": "Connected Hardware & Hybrid Systems",
+      "description": "Sensors, edge devices, modular hardware + software appliances, and field kits.",
+      "priority": 5,
+      "matchTracks": ["Connected Hardware & IoT", "Hybrid HW/SW System"],
+      "matchLenses": ["L06"],
+      "keywords": ["hardware", "sensor", "iot", "edge", "enclosure", "firmware", "embedded"]
+    },
+    {
+      "key": "sem-supply-physical",
+      "label": "Supply Chain, Physical Products & Distribution",
+      "description": "Physical goods, kitting, sourcing, inventory workflows, and B2B marketplaces.",
+      "priority": 6,
+      "matchTracks": ["Physical Product & Supply", "Marketplace & Distribution"],
+      "matchLenses": ["L07", "L11"],
+      "keywords": ["supply", "logistics", "inventory", "procurement", "kitting", "marketplace", "fulfillment"]
+    },
+    {
+      "key": "sem-compliance-qa",
+      "label": "Compliance, QA & Industry Operations",
+      "description": "Audit readiness, quality assurance, health/climate ops, and regulated workflows.",
+      "priority": 7,
+      "matchLenses": ["L08", "L09", "L10"],
+      "keywords": ["compliance", "audit", "iso", "soc2", "qa", "inspection", "clinic", "energy"]
+    },
+    {
+      "key": "sem-saas-workflow",
+      "label": "B2B SaaS, Workflow & Services",
+      "description": "Vertical SaaS, operational automation, and productized services.",
+      "priority": 8,
+      "isDefault": true
+    }
+  ],
+  "verdictClusters": [
+    {
+      "key": "FIT_CONTENDER",
+      "label": "FIT // STRONG CONTENDERS",
+      "tiers": [
+        "STRONG_CONTENDER",
+        "LOCK_READY",
+        "SPEC_CONFIRMED",
+        "VALIDATING"
+      ]
+    },
+    {
+      "key": "DESK_VERIFIED",
+      "label": "L1 // DESK VERIFIED (OUTREACH READY)",
+      "tiers": [
+        "SOLID_DESK_VERIFIED"
+      ]
+    },
+    {
+      "key": "NEEDS_L1_SOURCES",
+      "label": "L0 // NEEDS PRICE SOURCES",
+      "tiers": [
+        "NEEDS_PRICE_PROOF"
+      ]
+    },
+    {
+      "key": "ECON_WATCH",
+      "label": "WATCH // MARGIN OR MISMATCH",
+      "tiers": [
+        "MARGIN_OR_VOLUME_WATCH",
+        "MISMATCH"
+      ]
+    },
+    {
+      "key": "STAGE2_OOL",
+      "label": "OOL // OUT OF LIMITS",
+      "tiers": [
+        "KILL_STAGE2_OOL"
+      ]
+    },
+    {
+      "key": "AUTO_KILLED",
+      "label": "KILL // HARD KNOCKOUT",
+      "tiers": [
+        "KILL_HARD"
+      ]
+    }
+  ]
+}

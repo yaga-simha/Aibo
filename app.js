@@ -1,0 +1,5580 @@
+(function () {
+  "use strict";
+
+  const Engine = window.VentureEngine;
+  const Spline = window.VentureSpline;
+  const CacheStore = window.VentureCache;
+  const Atlas = window.VentureAtlas;
+  const IdeaDetail = window.VentureIdeaDetail;
+  const Resources = window.VentureResources;
+  const Ecosystem = window.VentureEcosystem;
+  const DecisionUI = window.VentureDecisionUI;
+  const KnowledgeUI = window.VentureKnowledgeUI;
+  const DemoTour = window.VentureDemoTour;
+  const SEED = window.VENTURE_SEED;
+  const LOCAL_STORAGE_KEY = "aibo_v1_state";
+  const SCHEME_KEY = "aibo_color_scheme";
+  const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+  function createEmptyStateShell() {
+    return {
+      schemaVersion: 4,
+      createdAt: null,
+      activeLockCandidateId: null,
+      profile: {},
+      candidates: [],
+      resources: [],
+      ecosystemEntities: [],
+      entities: [],
+      buyers: [],
+      experiments: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      selfGraph: Engine && Engine.getDefaultSelfGraph ? Engine.getDefaultSelfGraph() : {},
+      evidenceLedger: [],
+      validationBets: [],
+      thoughts: [],
+      ideaLinks: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: {
+        knowledgeHrs: 0,
+        validationHrs: 0,
+        entries: []
+      }
+    };
+  }
+
+  let activeMeta = {};
+  let activeCapabilities = null;
+  let activeSeed = createEmptyStateShell();
+  let state = createEmptyStateShell();
+  let hygieneReport = null;
+  let hygieneIndex = {
+    available: false,
+    generatedAt: null,
+    wedges: [],
+    wedgeById: new Map(),
+    wedgeByIdeaId: new Map(),
+    suspectByIdeaId: new Map(),
+    correlations: [],
+    correlationsByIdeaId: new Map(),
+    resourceFamilies: [],
+    nearDuplicates: [],
+    highSimDuplicates: []
+  };
+  let storageMode = "local-storage"; // "local-disk" | "local-storage"
+  let saveTimer = null;
+  let taskFilter = "shortlist";
+  let selectedTaskKey = "";
+  let selectedPrepChannel = "vendor";
+  let taskCandFilter = "all";
+  let candFilter = "all";
+  let candSort = "effective";
+  let activeIdeaDetailId = null;
+  let activeResourceHighlightId = null;
+  let quickViewCandidateId = null;
+  let stateRevision = 0;
+  let evalCache = { key: "", list: [] };
+  let cachedResourceRepo = null;
+  let cachedResourceRepoRev = -1;
+  let activeTabKey = "dashboard";
+  let taskPageLimit = 100;
+  let bgHydrateToken = 0;
+  let bgPollTimer = null;
+  const dirtyTabs = new Set(["dashboard", "thoughts", "patterns", "ideas", "resources", "ecosystem", "tasks", "telemetry", "idea-detail"]);
+  const ovMatrixState = { x: "rawScore", y: "grossMarginPct", color: "track", zoom: 1, panX: 0, panY: 0, controlsBound: false, lastEvaluated: [] };
+
+  // Previous spline point caches for G2 quintic smoothstep morphing
+  const prevSplinePoints = {
+    focus: null,
+    ready: null,
+    cash: null,
+    signal: null,
+    sim: null
+  };
+
+  // ---------- UTILITIES ----------
+  function cloneDeep(obj) {
+    if (obj === undefined || obj === null) return obj;
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getCurrencyCfg() {
+    return Engine && typeof Engine.getCurrencyConfig === "function"
+      ? Engine.getCurrencyConfig()
+      : { code: "USD", symbol: "$", locale: "en-US", atlasUnit: "$k", atlasDivisor: 1000 };
+  }
+
+  function formatCurrency(num) {
+    const cfg = getCurrencyCfg();
+    const n = Math.round(Number(num) || 0);
+    const sign = n < 0 ? "-" : "";
+    return sign + cfg.symbol + Math.abs(n).toLocaleString(cfg.locale || "en-US");
+  }
+
+  function formatCurrencyK(num) {
+    const cfg = getCurrencyCfg();
+    const n = Number(num) || 0;
+    const div = Number(cfg.atlasDivisor || 1000) || 1000;
+    return cfg.symbol + (n / div).toFixed(1) + "k";
+  }
+
+  function todayISO() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function timeHHMMSS(iso) {
+    const d = iso ? new Date(iso) : new Date();
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+
+  function parseSpeedDays(text) {
+    const m = String(text || "").match(/\d+/);
+    return m ? Number(m[0]) : 999;
+  }
+
+  function safeUrl(url) {
+    const s = String(url || "").trim();
+    if (!s) return "";
+    if (/^(https?:\/\/|\.\.\/|\/)/i.test(s)) return s;
+    return "";
+  }
+
+  function setSyncPill(mode, text) {
+    const pill = document.getElementById("syncPill");
+    const label = document.getElementById("syncPillText");
+    pill.className = "status-chip " + (mode === "ok" ? "sync-ok" : "sync-warn");
+    pill.title = text;
+    label.textContent = text;
+  }
+
+  // ---------- META & SEED BOOT LOADERS ----------
+  async function loadMetaBundle(forceRefresh = false) {
+    if (!forceRefresh && CacheStore) {
+      try {
+        const cachedMeta = await CacheStore.get("meta_snapshot");
+        if (cachedMeta && cachedMeta.data && CacheStore.isFresh(cachedMeta, CACHE_TTL_MS)) {
+          fetch("/api/meta", { cache: "no-cache" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((p) => {
+              if (p && p.ok && p.meta) CacheStore.set("meta_snapshot", p.meta, { source: "server" });
+            })
+            .catch(() => {});
+          return cachedMeta.data;
+        }
+      } catch (_) {}
+    }
+
+    try {
+      const res = await fetch(forceRefresh ? "/api/meta?refresh=1" : "/api/meta", { cache: forceRefresh ? "no-store" : "no-cache" });
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload && payload.ok && payload.meta && typeof payload.meta === "object") {
+          if (CacheStore) CacheStore.set("meta_snapshot", payload.meta, { etag: res.headers.get("ETag"), source: "server" });
+          return payload.meta;
+        }
+      }
+    } catch (_) {}
+
+    const metaFiles = {
+      founderConstraints: "./meta/founder_constraints.json",
+      knockouts: "./meta/knockouts.json",
+      rubric: "./meta/rubric.json",
+      coherenceRules: "./meta/coherence_rules.json",
+      ecosystemRules: "./meta/ecosystem_rules.json",
+      taxonomy: "./meta/taxonomy.json",
+      narrativePolicy: "./meta/narrative_policy.json"
+    };
+    const entries = await Promise.all(
+      Object.entries(metaFiles).map(async ([key, url]) => {
+        try {
+          const r = await fetch(url, { cache: "no-store" });
+          if (r.ok) return [key, await r.json()];
+        } catch (_) {}
+        return [key, null];
+      })
+    );
+    const bundle = {};
+    for (const [k, v] of entries) {
+      if (v && typeof v === "object") bundle[k] = v;
+    }
+    if (CacheStore && Object.keys(bundle).length) {
+      CacheStore.set("meta_snapshot", bundle, { source: "static" });
+    }
+    return bundle;
+  }
+
+  async function loadCapabilitiesManifest(forceRefresh = false) {
+    try {
+      const url = forceRefresh ? "/api/capabilities?refresh=1" : "/api/capabilities";
+      const res = await fetch(url, { cache: forceRefresh ? "no-store" : "no-cache" });
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload && typeof payload === "object") {
+          return payload.capabilities || payload;
+        }
+      }
+    } catch (_) {}
+    try {
+      const res = await fetch("./meta/capabilities.json", { cache: "no-store" });
+      if (res.ok) return await res.json();
+    } catch (_) {}
+    return null;
+  }
+
+  async function fetchServerCacheStatus() {
+    try {
+      const res = await fetch("/api/cache/status", { cache: "no-store" });
+      if (res.ok) {
+        const out = await res.json();
+        if (out && out.ok) return out;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function checkServerHealth() {
+    try {
+      const healthRes = await fetch("/api/health", { cache: "no-store" });
+      if (healthRes.ok) {
+        const health = await healthRes.json();
+        if (health && health.ok) return health;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function loadSeedBundle(serverHealth) {
+    const shell = SEED && typeof SEED === "object" ? cloneDeep(SEED) : createEmptyStateShell();
+    const needsFallback = !serverHealth?.ok || !Array.isArray(shell.candidates) || shell.candidates.length === 0;
+    if (needsFallback) {
+      try {
+        const res = await fetch("./data/seed_data.json", { cache: "no-store" });
+        if (res.ok) {
+          const jsonSeed = await res.json();
+          if (jsonSeed && typeof jsonSeed === "object") {
+            return { ...shell, ...jsonSeed };
+          }
+        }
+      } catch (_) {}
+    }
+    return shell;
+  }
+
+  function hydrateMetaControls(meta) {
+    if (!meta || typeof meta !== "object") return;
+    const fc = meta.founderConstraints || {};
+    const tax = meta.taxonomy || {};
+    const eco = meta.ecosystemRules || {};
+
+    const cal = fc.calibratorOptions || {};
+    const fillSelect = (id, opts) => {
+      const sel = document.getElementById(id);
+      if (!sel || !Array.isArray(opts) || !opts.length) return;
+      sel.innerHTML = opts
+        .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
+        .join("");
+    };
+    fillSelect("profSalesMotion", cal.salesMotion);
+    fillSelect("profDomainScope", cal.domainScope);
+    fillSelect("profCashBridge", cal.cashBridge);
+    fillSelect("profHandsOn", cal.handsOnStyle);
+
+    const txGateSel = document.getElementById("txGate");
+    if (txGateSel && Array.isArray(fc.budgetTranches) && fc.budgetTranches.length) {
+      const trancheOpts = fc.budgetTranches.map(
+        (t) => `<option value="${escapeHtml(t.gate)}">${escapeHtml(t.selectLabel || t.label)}</option>`
+      );
+      const nonTrancheOpts = (fc.nonTrancheLedgerGates || [])
+        .filter((g) => g.gate !== "Init")
+        .map((g) => `<option value="${escapeHtml(g.gate)}">${escapeHtml(g.selectLabel || g.gate)}</option>`);
+      txGateSel.innerHTML = trancheOpts.concat(nonTrancheOpts).join("");
+    }
+
+    const candTrackSel = document.getElementById("candTrack");
+    if (candTrackSel && Array.isArray(tax.tracks) && tax.tracks.length) {
+      candTrackSel.innerHTML = tax.tracks
+        .map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)
+        .join("");
+    }
+
+    const entRoleSel = document.getElementById("entRole");
+    if (entRoleSel && Array.isArray(eco.validRoles) && eco.validRoles.length) {
+      const existingLabels = new Map(Array.from(entRoleSel.options).map((o) => [o.value, o.textContent]));
+      entRoleSel.innerHTML = eco.validRoles
+        .map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(existingLabels.get(r) || r)}</option>`)
+        .join("");
+    }
+
+    const expStatusSel = document.getElementById("expStatus");
+    if (expStatusSel && Array.isArray(tax.experimentStatuses) && tax.experimentStatuses.length) {
+      const existingLabels = new Map(Array.from(expStatusSel.options).map((o) => [o.value, o.textContent]));
+      expStatusSel.innerHTML = tax.experimentStatuses
+        .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(existingLabels.get(s) || s)}</option>`)
+        .join("");
+    }
+
+    const defaultLiq = Number(fc.unitEconDefaults?.liquidationPct ?? 50);
+    const simLiqEl = document.getElementById("simLiquidation");
+    const simLiqLbl = document.getElementById("simLiqLabel");
+    const txLiqEl = document.getElementById("txLiq");
+    if (simLiqEl) simLiqEl.value = String(defaultLiq);
+    if (simLiqLbl) simLiqLbl.textContent = `${defaultLiq}%`;
+    if (txLiqEl) txLiqEl.value = String(defaultLiq);
+  }
+
+  // ---------- DUAL-MODE PERSISTENCE (SWR SERVER CACHE + INDEXEDDB) ----------
+  function markAllTabsDirty() {
+    dirtyTabs.add("dashboard");
+    dirtyTabs.add("thoughts");
+    dirtyTabs.add("patterns");
+    dirtyTabs.add("ideas");
+    dirtyTabs.add("resources");
+    dirtyTabs.add("ecosystem");
+    dirtyTabs.add("tasks");
+    dirtyTabs.add("telemetry");
+    dirtyTabs.add("idea-detail");
+  }
+
+  function bumpStateRevision() {
+    stateRevision += 1;
+    cachedResourceRepo = null;
+    cachedResourceRepoRev = -1;
+    evalCache = { key: "", list: [] };
+    bgHydrateToken += 1;
+    markAllTabsDirty();
+  }
+
+  function buildStateLookupMaps() {
+    const buyersByCand = new Map();
+    for (const b of state.buyers || []) {
+      const cid = b?.candidateId;
+      if (!cid) continue;
+      if (!buyersByCand.has(cid)) buyersByCand.set(cid, []);
+      buyersByCand.get(cid).push(b);
+    }
+    const expsByCand = new Map();
+    for (const e of state.experiments || []) {
+      const cid = e?.candidateId;
+      if (!cid) continue;
+      if (!expsByCand.has(cid)) expsByCand.set(cid, []);
+      expsByCand.get(cid).push(e);
+    }
+    state._buyersByCand = buyersByCand;
+    state._expsByCand = expsByCand;
+  }
+
+  function getCachedResourceRepo() {
+    if (cachedResourceRepo && cachedResourceRepoRev === stateRevision) {
+      return cachedResourceRepo;
+    }
+    cachedResourceRepo = typeof Engine.buildResourceRepository === "function"
+      ? Engine.buildResourceRepository(state.candidates || [], state.resources || [])
+      : [];
+    cachedResourceRepoRev = stateRevision;
+    return cachedResourceRepo;
+  }
+
+  function applyCachedResourcesPayload(resPayload) {
+    if (!resPayload || typeof resPayload !== "object") return;
+    if (Array.isArray(resPayload.resources)) {
+      cachedResourceRepo = resPayload.resources;
+      cachedResourceRepoRev = stateRevision;
+    }
+  }
+
+  async function initStorage(precheckedHealth) {
+    const [cachedState, cachedRes, cacheStatus] = await Promise.all([
+      CacheStore ? CacheStore.get("state_snapshot") : Promise.resolve(null),
+      CacheStore ? CacheStore.get("resources_snapshot") : Promise.resolve(null),
+      precheckedHealth?.ok ? fetchServerCacheStatus() : Promise.resolve(null)
+    ]);
+
+    const hasBrowserCache = Boolean(
+      cachedState && cachedState.data && Array.isArray(cachedState.data.candidates) && cachedState.data.candidates.length > 0
+    );
+
+    const health = precheckedHealth !== undefined ? precheckedHealth : await checkServerHealth();
+    if (health && health.ok) {
+      storageMode = "local-disk";
+      if (hasBrowserCache) {
+        state = mergeWithSeed(cachedState.data);
+        bumpStateRevision();
+        if (cachedRes?.data) applyCachedResourcesPayload(cachedRes.data);
+        const ageLabel = CacheStore.formatAge(cachedState.savedAtMs);
+        setSyncPill("ok", `CACHE_HIT · ${ageLabel} · ${state.candidates.length} IDEAS`);
+
+        const serverEtag = cacheStatus?.stateEtag || health?.cache?.stateEtag || null;
+        const etagMatches = Boolean(serverEtag && cachedState.etag && serverEtag === cachedState.etag);
+        const freshBrowser = CacheStore.isFresh(cachedState, CACHE_TTL_MS);
+
+        if (etagMatches && freshBrowser) {
+          return { hydratedEarly: true, needsBgRevalidate: false };
+        }
+        return {
+          hydratedEarly: true,
+          needsBgRevalidate: true,
+          prevStateEtag: cachedState.etag || null,
+          prevResEtag: cachedRes?.etag || null
+        };
+      }
+
+      try {
+        const [stRes, rsRes] = await Promise.all([
+          fetch("/api/state", { cache: "no-cache" }),
+          fetch("/api/resources", { cache: "no-cache" }).catch(() => null)
+        ]);
+        if (stRes && stRes.ok) {
+          const payload = await stRes.json();
+          if (payload && payload.exists && payload.state && Array.isArray(payload.state.candidates) && payload.state.candidates.length > 0) {
+            state = mergeWithSeed(payload.state);
+            bumpStateRevision();
+            const stEtag = stRes.headers.get("ETag") || null;
+            if (CacheStore) CacheStore.set("state_snapshot", state, { etag: stEtag, source: "local-disk" });
+            if (rsRes && rsRes.ok) {
+              const rPayload = await rsRes.json().catch(() => null);
+              if (rPayload && rPayload.ok) {
+                applyCachedResourcesPayload(rPayload);
+                if (CacheStore) CacheStore.set("resources_snapshot", rPayload, { etag: rsRes.headers.get("ETag"), source: "local-disk" });
+              }
+            }
+            const cHdr = stRes.headers.get("X-Venture-Cache") || "SQLITE";
+            setSyncPill("ok", `${cHdr} · ${state.candidates.length} IDEAS · ${timeHHMMSS(state._lastSavedAt)}`);
+            return { hydratedEarly: false, needsBgRevalidate: false };
+          }
+        }
+      } catch (_) {}
+
+      if (Number(health.stats?.ideasCount || 0) === 0) {
+        state = mergeWithSeed(activeSeed);
+        bumpStateRevision();
+        await persistNow();
+      } else {
+        state = mergeWithSeed(activeSeed);
+        bumpStateRevision();
+        setSyncPill("warn", "DISK_READ_RETRY");
+      }
+      return { hydratedEarly: false, needsBgRevalidate: false };
+    }
+
+    storageMode = "local-storage";
+    if (hasBrowserCache) {
+      state = mergeWithSeed(cachedState.data);
+      bumpStateRevision();
+      if (cachedRes?.data) applyCachedResourcesPayload(cachedRes.data);
+      setSyncPill("warn", `INDEXEDDB_CACHE · ${state.candidates.length} IDEAS`);
+      return { hydratedEarly: false, needsBgRevalidate: false };
+    }
+
+    let loadedParsed = null;
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Number(parsed.schemaVersion || 0) >= 3) {
+          loadedParsed = parsed;
+        }
+      }
+    } catch (_) {}
+    state = mergeWithSeed(loadedParsed || activeSeed);
+    bumpStateRevision();
+    setSyncPill("warn", "BROWSER_CACHE");
+    return { hydratedEarly: false, needsBgRevalidate: false };
+  }
+
+  function mergeWithSeed(loaded) {
+    const src = loaded && typeof loaded === "object" ? loaded : {};
+    const seed = activeSeed && typeof activeSeed === "object" ? activeSeed : createEmptyStateShell();
+    const seedCandidates = Array.isArray(seed.candidates) ? seed.candidates : [];
+    const seedBuyers = Array.isArray(seed.buyers) ? seed.buyers : [];
+    const metaCoherence = activeMeta.coherenceRules || {};
+    const metaProfileDefaults = activeMeta.founderConstraints?.profileDefaults || {};
+
+    const seedById = new Map(seedCandidates.map((c) => [c.id, c]));
+    const hydratedCandidates = Array.isArray(src.candidates) && src.candidates.length
+      ? src.candidates.map((c) => {
+          const seedMatch = seedById.get(c.id);
+          if (!seedMatch) return c;
+          const sd = seedMatch.dossier || {};
+          const cd = c.dossier || {};
+          return {
+            ...cloneDeep(seedMatch),
+            ...c,
+            econ: { ...cloneDeep(seedMatch.econ || {}), ...(c.econ || {}) },
+            dossier: {
+              ...cloneDeep(sd),
+              ...cd,
+              ballpark: { ...cloneDeep(sd.ballpark || {}), ...(cd.ballpark || {}) },
+              swot: { ...cloneDeep(sd.swot || {}), ...(cd.swot || {}) },
+              fourRisks: { ...cloneDeep(sd.fourRisks || {}), ...(cd.fourRisks || {}) }
+            }
+          };
+        })
+      : cloneDeep(seedCandidates);
+
+    const rawBuyers = Array.isArray(src.buyers) ? src.buyers : seedBuyers;
+    const hydratedBuyers = rawBuyers.map((b) => ({
+      ...b,
+      momTest: {
+        pastBehavior: false,
+        spendConfirmed: false,
+        concreteCommitment: false,
+        ...(b.momTest || {})
+      }
+    }));
+
+    const loadedAuditById = new Map(
+      Array.isArray(src.coherenceAudit) ? src.coherenceAudit.map((a) => [a.id, a]) : []
+    );
+    const metaAuditDefs = Array.isArray(metaCoherence.coherenceAudit) && metaCoherence.coherenceAudit.length
+      ? metaCoherence.coherenceAudit
+      : Array.isArray(src.coherenceAudit)
+        ? src.coherenceAudit
+        : [];
+    const hydratedAudit = metaAuditDefs.map((def) => {
+      const match = loadedAuditById.get(def.id);
+      return {
+        ...cloneDeep(def),
+        status: match?.status || def.defaultStatus || def.status || "OPEN",
+        resolutionNote: match?.resolutionNote ?? def.defaultResolutionNote ?? def.resolutionNote ?? ""
+      };
+    });
+
+    const safeguards = Array.isArray(metaCoherence.safeguards) && metaCoherence.safeguards.length
+      ? cloneDeep(metaCoherence.safeguards)
+      : cloneDeep(src.safeguards || []);
+    const circuitBreakerQuestions =
+      Array.isArray(metaCoherence.circuitBreakerQuestions) && metaCoherence.circuitBreakerQuestions.length
+        ? cloneDeep(metaCoherence.circuitBreakerQuestions)
+        : cloneDeep(src.circuitBreakerQuestions || []);
+    const outreachScripts = Array.isArray(metaCoherence.outreachScripts) && metaCoherence.outreachScripts.length
+      ? cloneDeep(metaCoherence.outreachScripts)
+      : cloneDeep(src.outreachScripts || []);
+
+    let hydratedEntities = Array.isArray(src.entities) ? src.entities : null;
+    if (!hydratedEntities) {
+      const seedSupply = Array.isArray(seed.ecosystemEntities) ? cloneDeep(seed.ecosystemEntities) : [];
+      hydratedEntities = [
+        ...seedSupply.map((e) => ({
+          ...e,
+          linkedIdeaIds: (hydratedCandidates || [])
+            .filter((c) => (c.linkedEntities || []).some((l) => l.entityId === e.id))
+            .map((c) => c.id)
+        })),
+        ...hydratedBuyers.map((b) => ({
+          id: b.id,
+          name: b.company || b.name || "Buyer",
+          role: b.role || "Buyer",
+          location: b.location || "Remote / Global",
+          corridor: b.corridor || "",
+          productOrReq: b.productOrReq || b.whyFit || "",
+          moqQty: b.moqQty || "1-2 pilots",
+          priceBand: b.priceBand || "$1,000-$5,000",
+          minUnitPrice: b.minUnitPrice || 0,
+          leadTimeDays: b.leadTimeDays || 14,
+          contactInfo: b.channel || "",
+          url: b.url || "",
+          channel: b.channel || "",
+          status: b.status || "Not Sent",
+          painQuote: b.painQuote || "",
+          budgetSignal: b.budgetSignal || 0,
+          momTest: b.momTest,
+          scores: b.scores || { priceValue: 4, reliability: 4, responsiveness: 3, moqFlex: 4, proximitySafety: 5 },
+          notes: b.notes || "",
+          updatedAt: b.updatedAt || todayISO(),
+          linkedIdeaIds: b.candidateId ? [b.candidateId] : []
+        }))
+      ];
+    }
+
+    return {
+      ...createEmptyStateShell(),
+      ...cloneDeep(seed),
+      ...src,
+      candidates: hydratedCandidates,
+      resources: Array.isArray(src.resources) ? src.resources : cloneDeep(seed.resources || []),
+      entities: hydratedEntities,
+      buyers: hydratedBuyers,
+      experiments: Array.isArray(src.experiments) ? src.experiments : cloneDeep(seed.experiments || []),
+      ledger: Array.isArray(src.ledger) ? src.ledger : cloneDeep(seed.ledger || []),
+      ideaNotes: Array.isArray(src.ideaNotes) ? src.ideaNotes : cloneDeep(seed.ideaNotes || []),
+      beliefUpdates: Array.isArray(src.beliefUpdates) ? src.beliefUpdates : [],
+      selfGraph: (src.selfGraph && typeof src.selfGraph === "object") ? src.selfGraph : cloneDeep(seed.selfGraph || (Engine && Engine.getDefaultSelfGraph ? Engine.getDefaultSelfGraph() : {})),
+      evidenceLedger: Array.isArray(src.evidenceLedger) ? src.evidenceLedger : cloneDeep(seed.evidenceLedger || []),
+      validationBets: Array.isArray(src.validationBets) ? src.validationBets : cloneDeep(seed.validationBets || []),
+      thoughts: Array.isArray(src.thoughts) ? src.thoughts : cloneDeep(seed.thoughts || []),
+      ideaLinks: Array.isArray(src.ideaLinks) ? src.ideaLinks : cloneDeep(seed.ideaLinks || []),
+      safeguards,
+      circuitBreakerQuestions,
+      outreachScripts,
+      coherenceAudit: hydratedAudit,
+      weeklyRetros: Array.isArray(src.weeklyRetros) ? src.weeklyRetros : [],
+      profile: { ...cloneDeep(metaProfileDefaults), ...(seed.profile || {}), ...(src.profile || {}) },
+      focusLog: {
+        knowledgeHrs: 0,
+        validationHrs: 0,
+        entries: [],
+        ...(seed.focusLog || {}),
+        ...(src.focusLog || {})
+      }
+    };
+  }
+
+  async function persistNow() {
+    if (CacheStore) {
+      CacheStore.set("state_snapshot", state, { source: storageMode });
+    }
+    if (storageMode === "local-disk") {
+      try {
+        const res = await fetch("/api/state", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(state)
+        });
+        if (res.ok) {
+          const out = await res.json();
+          state._lastSavedAt = out.savedAt;
+          setSyncPill("ok", `SQLITE_SYNC · ${timeHHMMSS(out.savedAt)}`);
+          return true;
+        }
+      } catch (_) {}
+      setSyncPill("warn", "DISK_ERR · CACHED");
+    }
+    // Skip synchronous localStorage above 300 ideas to avoid 5 MB quota errors and main-thread hangs
+    if (storageMode !== "local-disk" && (state.candidates || []).length <= 300) {
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(state));
+      } catch (_) {}
+    }
+    if (storageMode !== "local-disk") {
+      setSyncPill("warn", `BROWSER_CACHE · ${timeHHMMSS()}`);
+    }
+    return false;
+  }
+
+  function scheduleSave() {
+    if (storageMode === "local-disk") {
+      setSyncPill("warn", "WRITING_DISK…");
+    }
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      persistNow();
+    }, 320);
+  }
+
+  function mutateState(mutator) {
+    mutator();
+    bumpStateRevision();
+    renderAll();
+    scheduleSave();
+  }
+
+  // ---------- COLOR SCHEME (DEFAULT DARK MISSION CONTROL) ----------
+  function getStoredScheme() {
+    try {
+      return localStorage.getItem(SCHEME_KEY) || "dark";
+    } catch (_) {
+      return "dark";
+    }
+  }
+
+  function applyColorScheme(choice) {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (choice === "light" || choice === "dark") {
+      meta.content = choice;
+      try {
+        localStorage.setItem(SCHEME_KEY, choice);
+      } catch (_) {}
+    } else {
+      meta.content = "light dark";
+      try {
+        localStorage.setItem(SCHEME_KEY, "light dark");
+      } catch (_) {}
+    }
+    const effectiveDark =
+      choice === "dark" ||
+      (choice !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = effectiveDark ? "dark" : "light";
+    syncThemeButtons();
+  }
+
+  function syncThemeButtons() {
+    const stored = getStoredScheme();
+    const mapped = stored === "light dark" ? "system" : stored;
+    const effectiveDark =
+      mapped === "dark" ||
+      (mapped === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = effectiveDark ? "dark" : "light";
+    document.querySelectorAll("#themeControl [data-scheme]").forEach((btn) => {
+      const act = btn.dataset.scheme === mapped;
+      btn.classList.toggle("active", act);
+      btn.setAttribute("aria-pressed", String(act));
+    });
+    const headerBtn = document.getElementById("headerThemeBtn");
+    if (headerBtn) {
+      headerBtn.textContent = effectiveDark ? "☀ Light Mode" : "☾ Dark Mode";
+      headerBtn.title = effectiveDark ? "Switch to Light theme" : "Switch to Dark theme";
+      headerBtn.setAttribute("aria-pressed", String(!effectiveDark));
+    }
+  }
+
+  function setupColorScheme() {
+    document.getElementById("themeControl").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-scheme]");
+      if (!btn) return;
+      applyColorScheme(btn.dataset.scheme);
+    });
+    document.getElementById("headerThemeBtn")?.addEventListener("click", () => {
+      const stored = getStoredScheme();
+      const effectiveDark =
+        stored === "dark" ||
+        (stored === "light dark" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      applyColorScheme(effectiveDark ? "light" : "dark");
+    });
+    window.addEventListener("storage", (e) => {
+      if (e.key === SCHEME_KEY) {
+        const val = e.newValue === "light dark" ? "system" : e.newValue || "dark";
+        applyColorScheme(val);
+      }
+    });
+    if (window.matchMedia) {
+      const mql = window.matchMedia("(prefers-color-scheme: dark)");
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", () => syncThemeButtons());
+      }
+    }
+    syncThemeButtons();
+  }
+
+  // ---------- DIALOG FALLBACKS & ACCESSIBLE VALIDATION ----------
+  function setupDialogFallbacks() {
+    document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dlg = document.getElementById(btn.dataset.closeDialog);
+        if (dlg && dlg.open) dlg.close("cancel");
+      });
+    });
+
+    document.querySelectorAll("dialog").forEach((dlg) => {
+      dlg.addEventListener("close", () => {
+        dlg.returnValue = "";
+      });
+    });
+
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e, dialog) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+        let pressedOutside = false;
+        dialog.addEventListener("pointerdown", (e) => {
+          pressedOutside = outside(e, dialog);
+        });
+        dialog.addEventListener("pointerup", (e) => {
+          if (pressedOutside && outside(e, dialog)) dialog.close("dismiss");
+        });
+      });
+    }
+  }
+
+  function setupAccessibleValidation() {
+    const announcer = document.createElement("div");
+    announcer.setAttribute("aria-live", "polite");
+    announcer.className = "visually-hidden";
+    document.body.appendChild(announcer);
+
+    const flagged = new WeakSet();
+    const linkError = (el, shown) => {
+      const errId = el.dataset.error;
+      if (!errId) return;
+      const ids = (el.getAttribute("aria-describedby") || "").split(/\s+/).filter((id) => id && id !== errId);
+      if (shown) ids.push(errId);
+      if (ids.length) el.setAttribute("aria-describedby", ids.join(" "));
+      else el.removeAttribute("aria-describedby");
+    };
+
+    const syncAria = (el, announce) => {
+      if (!el || !el.matches || !el.matches("input, select, textarea")) return;
+      const invalid = CSS.supports("selector(:user-invalid)")
+        ? el.matches(":user-invalid")
+        : el.classList.contains("user-invalid-fallback");
+      if (invalid) {
+        el.setAttribute("aria-invalid", "true");
+        linkError(el, true);
+        flagged.add(el);
+        if (announce && el.dataset.error) {
+          const errEl = document.getElementById(el.dataset.error);
+          if (errEl) announcer.textContent = errEl.textContent.trim();
+        }
+      } else if (flagged.has(el) || el.getAttribute("aria-invalid") !== "true") {
+        el.setAttribute("aria-invalid", "false");
+        linkError(el, false);
+        flagged.delete(el);
+      }
+    };
+
+    document.querySelectorAll("input, select, textarea").forEach((el) => syncAria(el, false));
+    document.addEventListener("blur", (e) => syncAria(e.target, true), true);
+    document.addEventListener("input", (e) => {
+      if (e.target.hasAttribute && e.target.hasAttribute("aria-invalid")) syncAria(e.target, false);
+    });
+    document.addEventListener("invalid", (e) => syncAria(e.target, false), true);
+    document.addEventListener(
+      "reset",
+      (e) => {
+        setTimeout(() => {
+          if (e.target && e.target.elements) {
+            Array.from(e.target.elements).forEach((el) => {
+              el.classList.remove("user-invalid-fallback", "user-valid-fallback");
+              syncAria(el, false);
+            });
+          }
+        });
+      },
+      true
+    );
+  }
+
+  // ---------- HASH ROUTER & NAVIGATION ----------
+  function parseHashRoute() {
+    const raw = (window.location.hash || "#/overview").replace(/^#\/?/, "");
+    const qIdx = raw.indexOf("?");
+    const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    const queryPart = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
+    const params = new URLSearchParams(queryPart);
+    const parts = pathPart.split("/").filter(Boolean);
+    const root = (parts[0] || "overview").toLowerCase();
+    if (root === "ideas" || root === "findings") {
+      if (parts[1]) {
+        return { panelId: "idea-detail", navTab: "ideas", ideaId: decodeURIComponent(parts.slice(1).join("/")), resourceId: null };
+      }
+      return { panelId: "ideas", navTab: "ideas", ideaId: null, resourceId: null };
+    }
+    if (root === "resources") {
+      const pathResId = parts[1] ? decodeURIComponent(parts.slice(1).join("/")) : null;
+      const queryHighlight = params.get("highlight");
+      return { panelId: "resources", navTab: "resources", ideaId: null, resourceId: pathResId || queryHighlight || null };
+    }
+    if (root === "thoughts") return { panelId: "thoughts", navTab: "thoughts", ideaId: null, resourceId: null };
+    if (root === "patterns") return { panelId: "patterns", navTab: "patterns", ideaId: null, resourceId: null };
+    if (root === "ecosystem") return { panelId: "ecosystem", navTab: "ecosystem", ideaId: null, resourceId: null };
+    if (root === "tasks") return { panelId: "tasks", navTab: "tasks", ideaId: null, resourceId: null };
+    if (root === "telemetry") return { panelId: "telemetry", navTab: "telemetry", ideaId: null, resourceId: null };
+    if (root === "graveyard") return { panelId: "graveyard", navTab: "graveyard", ideaId: null, resourceId: null };
+    return { panelId: "dashboard", navTab: "dashboard", ideaId: null, resourceId: null };
+  }
+
+  function applyRoute(shouldFocusHeading = false) {
+    const route = parseHashRoute();
+    activeTabKey = route.panelId;
+    activeIdeaDetailId = route.ideaId;
+    activeResourceHighlightId = route.resourceId || null;
+
+    const applyDom = () => {
+      document.querySelectorAll("#navList .view-tab").forEach((btn) => {
+        const isAct = btn.dataset.tab === route.navTab;
+        btn.classList.toggle("active", isAct);
+        if (isAct) btn.setAttribute("aria-current", "page");
+        else btn.removeAttribute("aria-current");
+      });
+      document.querySelectorAll(".tab-panel").forEach((panel) => {
+        panel.classList.toggle("active", panel.id === "tab-" + route.panelId);
+      });
+      renderActiveView(route);
+    };
+
+    applyDom();
+    if (shouldFocusHeading) {
+      const activePanel = document.querySelector(".tab-panel.active");
+      const h1 = activePanel?.querySelector("h1");
+      if (h1) h1.focus();
+    }
+  }
+
+  function switchTab(tabId) {
+    const clean = tabId === "findings" ? "ideas" : tabId;
+    const hashMap = {
+      dashboard: "#/overview",
+      thoughts: "#/thoughts",
+      patterns: "#/patterns",
+      ideas: "#/ideas",
+      resources: "#/resources",
+      ecosystem: "#/ecosystem",
+      tasks: "#/tasks",
+      telemetry: "#/telemetry",
+      graveyard: "#/graveyard"
+    };
+    const nextHash = hashMap[clean] || "#/overview";
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    } else {
+      applyRoute(true);
+    }
+  }
+
+  function setupNavigation() {
+    document.getElementById("navList").addEventListener("click", (e) => {
+      const btn = e.target.closest(".view-tab");
+      if (!btn) return;
+      switchTab(btn.dataset.tab);
+    });
+    document.getElementById("dashStartActionBtn").addEventListener("click", () => switchTab("tasks"));
+    window.addEventListener("hashchange", () => applyRoute(true));
+  }
+
+  function computeFastEvalFallback(c) {
+    const sc = c.scores || {};
+    let raw = 0;
+    for (const item of Engine.RUBRIC || []) {
+      raw += Math.max(0, Math.min(item.max, Number(sc[item.key] ?? 0)));
+    }
+    raw = Math.round(raw);
+    const ev = Engine.computeEvidenceLevel(c, state._buyersByCand?.get(c.id) || [], state._expsByCand?.get(c.id) || []);
+    const lim = c.limitStatus || "IN_LIMITS";
+    const ko = c.knockouts || {};
+    const allKo = Object.values(ko).every((v) => v !== false);
+    const ue = Engine.computeUnitEconomics(c.econ || {}, state.profile);
+    const cons = Engine.computeConservativeAlive(c.econ || {}, state.profile);
+    const tags = Array.isArray(c.tags) ? c.tags : [];
+    const sem = c.semanticCluster || "sem-smb-packaging";
+    const tier = !allKo ? (lim === "OUT_OF_LIMITS" ? "KILL_STAGE2_OOL" : "KILL_HARD") : ev.level >= 1 && raw >= 76 ? "STRONG_CONTENDER" : ev.level >= 1 ? "SOLID_DESK_VERIFIED" : "NEEDS_PRICE_PROOF";
+    const verdict = { code: tier, tier, label: tier, shopAction: "REVIEW", fitScore: raw, tone: allKo ? (ev.level >= 1 ? "success" : "warn") : "danger" };
+    return {
+      allKnockoutsPass: allKo,
+      failedKnockouts: [],
+      mismatches: [],
+      mismatchDetails: [],
+      limitStatus: lim,
+      limitReasons: c.limitReasons || [],
+      rawScore: raw,
+      scoreBreakdown: { total: raw },
+      evidence: ev,
+      effectiveReadiness: allKo ? Math.min(raw, ev.cap) : 0,
+      evidenceGap: 0,
+      capitalCeiling: Engine.computeCapitalCeiling(raw, ev.level),
+      timeToCashDays: 45,
+      unitEcon: ue,
+      conservative: cons,
+      coherenceWarnings: [],
+      tags,
+      semanticCluster: sem,
+      verdict,
+      _needsFullHydration: true
+    };
+  }
+
+  function scheduleChunkedHydration(list, revToken) {
+    const CHUNK = 500;
+    let idx = 0;
+    const total = list.length;
+    const step = () => {
+      if (revToken !== bgHydrateToken) return;
+      const end = Math.min(total, idx + CHUNK);
+      for (; idx < end; idx++) {
+        list[idx] = {
+          candidate: list[idx].candidate,
+          eval: Engine.evaluateCandidate(list[idx].candidate, state)
+        };
+      }
+      if (idx < total) {
+        setTimeout(step, 0);
+      } else if (revToken === bgHydrateToken) {
+        markAllTabsDirty();
+        renderActiveView(parseHashRoute());
+      }
+    };
+    setTimeout(step, 0);
+  }
+
+  function getEvaluatedCandidates() {
+    const p = state.profile || {};
+    const key = `${stateRevision}|${p.salesMotion || ""}|${p.domainScope || ""}|${p.cashBridge || ""}|${p.handsOnStyle || ""}|${p.monthlyDraw ?? ""}|${p.livingFloorMonthly ?? ""}|${p.monthlyBusinessBurn ?? ""}`;
+    if (evalCache.key === key && evalCache.list.length === (state.candidates || []).length) {
+      return evalCache.list;
+    }
+    buildStateLookupMaps();
+    const cands = state.candidates || [];
+    if (cands.length <= 3000) {
+      const list = cands.map((c) => ({
+        candidate: c,
+        eval: Engine.evaluateCandidate(c, state)
+      }));
+      evalCache = { key, list };
+      return list;
+    }
+    const list = cands.map((c) => ({
+      candidate: c,
+      eval: computeFastEvalFallback(c)
+    }));
+    evalCache = { key, list };
+    scheduleChunkedHydration(list, bgHydrateToken);
+    return list;
+  }
+
+  function buildCompactCandidateOptions(selectedId, maxCount = 250) {
+    const cands = state.candidates || [];
+    if (cands.length <= maxCount) return cands;
+    const picked = [];
+    const seen = new Set();
+    const add = (c) => {
+      if (!c || !c.id || seen.has(c.id)) return;
+      seen.add(c.id);
+      picked.push(c);
+    };
+    if (selectedId) add(cands.find((c) => c.id === selectedId));
+    for (const c of cands) {
+      if (c.reviewStatus === "shortlisted") add(c);
+    }
+    for (const c of cands) {
+      if (picked.length >= maxCount) break;
+      add(c);
+    }
+    return picked;
+  }
+
+  // ---------- C2 SPARKLINE UPDATER ----------
+  function updateSparkline(key, lineId, areaId, series, fixedMin, fixedMax) {
+    const lineEl = document.getElementById(lineId);
+    const areaEl = document.getElementById(areaId);
+    if (!lineEl) return;
+    const cleanSeries = (series || []).map((v) => {
+      const n = Number(v) || 0;
+      if (fixedMin !== undefined && fixedMax !== undefined) return Math.max(fixedMin, Math.min(fixedMax, n));
+      return n;
+    });
+    const pts = Spline.mapSeriesToPoints(cleanSeries, 180, 38, 6, 8, fixedMin, fixedMax).map((p) => ({
+      x: p.x,
+      y: Math.max(5, Math.min(34, p.y))
+    }));
+    Spline.animateSplinePath(lineEl, areaEl, prevSplinePoints[key], pts, { baselineY: 38, durationMs: 460 });
+    prevSplinePoints[key] = pts;
+  }
+
+  // ---------- RENDER: HEADER & OVERVIEW ----------
+  function renderOverview() {
+    const evaluated = getEvaluatedCandidates();
+    const focus = Engine.computeFocusMetrics(state);
+    const budget = Engine.computeBudgetHealth(state);
+    const now = new Date();
+    const endStr = state.profile.runwayEnd || "2027-12-04";
+    const end = new Date(endStr + "T00:00:00");
+    const daysLeft = Math.max(0, Math.round((end - now) / 86400000));
+
+    // Top Header counters & phase bar
+    const totalTasks = state.experiments.length + state.buyers.length;
+    document.getElementById("navTaskCount").textContent = String(totalTasks);
+    document.getElementById("navFindCount").textContent = String(state.candidates.length);
+    const resCountEl = document.getElementById("navResCount");
+    if (resCountEl) {
+      resCountEl.textContent = String(getCachedResourceRepo().length);
+    }
+    const ecoCountEl = document.getElementById("navEcoCount");
+    if (ecoCountEl) ecoCountEl.textContent = String((state.entities || []).length);
+    const grvCountEl = document.getElementById("navGraveyardCount");
+    if (grvCountEl) {
+      const grvCnt = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) === "killed").length;
+      grvCountEl.textContent = String(grvCnt);
+    }
+    document.getElementById("navDaysCount").textContent = `${daysLeft}D`;
+    document.getElementById("overviewClockPill").textContent = `RUNWAY: ${daysLeft}D → ${endStr}`;
+
+    const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
+    document.getElementById("headerPhaseLabel").textContent = `GATE_0 · ${focus.confirmedSignals}/3 L2`;
+    document.getElementById("headerPhasePct").textContent = `${gate0Pct}%`;
+    document.getElementById("headerPhaseBar").style.width = `${gate0Pct}%`;
+
+    // Telemetry Notice Banner
+    const alertEl = document.getElementById("focusAlertBanner");
+    const toneClass = focus.statusTone === "success" ? "tone-success" : focus.statusTone === "info" ? "tone-info" : focus.statusTone === "warn" ? "tone-warn" : "tone-danger";
+    const bannerTag = focus.operatingMode === "DISCOVERY_AND_CALIBRATION" ? "DISCOVERY MODE" : `${focus.feasibilityRatioPct}% FOCUS`;
+    alertEl.className = `telemetry-notice ${toneClass}`;
+    alertEl.innerHTML = `
+      <span class="mono-tag ${toneClass}">${bannerTag}</span>
+      <span>${escapeHtml(focus.statusMessage)}</span>
+    `;
+
+    // KPI Strip values + C2 Spline Sparklines
+    const cleanSorted = evaluated
+      .filter((x) => x.eval.allKnockoutsPass)
+      .sort((a, b) => b.eval.effectiveReadiness - a.eval.effectiveReadiness || b.eval.rawScore - a.eval.rawScore);
+    const topCand = cleanSorted[0];
+
+    document.getElementById("kpiFocusTag").textContent = focus.operatingMode === "DISCOVERY_AND_CALIBRATION" ? "DISCOVERY_MODE" : focus.feasibilityRatioPct >= 65 ? "NOMINAL" : focus.feasibilityRatioPct >= 35 ? "CALIBRATING" : "FIELD_CHECK";
+    document.getElementById("kpiFocusVal").textContent = `${focus.feasibilityRatioPct}%`;
+    document.getElementById("kpiFocusMeta").textContent = `${focus.beliefUpdatesCount || 0} beliefs · ${focus.contacted} touches · ${focus.knowledgeHrs}h study`;
+
+    const topReady = topCand ? topCand.eval.effectiveReadiness : 0;
+    const topRaw = topCand ? topCand.eval.rawScore : 0;
+    const topTier = topCand ? topCand.eval.evidence.code : "L0";
+    document.getElementById("kpiReadyTag").textContent = `${topTier} CAP`;
+    document.getElementById("kpiReadyVal").textContent = `${topReady}%`;
+    document.getElementById("kpiReadyMeta").textContent = `Top raw ${topRaw}/100 · ${topTier === "L0" || topTier === "L1" ? "Sandbox corpus" : "Market grounded"}`;
+
+    document.getElementById("kpiCashTag").textContent = `SPENT ${formatCurrency(budget.totalBusinessOutflow)}`;
+    document.getElementById("kpiCashVal").textContent = formatCurrencyK(budget.netBusinessBalance);
+    document.getElementById("kpiCashMeta").textContent = `Hard cap ${formatCurrency(budget.hardCap)} · ${daysLeft}d left`;
+
+    document.getElementById("kpiSignalTag").textContent = `${focus.confirmedSignals}/3 L2`;
+    document.getElementById("kpiSignalVal").textContent = `${focus.contacted} / ${state.buyers.length}`;
+    document.getElementById("kpiSignalMeta").textContent = `${focus.runningExps} running · ${focus.completedExps} done kill-tests`;
+
+    // Build deterministic C2 spline series for each KPI tile
+    const focusSeries = [0, 5, 10, Math.max(8, focus.contacted * 10), Math.max(12, focus.repliedOrFurther * 18), focus.feasibilityRatioPct];
+    const readySeries = evaluated.slice(0, 7).map((x) => x.eval.rawScore).reverse();
+    const cashSeries = budget.tranches.map((t) => Math.round((t.remaining / Math.max(1, t.cap)) * 100));
+    const stageCounts = Engine.BUYER_STAGES.map((st) => state.buyers.filter((b) => b.status === st).length);
+
+    updateSparkline("focus", "sparkFocusLine", "sparkFocusArea", focusSeries, 0, 100);
+    updateSparkline("ready", "sparkReadyLine", "sparkReadyArea", readySeries.length >= 2 ? readySeries : [20, 60, 90], 0, 100);
+    updateSparkline("cash", "sparkCashLine", "sparkCashArea", cashSeries, 0, 100);
+    updateSparkline("signal", "sparkSignalLine", "sparkSignalArea", stageCounts, 0, Math.max(4, ...stageCounts));
+
+    // v4.2 Co-Pilot Telemetry Strip (Sandbox Corpus, Belief Updates, Shortlist WIP, Coherence Audit)
+    const wip = Engine.computeWipHealth(state);
+    const auditList = state.coherenceAudit || [];
+    const auditResolved = auditList.filter((a) => a.status === "RESOLVED").length;
+    const auditConfronted = auditList.filter((a) => a.status === "CONFRONTED").length;
+    const beliefCount = (state.beliefUpdates || []).length;
+    const harnessEl = document.getElementById("overviewHarnessStrip");
+    if (harnessEl) {
+      harnessEl.style.gridTemplateColumns = "repeat(4, minmax(0, 1fr))";
+      harnessEl.innerHTML = `
+        <div class="harness-cell">
+          <span class="harness-k mono">CORPUS_STATUS</span>
+          <span class="harness-v mono">${state.candidates.length} SANDBOX</span>
+        </div>
+        <button type="button" class="harness-cell" id="overviewJumpBeliefsBtn" style="text-align:left;cursor:pointer;">
+          <span class="harness-k mono">BELIEF_UPDATES</span>
+          <span class="harness-v mono">${beliefCount} LOGGED ↗</span>
+        </button>
+        <div class="harness-cell ${wip.overLimit ? "warn" : ""}">
+          <span class="harness-k mono">SHORTLIST_WIP</span>
+          <span class="harness-v mono">${wip.shortlistedCount} / ${wip.maxWip} ${wip.overLimit ? "· OVER_CAP" : "· CAPPED"}</span>
+        </div>
+        <button type="button" class="harness-cell ${auditResolved === 0 ? "warn" : ""}" id="overviewJumpAuditBtn" style="text-align:left;cursor:pointer;">
+          <span class="harness-k mono">COHERENCE_AUDIT</span>
+          <span class="harness-v mono">${auditResolved}/${auditList.length} RES · ${auditConfronted} CONF ↗</span>
+        </button>
+      `;
+      const jumpBtn = document.getElementById("overviewJumpAuditBtn");
+      if (jumpBtn) jumpBtn.addEventListener("click", () => switchTab("telemetry"));
+      const beliefBtn = document.getElementById("overviewJumpBeliefsBtn");
+      if (beliefBtn) beliefBtn.addEventListener("click", () => {
+        switchTab("telemetry");
+        const det = document.getElementById("beliefUpdatesDetails");
+        if (det) det.open = true;
+      });
+    }
+    renderCoPilotContract();
+
+    // Linear Phase Progression Stepper
+    const l2Count = evaluated.filter((x) => x.eval.evidence.level >= 2).length;
+    const l3Count = evaluated.filter((x) => x.eval.evidence.level >= 3).length;
+    const l4Count = evaluated.filter((x) => x.eval.evidence.level >= 4).length;
+
+    document.getElementById("funnelSummaryPill").textContent = l4Count > 0 ? `UNLOCKED: ${l4Count} PILOT` : "LOCK: NONE · CONVERGING";
+
+    const phases = [
+      { code: "01", name: "CALIBRATE", state: "done", metric: "4/4 LOCKED", tab: "telemetry" },
+      { code: "02", name: "GATE_0 KILL-TESTS", state: focus.completedExps >= 2 ? "done" : "active", metric: `${focus.completedExps}/${state.experiments.length} DONE`, tab: "tasks" },
+      { code: "03", name: "L2 PAIN PROOF", state: l2Count >= 1 ? "done" : focus.contacted > 0 ? "active" : "pending", metric: `${focus.confirmedSignals}/3 SIGNALS`, tab: "tasks" },
+      { code: "04", name: "L3 SPEC & PRICE", state: l3Count >= 1 ? "done" : "pending", metric: `${l3Count} CONTENDERS`, tab: "findings" },
+      { code: "05", name: "L4 PAID PILOT", state: l4Count >= 1 ? "done" : "pending", metric: `${l4Count} SIGNED`, tab: "findings" },
+      { code: "06", name: "VENTURE LOCK", state: state.activeLockCandidateId ? "done" : "pending", metric: state.activeLockCandidateId ? "LOCKED" : "STANDBY", tab: "telemetry" }
+    ];
+
+    const stepperEl = document.getElementById("phaseStepper");
+    stepperEl.innerHTML = phases
+      .map(
+        (ph) => `
+      <button type="button" class="phase-node phase-${ph.state}" data-phase-tab="${ph.tab}">
+        <div class="phase-node-top mono">
+          <span>PH.${ph.code}</span>
+          <span>${ph.state.toUpperCase()}</span>
+        </div>
+        <div class="phase-node-name">${escapeHtml(ph.name)}</div>
+        <div class="phase-node-metric mono">${escapeHtml(ph.metric)}</div>
+      </button>`
+      )
+      .join("");
+
+    stepperEl.querySelectorAll("[data-phase-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.phaseTab));
+    });
+
+    // 6D Parallel Axes (default) or 2D Cluster View
+    const dCallbacks = getDecisionCallbacks();
+    const isParallel = !DecisionUI || DecisionUI.filterState.overviewPlotMode !== "cluster2d";
+    const parBtn = document.getElementById("ovParallelModeBtn");
+    const cl2dBtn = document.getElementById("ovCluster2dModeBtn");
+    const titleEl = document.getElementById("matrixTitle");
+    const classicCtrl = document.getElementById("ovClassicMatrixControls");
+    const classicZoom = document.getElementById("ovClassicZoomGroup");
+    if (parBtn && cl2dBtn) {
+      parBtn.className = `btn btn-sm ${isParallel ? "btn-primary" : "btn-ghost"} mono`;
+      parBtn.setAttribute("aria-pressed", String(isParallel));
+      cl2dBtn.className = `btn btn-sm ${!isParallel ? "btn-primary" : "btn-ghost"} mono`;
+      cl2dBtn.setAttribute("aria-pressed", String(!isParallel));
+    }
+    if (titleEl) {
+      const tag = document.getElementById("ovMatrixCountTag")?.textContent || (isParallel ? "// 6D PARALLEL AXES" : "// 2D CLUSTER VIEW");
+      titleEl.innerHTML = `${isParallel ? "6D Parallel Axes" : "2D Cluster View"} <span class="mono-dim" id="ovMatrixCountTag">${escapeHtml(tag)}</span>`;
+    }
+    if (classicCtrl) classicCtrl.classList.add("hidden");
+    if (classicZoom) classicZoom.style.display = "none";
+
+    if (DecisionUI && isParallel) {
+      DecisionUI.renderOverviewParallelAxes(buildUiCtx(), dCallbacks);
+    } else if (DecisionUI) {
+      DecisionUI.renderOpportunityRadar(buildUiCtx(), dCallbacks);
+    } else {
+      renderOpportunityMatrix(evaluated);
+    }
+
+    // Next-Best-Action Queue (VoI Ranked)
+    if (DecisionUI) {
+      DecisionUI.renderNextBestActionQueue(buildUiCtx(), dCallbacks);
+    }
+
+    if (DemoTour && typeof DemoTour.renderWelcomeStrip === "function") {
+      DemoTour.renderWelcomeStrip(getDemoHooks());
+    }
+
+    // Founder Profile Chips
+    const p = state.profile || {};
+    const chips = [
+      `SALES:${String(p.salesMotion || "unconfigured").toUpperCase()}`,
+      `SCOPE:${String(p.domainScope || "unconfigured").toUpperCase()}`,
+      `BRIDGE:${String(p.cashBridge || "unconfigured").toUpperCase()}`,
+      `HANDS_ON:${String(p.handsOnStyle || "unconfigured").toUpperCase()}`
+    ];
+    document.getElementById("dashProfileChips").innerHTML = chips
+      .map((c) => `<span class="mono-tag">${escapeHtml(c)}</span>`)
+      .join("");
+  }
+
+  function renderCoPilotContract() {
+    const host = document.getElementById("coPilotContractPanel");
+    if (!host) return;
+    const fc = activeMeta.founderConstraints || {};
+    const phil = fc.founderPhilosophy || {};
+    const matrix = activeCapabilities?.participantRoleMatrix || {};
+    const founder = matrix.founder || matrix.founder_human || {};
+    const gemini = matrix.gemini_frontier || {};
+    const gemma = matrix.local_gemma || {};
+    const server = matrix.aibo_server || matrix.venture_os_server || {};
+
+    const wedgeNote = phil.entryWedgeStrategy ||
+      "Stage-1 Proof-First / Value-Add Wedge: enter markets by validating real pain, kitting or productizing high-friction workflows with low upfront capital before committing heavy R&D.";
+    const outreachRule = phil.outreachAndCredibilityRule ||
+      "Proof-Artifact-First Outreach: share concrete demos, sample specs, or transparent quote requests rather than empty pitches.";
+    const opMode = String(fc.operatingMode || "discovery_and_calibration").toUpperCase();
+
+    const renderList = (items, cls) => {
+      const arr = Array.isArray(items) && items.length ? items : [];
+      if (!arr.length) return "";
+      return `<ul class="${cls}">${arr.slice(0, 4).map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`;
+    };
+
+    const founderCan = founder.strengths || [
+      "Domain intuition, engineering/product execution & taste",
+      "Founder judgment, risk boundaries & customer empathy",
+      "Owns final shortlist, capital deployment & buyer/vendor relationships"
+    ];
+    const founderLimits = founder.honestLimitations || [
+      "Solo bandwidth: avoid high-touch custom service traps or premature heavy CapEx",
+      "Validate buyer demand and willingness to pay before writing heavy code or tooling"
+    ];
+
+    const geminiCan = gemini.strengths || [
+      "Deep web research, market synthesis, competitor teardowns & spec drafting",
+      "Extending Aibo rules, heuristics & evaluation criteria",
+      "Adversarial stress-testing of assumptions and unit economics"
+    ];
+    const geminiLimits = gemini.honestLimitations || [
+      "Desk numbers are initial estimates until backed by real vendor quotes or buyer receipts",
+      "Cannot hold physical inventory, make calls, or replace founder judgment"
+    ];
+
+    const localCan = [
+      ...(Array.isArray(gemma.strengths) ? gemma.strengths.slice(0, 2) : ["Local Gemma offline embeddings, semantic correlation & duplicate checks ($0 API cost)"]),
+      ...(Array.isArray(server.strengths) ? server.strengths.slice(0, 2) : ["Local SQLite + IndexedDB SWR cache holding ideas, belief logs & parity checks"])
+    ];
+    const localLimits = [
+      ...(Array.isArray(gemma.honestLimitations) ? gemma.honestLimitations.slice(0, 2) : ["Local Gemma models run offline via Ollama and do not browse live market pricing"]),
+      ...(Array.isArray(server.honestLimitations) ? server.honestLimitations.slice(0, 2) : ["Blank-slate workspace requires real research batches & buyer logs to generate insights"])
+    ];
+
+    host.innerHTML = `
+      <div class="copilot-head">
+        <div>
+          <div class="eyebrow mono">CO-PILOT OPERATING CONTRACT // HUMAN + AI SHARED DASHBOARD</div>
+          <h2 id="coPilotContractTitle">Mutual Capabilities, Honest Limits &amp; Entry Wedge</h2>
+        </div>
+        <div class="chip-grid">
+          <span class="mono-pill tag-cyan">MODE: ${escapeHtml(opMode)}</span>
+          <span class="mono-pill tag-emerald">CORPUS: ${state.candidates.length} IDEAS</span>
+          <span class="mono-pill">LOCAL GEMMA CORRELATION READY</span>
+        </div>
+      </div>
+      <div class="copilot-wedge-strip">
+        <div><strong>Entry Wedge:</strong> ${escapeHtml(wedgeNote)}</div>
+        <div class="mt-8"><strong>Outreach &amp; Credibility Rule:</strong> ${escapeHtml(outreachRule)}</div>
+      </div>
+      <div class="copilot-grid">
+        <article class="copilot-card">
+          <div class="copilot-card-head">
+            <span class="copilot-card-title">Founder</span>
+            <span class="copilot-card-role mono">DIRECTION &amp; REALITY</span>
+          </div>
+          <div class="copilot-subhead can mono">STRENGTHS &amp; OWNERSHIP</div>
+          ${renderList(founderCan, "copilot-list")}
+          <div class="copilot-subhead limits mono">BOUNDARIES &amp; HONEST LIMITS</div>
+          ${renderList(founderLimits, "copilot-limit-list")}
+        </article>
+        <article class="copilot-card">
+          <div class="copilot-card-head">
+            <span class="copilot-card-title">Frontier Research Agents</span>
+            <span class="copilot-card-role mono">RESEARCH &amp; SYNTHESIS</span>
+          </div>
+          <div class="copilot-subhead can mono">CAN DO WELL</div>
+          ${renderList(geminiCan, "copilot-list")}
+          <div class="copilot-subhead limits mono">HONEST LIMITATIONS</div>
+          ${renderList(geminiLimits, "copilot-limit-list")}
+        </article>
+        <article class="copilot-card">
+          <div class="copilot-card-head">
+            <span class="copilot-card-title">Local Gemma + Aibo Core</span>
+            <span class="copilot-card-role mono">OFFLINE CORRELATION &amp; MEMORY</span>
+          </div>
+          <div class="copilot-subhead can mono">CAN DO WELL</div>
+          ${renderList(localCan, "copilot-list")}
+          <div class="copilot-subhead limits mono">HONEST LIMITATIONS</div>
+          ${renderList(localLimits, "copilot-limit-list")}
+        </article>
+      </div>
+    `;
+  }
+
+  function renderOpportunityMatrix(evaluated) {
+    ovMatrixState.lastEvaluated = evaluated;
+    if (!ovMatrixState.controlsBound) {
+      ovMatrixState.controlsBound = true;
+      document.getElementById("ovMatrixX")?.addEventListener("change", (e) => {
+        ovMatrixState.x = e.target.value;
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      });
+      document.getElementById("ovMatrixY")?.addEventListener("change", (e) => {
+        ovMatrixState.y = e.target.value;
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      });
+      document.getElementById("ovMatrixColor")?.addEventListener("change", (e) => {
+        ovMatrixState.color = e.target.value;
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      });
+      document.getElementById("ovZoomIn")?.addEventListener("click", () => {
+        ovMatrixState.zoom = Math.min(4, Number((ovMatrixState.zoom * 1.35).toFixed(2)));
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      });
+      document.getElementById("ovZoomOut")?.addEventListener("click", () => {
+        ovMatrixState.zoom = Math.max(1, Number((ovMatrixState.zoom / 1.35).toFixed(2)));
+        if (ovMatrixState.zoom <= 1.02) {
+          ovMatrixState.zoom = 1;
+          ovMatrixState.panX = 0;
+          ovMatrixState.panY = 0;
+        }
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      });
+      document.getElementById("ovZoomReset")?.addEventListener("click", () => {
+        ovMatrixState.zoom = 1;
+        ovMatrixState.panX = 0;
+        ovMatrixState.panY = 0;
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      });
+    }
+
+    const xSel = document.getElementById("ovMatrixX");
+    const ySel = document.getElementById("ovMatrixY");
+    const cSel = document.getElementById("ovMatrixColor");
+    const zrBtn = document.getElementById("ovZoomReset");
+    if (xSel) xSel.value = ovMatrixState.x;
+    if (ySel) ySel.value = ovMatrixState.y;
+    if (cSel) cSel.value = ovMatrixState.color;
+    if (zrBtn) zrBtn.textContent = ovMatrixState.zoom <= 1.01 ? "1×" : `${ovMatrixState.zoom.toFixed(1)}×`;
+
+    const countTag = document.getElementById("ovMatrixCountTag");
+    if (countTag) countTag.textContent = `// ${evaluated.length} IDEAS`;
+
+    const W = 660;
+    const H = 364;
+    const padL = 74;
+    const padR = 24;
+    const padT = 26;
+    const padB = 56;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const dimMeta = {
+      rawScore: {
+        title: "RAW FEASIBILITY",
+        unit: "pts (0–100)",
+        hint: "Higher → stronger constraint & rubric fit",
+        min: 0,
+        max: 100,
+        tick: (v) => `${Math.round(v)}`,
+        fn: (item) => item.eval.rawScore
+      },
+      grossMarginPct: {
+        title: "GROSS MARGIN",
+        unit: "% of sell price",
+        hint: "Higher → stronger per-unit cash buffer",
+        min: 0,
+        max: 95,
+        tick: (v) => `${Math.round(v)}%`,
+        fn: (item) => Math.max(0, getCandidateEconSnapshot(item.candidate).calc.grossMarginPct)
+      },
+      effectiveReadiness: {
+        title: "EVIDENCE READINESS",
+        unit: "% (L0–L4 cap)",
+        hint: "Higher → more buyer-verified proof",
+        min: 0,
+        max: 100,
+        tick: (v) => `${Math.round(v)}%`,
+        fn: (item) => item.eval.effectiveReadiness
+      },
+      timeToCashDays: {
+        title: "TIME TO CASH",
+        unit: "days to first revenue",
+        hint: "Lower ← faster working proof & first sale",
+        min: 0,
+        max: 180,
+        tick: (v) => `${Math.round(v)}d`,
+        fn: (item) => Math.max(1, parseSpeedDays(item.candidate.timeToCash))
+      },
+      capitalAtRiskK: {
+        title: "CAPEX + INV RISK",
+        unit: `${getCurrencyCfg().atlasUnit || "$k"}`,
+        hint: "Lower ← less capital locked at launch",
+        min: 0,
+        max: 25,
+        tick: (v) => `${getCurrencyCfg().symbol}${v.toFixed(1)}k`,
+        fn: (item) => Number((getCandidateEconSnapshot(item.candidate).calc.totalCapitalAtRisk / (getCurrencyCfg().atlasDivisor || 1000)).toFixed(2))
+      },
+      annualSurplusK: {
+        title: "12-MO NET SURPLUS",
+        unit: `${getCurrencyCfg().atlasUnit || "$k"} / yr`,
+        hint: "Higher → larger annual operating surplus",
+        min: -10,
+        max: 250,
+        tick: (v) => `${getCurrencyCfg().symbol}${Math.round(v)}k`,
+        fn: (item) => Number((getCandidateEconSnapshot(item.candidate).calc.annualNetSurplus / (getCurrencyCfg().atlasDivisor || 1000)).toFixed(2))
+      },
+      moat: {
+        title: "SW / IP MOAT",
+        unit: "pts (0–10)",
+        hint: "Higher → stronger technical / workflow lock-in",
+        min: 0,
+        max: 10,
+        tick: (v) => `${Math.round(v)}`,
+        fn: (item) => Number(item.candidate.scores?.softwareAiMoat || 0)
+      },
+      channelReach: {
+        title: "CHANNEL REACH",
+        unit: "pts (0–15)",
+        hint: "Higher → easier direct / EXW buyer reach",
+        min: 0,
+        max: 15,
+        tick: (v) => `${Math.round(v)}`,
+        fn: (item) => Number(item.candidate.scores?.channelReach || 0)
+      }
+    };
+
+    const xm = dimMeta[ovMatrixState.x] || dimMeta.rawScore;
+    const ym = dimMeta[ovMatrixState.y] || dimMeta.grossMarginPct;
+
+    const xVals = evaluated.map(xm.fn);
+    const yVals = evaluated.map(ym.fn);
+    const xMin = Math.min(xm.min, ...(xVals.length ? xVals : [0]));
+    const xMax = Math.max(xm.max, ...(xVals.length ? xVals : [100]));
+    const yMin = Math.min(ym.min, ...(yVals.length ? yVals : [0]));
+    const yMax = Math.max(ym.max, ...(yVals.length ? yVals : [100]));
+    const xSpan = Math.max(1e-6, xMax - xMin);
+    const ySpan = Math.max(1e-6, yMax - yMin);
+
+    const z = Math.max(1, ovMatrixState.zoom || 1);
+    const halfWin = 0.5 / z;
+    // Focus zoom around (0.62, 0.58) so the dense high-feasibility/high-margin region stays centered
+    const baseCx = z > 1 ? 0.62 : 0.5;
+    const baseCy = z > 1 ? 0.58 : 0.5;
+    const viewCx = Math.max(halfWin, Math.min(1 - halfWin, baseCx - ovMatrixState.panX));
+    const viewCy = Math.max(halfWin, Math.min(1 - halfWin, baseCy - ovMatrixState.panY));
+    const uMin = viewCx - halfWin;
+    const uSpan = halfWin * 2;
+    const vMin = viewCy - halfWin;
+    const vSpan = halfWin * 2;
+
+    const MAX_OV_BUBBLES = 300;
+    const renderEvalPool = evaluated.length > MAX_OV_BUBBLES
+      ? (() => {
+          const picked = [];
+          const seen = new Set();
+          for (const it of evaluated) {
+            if (it.candidate.reviewStatus === "shortlisted") {
+              picked.push(it);
+              seen.add(it.candidate.id);
+            }
+          }
+          const rem = evaluated.filter((it) => !seen.has(it.candidate.id));
+          const need = Math.max(0, MAX_OV_BUBBLES - picked.length);
+          const step = rem.length / Math.max(1, need);
+          for (let i = 0; i < need && Math.floor(i * step) < rem.length; i++) {
+            picked.push(rem[Math.floor(i * step)]);
+          }
+          return picked;
+        })()
+      : evaluated;
+
+    const nodes = renderEvalPool.map((item, idx) => {
+      const c = item.candidate;
+      const ev = item.eval;
+      const { calc } = getCandidateEconSnapshot(c);
+      const xv = xm.fn(item);
+      const yv = ym.fn(item);
+      const nx = (xv - xMin) / xSpan;
+      const ny = (yv - yMin) / ySpan;
+      const px = padL + ((nx - uMin) / uSpan) * plotW;
+      const py = padT + plotH - ((ny - vMin) / vSpan) * plotH;
+      const rad = Math.max(4.5, Math.min(11, 4.5 + Math.max(0, calc.annualNetSurplus / 400000)));
+      return { item, c, ev, calc, xv, yv, px, py, rad, idx };
+    });
+
+    // Gentle repulsion for 61+ nodes (adaptive iterations for large corpora)
+    const repIters = nodes.length > 700 ? 0 : nodes.length > 350 ? 2 : nodes.length > 150 ? 5 : 14;
+    for (let iter = 0; iter < repIters; iter++) {
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const a = nodes[i];
+          const b = nodes[j];
+          const dx = b.px - a.px;
+          const dy = b.py - a.py;
+          const dist = Math.hypot(dx, dy);
+          const minD = a.rad + b.rad + 2.5;
+          if (dist < minD) {
+            const ang = dist > 0.01 ? Math.atan2(dy, dx) : ((i * 2.39996) % (Math.PI * 2));
+            const push = (minD - dist) * 0.45;
+            a.px -= Math.cos(ang) * push;
+            a.py -= Math.sin(ang) * push;
+            b.px += Math.cos(ang) * push;
+            b.py += Math.sin(ang) * push;
+          }
+        }
+      }
+    }
+
+    const lensPalette = ["var(--cl-0)", "var(--cl-1)", "var(--cl-2)", "var(--cl-3)", "var(--cl-4)", "var(--cl-5)"];
+    const pickColor = (n) => {
+      const c = n.c;
+      const ev = n.ev;
+      if (ovMatrixState.color === "review") {
+        if (c.reviewStatus === "shortlisted") return "var(--emerald)";
+        if (c.reviewStatus === "dismissed" || !ev.allKnockoutsPass) return "var(--crimson)";
+        return "var(--cyan)";
+      }
+      if (ovMatrixState.color === "evidence") {
+        if (ev.evidence.level >= 3) return "var(--emerald)";
+        if (ev.evidence.level === 2) return "var(--cyan)";
+        return "var(--amber)";
+      }
+      if (ovMatrixState.color === "lens") {
+        const m = String(c.parametricCell || "").match(/L(\d{2})/);
+        const idx = m ? Number(m[1]) % lensPalette.length : 0;
+        return lensPalette[idx];
+      }
+      if (!ev.allKnockoutsPass || ev.mismatches.length > 0) return "var(--crimson)";
+      if (c.flags?.isHybridSoftwareAppliance) return "var(--cyan)";
+      return "var(--emerald)";
+    };
+
+    const topIds = new Set(
+      [...nodes]
+        .filter((n) => n.ev.allKnockoutsPass)
+        .sort((a, b) => b.ev.rawScore - a.ev.rawScore)
+        .slice(0, 6)
+        .map((n) => n.c.id)
+    );
+
+    const nodesSvg = nodes
+      .map((n) => {
+        const fill = pickColor(n);
+        const code = n.c.name.includes("·") ? n.c.name.split("·")[0].trim().slice(0, 5) : n.c.name.slice(0, 5).toUpperCase();
+        const isShort = n.c.reviewStatus === "shortlisted";
+        const showTxt = nodes.length <= 24 || ovMatrixState.zoom >= 1.4 || isShort || topIds.has(n.c.id);
+        const flipLeft = n.px > padL + plotW - 48;
+        const lblX = flipLeft ? n.px - n.rad - 4 : n.px + n.rad + 3;
+        const lblAnchor = flipLeft ? "end" : "start";
+        return `
+        <g class="matrix-node" tabindex="0" role="button" data-matrix-id="${escapeHtml(n.c.id)}"
+           aria-label="${escapeHtml(n.c.name)}">
+          ${isShort ? `<circle cx="${n.px.toFixed(1)}" cy="${n.py.toFixed(1)}" r="${(n.rad + 2.5).toFixed(1)}" fill="none" stroke="var(--emerald)" stroke-width="1" stroke-dasharray="2 2" />` : ""}
+          <circle cx="${n.px.toFixed(1)}" cy="${n.py.toFixed(1)}" r="${n.rad.toFixed(1)}" fill="${fill}" fill-opacity="0.82" stroke="var(--chart-node-stroke)" stroke-width="1.2" />
+          ${showTxt ? `<text x="${lblX.toFixed(1)}" y="${(n.py + 3).toFixed(1)}" text-anchor="${lblAnchor}" class="matrix-dot-label">${escapeHtml(code)}</text>` : ""}
+        </g>`;
+      })
+      .join("");
+
+    const tickFracs = [0, 0.25, 0.5, 0.75, 1];
+    const xTicksSvg = tickFracs
+      .map((f) => {
+        const gx = (padL + f * plotW).toFixed(1);
+        const val = xMin + (uMin + f * uSpan) * xSpan;
+        const lineStyle = f > 0 && f < 1 ? `stroke="var(--chart-grid)" stroke-dasharray="3 3"` : "";
+        return `
+          ${lineStyle ? `<line x1="${gx}" y1="${padT}" x2="${gx}" y2="${padT + plotH}" ${lineStyle} />` : ""}
+          <text x="${gx}" y="${padT + plotH + 13}" text-anchor="middle" class="matrix-tick">${escapeHtml(xm.tick(val))}</text>
+        `;
+      })
+      .join("");
+
+    const yTicksSvg = tickFracs
+      .map((f) => {
+        const gy = (padT + plotH - f * plotH).toFixed(1);
+        const val = yMin + (vMin + f * vSpan) * ySpan;
+        const lineStyle = f > 0 && f < 1 ? `stroke="var(--chart-grid)" stroke-dasharray="3 3"` : "";
+        return `
+          ${lineStyle ? `<line x1="${padL}" y1="${gy}" x2="${padL + plotW}" y2="${gy}" ${lineStyle} />` : ""}
+          <text x="${padL - 7}" y="${(Number(gy) + 3).toFixed(1)}" text-anchor="end" class="matrix-tick">${escapeHtml(ym.tick(val))}</text>
+        `;
+      })
+      .join("");
+
+    const svg = `
+      <svg class="matrix-svg" data-zoom="${z.toFixed(2)}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Interactive Multi-Dimensional Idea Matrix">
+        <defs>
+          <clipPath id="ovPlotClip">
+            <rect x="${padL + 1}" y="${padT + 1}" width="${plotW - 2}" height="${plotH - 2}" />
+          </clipPath>
+        </defs>
+        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--chart-axis)" stroke-width="1" />
+        ${xTicksSvg}
+        ${yTicksSvg}
+        <text x="${padL}" y="16" class="matrix-axis-hint">${escapeHtml(ym.hint)}</text>
+        <text x="${W - padR}" y="16" text-anchor="end" class="matrix-axis-hint">${evaluated.length > renderEvalPool.length ? `SAMPLE ${renderEvalPool.length}/${evaluated.length} · ` : ""}SIZE = 12-MO SURPLUS (${getCurrencyCfg().atlasUnit || "$k"}) · RING = SHORTLISTED</text>
+        <text x="${padL + plotW / 2}" y="${H - 21}" text-anchor="middle" class="matrix-axis-title">${escapeHtml(xm.title)} [${escapeHtml(xm.unit)}]</text>
+        <text x="${padL + plotW / 2}" y="${H - 7}" text-anchor="middle" class="matrix-axis-hint">${escapeHtml(xm.hint)}</text>
+        <text x="16" y="${padT + plotH / 2}" text-anchor="middle" transform="rotate(-90 16 ${padT + plotH / 2})" class="matrix-axis-title">${escapeHtml(ym.title)} [${escapeHtml(ym.unit)}]</text>
+        <g clip-path="url(#ovPlotClip)">
+          ${nodesSvg}
+        </g>
+      </svg>
+    `;
+
+    const container = document.getElementById("matrixContainer");
+    container.innerHTML = svg;
+
+    // Wheel zoom + drag-pan on overview matrix
+    const svgEl = container.querySelector(".matrix-svg");
+    if (svgEl) {
+      svgEl.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+        ovMatrixState.zoom = Math.max(1, Math.min(4, Number((ovMatrixState.zoom * factor).toFixed(2))));
+        if (ovMatrixState.zoom <= 1.02) {
+          ovMatrixState.zoom = 1;
+          ovMatrixState.panX = 0;
+          ovMatrixState.panY = 0;
+        }
+        renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      }, { passive: false });
+
+      let dragging = false;
+      let moved = false;
+      let sx = 0, sy = 0, spx = 0, spy = 0;
+      svgEl.addEventListener("mousedown", (e) => {
+        if (ovMatrixState.zoom <= 1) return;
+        dragging = true;
+        moved = false;
+        sx = e.clientX;
+        sy = e.clientY;
+        spx = ovMatrixState.panX;
+        spy = ovMatrixState.panY;
+      });
+      const onMove = (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - sx;
+        const dy = e.clientY - sy;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        const rect = svgEl.getBoundingClientRect();
+        const scale = rect.width ? (1 / rect.width) / ovMatrixState.zoom : 0.002;
+        ovMatrixState.panX = Math.max(-0.45, Math.min(0.45, spx + dx * scale));
+        ovMatrixState.panY = Math.max(-0.45, Math.min(0.45, spy - dy * scale));
+      };
+      const onUp = () => {
+        if (!dragging) return;
+        dragging = false;
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        if (moved) renderOpportunityMatrix(ovMatrixState.lastEvaluated);
+      };
+      svgEl.addEventListener("mousedown", () => {
+        if (!dragging) return;
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    }
+
+    const hoverBar = document.getElementById("ovMatrixHoverBar");
+    const byId = new Map(nodes.map((n) => [n.c.id, n]));
+    container.querySelectorAll("[data-matrix-id]").forEach((node) => {
+      const openQuick = () => openQuickView(node.dataset.matrixId);
+      node.addEventListener("mouseenter", () => {
+        const info = byId.get(node.dataset.matrixId);
+        if (!info || !hoverBar) return;
+        hoverBar.innerHTML = `<span><strong style="color:var(--ink)">${escapeHtml(info.c.name)}</strong> · ${escapeHtml(info.c.parametricCell || info.c.track)}</span>
+          <span style="color:var(--cyan)">RAW ${info.ev.rawScore} · GM ${info.calc.grossMarginPct}% · LIV BE ${info.calc.livingBreakEvenUnitsMo ?? "—"}u · SURPLUS ${formatCurrencyK(info.calc.annualNetSurplus)}</span>`;
+      });
+      node.addEventListener("click", openQuick);
+      node.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openQuick();
+        }
+      });
+    });
+  }
+
+  function getCandidateEconSnapshot(c) {
+    const ued = activeMeta.founderConstraints?.unitEconDefaults || Engine.UNIT_ECON_DEFAULTS || {};
+    const e = c.econ || {
+      sellPrice: ued.fallbackManualSellPrice ?? 2500,
+      landedBom: ued.landedBom ?? 700,
+      outsourcedMfg: ued.outsourcedMfg ?? 150,
+      pkgShip: ued.pkgShip ?? 50,
+      scrapPct: ued.scrapPct ?? 4,
+      capex: ued.fallbackManualCapex ?? 1500,
+      initialInventory: ued.fallbackManualInventory ?? 1500,
+      liquidationPct: ued.liquidationPct ?? 50,
+      targetMonthlyUnits: ued.targetMonthlyUnits ?? 4
+    };
+    return {
+      econ: e,
+      calc: Engine.computeUnitEconomics({
+        personalDraw: state.profile.monthlyDraw ?? 0,
+        fixedOverhead: state.profile.monthlyBusinessBurn ?? 500,
+        livingFloorMonthly: state.profile.livingFloorMonthly ?? 3000,
+        targetIncomeMonthly: state.profile.targetIncomeMonthly ?? 6000,
+        ...e
+      })
+    };
+  }
+
+  function openQuickView(candidateId) {
+    const c = state.candidates.find((x) => x.id === candidateId);
+    if (!c) return;
+    quickViewCandidateId = candidateId;
+    const ev = Engine.evaluateCandidate(c, state);
+    const { econ, calc } = getCandidateEconSnapshot(c);
+    const dossier = c.dossier || {};
+    const isMeta = c.ideaKind === "meta";
+    const isOol = ev.limitStatus === "OUT_OF_LIMITS";
+
+    const problemText = dossier.problemSolved || c.demandSupply || c.whatItIs || "Not specified";
+    const demandNote = (c.demandSupply && dossier.problemSolved && !dossier.problemSolved.includes(c.demandSupply))
+      ? c.demandSupply
+      : "";
+    const whatItIs = c.whatItIs || "";
+    const solutionDetail = (dossier.solutionDetail && dossier.solutionDetail !== whatItIs) ? dossier.solutionDetail : "";
+    const physicalForm = (dossier.physicalForm && dossier.physicalForm !== whatItIs && dossier.physicalForm !== solutionDetail)
+      ? dossier.physicalForm
+      : "";
+    const replacesText = dossier.replaces || c.competitors || "Not specified";
+
+    const bd = typeof Engine.computeExpenseBreakdown === "function"
+      ? Engine.computeExpenseBreakdown(c, state.profile)
+      : null;
+    const capBd = bd?.oneTimeCapex || { isItemized: false, items: [], econCapex: econ.capex || 0, effectiveTotal: econ.capex || 0 };
+    const bomBd = bd?.recurringPerUnit || { isItemized: false, items: [], econLandedBom: econ.landedBom || 0, itemizedBomTotal: 0, outsourcedMfg: econ.outsourcedMfg || 0, pkgShip: econ.pkgShip || 0, variableCost: calc.variableCost };
+    const wcBd = bd?.workingCapital || { isItemized: false, items: [], econInitialInventory: econ.initialInventory || 0, itemizedTotal: 0, totalCapitalAtRisk: calc.totalCapitalAtRisk, maxUnrecoverableLoss: calc.maxUnrecoverableLoss };
+    const qvLines = (items, emptyTxt) =>
+      items && items.length
+        ? `<ul class="insp-exp-lines mt-8">${items.slice(0, 3).map((it) => `<li><span>${it.qty} × ${escapeHtml(it.name)}</span><strong class="mono">${formatCurrency(it.lineTotal)}</strong></li>`).join("")}${items.length > 3 ? `<li class="mono-dim">+${items.length - 3} more in Workbench</li>` : ""}</ul>`
+        : `<div class="mono-dim mt-8" style="font-size:11px">${emptyTxt}</div>`;
+
+    document.getElementById("quickViewTitle").textContent = c.name;
+    document.getElementById("quickViewBody").innerHTML = `
+      <div class="qv-narrative-head">
+        <div class="chip-grid">
+          <span class="mono-tag tag-cyan">${escapeHtml((c.track || "General").toUpperCase())}</span>
+          ${isMeta ? `<span class="mono-tag tag-meta">META_IDEA</span>` : ""}
+          ${isOol ? `<span class="mono-tag tag-crimson">OUT_OF_LIMITS</span>` : ""}
+        </div>
+        <h2 class="qv-full-title">${escapeHtml(c.name)}</h2>
+      </div>
+      <div class="kv-box problem-box">
+        <span class="kv-k">THE PROBLEM (PLAIN ENGLISH)</span>
+        <p class="narrative-prose">${escapeHtml(problemText)}</p>
+        ${demandNote ? `<p class="narrative-sub-note"><strong>Market Pain Signal:</strong> ${escapeHtml(demandNote)}</p>` : ""}
+      </div>
+      <div class="kv-box solution-box">
+        <span class="kv-k">THE SOLUTION &amp; HOW IT WORKS</span>
+        ${whatItIs ? `<p class="narrative-prose">${escapeHtml(whatItIs)}</p>` : ""}
+        ${solutionDetail ? `<p class="narrative-prose mt-8">${escapeHtml(solutionDetail)}</p>` : ""}
+        ${physicalForm ? `<p class="narrative-sub-note"><strong>Physical Form:</strong> ${escapeHtml(physicalForm)}</p>` : ""}
+      </div>
+      <div class="form-grid-2">
+        <div class="kv-box"><span class="kv-k">TARGET BUYER</span><div class="narrative-prose">${escapeHtml(c.buyer || "Not specified")}</div></div>
+        <div class="kv-box"><span class="kv-k">WHAT IT REPLACES</span><div class="narrative-prose">${escapeHtml(replacesText)}</div></div>
+      </div>
+      <div class="chip-grid mt-8">
+        <span class="mono-tag tone-${ev.verdict.tone}">${escapeHtml(ev.verdict.label)}</span>
+        <span class="mono-tag">RAW:${ev.rawScore}/100 · READY:${ev.effectiveReadiness}% (${escapeHtml(ev.evidence.code)})</span>
+        <span class="mono-tag">GATE 0: ${escapeHtml((dossier.ballpark?.gate0Cost || `≤ ${getCurrencyCfg().symbol}1,000`) + " · " + (c.timeToCash || "—"))}</span>
+      </div>
+      <div class="form-grid-3">
+        <div class="kv-box"><span class="kv-k">BALLPARK_SELL</span><strong class="mono">${formatCurrency(econ.sellPrice)}</strong></div>
+        <div class="kv-box"><span class="kv-k">GROSS_MARGIN</span><strong class="mono" style="color:var(--emerald)">${calc.grossMarginPct}% (${formatCurrency(calc.contributionMargin)})</strong></div>
+        <div class="kv-box"><span class="kv-k">BREAK_EVEN / RISK</span><strong class="mono">${calc.breakEvenUnitsMo ?? "—"} u/mo · Loss ${formatCurrency(calc.maxUnrecoverableLoss)}</strong></div>
+      </div>
+      <div class="qv-expense-section">
+        <div class="insp-exp-head mono">
+          <span>EXPENSE &amp; BoM SPLIT</span>
+          <span class="mono-tag ${bd?.isLegacyFallback === false ? "tag-emerald" : "tag-amber"}">${bd?.isLegacyFallback === false ? `ITEMIZED (${bd.totalItemCount})` : "LEGACY_ECON_FALLBACK"}</span>
+        </div>
+        <div class="qv-expense-grid mt-8">
+          <div class="kv-box">
+            <span class="kv-k">ONE-TIME CAPEX / EQUIPMENT</span>
+            <strong class="mono">${formatCurrency(capBd.effectiveTotal ?? econ.capex ?? 0)}</strong>
+            ${qvLines(capBd.items, "Aggregate econ.capex fallback")}
+          </div>
+          <div class="kv-box">
+            <span class="kv-k">RECURRING PER-UNIT RAW MATERIALS &amp; BoM</span>
+            <strong class="mono">${formatCurrency(bomBd.isItemized ? bomBd.itemizedBomTotal : (bomBd.econLandedBom ?? econ.landedBom ?? 0))}/u <span class="mono-dim">(Var ${formatCurrency(bomBd.variableCost ?? calc.variableCost)}/u)</span></strong>
+            ${qvLines(bomBd.items, `Aggregate BoM + Mfg ${formatCurrency(econ.outsourcedMfg)} + Pkg ${formatCurrency(econ.pkgShip)}`)}
+          </div>
+          <div class="kv-box">
+            <span class="kv-k">INITIAL INVENTORY / WORKING CAPITAL</span>
+            <strong class="mono">${formatCurrency(wcBd.isItemized ? wcBd.itemizedTotal : (wcBd.econInitialInventory ?? econ.initialInventory ?? 0))}</strong>
+            ${qvLines(wcBd.items, `CAR ${formatCurrency(calc.totalCapitalAtRisk)} · Max Loss ${formatCurrency(calc.maxUnrecoverableLoss)}`)}
+          </div>
+        </div>
+      </div>
+      <div class="kv-box sra-box">
+        <span class="kv-k">SINGLE_RISKIEST_ASSUMPTION</span>
+        <div class="narrative-prose">${escapeHtml(c.sra || "Not defined")}</div>
+      </div>
+      ${ev.mismatches.length ? `<div class="mismatch-box"><strong>PROFILE_CLASH:</strong> ${escapeHtml(ev.mismatches.join(" "))}</div>` : ""}
+    `;
+    document.getElementById("candidateQuickViewDialog").showModal();
+  }
+
+  // ---------- RENDER: VIEW 2 TASKS EXECUTION MATRIX ----------
+  function buildUnifiedTasks() {
+    const rows = [];
+    state.experiments.forEach((e, idx) => {
+      const cand = state.candidates.find((c) => c.id === e.candidateId);
+      const isVerified = e.status === "Passed";
+      const isActive = e.status === "Running";
+      const isOpen = e.status === "Queued";
+      rows.push({
+        code: `EXP-${String(idx + 1).padStart(2, "0")}`,
+        priority: isActive ? "P0" : isOpen ? "P1" : "P2",
+        type: "kill-test",
+        typeLabel: "KILL_TEST",
+        id: e.id,
+        candidateId: e.candidateId,
+        candidateShort: cand ? cand.name.split("·")[0].trim() : "UNLINKED",
+        title: e.title,
+        subtitle: `Cap ${e.timeCapHrs}h / ${formatCurrency(e.cashCap)} · SRA: ${e.sra}`,
+        url: "",
+        updatedAt: e.updatedAt || e.deadline || todayISO(),
+        status: e.status,
+        tone: e.status === "Passed" ? "success" : e.status === "Killed" ? "danger" : e.status === "Running" ? "info" : "warn",
+        bucket: isVerified ? "verified" : isActive ? "active" : "open"
+      });
+    });
+
+    state.buyers.forEach((b, idx) => {
+      const cand = state.candidates.find((c) => c.id === b.candidateId);
+      const mtVerified = Engine.isMomTestVerified(b);
+      const claimsHighStage = ["Pain Confirmed", "Spec & Price Confirmed"].includes(b.status);
+      const isSoftCompliment = claimsHighStage && !mtVerified;
+      const isVerified = b.status === "Pilot / LOI" || (claimsHighStage && mtVerified);
+      const isActive = ["DM / Demo Sent", "Replied", "Call Done"].includes(b.status) || isSoftCompliment;
+      const mtTag = b.status === "Pilot / LOI" ? " · [LOI]" : mtVerified ? " · [MOM ✓]" : isSoftCompliment ? " · [⚠ SOFT_COMPLIMENT: LOG >=2/3 MOM TEST]" : "";
+      rows.push({
+        code: `BUY-${String(idx + 1).padStart(2, "0")}`,
+        priority: cand && cand.flags?.isHybridSoftwareAppliance ? "P0" : "P1",
+        type: "outreach",
+        typeLabel: "OUTREACH",
+        id: b.id,
+        candidateId: b.candidateId,
+        candidateShort: cand ? cand.name.split("·")[0].trim() : "GENERAL",
+        title: b.company,
+        subtitle: `${b.location || ""} · ${b.channel || ""}${mtTag}${b.painQuote ? ` · “${b.painQuote}”` : ""}`,
+        url: safeUrl(b.url),
+        updatedAt: b.updatedAt || todayISO(),
+        status: isSoftCompliment ? `${b.status} (UNVERIFIED)` : b.status,
+        tone: isSoftCompliment ? "warn" : isVerified ? "success" : isActive ? "info" : "warn",
+        bucket: isVerified ? "verified" : isActive ? "active" : "open"
+      });
+    });
+
+    return rows;
+  }
+
+  function cycleTaskStatus(type, id) {
+    mutateState(() => {
+      if (type === "kill-test") {
+        const exp = state.experiments.find((e) => e.id === id);
+        if (!exp) return;
+        const order = ["Queued", "Running", "Passed", "Pivoted", "Killed"];
+        const nextIdx = (order.indexOf(exp.status) + 1) % order.length;
+        exp.status = order[nextIdx];
+        exp.updatedAt = todayISO();
+      } else {
+        const buyer = state.buyers.find((b) => b.id === id);
+        if (!buyer) return;
+        const order = Engine.BUYER_STAGES;
+        const nextIdx = (order.indexOf(buyer.status) + 1) % order.length;
+        buyer.status = order[nextIdx];
+        buyer.updatedAt = todayISO();
+        const ent = (state.entities || []).find((e) => e.id === id);
+        if (ent) {
+          ent.status = buyer.status;
+          ent.updatedAt = buyer.updatedAt;
+        }
+      }
+    });
+  }
+
+  function trimAtWord(str, maxLen) {
+    const clean = String(str || "").replace(/\s+/g, " ").trim();
+    if (clean.length <= maxLen) return clean;
+    const cut = clean.slice(0, maxLen);
+    const lastSpace = cut.lastIndexOf(" ");
+    return (lastSpace > Math.floor(maxLen * 0.6) ? cut.slice(0, lastSpace) : cut).replace(/[.,;:\-–]+$/, "") + "…";
+  }
+
+  function buildTaskPlaybook(row, cand, exp) {
+    const isOutreach = row.type === "outreach";
+    const buyerSeg = cand && cand.buyer ? trimAtWord(cand.buyer.split("·")[0].trim(), 65) : "engineering & hardware teams";
+    const company = isOutreach ? row.title : buyerSeg;
+    const candName = cand ? cand.name : row.title;
+    const shortProd = candName.includes("·") ? candName.split("·").slice(1).join("·").trim() : candName;
+    const sellPrice = cand && cand.econ?.sellPrice ? formatCurrency(cand.econ.sellPrice) : "$1,500–$5,000";
+    const rawReplaces = (cand && (cand.dossier?.replaces || cand.competitors)) || "legacy enterprise tools or brittle manual scripts";
+    const replaces = rawReplaces.replace(/^replaces\s+/i, "").trim();
+    const problemSnippet = trimAtWord((cand && cand.dossier?.problemSolved) || (cand && cand.whatItIs) || row.subtitle || "", 260);
+    const sra = (exp && exp.sra) || (cand && cand.sra) || "Confirm active recurring pain, current spend/workaround, and willingness to do a 15-min scoping call.";
+    const passCrit = (exp && exp.passCriteria) || "≥2 buyers confirm active pain + current spend/workaround and agree to a 15-min technical call or sample exchange.";
+    const killCrit = (exp && exp.killCriteria) || "0 of 6 reply with real pain, or buyers insist on free DIY scripts with low budget.";
+    const isRecurring = String(cand?.parametricCell || "").includes("A6") || String(cand?.parametricCell || "").includes("A7") || /recurring|subscription|refill|swap|annual/i.test(candName);
+
+    let custom = null;
+    const notesPool = Array.isArray(state.ideaNotes) ? state.ideaNotes : [];
+    if (cand && notesPool.length) {
+      const pbNote = notesPool.find((n) => n.ideaId === cand.id && (n.category === "OUTREACH_PLAYBOOK" || String(n.body || "").includes("[OUTREACH_PLAYBOOK]")));
+      if (pbNote) {
+        try {
+          const jsonStart = pbNote.body.indexOf("{");
+          if (jsonStart !== -1) custom = JSON.parse(pbNote.body.slice(jsonStart));
+        } catch (_) {}
+      }
+    }
+
+    const reasonLine = isOutreach
+      ? `I noticed ${company} is active in ${trimAtWord(row.subtitle.split("·")[0].trim() || buyerSeg, 50)}. Right now I'm talking to 5 technical leads who are stuck choosing between ${trimAtWord(replaces, 95)} and brittle DIY workarounds.`
+      : `I'm talking to 5 technical leads across ${buyerSeg} who are stuck choosing between ${trimAtWord(replaces, 95)} and brittle DIY workarounds.`;
+
+    const callScript = custom?.coldCall ||
+`[WARM / SCHEDULED CALL ONLY]
+Use only after an async reply, a vendor quote exchange, or once you have a working demo / sample spec to show.
+
+[0–15s · Context Reminder]
+"Hi [Name], [Your Name] here — following up on our note about ${trimAtWord(shortProd, 65)}. Thanks for taking 5 minutes."
+
+[15–45s · Grounded Question]
+"${reasonLine}"
+
+[45s+ · Proof / Reality Check]
+"I put together [demo clip / sample kit / spec sheet] around ~${sellPrice}${isRecurring ? " with recurring replenishment" : ""} — before I lock anything, where does your current setup actually break or stall?"`;
+
+    const whatsappScript = custom?.whatsapp ||
+`Hi [Name] — [Your Name] here. Quick note, no sales pitch.
+
+[Attach a 30–60 sec working demo clip, prototype photo, or spec sheet.]
+
+${isOutreach ? `Saw ${company}'s work and put together a proof-of-concept for` : `Built a quick proof-of-concept for`} ${trimAtWord(shortProd, 80)} (~${sellPrice}${isRecurring ? " + repeat replenishment" : ""}) as a streamlined alternative to ${trimAtWord(replaces, 80)}.
+
+Does this match a real bottleneck on your team, or is your current workflow already sufficient? A quick yes/no helps a lot.`;
+
+    const emailScript = custom?.email ||
+`Subject: Working proof / spec check for ${company} — ${trimAtWord(shortProd, 52)}
+
+Hi [Name],
+
+I'm [Your Name], an independent product builder sharing a concrete [60-sec demo clip / sample spec sheet] for ${shortProd} (target band ~${sellPrice}${isRecurring ? " with recurring module/refill support" : ""}), aimed at replacing ${trimAtWord(replaces, 95)}.
+
+Two quick questions if this is relevant to ${company}:
+1. Where does your current workflow or supplier setup actually lose time or reliability?
+2. If we ran a low-commitment pilot or sample evaluation, what single spec would be a deal-breaker?
+
+Happy to keep this purely async over email.
+
+Best,
+[Your Name]`;
+
+    const vendorScript = custom?.vendorRfq ||
+`Subject: Quote + Repeat-Volume Inquiry — ${trimAtWord(shortProd, 58)}
+
+Hi [Vendor Name],
+
+I'm [Your Name], developing a repeatable B2B ${isRecurring ? "consumable / modular kit" : "product / benchtop unit"} (${trimAtWord(shortProd, 65)}).
+
+I'm looking for a reliable manufacturing/supply partner for ongoing production. To compare quotes fairly, could you share:
+1. Unit pricing & lead time for Qty 1 (prototype), Qty 5 (pilot), and Qty 20 (quarterly batch).
+2. Material/grade specifications & standard tolerance capability.
+3. Payment terms and sample dispatch timeline.
+
+Happy to send drawings and BOM specs immediately upon reply.
+
+Regards,
+[Your Name]`;
+
+    return {
+      company,
+      candName,
+      shortProd,
+      isCustom: Boolean(custom),
+      scripts: { vendor: vendorScript, whatsapp: whatsappScript, email: emailScript, call: callScript },
+      whyCalling: custom?.whyCalling || problemSnippet || "Verify whether the pain is active and funded today rather than theoretical.",
+      buyerExcite: custom?.buyerExcite || `Replaces ${trimAtWord(replaces, 115)} at ~${sellPrice} with lower complexity and a concrete working demo before any commitment.`,
+      vendorExcite: custom?.vendorExcite || `Predictable repeat batches (Qty 1 → 5 → 20/qtr) with crisp specs and clear tolerances.`,
+      sra,
+      passCrit,
+      killCrit,
+      momQuestions: custom?.momQuestions || [
+        "Walk me through the last time this workflow broke or delayed a batch — what did it actually cost in hours or scrap?",
+        "What are you paying today (imported gear, external lab fees, or intern scripts) to work around it?",
+        "If a working demo or stocked kit solved this on your own parts in 4 weeks, what single missing spec or compliance rule would still make it a hard NO?"
+      ]
+    };
+  }
+
+  function renderTaskOutreachWorkbench(visibleRows) {
+    const host = document.getElementById("taskOutreachWorkbench");
+    if (!host) return;
+    const row = (visibleRows || []).find((r) => `${r.type}:${r.id}` === selectedTaskKey) || (visibleRows && visibleRows[0]);
+    if (!row) {
+      host.innerHTML = `<div class="mono-dim" style="padding:16px">No tasks match the current filter. Switch to SHORTLIST or ALL to open the Proof-First &amp; Vendor RFQ Workbench.</div>`;
+      return;
+    }
+    const cand = state.candidates.find((c) => c.id === row.candidateId);
+    const exp = row.type === "kill-test"
+      ? state.experiments.find((e) => e.id === row.id)
+      : state.experiments.find((e) => e.candidateId === row.candidateId);
+    const pb = buildTaskPlaybook(row, cand, exp);
+    const activeScript = pb.scripts[selectedPrepChannel] || pb.scripts.vendor;
+
+    host.innerHTML = `
+      <div class="prep-head">
+        <div>
+          <div class="eyebrow mono">${escapeHtml(row.code)} · ${escapeHtml(row.typeLabel)} · ${pb.isCustom ? "GEMINI/GEMMA PLAYBOOK ✓" : "PROOF-FIRST STARTER"}</div>
+          <h3>${escapeHtml(pb.company)}</h3>
+          <div class="mono-dim" style="font-size:11.5px">${cand ? `<a href="#/ideas/${encodeURIComponent(cand.id)}">${escapeHtml(pb.candName)}</a>` : escapeHtml(pb.candName)}</div>
+        </div>
+        <div class="prep-quick-actions">
+          <button type="button" class="btn btn-sm btn-primary mono" id="prepAdvanceBtn" title="Advance task status">${escapeHtml(row.status.toUpperCase())} ↻</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="prepLogModalBtn">LOG REPLY</button>
+        </div>
+      </div>
+
+      <div class="prep-channel-bar">
+        <div class="prep-channel-tabs" role="tablist" aria-label="Outreach Channel Scripts">
+          <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🔧 VENDOR RFQ</button>
+          <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 PROOF-FIRST DM</button>
+          <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ ASYNC EMAIL</button>
+          <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 WARM / RFQ CALL</button>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="prepCopyScriptBtn">COPY SCRIPT</button>
+      </div>
+
+      <pre class="prep-script-box" id="prepScriptText">${escapeHtml(activeScript)}</pre>
+
+      <div class="prep-card prep-card-emerald">
+        <div class="prep-card-title mono">WHY THIS MATTERS &amp; WHAT EXCITES BUYERS / VENDORS</div>
+        <div class="prep-kv-row"><strong>Core Pain Reason:</strong> ${escapeHtml(pb.whyCalling)}</div>
+        <div class="prep-kv-row"><strong>Buyer Excitement Hook:</strong> ${escapeHtml(pb.buyerExcite)}</div>
+        <div class="prep-kv-row"><strong>Vendor Excitement Hook:</strong> ${escapeHtml(pb.vendorExcite)}</div>
+      </div>
+
+      <div class="prep-card prep-card-amber">
+        <div class="prep-card-title mono">PROOF-ARTIFACT-FIRST OUTREACH GUIDELINES</div>
+        <ul class="prep-list">
+          <li><strong>Lead with Concrete Proof:</strong> Share a 30–60 sec working demo, prototype photo, or clear spec sheet before asking for buyer time.</li>
+          <li><strong>Start Low-Friction:</strong> Begin with supplier quote requests, public-pain mining, or async technical feedback.</li>
+          <li><strong>Single Riskiest Assumption:</strong> ${escapeHtml(pb.sra)}</li>
+          <li><strong>Pass:</strong> ${escapeHtml(pb.passCrit)} · <strong>Kill:</strong> ${escapeHtml(pb.killCrit)}</li>
+        </ul>
+      </div>
+
+      <div class="prep-card">
+        <div class="prep-card-title mono">3 MOM-TEST QUESTIONS TO ASK LIVE (NEVER ASK "WOULD YOU BUY THIS?")</div>
+        <ol class="prep-list">
+          ${pb.momQuestions.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}
+        </ol>
+      </div>
+    `;
+
+    host.querySelectorAll("[data-prep-ch]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedPrepChannel = btn.dataset.prepCh;
+        renderTaskOutreachWorkbench(visibleRows);
+      });
+    });
+    document.getElementById("prepCopyScriptBtn")?.addEventListener("click", (e) => {
+      const txt = document.getElementById("prepScriptText")?.textContent || "";
+      navigator.clipboard?.writeText(txt).then(() => {
+        e.target.textContent = "COPIED ✓";
+        setTimeout(() => { e.target.textContent = "COPY SCRIPT"; }, 1400);
+      }).catch(() => {});
+    });
+    document.getElementById("prepAdvanceBtn")?.addEventListener("click", () => {
+      cycleTaskStatus(row.type, row.id);
+    });
+    document.getElementById("prepLogModalBtn")?.addEventListener("click", () => {
+      if (row.type === "kill-test") openExperimentModal(row.id, null);
+      else openBuyerModal(row.id);
+    });
+  }
+
+  function renderTasks() {
+    const focus = Engine.computeFocusMetrics(state);
+    const allRows = buildUnifiedTasks();
+
+    // Compact Task Stat Bar
+    document.getElementById("taskStatBar").innerHTML = `
+      <span class="mono-pill">TOTAL: ${allRows.length}</span>
+      <span class="mono-pill tag-cyan">KILL_TESTS: ${state.experiments.length} (${focus.runningExps} RUN · ${focus.completedExps} DONE)</span>
+      <span class="mono-pill tag-amber">OUTREACH_SENT: ${focus.contacted}/${state.buyers.length}</span>
+      <span class="mono-pill tag-emerald">VERIFIED_L2+: ${focus.confirmedSignals}</span>
+    `;
+
+    // Candidate track dropdown (capped cleanly for huge corpora)
+    const candSel = document.getElementById("taskCandFilter");
+    const taskOpts = buildCompactCandidateOptions(taskCandFilter !== "all" ? taskCandFilter : "", 250);
+    candSel.innerHTML =
+      `<option value="all">ALL_CANDIDATES (${state.candidates.length})</option>` +
+      taskOpts.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name.split("·")[0].trim())}</option>`).join("");
+    candSel.value = taskCandFilter;
+
+    const shortlistSet = new Set(state.candidates.filter((c) => c.reviewStatus === "shortlisted").map((c) => c.id));
+    let rows = allRows;
+    if (taskFilter === "shortlist") {
+      rows = shortlistSet.size ? rows.filter((r) => shortlistSet.has(r.candidateId)) : rows.filter((r) => r.type === "kill-test");
+    }
+    else if (taskFilter === "kill-test") rows = rows.filter((r) => r.type === "kill-test");
+    else if (taskFilter === "outreach") rows = rows.filter((r) => r.type === "outreach");
+    else if (taskFilter === "open") rows = rows.filter((r) => r.bucket === "open");
+    else if (taskFilter === "active") rows = rows.filter((r) => r.bucket === "active");
+    else if (taskFilter === "verified") rows = rows.filter((r) => r.bucket === "verified");
+
+    if (taskCandFilter !== "all") {
+      rows = rows.filter((r) => r.candidateId === taskCandFilter);
+    }
+
+    const tbody = document.getElementById("taskMatrixBody");
+    const visibleRows = rows.slice(0, taskPageLimit);
+    const hiddenTasks = Math.max(0, rows.length - visibleRows.length);
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="8" class="mono-dim">NO_MATCHING_TASKS</td></tr>`;
+    } else {
+      if (!selectedTaskKey || !visibleRows.some((r) => `${r.type}:${r.id}` === selectedTaskKey)) {
+        selectedTaskKey = `${visibleRows[0].type}:${visibleRows[0].id}`;
+      }
+      tbody.innerHTML = visibleRows
+        .map((r) => {
+          const rKey = `${r.type}:${r.id}`;
+          const isSel = rKey === selectedTaskKey;
+          const titleHtml = r.url
+            ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.title)}</a>`
+            : `<strong>${escapeHtml(r.title)}</strong>`;
+          return `
+          <tr data-task-row-key="${escapeHtml(rKey)}" class="${isSel ? "task-row-selected" : ""}">
+            <td data-label="ID" class="mono">${escapeHtml(r.code)}</td>
+            <td data-label="PRI"><span class="mono-tag ${r.priority === "P0" ? "tag-cyan" : ""}">${r.priority}</span></td>
+            <td data-label="TYPE"><span class="mono-tag">${r.typeLabel}</span></td>
+            <td data-label="TASK" class="task-title-cell">
+              ${titleHtml}
+              <div class="task-sub">${escapeHtml(r.subtitle)}</div>
+            </td>
+            <td data-label="CAND" class="mono">${escapeHtml(r.candidateShort)}</td>
+            <td data-label="UPDATED" class="mono-dim">${escapeHtml(r.updatedAt)}</td>
+            <td data-label="STATUS">
+              <button type="button" class="status-pill status-toggle-btn tone-${r.tone}"
+                      data-toggle-type="${r.type}" data-toggle-id="${escapeHtml(r.id)}"
+                      title="Click to cycle status and live-update KPI telemetry">
+                ${escapeHtml(r.status.toUpperCase())} ↻
+              </button>
+            </td>
+            <td data-label="ACT">
+              <button type="button" class="btn btn-sm btn-ghost mono" data-prep-key="${escapeHtml(rKey)}" title="Open Call / WhatsApp / Email Prep">PREP</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-edit-type="${r.type}" data-edit-id="${escapeHtml(r.id)}">LOG</button>
+              <button type="button" class="btn btn-sm btn-danger mono" data-del-type="${r.type}" data-del-id="${escapeHtml(r.id)}">✕</button>
+            </td>
+          </tr>`;
+        })
+        .join("") +
+        (hiddenTasks > 0
+          ? `<tr><td colspan="8" style="text-align:center"><button type="button" class="btn btn-sm btn-ghost mono" id="taskShowMoreBtn">SHOW MORE TASKS (+${Math.min(100, hiddenTasks)} OF ${hiddenTasks} REMAINING)</button></td></tr>`
+          : "");
+
+      document.getElementById("taskShowMoreBtn")?.addEventListener("click", () => {
+        taskPageLimit += 100;
+        renderTasks();
+      });
+
+      tbody.querySelectorAll("tr[data-task-row-key]").forEach((tr) => {
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest("button, a")) return;
+          selectedTaskKey = tr.dataset.taskRowKey;
+          tbody.querySelectorAll("tr[data-task-row-key]").forEach((rowEl) => {
+            rowEl.classList.toggle("task-row-selected", rowEl.dataset.taskRowKey === selectedTaskKey);
+          });
+          renderTaskOutreachWorkbench(visibleRows);
+        });
+      });
+      tbody.querySelectorAll("[data-prep-key]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectedTaskKey = btn.dataset.prepKey;
+          tbody.querySelectorAll("tr[data-task-row-key]").forEach((rowEl) => {
+            rowEl.classList.toggle("task-row-selected", rowEl.dataset.taskRowKey === selectedTaskKey);
+          });
+          renderTaskOutreachWorkbench(visibleRows);
+        });
+      });
+      tbody.querySelectorAll("[data-toggle-id]").forEach((btn) => {
+        btn.addEventListener("click", () => cycleTaskStatus(btn.dataset.toggleType, btn.dataset.toggleId));
+      });
+      tbody.querySelectorAll("[data-edit-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.editType === "kill-test") openExperimentModal(btn.dataset.editId, null);
+          else openBuyerModal(btn.dataset.editId);
+        });
+      });
+      tbody.querySelectorAll("[data-del-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          mutateState(() => {
+            if (btn.dataset.delType === "kill-test") {
+              state.experiments = state.experiments.filter((x) => x.id !== btn.dataset.delId);
+            } else {
+              state.buyers = state.buyers.filter((x) => x.id !== btn.dataset.delId);
+            }
+          });
+        });
+      });
+    }
+
+    renderTaskOutreachWorkbench(visibleRows);
+
+    // Scripts
+    const sc = document.getElementById("scriptsContainer");
+    sc.innerHTML = state.outreachScripts
+      .map(
+        (s) => `
+      <div class="script-card">
+        <div class="panel-head" style="margin-bottom:0">
+          <h3>${escapeHtml(s.title)}</h3>
+          <button class="btn btn-sm btn-ghost mono" type="button" data-copy-script="${escapeHtml(s.id)}">COPY</button>
+        </div>
+        <pre class="script-pre">${escapeHtml(s.body)}</pre>
+      </div>`
+      )
+      .join("");
+    sc.querySelectorAll("[data-copy-script]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = state.outreachScripts.find((x) => x.id === btn.dataset.copyScript);
+        if (item && navigator.clipboard) {
+          navigator.clipboard.writeText(item.body);
+          btn.textContent = "COPIED";
+          setTimeout(() => (btn.textContent = "COPY"), 1400);
+        }
+      });
+    });
+
+    // Focus Time Log
+    document.getElementById("focusLogSummaryLabel").textContent = `${focus.validationHrs}H VAL · ${focus.knowledgeHrs}H STUDY`;
+    document.getElementById("focusSummaryRow").innerHTML = `
+      <div class="focus-stat"><strong>${focus.validationHrs}h</strong><span>VALIDATION</span></div>
+      <div class="focus-stat"><strong>${focus.knowledgeHrs}h</strong><span>KNOWLEDGE_OS</span></div>
+      <div class="focus-stat"><strong>${focus.feasibilityRatioPct}%</strong><span>FOCUS_RATIO</span></div>
+    `;
+    const entries = (state.focusLog.entries || []).slice(0, 8);
+    document.getElementById("focusLogList").innerHTML = entries.length
+      ? entries
+          .map(
+            (en) => `
+          <div class="mini-log-item">
+            <span><span class="mono-tag ${en.type === "validation" ? "tag-emerald" : "tag-amber"}">${en.type === "validation" ? "VAL" : "KB"}</span> ${escapeHtml(en.note)}</span>
+            <strong class="mono">${en.hours}h · ${escapeHtml(en.date || "")}</strong>
+          </div>`
+          )
+          .join("")
+      : `<p class="mono-dim">NO_ENTRIES_LOGGED // USE + LOG_TIME IN HEADER</p>`;
+  }
+
+  function renderCircuitBreaker() {
+    const list = document.getElementById("circuitBreakerChecklist");
+    list.innerHTML = state.circuitBreakerQuestions
+      .map(
+        (q, i) => `
+      <label class="check-item">
+        <input type="checkbox" data-cb="${i}" />
+        <span>${escapeHtml(q)}</span>
+      </label>`
+      )
+      .join("");
+
+    const status = document.getElementById("breakerStatus");
+    const mini = document.getElementById("breakerMiniPill");
+    const update = () => {
+      const checks = Array.from(list.querySelectorAll("input"));
+      const passed = checks.filter((c) => c.checked).length;
+      if (passed === checks.length) {
+        status.className = "breaker-status mt-12 mono tag-emerald";
+        status.textContent = `CLEARED (${passed}/${checks.length}) // BOUNDED VALIDATION AUTHORIZED`;
+        mini.className = "mono-pill tag-emerald";
+        mini.textContent = `CLEARED ${passed}/${checks.length}`;
+      } else {
+        status.className = "breaker-status mt-12 mono tag-crimson";
+        status.textContent = `BLOCKED (${passed}/${checks.length}) // FREEZE SLIDES, DOCS & DEEP CAD`;
+        mini.className = "mono-pill tag-crimson";
+        mini.textContent = `BLOCKED ${passed}/${checks.length}`;
+      }
+    };
+    list.addEventListener("change", update);
+    update();
+  }
+
+  // ---------- MODULAR UI CONTEXT & SQLITE ENDPOINTS ----------
+  async function syncStateFromDisk(opts = {}) {
+    if (storageMode !== "local-disk") return;
+    const force = Boolean(opts.forceRefresh);
+    try {
+      if (force) {
+        await fetch("/api/cache/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+      }
+      const stHeaders = {};
+      if (!force && opts.prevStateEtag) stHeaders["If-None-Match"] = opts.prevStateEtag;
+      const rsHeaders = {};
+      if (!force && opts.prevResEtag) rsHeaders["If-None-Match"] = opts.prevResEtag;
+
+      const [res, rRes] = await Promise.all([
+        fetch(force ? "/api/state?refresh=1" : "/api/state", { cache: force ? "no-store" : "no-cache", headers: stHeaders }),
+        fetch(force ? "/api/resources?refresh=1" : "/api/resources", { cache: force ? "no-store" : "no-cache", headers: rsHeaders }).catch(() => null)
+      ]);
+
+      let changed = false;
+      if (res && res.status === 304) {
+        if (CacheStore && state.candidates?.length) {
+          CacheStore.set("state_snapshot", state, { etag: res.headers.get("ETag") || opts.prevStateEtag, source: "local-disk" });
+        }
+        setSyncPill("ok", `CACHE_304 · ${state.candidates.length} IDEAS`);
+      } else if (res && res.ok) {
+        const out = await res.json();
+        if (out && out.exists && out.state) {
+          state = mergeWithSeed(out.state);
+          bumpStateRevision();
+          changed = true;
+          const etag = res.headers.get("ETag") || null;
+          if (CacheStore) CacheStore.set("state_snapshot", state, { etag, source: "local-disk" });
+          const cHdr = res.headers.get("X-Venture-Cache") || "SQLITE_SYNC";
+          setSyncPill("ok", `${cHdr} · ${state.candidates.length} IDEAS · ${timeHHMMSS(state._lastSavedAt)}`);
+        }
+      }
+
+      if (rRes && rRes.ok) {
+        const rOut = await rRes.json().catch(() => null);
+        if (rOut && rOut.ok) {
+          applyCachedResourcesPayload(rOut);
+          if (CacheStore) CacheStore.set("resources_snapshot", rOut, { etag: rRes.headers.get("ETag"), source: "local-disk" });
+          if (changed) markAllTabsDirty();
+        }
+      }
+      if (!changed && !opts.background) {
+        markAllTabsDirty();
+      }
+    } catch (_) {}
+    renderAll();
+  }
+
+  function openEntityModal(editId, defaultIdeaId, defaultRole = "Supplier") {
+    const dlg = document.getElementById("entityDialog");
+    if (!dlg) return;
+    document.getElementById("entityForm").reset();
+    const existing = editId ? (state.entities || []).find((e) => e.id === editId) : null;
+
+    document.getElementById("entityDialogTitle").textContent = existing ? `EDIT_ENTITY // ${existing.name}` : "ADD_ECOSYSTEM_ENTITY";
+    document.getElementById("entId").value = existing ? existing.id : "";
+    document.getElementById("entName").value = existing ? existing.name : "";
+    document.getElementById("entRole").value = existing ? existing.role : defaultRole;
+    document.getElementById("entLocation").value = existing ? existing.location : "Remote / Global";
+    document.getElementById("entCorridor").value = existing ? existing.corridor || "" : "";
+    document.getElementById("entProductOrReq").value = existing ? existing.productOrReq || "" : "";
+    document.getElementById("entMoq").value = existing ? existing.moqQty || "" : "1–10 pcs";
+    document.getElementById("entPriceBand").value = existing ? existing.priceBand || "" : "";
+    document.getElementById("entMinPrice").value = existing ? existing.minUnitPrice || 0 : 0;
+    document.getElementById("entLeadDays").value = existing ? existing.leadTimeDays || 5 : 5;
+    document.getElementById("entContact").value = existing ? existing.contactInfo || "" : "";
+    document.getElementById("entChannel").value = existing ? existing.channel || "" : "";
+    document.getElementById("entUrl").value = existing ? existing.url || "" : "";
+    document.getElementById("entStatus").value = existing ? existing.status || "Active" : "Active";
+
+    const sc = existing?.scores || {};
+    document.getElementById("entScorePrice").value = sc.priceValue || 3;
+    document.getElementById("entScoreReliability").value = sc.reliability || 3;
+    document.getElementById("entScoreSpeed").value = sc.responsiveness || 3;
+    document.getElementById("entScoreMoq").value = sc.moqFlex || 3;
+    document.getElementById("entScoreSafety").value = sc.proximitySafety || 4;
+    document.getElementById("entNotes").value = existing ? existing.notes || "" : "";
+
+    const linkedSet = new Set(existing?.linkedIdeaIds || []);
+    if (!existing && defaultIdeaId) linkedSet.add(defaultIdeaId);
+
+    const checkCands = buildCompactCandidateOptions(defaultIdeaId || "", 200);
+    for (const c of state.candidates || []) {
+      if (linkedSet.has(c.id) && !checkCands.some((x) => x.id === c.id)) checkCands.unshift(c);
+    }
+    document.getElementById("entLinkedIdeasChecklist").innerHTML = checkCands
+      .map((c) => {
+        const chk = linkedSet.has(c.id) ? "checked" : "";
+        return `<label class="toggle-pill"><input type="checkbox" name="entLinkedIdea" value="${escapeHtml(c.id)}" ${chk} /><span>${escapeHtml(c.name.split("·")[0].trim())}</span></label>`;
+      })
+      .join("");
+
+    dlg.showModal();
+  }
+
+  function buildHygieneIndex(report) {
+    const idx = {
+      available: Boolean(report && report.available !== false && report.ok !== false),
+      generatedAt: report?.generatedAt || null,
+      wedges: [],
+      wedgeById: new Map(),
+      wedgeByIdeaId: new Map(),
+      suspectByIdeaId: new Map(),
+      correlations: [],
+      correlationsByIdeaId: new Map(),
+      resourceFamilies: [],
+      nearDuplicates: [],
+      highSimDuplicates: []
+    };
+    if (!idx.available || !report || typeof report !== "object") return idx;
+
+    const rawWedges = Array.isArray(report.wedgeDiscovery?.wedges) ? report.wedgeDiscovery.wedges : [];
+    const ideaIdsByWedge = new Map();
+    const exemplarsByWedge = new Map();
+    const rawWedgeMetaById = new Map();
+    for (const rw of rawWedges) {
+      if (!rw || !rw.wedgeId) continue;
+      rawWedgeMetaById.set(rw.wedgeId, rw);
+      ideaIdsByWedge.set(rw.wedgeId, Array.isArray(rw.ideaIds) ? rw.ideaIds : []);
+      exemplarsByWedge.set(rw.wedgeId, Array.isArray(rw.topExemplars) ? rw.topExemplars : []);
+    }
+
+    const rawChamps = Array.isArray(report.wedgeChampions) && report.wedgeChampions.length
+      ? report.wedgeChampions
+      : rawWedges;
+    for (const w of rawChamps) {
+      if (!w || !w.wedgeId) continue;
+      const rw = rawWedgeMetaById.get(w.wedgeId) || {};
+      const ideaIds = Array.isArray(w.ideaIds) && w.ideaIds.length
+        ? w.ideaIds
+        : (ideaIdsByWedge.get(w.wedgeId) || []);
+      const champObj = w.champion || (w.championId ? {
+        ideaId: w.championId,
+        name: w.championName || w.championId,
+        rawScore: Number(w.championRawScore || 0),
+        effectiveScore: Number(w.championEffectiveScore || 0),
+        limitStatus: w.championLimitStatus || "IN_LIMITS"
+      } : null);
+      const merged = {
+        wedgeId: w.wedgeId,
+        wedgeName: w.wedgeName || rw.wedgeName || w.wedgeId,
+        wedgeThesis: w.wedgeThesis || rw.wedgeThesis || "",
+        buyerPersona: w.buyerPersona || rw.buyerProfile || w.buyerProfile || "",
+        sharedPain: w.sharedPain || rw.sharedPain || rw.wedgeThesis || w.wedgeThesis || "",
+        ideaCount: Number(w.ideaCount ?? ideaIds.length),
+        inLimitsCount: Number(w.inLimitsCount ?? 0),
+        champion: champObj,
+        runnerUp: w.runnerUp || null,
+        topExemplars: exemplarsByWedge.get(w.wedgeId) || [],
+        ideaIds,
+        ideaIdSet: new Set(ideaIds)
+      };
+      idx.wedges.push(merged);
+      idx.wedgeById.set(merged.wedgeId, merged);
+      for (const iid of ideaIds) {
+        idx.wedgeByIdeaId.set(iid, merged);
+      }
+    }
+
+    for (const s of Array.isArray(report.knockoutSuspects) ? report.knockoutSuspects : []) {
+      if (!s || !s.ideaId) continue;
+      idx.suspectByIdeaId.set(s.ideaId, {
+        ideaId: s.ideaId,
+        name: s.name || "",
+        failedKnockouts: Array.isArray(s.failedKnockouts) ? s.failedKnockouts : [],
+        confidence: String(s.confidence || "medium").toLowerCase(),
+        reason: String(s.reason || "").trim(),
+        source: "hygiene_report"
+      });
+    }
+
+    const rawCorrs = Array.isArray(report.correlatedPairs)
+      ? report.correlatedPairs
+      : (Array.isArray(report.wedgeDiscovery?.correlatedPairs) ? report.wedgeDiscovery.correlatedPairs : []);
+    idx.correlations = rawCorrs
+      .filter((p) => p && p.ideaA && p.ideaB)
+      .map((p) => ({
+        ideaA: String(p.ideaA),
+        nameA: String(p.nameA || p.ideaA),
+        ideaB: String(p.ideaB),
+        nameB: String(p.nameB || p.ideaB),
+        cosine: Number(p.cosine || 0),
+        relation: String(p.relation || "semantic_synergy"),
+        crossTrack: Boolean(p.crossTrack)
+      }))
+      .sort((a, b) => b.cosine - a.cosine);
+    for (const pair of idx.correlations) {
+      for (const key of [pair.ideaA, pair.ideaB]) {
+        if (!idx.correlationsByIdeaId.has(key)) idx.correlationsByIdeaId.set(key, []);
+        idx.correlationsByIdeaId.get(key).push(pair);
+      }
+    }
+
+    idx.resourceFamilies = Array.isArray(report.resourceCanonicalization?.proposedFamilies)
+      ? report.resourceCanonicalization.proposedFamilies
+      : [];
+
+    const rawDups = Array.isArray(report.nearDuplicates)
+      ? report.nearDuplicates
+      : (Array.isArray(report.wedgeDiscovery?.nearDuplicates) ? report.wedgeDiscovery.nearDuplicates : []);
+    idx.nearDuplicates = rawDups
+      .filter((p) => p && p.ideaA && p.ideaB)
+      .map((p) => ({
+        ideaA: String(p.ideaA),
+        nameA: String(p.nameA || p.ideaA),
+        ideaB: String(p.ideaB),
+        nameB: String(p.nameB || p.ideaB),
+        cosine: Number(p.cosine || 0)
+      }))
+      .sort((a, b) => b.cosine - a.cosine);
+    idx.highSimDuplicates = idx.nearDuplicates.filter((p) => p.cosine > 0.92);
+    return idx;
+  }
+
+  function updateHygieneBadgesDom() {
+    const dupBadge = document.getElementById("dupCountBadge");
+    if (dupBadge) dupBadge.textContent = String(hygieneIndex.highSimDuplicates.length);
+    const sumBadge = document.getElementById("hygieneSummaryBadge");
+    if (sumBadge) {
+      sumBadge.textContent = hygieneIndex.available
+        ? `${hygieneIndex.wedges.length} WEDGES · ${hygieneIndex.correlations.length} CORRELATIONS · ${hygieneIndex.suspectByIdeaId.size} SUSPECTS · ${hygieneIndex.nearDuplicates.length} DUPS`
+        : "LOCAL GEMMA CORRELATION NOT RUN YET (CLICK ✦ GEMMA_CORRELATE)";
+    }
+  }
+
+  async function loadHygieneReport(forceRefresh = false) {
+    try {
+      const url = forceRefresh ? "/api/hygiene/report?refresh=1" : "/api/hygiene/report";
+      const res = await fetch(url, { cache: "no-cache" });
+      if (!res.ok) return hygieneIndex;
+      const data = await res.json();
+      if (data && data.ok && data.available !== false) {
+        hygieneReport = data;
+        hygieneIndex = buildHygieneIndex(data);
+      } else {
+        hygieneReport = null;
+        hygieneIndex = buildHygieneIndex(null);
+      }
+    } catch (_) {
+      hygieneReport = null;
+      hygieneIndex = buildHygieneIndex(null);
+    }
+    updateHygieneBadgesDom();
+    return hygieneIndex;
+  }
+
+  function getHygieneSuspect(candidate) {
+    if (!candidate || !candidate.id) return null;
+    const direct = hygieneIndex.suspectByIdeaId.get(candidate.id);
+    if (direct) return direct;
+    const notes = state.ideaNotes || [];
+    for (const n of notes) {
+      if (n.ideaId !== candidate.id) continue;
+      const body = String(n.body || "");
+      if (!body.includes("[LOCAL_HYGIENE_PRE_SCREEN]")) continue;
+      const kMatches = body.match(/\bK[1-5]\b/g) || [];
+      const uniqK = Array.from(new Set(kMatches));
+      const cleanReason = body
+        .replace(/^\[LOCAL_HYGIENE_PRE_SCREEN\]\s*/i, "")
+        .replace(/^Suspect\s*\([^)]*\)\s*:\s*/i, "")
+        .trim();
+      return {
+        ideaId: candidate.id,
+        name: candidate.name || "",
+        failedKnockouts: uniqK.length ? uniqK : ["K?"],
+        confidence: /high/i.test(body) ? "high" : "medium",
+        reason: cleanReason || body,
+        source: "audit_note"
+      };
+    }
+    return null;
+  }
+
+  function resolveTargetBuyer(candidate) {
+    if (!candidate) return { text: "Industrial B2B Buyer", inferred: true, source: "fallback" };
+    const raw = String(candidate.buyer || "").trim();
+    const isEmptyOrTbd = !raw || /^(tbd|n\/a|na|none|not specified|unknown|pending|—+|-+)$/i.test(raw);
+    if (!isEmptyOrTbd) {
+      return { text: raw, inferred: false, source: "idea" };
+    }
+    const wedge = hygieneIndex.wedgeByIdeaId.get(candidate.id);
+    if (wedge && wedge.buyerPersona && !/^(tbd|n\/a|unknown)$/i.test(wedge.buyerPersona.trim())) {
+      return { text: wedge.buyerPersona.trim(), inferred: true, source: "wedge", wedgeName: wedge.wedgeName };
+    }
+    const entitiesById = new Map((state.entities || []).map((e) => [e.id, e]));
+    const links = Array.isArray(candidate.linkedEntities) ? candidate.linkedEntities : [];
+    const buyerLink = links.find((l) => {
+      const ent = entitiesById.get(l.entityId);
+      return ent && (String(ent.role || "").toLowerCase() === "buyer" || String(l.relation || "").toLowerCase() === "buyer");
+    });
+    if (buyerLink) {
+      const ent = entitiesById.get(buyerLink.entityId);
+      if (ent && ent.name) {
+        return { text: ent.name, inferred: true, source: "entity" };
+      }
+    }
+    const fallbackBuyer = (state.buyers || []).find((b) => b.candidateId === candidate.id && b.company);
+    if (fallbackBuyer) {
+      return { text: fallbackBuyer.company, inferred: true, source: "buyer" };
+    }
+    return { text: "Industrial B2B Operations / QA Buyer", inferred: true, source: "fallback" };
+  }
+
+  function renderNearDuplicatesModal() {
+    const bodyEl = document.getElementById("nearDuplicatesBody");
+    const statusEl = document.getElementById("dupModalStatus");
+    if (!bodyEl) return;
+    if (!hygieneIndex.available) {
+      bodyEl.innerHTML = `<div class="panel"><p class="mono-dim">NO_HYGIENE_REPORT // Run <code>python3 scripts/local_hygiene.py --dry-run</code> to generate near-duplicate pairs.</p></div>`;
+      if (statusEl) statusEl.textContent = "UNAVAILABLE";
+      return;
+    }
+
+    const q = String(document.getElementById("dupSearchInput")?.value || "").trim().toLowerCase();
+    const highOnly = Boolean(document.getElementById("dupHighOnlyToggle")?.checked);
+    const hideDismissed = Boolean(document.getElementById("dupHideDismissedToggle")?.checked);
+    const evalById = new Map(getEvaluatedCandidates().map((x) => [x.candidate.id, x]));
+
+    let pairs = highOnly ? hygieneIndex.highSimDuplicates : hygieneIndex.nearDuplicates;
+    if (hideDismissed) {
+      pairs = pairs.filter((p) => {
+        const bStatus = evalById.get(p.ideaB)?.candidate?.reviewStatus || "inbox";
+        const aStatus = evalById.get(p.ideaA)?.candidate?.reviewStatus || "inbox";
+        return bStatus !== "dismissed" && aStatus !== "dismissed";
+      });
+    }
+    if (q) {
+      pairs = pairs.filter((p) => `${p.nameA} ${p.nameB} ${p.ideaA} ${p.ideaB}`.toLowerCase().includes(q));
+    }
+
+    if (statusEl) {
+      statusEl.textContent = `SHOWING ${Math.min(120, pairs.length)} / ${pairs.length} PAIRS`;
+    }
+    if (!pairs.length) {
+      bodyEl.innerHTML = `<div class="panel"><p class="mono-dim">0 NEAR-DUPLICATE PAIRS MATCH CURRENT FILTER.</p></div>`;
+      return;
+    }
+
+    const visiblePairs = pairs.slice(0, 120);
+    bodyEl.innerHTML = visiblePairs
+      .map((p, idx) => {
+        const aItem = evalById.get(p.ideaA);
+        const bItem = evalById.get(p.ideaB);
+        const aCand = aItem?.candidate;
+        const bCand = bItem?.candidate;
+        const aStatus = aCand?.reviewStatus || "inbox";
+        const bStatus = bCand?.reviewStatus || "inbox";
+        const bDismissed = bStatus === "dismissed";
+        const cosCls = p.cosine >= 0.94 ? "tag-crimson" : "tag-amber";
+        const aMeta = aItem
+          ? `RAW ${aItem.eval.rawScore} · ${formatCurrency(aCand.econ?.sellPrice || 0)} · ${aStatus.toUpperCase()}`
+          : p.ideaA;
+        const bMeta = bItem
+          ? `RAW ${bItem.eval.rawScore} · ${formatCurrency(bCand.econ?.sellPrice || 0)} · ${bStatus.toUpperCase()}`
+          : p.ideaB;
+        return `
+          <article class="dup-pair-row ${bDismissed ? "is-dismissed" : ""}">
+            <div class="dup-pair-score">
+              <span class="mono-tag ${cosCls}">COS ${p.cosine.toFixed(3)}</span>
+              <span class="mono-dim" style="font-size:10px">#${idx + 1}</span>
+            </div>
+            <div class="dup-pair-sides">
+              <div class="dup-side">
+                <span class="mono-tag tag-cyan">A</span>
+                <div class="dup-side-info">
+                  <strong>${escapeHtml(aCand?.name || p.nameA)}</strong>
+                  <div class="mono-dim" style="font-size:10.5px">${escapeHtml(aMeta)}</div>
+                </div>
+              </div>
+              <div class="dup-side">
+                <span class="mono-tag ${bDismissed ? "tag-crimson" : ""}">B</span>
+                <div class="dup-side-info">
+                  <strong>${escapeHtml(bCand?.name || p.nameB)}</strong>
+                  <div class="mono-dim" style="font-size:10.5px">${escapeHtml(bMeta)}</div>
+                </div>
+              </div>
+            </div>
+            <div class="dup-pair-actions">
+              <button type="button" class="btn btn-sm btn-ghost mono" data-dup-open="${escapeHtml(p.ideaA)}">OPEN A</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-dup-open="${escapeHtml(p.ideaB)}">OPEN B</button>
+              <button type="button" class="btn btn-sm ${bDismissed ? "btn-ghost" : "btn-danger"} mono" data-dup-dismiss-idx="${idx}" ${bDismissed ? "disabled" : ""}>${bDismissed ? "DISMISSED" : "DISMISS B"}</button>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    bodyEl.querySelectorAll("[data-dup-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = btn.dataset.dupOpen;
+        const dlg = document.getElementById("nearDuplicatesDialog");
+        if (dlg && dlg.open) dlg.close("open");
+        window.location.hash = `#/ideas/${encodeURIComponent(cid)}`;
+      });
+    });
+
+    bodyEl.querySelectorAll("[data-dup-dismiss-idx]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pair = visiblePairs[Number(btn.dataset.dupDismissIdx)];
+        if (!pair) return;
+        btn.disabled = true;
+        btn.textContent = "SAVING…";
+        await dismissDuplicatePair(pair);
+        renderNearDuplicatesModal();
+      });
+    });
+  }
+
+  async function dismissDuplicatePair(pair) {
+    if (!pair || !pair.ideaB) return;
+    const noteBody = `[DUPLICATE_REVIEW] Dismissed as near-duplicate of ${pair.ideaA} (${pair.nameA}) [cosine=${Number(pair.cosine || 0).toFixed(4)}]. Row preserved for provenance.`;
+    mutateState(() => {
+      const target = state.candidates.find((x) => x.id === pair.ideaB);
+      if (target) target.reviewStatus = "dismissed";
+    });
+    if (storageMode === "local-disk") {
+      try {
+        const res = await fetch(`/api/ideas/${encodeURIComponent(pair.ideaB)}/notes`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Venture-Actor": "founder" },
+          body: JSON.stringify({
+            category: "DECISION",
+            body: noteBody,
+            recordAgentRun: true,
+            action: "duplicate_dismiss",
+            runSummary: `Dismissed duplicate ${pair.ideaB} (cos=${Number(pair.cosine || 0).toFixed(3)} vs ${pair.ideaA})`,
+            runDetails: {
+              keptIdeaId: pair.ideaA,
+              dismissedIdeaId: pair.ideaB,
+              cosine: Number(pair.cosine || 0)
+            }
+          })
+        });
+        if (res.ok) {
+          const out = await res.json();
+          if (out.note) {
+            state.ideaNotes = [out.note, ...(state.ideaNotes || [])];
+          }
+          setSyncPill("ok", `DUP_DISMISSED · ${pair.ideaB.slice(0, 18)}`);
+        }
+      } catch (_) {}
+    } else {
+      mutateState(() => {
+        state.ideaNotes = state.ideaNotes || [];
+        state.ideaNotes.unshift({
+          id: "note-dup-" + Date.now(),
+          ideaId: pair.ideaB,
+          category: "DECISION",
+          body: noteBody,
+          createdAt: new Date().toISOString()
+        });
+      });
+    }
+    renderAll();
+  }
+
+  function openNearDuplicatesModal() {
+    const dlg = document.getElementById("nearDuplicatesDialog");
+    if (!dlg) return;
+    renderNearDuplicatesModal();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  async function refreshGemmaStatus() {
+    const banner = document.getElementById("gemmaStatusBanner");
+    const profSel = document.getElementById("gemmaMemoryProfileSelect");
+    const embSel = document.getElementById("gemmaEmbedModelSelect");
+    const llmSel = document.getElementById("gemmaLlmModelSelect");
+    if (!banner) return null;
+    if (storageMode !== "local-disk") {
+      banner.className = "gemma-status-bar warn mono";
+      banner.textContent = "START LOCAL PYTHON SERVER (python3 server.py --port 8790) FOR OLLAMA GEMMA CORRELATION";
+      return null;
+    }
+    const profileVal = profSel ? profSel.value : "auto";
+    try {
+      const qs = new URLSearchParams();
+      if (profileVal) qs.set("profile", profileVal);
+      const res = await fetch(`/api/gemma/status?${qs.toString()}`, { cache: "no-store" });
+      const st = await res.json();
+
+      const prevEmb = embSel ? embSel.value : "";
+      const prevLlm = llmSel ? llmSel.value : "";
+      if (embSel && Array.isArray(st.availableEmbedModels)) {
+        const opts = [`<option value="">Auto (${escapeHtml(st.embedModel || "recommended")})</option>`].concat(
+          st.availableEmbedModels.map((m) => {
+            const ram = m.estimatedRamGb != null ? ` · ~${m.estimatedRamGb}GB` : "";
+            return `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.quantization || "DEFAULT")}${ram})</option>`;
+          })
+        );
+        embSel.innerHTML = opts.join("");
+        if (prevEmb && st.availableEmbedModels.some((m) => m.name === prevEmb)) embSel.value = prevEmb;
+      }
+      if (llmSel && Array.isArray(st.availableLlmModels)) {
+        const opts = [`<option value="">Auto (${escapeHtml(st.llmModel || "best fit")})</option>`].concat(
+          st.availableLlmModels.map((m) => {
+            const ram = m.estimatedRamGb != null ? ` · ~${m.estimatedRamGb}GB` : "";
+            const badge = m.fits16gb ? " · 16GB OK" : " · >16GB";
+            return `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.parameterSize || "auto")} · ${escapeHtml(m.quantization || "DEFAULT")}${ram}${badge})</option>`;
+          })
+        );
+        llmSel.innerHTML = opts.join("");
+        if (prevLlm && st.availableLlmModels.some((m) => m.name === prevLlm)) llmSel.value = prevLlm;
+      }
+
+      const profInfo = st.activeProfile || {};
+      const ramBadge = st.hostRamGb ? `${st.hostRamGb}GB RAM · ` : "";
+      const ctxBadge = profInfo.numCtx ? `CTX ${profInfo.numCtx}` : "";
+      if (st && st.ok) {
+        banner.className = "gemma-status-bar ok mono";
+        banner.innerHTML = `OLLAMA READY · ${ramBadge}${escapeHtml(profInfo.id || "auto")} (${ctxBadge}) · EMBED: <strong>${escapeHtml(st.embedModel)}</strong> · LLM: <strong>${escapeHtml(st.llmModel)}</strong>`;
+      } else {
+        banner.className = "gemma-status-bar warn mono";
+        const cmds = Array.isArray(st?.setupCommands) && st.setupCommands.length
+          ? st.setupCommands.join(" && ")
+          : "ollama serve && ollama pull embeddinggemma:300m-qat-q8_0 && ollama pull gemma4:e4b";
+        banner.innerHTML = `OLLAMA SETUP (${ramBadge}${escapeHtml(profInfo.id || "compact_16gb")}): ${escapeHtml(st?.error || "Daemon unreachable")} · 16GB Quick Pull: <code>${escapeHtml(cmds)}</code>`;
+      }
+      return st;
+    } catch (err) {
+      banner.className = "gemma-status-bar warn mono";
+      banner.textContent = `OLLAMA STATUS CHECK FAILED: ${err.message}`;
+      return null;
+    }
+  }
+
+  function renderGemmaResults(report) {
+    const host = document.getElementById("gemmaResultsHost");
+    const applyBtn = document.getElementById("gemmaApplyNotesBtn");
+    if (!host) return;
+    if (!report || !report.ok || report.available === false) {
+      if (applyBtn) applyBtn.disabled = true;
+      host.innerHTML = `<div class="panel"><p class="mono-dim">No correlation report generated yet. Add 2+ ideas and click <strong>✦ RUN CORRELATION</strong> to embed with local Gemma and surface thematic wedges, synergies, and duplicate pairs.</p></div>`;
+      return;
+    }
+    if (applyBtn) applyBtn.disabled = false;
+
+    const wedges = report.wedgeDiscovery?.wedges || [];
+    const corrs = report.correlatedPairs || report.wedgeDiscovery?.correlatedPairs || [];
+    const dups = report.nearDuplicates || report.wedgeDiscovery?.nearDuplicates || [];
+    const fams = report.resourceCanonicalization?.proposedFamilies || [];
+    const suspects = report.knockoutSuspects || [];
+
+    host.innerHTML = `
+      <div class="harness-strip" style="margin-bottom:12px">
+        <div class="harness-cell"><span class="harness-k mono">IDEAS_PROCESSED</span><span class="harness-v mono">${report.scope?.ideasProcessed ?? 0}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">WEDGES</span><span class="harness-v mono">${wedges.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">SYNERGY_PAIRS</span><span class="harness-v mono">${corrs.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">RESOURCE_FAMILIES</span><span class="harness-v mono">${fams.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">NEAR_DUPS / SUSPECTS</span><span class="harness-v mono">${dups.length} / ${suspects.length}</span></div>
+      </div>
+      <div class="gemma-results-grid">
+        <section class="panel">
+          <h3>Buyer-Problem Wedges (${wedges.length})</h3>
+          ${wedges.length ? wedges.map((w) => `
+            <div class="kv-box mt-8">
+              <span class="kv-k">${escapeHtml(w.wedgeId)} · ${w.ideaCount} IDEAS</span>
+              <strong>${escapeHtml(w.wedgeName)}</strong>
+              <div class="task-sub">${escapeHtml(w.wedgeThesis || w.sharedPain || "")}</div>
+            </div>`).join("") : `<div class="mono-dim mt-8">No wedges discovered (need >= 1 idea).</div>`}
+        </section>
+        <section class="panel">
+          <h3>Semantic Correlations (${corrs.length} pairs)</h3>
+          ${corrs.length ? corrs.slice(0, 20).map((p) => `
+            <div class="kv-box mt-8">
+              <span class="kv-k">COS ${Number(p.cosine || 0).toFixed(3)} ${p.crossTrack ? "· CROSS-TRACK SYNERGY" : ""}</span>
+              <div><a href="#/ideas/${encodeURIComponent(p.ideaA)}">${escapeHtml(p.nameA)}</a> ↔ <a href="#/ideas/${encodeURIComponent(p.ideaB)}">${escapeHtml(p.nameB)}</a></div>
+            </div>`).join("") : `<div class="mono-dim mt-8">No correlated pairs above threshold yet.</div>`}
+        </section>
+        <section class="panel">
+          <h3>Shared Resource Families (${fams.length}) &amp; Suspects (${suspects.length})</h3>
+          ${fams.length ? fams.slice(0, 12).map((f) => `
+            <div class="kv-box mt-8">
+              <span class="kv-k">${escapeHtml(f.canonicalName)} · COS ${Number(f.maxCosine || 0).toFixed(3)}</span>
+              <div class="task-sub">${(f.members || []).map((m) => escapeHtml(m.name)).join(" · ")}</div>
+            </div>`).join("") : `<div class="mono-dim mt-8">No resource families merged.</div>`}
+          ${suspects.map((s) => `
+            <div class="kv-box mt-8">
+              <span class="kv-k" style="color:var(--amber)">SUSPECT ${(s.failedKnockouts || []).join(", ")} · ${escapeHtml(s.ideaId)}</span>
+              <div class="task-sub">${escapeHtml(s.reason)}</div>
+            </div>`).join("")}
+        </section>
+      </div>
+    `;
+    host.querySelectorAll('a[href^="#/ideas/"]').forEach((a) => {
+      a.addEventListener("click", () => {
+        const dlg = document.getElementById("gemmaCorrelationDialog");
+        if (dlg && dlg.open) dlg.close("nav");
+      });
+    });
+  }
+
+  function openGemmaCorrelationModal() {
+    const dlg = document.getElementById("gemmaCorrelationDialog");
+    if (!dlg) return;
+    renderGemmaResults(hygieneReport);
+    dlg.showModal();
+    refreshGemmaStatus();
+  }
+
+  function getDecisionCallbacks() {
+    return {
+      onFilterChange: () => {
+        const uiCtx = buildUiCtx();
+        const cbs = getDecisionCallbacks();
+        if (DecisionUI) {
+          if (DecisionUI.filterState.overviewPlotMode !== "cluster2d") {
+            DecisionUI.renderOverviewParallelAxes(uiCtx, cbs);
+          } else {
+            DecisionUI.renderOpportunityRadar(uiCtx, cbs);
+          }
+          DecisionUI.renderNextBestActionQueue(uiCtx, cbs);
+          const all = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) !== "killed");
+          const sg = {
+            ...(state.selfGraph || {}),
+            capitalCeiling: DecisionUI.filterState.capitalCeiling,
+            weeklyHoursAvailable: DecisionUI.filterState.weeklyHoursAvailable,
+            paybackHorizonDays: DecisionUI.filterState.paybackHorizonDays,
+            riskTolerance: DecisionUI.filterState.riskTolerance
+          };
+          const passCnt = all.filter((c) => Engine.evaluateSelfGraphConstraints(c, sg, state.profile).passes).length;
+          const failCnt = all.length - passCnt;
+          const barBrand = document.querySelector("#constraintFilterBar .cfb-brand");
+          if (barBrand) {
+            barBrand.innerHTML = `
+              <span class="cfb-dot ${failCnt > 0 ? "warn" : "ok"}" aria-hidden="true"></span>
+              <span class="mono-tag ${passCnt > 0 ? "tag-emerald" : "tag-amber"}">${passCnt} FIT</span>
+              ${failCnt > 0 ? `<span class="mono-tag tag-crimson">${failCnt} ${DecisionUI.filterState.violationMode === "hide" ? "HIDDEN" : "DIMMED"}</span>` : ""}
+            `;
+          }
+        }
+      },
+      onReloadDecisionState: async () => {
+        if (storageMode === "local-disk") {
+          await syncStateFromDisk({ forceRefresh: true });
+          if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+          renderAll();
+        } else {
+          renderAll();
+        }
+        const dlg = document.getElementById("opportunityDrawerDialog");
+        const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+        if (dlg?.open && openOppId && DecisionUI) {
+          DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+        }
+      },
+      onSaveSelfGraph: async (sgPayload) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch("/api/decision/self-graph", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(sgPayload)
+          });
+          if (res.ok) {
+            const out = await res.json();
+            state.selfGraph = out.selfGraph || sgPayload;
+            if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+            await syncStateFromDisk({ forceRefresh: true });
+            setSyncPill("ok", "SELF_GRAPH SAVED");
+            return;
+          }
+        }
+        mutateState(() => {
+          state.selfGraph = sgPayload;
+        });
+      },
+      onSaveEvidence: async (evPayload) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch("/api/decision/evidence", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(evPayload)
+          });
+          if (res.ok) {
+            await syncStateFromDisk({ forceRefresh: true });
+            const dlg = document.getElementById("opportunityDrawerDialog");
+            const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+            if (dlg?.open && openOppId && DecisionUI) {
+              DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+            }
+            return;
+          }
+        }
+        mutateState(() => {
+          state.evidenceLedger = state.evidenceLedger || [];
+          const eid = evPayload.id || `ev-${Date.now()}`;
+          const rec = { ...evPayload, id: eid, opportunityIds: [evPayload.opportunityId] };
+          const idx = state.evidenceLedger.findIndex((x) => x.id === eid);
+          if (idx >= 0) state.evidenceLedger[idx] = rec;
+          else state.evidenceLedger.unshift(rec);
+        });
+      },
+      onSaveValidationBet: async (betPayload) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch("/api/decision/bets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(betPayload)
+          });
+          if (res.ok) {
+            await syncStateFromDisk({ forceRefresh: true });
+            const dlg = document.getElementById("opportunityDrawerDialog");
+            const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+            if (dlg?.open && openOppId && DecisionUI) {
+              DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+            }
+            return;
+          }
+        }
+        mutateState(() => {
+          state.validationBets = state.validationBets || [];
+          state.validationBets.unshift({ ...betPayload, id: `bet-${Date.now()}` });
+        });
+      },
+      onResolveBet: async (betId, status, outcome, updateEvidenceConfidence) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch(`/api/decision/bets/${encodeURIComponent(betId)}/resolve`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status, outcome, updateEvidenceConfidence })
+          });
+          if (res.ok) {
+            await syncStateFromDisk({ forceRefresh: true });
+            const dlg = document.getElementById("opportunityDrawerDialog");
+            const openOppId = document.querySelector("#opportunityDrawerBody [data-kt-opp]")?.dataset?.ktOpp;
+            if (dlg?.open && openOppId && DecisionUI) {
+              DecisionUI.openOpportunityDrawer(buildUiCtx(), openOppId, getDecisionCallbacks());
+            }
+            return;
+          }
+        }
+        mutateState(() => {
+          const b = (state.validationBets || []).find((x) => x.id === betId);
+          if (b) {
+            b.status = status;
+            b.outcome = outcome;
+            if (b.evidenceId && updateEvidenceConfidence) {
+              const ev = (state.evidenceLedger || []).find((e) => e.id === b.evidenceId);
+              if (ev) ev.confidence = updateEvidenceConfidence;
+            }
+          }
+        });
+      },
+      onKillOpportunity: async (oppId, killReason, triggeredCriteria) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch(`/api/decision/opportunities/${encodeURIComponent(oppId)}/kill`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kill_reason: killReason, triggered_criteria: triggeredCriteria })
+          });
+          if (res.ok) {
+            await syncStateFromDisk({ forceRefresh: true });
+            setSyncPill("warn", `KILLED → GRAVEYARD (${oppId})`);
+            return;
+          }
+        }
+        mutateState(() => {
+          const c = (state.candidates || []).find((x) => x.id === oppId);
+          if (c) {
+            c.oppStatus = "killed";
+            c.reviewStatus = "dismissed";
+            c.killReason = killReason;
+          }
+        });
+      },
+      onRestoreOpportunity: async (oppId) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch("/api/decision/opportunities", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: oppId, status: "exploring", kill_reason: "" })
+          });
+          if (res.ok) {
+            await syncStateFromDisk({ forceRefresh: true });
+            setSyncPill("ok", `RESTORED ${oppId}`);
+            return;
+          }
+        }
+        mutateState(() => {
+          const c = (state.candidates || []).find((x) => x.id === oppId);
+          if (c) {
+            c.oppStatus = "exploring";
+            c.reviewStatus = "inbox";
+            c.killReason = "";
+          }
+        });
+      }
+    };
+  }
+
+  function buildUiCtx() {
+    return {
+      state,
+      stateRevision,
+      decisionCallbacks: getDecisionCallbacks(),
+      resourceRepo: getCachedResourceRepo(),
+      meta: activeMeta,
+      hygieneReport,
+      hygieneIndex,
+      getHygieneSuspect,
+      resolveTargetBuyer,
+      onOpenDuplicatesModal: openNearDuplicatesModal,
+      openGemmaDialog: openGemmaCorrelationModal,
+      onDismissDuplicate: dismissDuplicatePair,
+      onStatusNotice: (msg, tone = "ok") => setSyncPill(tone, msg),
+      evaluated: getEvaluatedCandidates(),
+      candFilter,
+      candSort,
+      highlightResourceId: activeResourceHighlightId,
+      escapeHtml,
+      currencySymbol: getCurrencyCfg().symbol,
+      formatCurrency,
+      formatCurrencyK,
+      safeUrl,
+      getCandidateEconSnapshot,
+      onTriage: (ideaId, val) => {
+        if (val === "shortlisted") {
+          const curTarget = state.candidates.find((x) => x.id === ideaId);
+          if (curTarget && curTarget.reviewStatus !== "shortlisted") {
+            const wip = Engine.computeWipHealth(state);
+            if (wip.shortlistedCount >= wip.maxWip) {
+              setSyncPill("warn", `WIP_CAP ${wip.shortlistedCount}/${wip.maxWip} · DEMOTE ONE FIRST`);
+              const wipBanner = document.getElementById("findingsWipBanner");
+              if (wipBanner) {
+                wipBanner.classList.remove("hidden");
+                wipBanner.innerHTML = `<span class="mono-tag tag-amber">WIP_CAP_LOCKED</span> Shortlist cap is <strong>${wip.shortlistedCount} / ${wip.maxWip}</strong>. Demote one shortlisted idea before adding <strong>${escapeHtml(curTarget.name)}</strong>.`;
+              }
+              return false;
+            }
+          }
+        }
+        mutateState(() => {
+          const target = state.candidates.find((x) => x.id === ideaId);
+          if (target) target.reviewStatus = val;
+        });
+        return true;
+      },
+      onSimulate: (ideaId) => {
+        loadSimulatorPreset(ideaId);
+        switchTab("telemetry");
+      },
+      onKillTest: (ideaId) => openExperimentModal(null, ideaId),
+      onEdit: (ideaId) => openCandidateModal(ideaId),
+      onRemove: (ideaId) => {
+        mutateState(() => {
+          state.candidates = state.candidates.filter((x) => x.id !== ideaId);
+        });
+      },
+      onOpenEntityModal: (entityId, defaultIdeaId, defaultRole) => openEntityModal(entityId, defaultIdeaId, defaultRole),
+      onDeleteEntity: async (entityId) => {
+        if (storageMode === "local-disk") {
+          await fetch(`/api/entities/${encodeURIComponent(entityId)}`, { method: "DELETE" });
+          await syncStateFromDisk();
+          return;
+        }
+        mutateState(() => {
+          state.entities = (state.entities || []).filter((e) => e.id !== entityId);
+          state.buyers = (state.buyers || []).filter((b) => b.id !== entityId);
+          state.candidates.forEach((c) => {
+            if (Array.isArray(c.linkedEntities)) c.linkedEntities = c.linkedEntities.filter((l) => l.entityId !== entityId);
+          });
+        });
+      },
+      onLinkEntity: async (ideaId, entityId, relation, sequenceStep) => {
+        if (storageMode === "local-disk") {
+          await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/links`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entityId, relation, sequenceStep })
+          });
+          await syncStateFromDisk();
+          return;
+        }
+        mutateState(() => {
+          const c = state.candidates.find((x) => x.id === ideaId);
+          if (!c) return;
+          c.linkedEntities = c.linkedEntities || [];
+          c.linkedEntities.push({ ideaId, entityId, relation, sequenceStep, roleNote: "" });
+          const ent = (state.entities || []).find((e) => e.id === entityId);
+          if (ent && !ent.linkedIdeaIds.includes(ideaId)) ent.linkedIdeaIds.push(ideaId);
+        });
+      },
+      onUnlinkEntity: async (ideaId, entityId, relation) => {
+        if (storageMode === "local-disk") {
+          await fetch(
+            `/api/ideas/${encodeURIComponent(ideaId)}/links?entityId=${encodeURIComponent(entityId)}&relation=${encodeURIComponent(relation || "")}`,
+            { method: "DELETE" }
+          );
+          await syncStateFromDisk();
+          return;
+        }
+        mutateState(() => {
+          const c = state.candidates.find((x) => x.id === ideaId);
+          if (c && Array.isArray(c.linkedEntities)) {
+            c.linkedEntities = c.linkedEntities.filter((l) => !(l.entityId === entityId && (!relation || l.relation === relation)));
+          }
+        });
+      },
+      onAddSequenceStep: (ideaId, stepObj) => {
+        mutateState(() => {
+          const c = state.candidates.find((x) => x.id === ideaId);
+          if (!c) return;
+          c.dossier = c.dossier || {};
+          c.dossier.integrationSequence = Array.isArray(c.dossier.integrationSequence) ? c.dossier.integrationSequence : [];
+          c.dossier.integrationSequence.push({
+            step: c.dossier.integrationSequence.length + 1,
+            phase: stepObj.phase,
+            partyRole: stepObj.partyRole,
+            detail: stepObj.detail
+          });
+        });
+      },
+      onAddNote: async (ideaId, category, body) => {
+        if (storageMode === "local-disk") {
+          const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/notes`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ category, body })
+          });
+          if (res.ok) {
+            const out = await res.json();
+            state.ideaNotes = [out.note, ...(state.ideaNotes || [])];
+            renderAll();
+          }
+          return;
+        }
+        mutateState(() => {
+          state.ideaNotes = state.ideaNotes || [];
+          state.ideaNotes.unshift({
+            id: "note-" + Date.now(),
+            ideaId,
+            category,
+            body,
+            createdAt: new Date().toISOString()
+          });
+        });
+      },
+      onDeleteNote: async (noteId) => {
+        if (storageMode === "local-disk") {
+          await fetch(`/api/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" });
+          state.ideaNotes = (state.ideaNotes || []).filter((n) => n.id !== noteId);
+          renderAll();
+          return;
+        }
+        mutateState(() => {
+          state.ideaNotes = (state.ideaNotes || []).filter((n) => n.id !== noteId);
+        });
+      }
+    };
+  }
+
+  // ---------- RENDER: VIEW 3 IDEAS ATLAS & EMPIRICAL ARCHIVE ----------
+  function renderFindings() {
+    if (Atlas) {
+      Atlas.renderAtlas(buildUiCtx());
+    }
+
+    // Verified Buyer Evidence Log Cards
+    const quotes = state.buyers.filter((b) => (b.painQuote && b.painQuote.trim()) || b.budgetSignal > 0 || b.status !== "Not Sent");
+    const qWrap = document.getElementById("findingsBuyerQuotesList");
+    if (!quotes.length) {
+      qWrap.innerHTML = `<div class="panel"><p class="mono-dim">NO_FIELD_NOTES_YET // LOG BUYER QUOTES IN TASKS TO POPULATE EMPIRICAL EVIDENCE</p></div>`;
+    } else {
+      qWrap.innerHTML = quotes
+        .map((b) => {
+          const cand = state.candidates.find((c) => c.id === b.candidateId);
+          const mtOk = Engine.isMomTestVerified(b);
+          const claimsPain = b.status === "Pain Confirmed" || b.status === "Spec & Price Confirmed";
+          const mtPill =
+            b.status === "Pilot / LOI"
+              ? `<span class="mono-tag tag-emerald">LOI_SIGNED</span>`
+              : mtOk
+                ? `<span class="mono-tag tag-emerald">MOM_TEST ✓</span>`
+                : claimsPain
+                  ? `<span class="mono-tag tag-amber">SOFT_COMPLIMENT</span>`
+                  : `<span class="mono-tag">UNVERIFIED</span>`;
+          return `
+          <details class="finding-card">
+            <summary class="finding-summary">
+              <div class="finding-left">
+                <span class="mono-tag ${claimsPain && !mtOk ? "tag-amber" : "tag-emerald"}">${escapeHtml(b.status.toUpperCase())}</span>
+                ${mtPill}
+                <span class="finding-title">${escapeHtml(b.company)}</span>
+                <span class="mono-dim">${escapeHtml(cand ? cand.name.split("·")[0].trim() : "")}</span>
+              </div>
+              <div class="finding-right mono">
+                ${b.budgetSignal > 0 ? `<span class="mono-tag tag-cyan">${formatCurrency(b.budgetSignal)}</span>` : ""}
+                <span class="mono-dim">${escapeHtml(b.updatedAt || "")}</span>
+              </div>
+            </summary>
+            <div class="finding-body">
+              <div class="kv-box"><span class="kv-k">VERBATIM_QUOTE</span>${escapeHtml(b.painQuote || "No quote recorded yet.")}</div>
+              ${b.notes ? `<p class="panel-sub mt-8">Notes: ${escapeHtml(b.notes)}</p>` : ""}
+            </div>
+          </details>`;
+        })
+        .join("");
+    }
+  }
+
+  // ---------- RENDER: VIEW 4 TELEMETRY (SIMULATOR, SPLINE, LEDGER, CALIBRATOR) ----------
+  function populateSimulatorPresets() {
+    const sel = document.getElementById("simPresetSelect");
+    const prev = sel.value;
+    const firstShort = state.candidates.find((c) => c.reviewStatus === "shortlisted");
+    const preferredId = prev || (firstShort ? firstShort.id : "");
+    const opts = buildCompactCandidateOptions(preferredId, 250);
+    sel.innerHTML = opts.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+    if (preferredId && opts.some((c) => c.id === preferredId)) sel.value = preferredId;
+    else if (opts[0]) sel.value = opts[0].id;
+  }
+
+  function loadSimulatorPreset(candidateId) {
+    populateSimulatorPresets();
+    const cand = state.candidates.find((c) => c.id === candidateId) || state.candidates[0];
+    if (!cand || !cand.econ) return;
+    const defaultLiq = Number(activeMeta.founderConstraints?.unitEconDefaults?.liquidationPct ?? Engine.UNIT_ECON_DEFAULTS?.liquidationPct ?? 50);
+    document.getElementById("simPresetSelect").value = cand.id;
+    document.getElementById("simSell").value = cand.econ.sellPrice;
+    document.getElementById("simBom").value = cand.econ.landedBom;
+    document.getElementById("simMfg").value = cand.econ.outsourcedMfg;
+    document.getElementById("simPkg").value = cand.econ.pkgShip;
+    document.getElementById("simScrap").value = cand.econ.scrapPct;
+    document.getElementById("simCapex").value = cand.econ.capex;
+    document.getElementById("simInventory").value = cand.econ.initialInventory;
+    document.getElementById("simLiquidation").value = cand.econ.liquidationPct ?? defaultLiq;
+    document.getElementById("simUnits").value = cand.econ.targetMonthlyUnits;
+    renderEconomicsOutput();
+  }
+
+  function renderEconomicsOutput() {
+    const liq = Number(document.getElementById("simLiquidation").value) || 0;
+    document.getElementById("simLiqLabel").textContent = `${liq}%`;
+
+    const params = {
+      personalDraw: document.getElementById("simDraw").value,
+      livingFloorMonthly: document.getElementById("simLifeline").value,
+      targetIncomeMonthly: state.profile.targetIncomeMonthly ?? 6000,
+      fixedOverhead: document.getElementById("simOverhead").value,
+      sellPrice: document.getElementById("simSell").value,
+      landedBom: document.getElementById("simBom").value,
+      outsourcedMfg: document.getElementById("simMfg").value,
+      pkgShip: document.getElementById("simPkg").value,
+      scrapPct: document.getElementById("simScrap").value,
+      capex: document.getElementById("simCapex").value,
+      initialInventory: document.getElementById("simInventory").value,
+      liquidationPct: liq,
+      targetMonthlyUnits: document.getElementById("simUnits").value
+    };
+    const res = Engine.computeUnitEconomics(params);
+
+    const activePresetId = document.getElementById("simPresetSelect")?.value;
+    const presetCand = state.candidates.find((c) => c.id === activePresetId);
+    const presetEval = presetCand ? Engine.evaluateCandidate(presetCand, state) : null;
+    const defaultCap = Number(activeMeta.founderConstraints?.profileDefaults?.hardCap ?? 25000);
+    const ceil = presetEval?.capitalCeiling || { unlockedCeiling: defaultCap, theoreticalCeiling: defaultCap };
+
+    const asymBadge = document.getElementById("simAsymBadge");
+    asymBadge.textContent = `${res.defaultAliveStatus} · ASYM ${res.asymmetryRatio}× · CAP ${formatCurrencyK(ceil.unlockedCeiling)}`;
+    asymBadge.className =
+      "mono-pill " +
+      (res.defaultAliveStatus === "SAFE_TARGET" || res.defaultAliveStatus === "LIVING_FLOOR"
+        ? "tag-emerald"
+        : res.defaultAliveStatus === "OP_ALIVE_ONLY"
+          ? "tag-amber"
+          : "tag-crimson");
+
+    document.getElementById("simBreakEvenReadout").textContent = `OP ${res.breakEvenUnitsMo ?? "—"}u · LIV ${res.livingBreakEvenUnitsMo ?? "—"}u · TGT ${res.targetIncomeUnitsMo ?? "—"}u`;
+
+    document.getElementById("simOutputGrid").innerHTML = `
+      <div class="sim-metric">
+        <div class="k">UNIT_CONTRIBUTION_MARGIN</div>
+        <div class="v">${formatCurrency(res.contributionMargin)}</div>
+        <div class="s">GM ${res.grossMarginPct}% · VAR ${formatCurrency(res.variableCost)}</div>
+      </div>
+      <div class="sim-metric">
+        <div class="k">3-TIER_BREAK_EVEN (OP / LIVING / TARGET)</div>
+        <div class="v">${res.breakEvenUnitsMo ?? "—"}u / ${res.livingBreakEvenUnitsMo ?? "—"}u / ${res.targetIncomeUnitsMo ?? "—"}u</div>
+        <div class="s">${escapeHtml(res.defaultAliveStatus)} · 2× OP: ${res.growth2xUnitsMo ?? "—"}u</div>
+      </div>
+      <div class="sim-metric">
+        <div class="k">MAX_UNRECOVERABLE_LOSS</div>
+        <div class="v" style="color:var(--crimson)">${formatCurrency(res.maxUnrecoverableLoss)}</div>
+        <div class="s">50% STRESS: ${formatCurrency(res.distressLossAt50Pct)} · RISK ${formatCurrency(res.totalCapitalAtRisk)}</div>
+      </div>
+      <div class="sim-metric">
+        <div class="k">12_MO_OP_SURPLUS // LIVING_NET</div>
+        <div class="v" style="color:${res.targetIncomeSurplus >= 0 || res.livingMonthlySurplus >= 0 ? "var(--emerald)" : res.monthlySurplus >= 0 ? "var(--amber)" : "var(--crimson)"}">${formatCurrency(res.annualNetSurplus)}</div>
+        <div class="s">LIVING NET: ${formatCurrency(res.livingMonthlySurplus)}/mo · TARGET NET: ${formatCurrency(res.targetIncomeSurplus)}/mo</div>
+      </div>
+    `;
+
+    // Build C2 Natural Cubic Spline Sensitivity Curve for 1..10 units/month
+    const surpluses = [];
+    for (let u = 1; u <= 10; u++) {
+      surpluses.push(u * res.contributionMargin - res.monthlyFixedBurn);
+    }
+    const lifelineThreshold = Math.max(0, res.livingFloorBurn - res.monthlyFixedBurn);
+    const minVal = Math.min(-res.monthlyFixedBurn, ...surpluses);
+    const maxVal = Math.max(res.monthlyFixedBurn, lifelineThreshold, ...surpluses);
+    const span = Math.max(1, maxVal - minVal);
+    const yMap = (v) => 122 - ((v - minVal) / span) * 102; // plot Y range [20..122]
+    const zeroY = Math.min(124, Math.max(18, yMap(0)));
+    const lifeY = Math.min(124, Math.max(18, yMap(lifelineThreshold)));
+
+    document.getElementById("simZeroLine").setAttribute("y1", zeroY.toFixed(1));
+    document.getElementById("simZeroLine").setAttribute("y2", zeroY.toFixed(1));
+    const lifeLineEl = document.getElementById("simLifelineLine");
+    const lifeLabelEl = document.getElementById("simLifelineLabel");
+    if (lifeLineEl && lifeLabelEl) {
+      lifeLineEl.setAttribute("y1", lifeY.toFixed(1));
+      lifeLineEl.setAttribute("y2", lifeY.toFixed(1));
+      lifeLabelEl.setAttribute("y", Math.max(14, lifeY - 4).toFixed(1));
+      lifeLabelEl.textContent = lifelineThreshold > 0 ? `LIVING_ALIVE: +${formatCurrency(lifelineThreshold)}/mo` : `LIVING_ALIVE: ${getCurrencyCfg().symbol}0`;
+    }
+    document.getElementById("simMaxLabel").textContent = formatCurrencyK(maxVal);
+
+    const pts = surpluses.map((v, idx) => ({
+      x: 42 + (idx / 9) * (404 - 42),
+      y: yMap(v)
+    }));
+
+    const lineEl = document.getElementById("simSplineLine");
+    const areaEl = document.getElementById("simSplineArea");
+    Spline.animateSplinePath(lineEl, areaEl, prevSplinePoints.sim, pts, { baselineY: zeroY, durationMs: 480 });
+    prevSplinePoints.sim = pts;
+
+    const targetU = Math.min(10, Math.max(1, Number(params.targetMonthlyUnits) || 1));
+    const activePt = pts[targetU - 1];
+    document.getElementById("simSplineDots").innerHTML = activePt
+      ? `<circle cx="${activePt.x.toFixed(1)}" cy="${activePt.y.toFixed(1)}" r="4.5" fill="var(--cyan)" stroke="var(--surface)" stroke-width="1.5" />`
+      : "";
+  }
+
+  function renderCorpusCalibration() {
+    const bodyEl = document.getElementById("corpusCalibrationBody");
+    const pillEl = document.getElementById("corpusCalibrationPill");
+    if (!bodyEl) return;
+
+    const evaluated = getEvaluatedCandidates();
+    const total = evaluated.length;
+    if (pillEl) pillEl.textContent = `${total} IDEAS`;
+    if (!total) {
+      bodyEl.innerHTML = `<p class="mono-dim">NO_IDEAS_IN_CORPUS</p>`;
+      return;
+    }
+
+    const tierCounts = new Map();
+    const evCounts = { L0: 0, L1: 0, L2: 0, L3: 0, L4: 0 };
+    let cleanErrorCount = 0;
+    let cleanAllCount = 0;
+    let heurParityCount = 0;
+    const warnCodeCounts = new Map();
+
+    const allRaw = [];
+    const qltRaw = [];
+    const hybAppRaw = [];
+    const hwswRaw = [];
+    const mechRaw = [];
+
+    for (const { candidate: c, eval: ev } of evaluated) {
+      const tier = ev.verdict?.tier || ev.verdict?.code || "MARGIN_OR_VOLUME_WATCH";
+      tierCounts.set(tier, (tierCounts.get(tier) || 0) + 1);
+      const evCode = ev.evidence?.code || "L0";
+      if (evCode in evCounts) evCounts[evCode]++;
+
+      const warns = Array.isArray(ev.coherenceWarnings) ? ev.coherenceWarnings : [];
+      if (!warns.some((w) => w.severity === "error")) cleanErrorCount++;
+      if (warns.length === 0) cleanAllCount++;
+      for (const w of warns) {
+        const wc = w.code || "UNKNOWN";
+        warnCodeCounts.set(wc, (warnCodeCounts.get(wc) || 0) + 1);
+      }
+
+      if (typeof Engine.computeHeuristicScores === "function") {
+        const h = Engine.computeHeuristicScores(c, state.profile, state.buyers);
+        if (h.rawScore === ev.rawScore) heurParityCount++;
+      }
+
+      allRaw.push(ev.rawScore);
+      if (c.track === "Quiet Low-Tech" || c.flags?.isQuietLowTech) qltRaw.push(ev.rawScore);
+      else if (c.track === "Core Mechatronics") mechRaw.push(ev.rawScore);
+      else {
+        hwswRaw.push(ev.rawScore);
+        if (c.track === "Hybrid Appliance") hybAppRaw.push(ev.rawScore);
+      }
+    }
+
+    const calcStats = (arr) => {
+      if (!arr.length) return { count: 0, mean: 0, median: 0 };
+      const sorted = [...arr].sort((a, b) => a - b);
+      const mean = arr.reduce((s, v) => s + v, 0) / arr.length;
+      const mid = Math.floor(sorted.length / 2);
+      const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+      return { count: arr.length, mean: Number(mean.toFixed(1)), median: Number(median.toFixed(1)) };
+    };
+
+    const stAll = calcStats(allRaw);
+    const stQlt = calcStats(qltRaw);
+    const stHyb = calcStats(hybAppRaw);
+    const stHwsw = calcStats(hwswRaw);
+    const stMech = calcStats(mechRaw);
+    const eliteCnt = allRaw.filter((s) => s > 85).length;
+    const elitePct = Number(((eliteCnt / total) * 100).toFixed(1));
+    const parityDiff = Number((stQlt.mean - stHyb.mean).toFixed(1));
+
+    const tierOrder = [
+      { key: "LOCK_READY", label: "L4 LOCK_READY", tone: "var(--emerald)" },
+      { key: "SPEC_CONFIRMED", label: "L3 SPEC_CONFIRMED", tone: "var(--emerald)" },
+      { key: "VALIDATING", label: "L2 VALIDATING", tone: "var(--cyan)" },
+      { key: "STRONG_CONTENDER", label: "STRONG_CONTENDER", tone: "var(--emerald)" },
+      { key: "SOLID_DESK_VERIFIED", label: "SOLID_DESK_VERIFIED", tone: "var(--cyan)" },
+      { key: "NEEDS_PRICE_PROOF", label: "NEEDS_PRICE_PROOF", tone: "var(--amber)" },
+      { key: "MARGIN_OR_VOLUME_WATCH", label: "MARGIN_OR_VOLUME_WATCH", tone: "var(--amber)" },
+      { key: "MISMATCH", label: "MISMATCH", tone: "var(--amber)" },
+      { key: "KILL_STAGE2_OOL", label: "KILL_STAGE2_OOL", tone: "var(--crimson)" },
+      { key: "KILL_HARD", label: "KILL_HARD", tone: "var(--crimson)" }
+    ];
+
+    const tierBarsHtml = tierOrder
+      .map((t) => {
+        const cnt = tierCounts.get(t.key) || 0;
+        if (cnt === 0 && ["LOCK_READY", "SPEC_CONFIRMED", "VALIDATING"].includes(t.key)) return "";
+        const pct = Math.round((cnt / total) * 100);
+        return `<div class="dist-bar-row">
+          <div class="dist-bar-head"><span>${escapeHtml(t.label)}</span><span>${cnt} (${pct}%)</span></div>
+          <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${pct}%;background:${t.tone}"></div></div>
+        </div>`;
+      })
+      .join("");
+
+    const evBarsHtml = ["L4", "L3", "L2", "L1", "L0"]
+      .map((code) => {
+        const cnt = evCounts[code] || 0;
+        const pct = Math.round((cnt / total) * 100);
+        const col = code === "L4" || code === "L3" ? "var(--emerald)" : code === "L2" || code === "L1" ? "var(--cyan)" : "var(--amber)";
+        return `<div class="dist-bar-row">
+          <div class="dist-bar-head"><span>${code} TIER</span><span>${cnt} (${pct}%)</span></div>
+          <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${pct}%;background:${col}"></div></div>
+        </div>`;
+      })
+      .join("");
+
+    const warnSummaryHtml = Array.from(warnCodeCounts.entries())
+      .map(([wc, cnt]) => `<span class="mono-tag tag-amber">${escapeHtml(wc)}: ${cnt}</span>`)
+      .join("");
+
+    bodyEl.innerHTML = `
+      <div class="calib-grid">
+        <div class="calib-card">
+          <div class="subhead mono">VERDICT_SHOPPING_TIER_DISTRIBUTION</div>
+          <div class="dist-bar-list">${tierBarsHtml}</div>
+        </div>
+        <div class="calib-card">
+          <div class="subhead mono">EVIDENCE_FUNNEL (L0–L4) &amp; COHERENCE</div>
+          <div class="dist-bar-list">${evBarsHtml}</div>
+          <div class="insp-cons-box mono mt-8">
+            <div>ERROR-FREE COHERENCE: <strong style="color:${cleanErrorCount === total ? "var(--emerald)" : "var(--amber)"}">${cleanErrorCount}/${total}</strong></div>
+            <div>ZERO-WARNING IDEAS: <strong>${cleanAllCount}/${total}</strong></div>
+            <div>HEURISTIC RAW PARITY: <strong>${heurParityCount}/${total}</strong></div>
+          </div>
+          ${warnSummaryHtml ? `<div class="chip-grid">${warnSummaryHtml}</div>` : `<span class="mono-tag tag-emerald">0 COHERENCE ERRORS ACROSS CORPUS</span>`}
+        </div>
+        <div class="calib-card">
+          <div class="subhead mono">TRACK_SCORE_PARITY (QUIET LOW-TECH vs HW/SW)</div>
+          <div class="insp-cons-box mono">
+            <div>CORPUS MEAN / MED: <strong>${stAll.mean} / ${stAll.median}</strong></div>
+            <div>ELITE (&gt;85 PTS): <strong>${eliteCnt}/${total} (${elitePct}%)</strong></div>
+          </div>
+          <div class="dist-bar-list">
+            <div class="dist-bar-row">
+              <div class="dist-bar-head"><span>Quiet Low-Tech (n=${stQlt.count})</span><span>Mean ${stQlt.mean} · Med ${stQlt.median}</span></div>
+              <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${Math.min(100, stQlt.mean)}%;background:var(--emerald)"></div></div>
+            </div>
+            <div class="dist-bar-row">
+              <div class="dist-bar-head"><span>Hybrid Appliance (n=${stHyb.count})</span><span>Mean ${stHyb.mean} · Med ${stHyb.median}</span></div>
+              <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${Math.min(100, stHyb.mean)}%;background:var(--cyan)"></div></div>
+            </div>
+            <div class="dist-bar-row">
+              <div class="dist-bar-head"><span>All HW/SW Tracks (n=${stHwsw.count})</span><span>Mean ${stHwsw.mean} · Med ${stHwsw.median}</span></div>
+              <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${Math.min(100, stHwsw.mean)}%;background:var(--cyan)"></div></div>
+            </div>
+            <div class="dist-bar-row">
+              <div class="dist-bar-head"><span>Core Mechatronics (n=${stMech.count})</span><span>Mean ${stMech.mean} · Med ${stMech.median}</span></div>
+              <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${Math.min(100, stMech.mean)}%;background:var(--amber)"></div></div>
+            </div>
+          </div>
+          <div class="mono-dim" style="font-size:10.5px">QLT vs Hybrid Appliance Delta: <strong style="color:${Math.abs(parityDiff) <= 4 ? "var(--emerald)" : "var(--amber)"}">${parityDiff >= 0 ? "+" : ""}${parityDiff} pts</strong></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAssumptionStressTester() {
+    const host = document.getElementById("stressResultsHost");
+    if (!host) return;
+    const lens = document.getElementById("stressWeightLens")?.value || "current";
+    const relaxK1 = Boolean(document.getElementById("stressRelaxK1")?.checked);
+    const relaxK2 = Boolean(document.getElementById("stressRelaxK2")?.checked);
+    const relaxK3 = Boolean(document.getElementById("stressRelaxK3")?.checked);
+    const relaxK5 = Boolean(document.getElementById("stressRelaxK5")?.checked);
+    const relaxProfile = Boolean(document.getElementById("stressRelaxProfile")?.checked);
+
+    const evaluated = getEvaluatedCandidates();
+    const rubricKeys = (Engine.RUBRIC || []).map((r) => ({ key: r.key, max: r.max || 10 }));
+
+    const scoreWithLens = (c, baseRaw) => {
+      if (lens === "current" || !rubricKeys.length) return baseRaw;
+      const sc = c.scores || {};
+      let num = 0;
+      let den = 0;
+      for (const r of rubricKeys) {
+        const ratio = Math.max(0, Math.min(1, (Number(sc[r.key]) || 0) / r.max));
+        let w = 1;
+        if (lens === "equal") w = 1;
+        else if (lens === "moat") w = (r.key === "softwareAiMoat" || r.key === "blackBoxPurity") ? 2.5 : 1;
+        else if (lens === "cash") w = (r.key === "speedToCash" || r.key === "unitEcon" || r.key === "gate0SpeedCost") ? 2.2 : 1;
+        num += ratio * w;
+        den += w;
+      }
+      return den > 0 ? Math.round((num / den) * 100) : baseRaw;
+    };
+
+    // Baseline in-limits rank
+    const baseInLimits = evaluated
+      .filter((x) => x.eval.limitStatus !== "OUT_OF_LIMITS")
+      .sort((a, b) => b.eval.rawScore - a.eval.rawScore);
+    const baseRankMap = new Map(baseInLimits.map((x, idx) => [x.candidate.id, idx + 1]));
+
+    // Stressed in-limits set
+    const stressedRows = [];
+    const unlockedGems = [];
+    for (const x of evaluated) {
+      const c = x.candidate;
+      const ko = c.knockouts || {};
+      const k1Ok = relaxK1 || ko.k1 !== false;
+      const k2Ok = relaxK2 || ko.k2 !== false;
+      const k3Ok = relaxK3 || ko.k3 !== false;
+      const k4Ok = ko.k4 !== false;
+      const k5Ok = relaxK5 || ko.k5 !== false;
+      const profOk = relaxProfile || !x.eval.profileMismatches?.length;
+      const hardCapVal = Number(activeMeta.founderConstraints?.profileDefaults?.hardCap ?? 25000);
+      const capOk = relaxK2 || (Number(c.econ?.capex || 0) <= hardCapVal);
+      const passesNow = k1Ok && k2Ok && k3Ok && k4Ok && k5Ok && profOk && capOk;
+      const altScore = scoreWithLens(c, x.eval.rawScore);
+      if (passesNow) {
+        stressedRows.push({ c, ev: x.eval, altScore, wasOut: x.eval.limitStatus === "OUT_OF_LIMITS" });
+        if (x.eval.limitStatus === "OUT_OF_LIMITS") {
+          unlockedGems.push({ c, ev: x.eval, altScore });
+        }
+      }
+    }
+
+    stressedRows.sort((a, b) => b.altScore - a.altScore);
+    const risers = [];
+    const fallers = [];
+    stressedRows.forEach((row, idx) => {
+      const newRank = idx + 1;
+      const oldRank = baseRankMap.get(row.c.id);
+      if (oldRank) {
+        const delta = oldRank - newRank;
+        if (delta >= 20 && newRank <= 60) risers.push({ ...row, oldRank, newRank, delta });
+        if (oldRank <= 25 && delta <= -10) fallers.push({ ...row, oldRank, newRank, delta });
+      }
+    });
+    risers.sort((a, b) => b.delta - a.delta);
+    fallers.sort((a, b) => a.delta - b.delta);
+    unlockedGems.sort((a, b) => b.altScore - a.altScore);
+
+    // Epistemic reality check across corpus (L0-L4 + data_provenance counts)
+    const l0Count = evaluated.filter((x) => (x.eval.evidence?.level ?? 0) === 0).length;
+    const l1Count = evaluated.filter((x) => (x.eval.evidence?.level ?? 0) === 1).length;
+    const l2PlusCount = evaluated.filter((x) => (x.eval.evidence?.level ?? 0) >= 2).length;
+    const provCounts = { ai_ballpark: 0, url_scraped: 0, vendor_quote: 0, buyer_confirmed: 0 };
+    for (const x of evaluated) {
+      const pk = typeof Engine.normalizeDataProvenance === "function"
+        ? Engine.normalizeDataProvenance(x.candidate.dataProvenance, "ai_ballpark")
+        : (x.candidate.dataProvenance || "ai_ballpark");
+      if (pk in provCounts) provCounts[pk] += 1;
+      else provCounts.ai_ballpark += 1;
+    }
+
+    const renderList = (items, fmtRight, emptyMsg) => {
+      if (!items.length) return `<div class="mono-dim" style="font-size:11.5px">${escapeHtml(emptyMsg)}</div>`;
+      return `<ul class="stress-item-list">` +
+        items.slice(0, 6).map((it) => `<li><a href="#/ideas/${encodeURIComponent(it.c.id)}" title="${escapeHtml(it.c.name)}">${escapeHtml(it.c.name)}</a>${fmtRight(it)}</li>`).join("") +
+        `</ul>`;
+    };
+
+    host.innerHTML = `
+      <div class="stress-card">
+        <div class="stress-card-title mono">UNLOCKED BY RELAXING RULES (${unlockedGems.length} IDEAS)</div>
+        ${renderList(
+          unlockedGems,
+          (it) => `<span class="delta-up mono">${it.altScore} pts</span>`,
+          "Tick any Relax K1–K5 / Profile box above to see what your constraints are hiding."
+        )}
+      </div>
+      <div class="stress-card">
+        <div class="stress-card-title mono">RANK-SHIFT UNDER "${escapeHtml(lens.toUpperCase())}" LENS</div>
+        ${renderList(
+          risers.length ? risers : fallers,
+          (it) => it.delta >= 0
+            ? `<span class="delta-up mono">+${it.delta} (#${it.newRank})</span>`
+            : `<span class="delta-down mono">${it.delta} (#${it.newRank})</span>`,
+          "Switch WEIGHT_LENS (e.g. Equal Weights or Rust Moat 2×) to expose fragile Top-25 winners."
+        )}
+      </div>
+      <div class="stress-card">
+        <div class="stress-card-title mono">EPISTEMIC REALITY CHECK (ALL ${evaluated.length} IDEAS)</div>
+        <ul class="stress-item-list">
+          <li><span>AI Ballpark ±35% (<code>ai_ballpark</code>)</span><span class="mono" style="color:var(--amber)">${provCounts.ai_ballpark}</span></li>
+          <li><span>URL Scraped Desk (<code>url_scraped</code>)</span><span class="mono" style="color:var(--cyan)">${provCounts.url_scraped}</span></li>
+          <li><span>Vendor Quote Backed (<code>vendor_quote</code>)</span><span class="mono ${provCounts.vendor_quote > 0 ? "delta-up" : ""}">${provCounts.vendor_quote}</span></li>
+          <li><span>Buyer Confirmed (<code>buyer_confirmed</code>)</span><span class="mono ${provCounts.buyer_confirmed > 0 ? "delta-up" : "delta-down"}">${provCounts.buyer_confirmed}</span></li>
+          <li><span>Evidence Tiers (L0 / L1 / L2+)</span><span class="mono">${l0Count} / ${l1Count} / <span class="${l2PlusCount > 0 ? "delta-up" : "delta-down"}">${l2PlusCount}</span></span></li>
+          <li><span>Fragile Top-25 Fallers (this lens)</span><span class="mono delta-down">${fallers.length}</span></li>
+        </ul>
+      </div>
+    `;
+  }
+
+  function renderBeliefUpdatesLog() {
+    const body = document.getElementById("beliefUpdatesBody");
+    const countPill = document.getElementById("beliefLogCountPill");
+    if (!body) return;
+    const beliefs = Array.isArray(state.beliefUpdates) ? state.beliefUpdates : [];
+    if (countPill) countPill.textContent = `${beliefs.length} LOGGED`;
+
+    if (!beliefs.length) {
+      body.innerHTML = `<div class="mono-dim" style="font-size:11.5px;padding:6px 0">No field surprises or belief updates logged yet. Click <strong>+ LOG_BELIEF</strong> on OVERVIEW, TASKS, or here whenever a real buyer call or vendor quote contradicts your model.</div>`;
+      return;
+    }
+
+    const candMap = new Map((state.candidates || []).map((c) => [c.id, c]));
+    const badgeInfo = (st) => {
+      if (st === "buyer_call") return { label: "BUYER_CALL", cls: "tag-emerald" };
+      if (st === "vendor_quote" || st === "vendor_rfq") return { label: "VENDOR_QUOTE", cls: "tag-cyan" };
+      return { label: "FIELD_SURPRISE", cls: "tag-amber" };
+    };
+
+    body.innerHTML = `<div class="belief-log-list">${beliefs
+      .map((b) => {
+        const bi = badgeInfo(b.sourceType);
+        const linked = b.linkedIdeaId ? candMap.get(b.linkedIdeaId) : null;
+        return `
+          <article class="belief-log-item">
+            <div class="belief-log-item-head">
+              <div class="chip-grid">
+                <span class="mono-dim">${escapeHtml(b.date || "")}</span>
+                <span class="mono-tag ${bi.cls}">${bi.label}</span>
+                ${
+                  b.linkedIdeaId
+                    ? `<a class="mono-tag tag-cyan" href="#/ideas/${encodeURIComponent(b.linkedIdeaId)}" title="${escapeHtml(linked?.name || b.linkedIdeaId)}">${escapeHtml(linked ? linked.name.split("·")[0].trim().slice(0, 32) : b.linkedIdeaId)}</a>`
+                    : ""
+                }
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-delete-belief="${escapeHtml(b.id)}" title="Remove belief update">✕</button>
+            </div>
+            <div class="belief-log-obs">${escapeHtml(b.rawObservation || "")}</div>
+            ${
+              b.challengedAssumption || b.ruleChangeProposed
+                ? `<div class="belief-log-meta">
+                    ${b.challengedAssumption ? `<div><strong class="mono">CHALLENGED:</strong> ${escapeHtml(b.challengedAssumption)}</div>` : ""}
+                    ${b.ruleChangeProposed ? `<div><strong class="mono">RULE CHANGE:</strong> ${escapeHtml(b.ruleChangeProposed)}</div>` : ""}
+                  </div>`
+                : ""
+            }
+          </article>`;
+      })
+      .join("")}</div>`;
+
+    body.querySelectorAll("[data-delete-belief]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const bid = btn.dataset.deleteBelief;
+        if (!bid) return;
+        if (storageMode === "local-disk") {
+          try {
+            const res = await fetch(`/api/belief-updates/${encodeURIComponent(bid)}`, { method: "DELETE" });
+            if (res.ok) {
+              state.beliefUpdates = (state.beliefUpdates || []).filter((x) => x.id !== bid);
+              if (CacheStore) CacheStore.set("state_snapshot", state, { source: "mutation" }).catch(() => {});
+              renderBeliefUpdatesLog();
+              setSyncPill("ok", `BELIEF_REMOVED · ${timeHHMMSS()}`);
+              return;
+            }
+          } catch (_) {}
+        }
+        mutateState(() => {
+          state.beliefUpdates = (state.beliefUpdates || []).filter((x) => x.id !== bid);
+        });
+        renderBeliefUpdatesLog();
+      });
+    });
+  }
+
+  function openBeliefUpdateModal(defaultIdeaId = "") {
+    const form = document.getElementById("beliefUpdateForm");
+    const sel = document.getElementById("beliefLinkedIdea");
+    const dateInput = document.getElementById("beliefDate");
+    if (!form || !sel) return;
+    form.reset();
+    if (dateInput) dateInput.value = new Date().toISOString().slice(0, 10);
+
+    const cands = state.candidates || [];
+    const prioritized = [
+      ...cands.filter((c) => c.id === defaultIdeaId || c.reviewStatus === "shortlisted"),
+      ...cands.filter((c) => c.id !== defaultIdeaId && c.reviewStatus !== "shortlisted")
+    ];
+    const seen = new Set();
+    const capped = [];
+    for (const c of prioritized) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      capped.push(c);
+      if (capped.length >= 250) break;
+    }
+    sel.innerHTML =
+      `<option value="">None / General Portfolio Rule</option>` +
+      capped.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name.slice(0, 72))}</option>`).join("");
+    if (defaultIdeaId) sel.value = defaultIdeaId;
+    document.getElementById("beliefUpdateDialog")?.showModal();
+  }
+
+  function renderTelemetry() {
+    populateSimulatorPresets();
+    renderEconomicsOutput();
+    renderCorpusCalibration();
+    renderAssumptionStressTester();
+    renderBeliefUpdatesLog();
+
+    const budget = Engine.computeBudgetHealth(state);
+    document.getElementById("ledgerBalancePill").textContent = formatCurrency(budget.netBusinessBalance);
+    document.getElementById("budgetList").innerHTML = budget.tranches
+      .map((t) => {
+        const pctUsed = t.cap > 0 ? Math.min(100, Math.round((t.spent / t.cap) * 100)) : 0;
+        const fillCol = t.overBudget ? "var(--crimson)" : t.ringFenced ? "var(--emerald)" : "var(--cyan)";
+        return `
+        <div class="budget-item">
+          <div class="budget-head mono">
+            <span>${escapeHtml(t.label)}</span>
+            <span>${formatCurrency(t.spent)} / ${formatCurrency(t.cap)}</span>
+          </div>
+          <div class="hairline-track" aria-hidden="true">
+            <div class="hairline-fill" style="width:${pctUsed}%;background:${fillCol}"></div>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    document.getElementById("ledgerTableBody").innerHTML = state.ledger
+      .map(
+        (tx) => `
+      <tr>
+        <td data-label="DATE" class="mono">${escapeHtml(tx.date)}</td>
+        <td data-label="GATE"><span class="mono-tag">${escapeHtml(tx.gate.toUpperCase())}</span></td>
+        <td data-label="ITEM">${escapeHtml(tx.item)}</td>
+        <td data-label="INFLOW" class="mono" style="color:var(--emerald)">${tx.inflow ? formatCurrency(tx.inflow) : "—"}</td>
+        <td data-label="OUTFLOW" class="mono" style="color:var(--crimson)">${tx.outflow ? formatCurrency(tx.outflow) : "—"}</td>
+        <td data-label="ACT">${tx.id !== "tx-init" ? `<button class="btn btn-sm btn-danger mono" type="button" data-tx-del="${escapeHtml(tx.id)}">✕</button>` : `<span class="mono-dim">INIT</span>`}</td>
+      </tr>`
+      )
+      .join("");
+
+    document.querySelectorAll("[data-tx-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        mutateState(() => {
+          state.ledger = state.ledger.filter((x) => x.id !== btn.dataset.txDel);
+        });
+      });
+    });
+
+    // Calibrator & Reference
+    const prof = state.profile || {};
+    document.getElementById("profSalesMotion").value = prof.salesMotion || "";
+    document.getElementById("profDomainScope").value = prof.domainScope || "";
+    document.getElementById("profCashBridge").value = prof.cashBridge || "";
+    document.getElementById("profHandsOn").value = prof.handsOnStyle || "";
+
+    document.getElementById("knockoutsGrid").innerHTML = Engine.KNOCKOUTS.map(
+      (k) => `
+      <div class="gate-card">
+        <div class="gate-num">${escapeHtml(k.short)}</div>
+        <div class="gate-title">${escapeHtml(k.title)}</div>
+        <div class="gate-pass"><strong>PASS:</strong> ${escapeHtml(k.pass)}</div>
+        <div class="gate-kill"><strong>KILL:</strong> ${escapeHtml(k.kill)}</div>
+      </div>`
+    ).join("");
+
+    document.getElementById("rubricGrid").innerHTML = Engine.RUBRIC.map(
+      (r) => `
+      <div class="rubric-item">
+        <div class="mono-dim">${escapeHtml(r.group)}</div>
+        <strong>${escapeHtml(r.label)}</strong>
+        <div class="mono-dim">MAX: ${r.max} PTS</div>
+      </div>`
+    ).join("");
+
+    document.getElementById("safeguardList").innerHTML = state.safeguards
+      .map(
+        (s) => `
+      <div class="safeguard-card">
+        <h3>${escapeHtml(s.title)}</h3>
+        <p>${escapeHtml(s.body)}</p>
+        <div class="safeguard-trigger">${escapeHtml(s.trigger)}</div>
+      </div>`
+      )
+      .join("");
+
+    // Adversarial Coherence Audit (v3.4)
+    const auditItems = state.coherenceAudit || [];
+    const resolvedCnt = auditItems.filter((a) => a.status === "RESOLVED").length;
+    const summaryPill = document.getElementById("coherenceSummaryPill");
+    if (summaryPill) {
+      summaryPill.textContent = `${resolvedCnt} / ${auditItems.length} RESOLVED`;
+      summaryPill.className = "mono-pill " + (resolvedCnt === auditItems.length && auditItems.length > 0 ? "tag-emerald" : "tag-amber");
+    }
+    const auditEl = document.getElementById("coherenceAuditList");
+    if (auditEl) {
+      auditEl.innerHTML = auditItems
+        .map((item) => {
+          const stTone = item.status === "RESOLVED" ? "tag-emerald" : item.status === "CONFRONTED" ? "tag-cyan" : "tag-amber";
+          return `
+          <div class="audit-card">
+            <div class="audit-top">
+              <span class="audit-title">${escapeHtml(item.title)}</span>
+              <div class="audit-actions">
+                <button type="button" class="mono-tag ${stTone}" style="cursor:pointer" data-audit-cycle="${escapeHtml(item.id)}" title="Click to toggle OPEN -> CONFRONTED -> RESOLVED">${escapeHtml(item.status)} ↻</button>
+                <button type="button" class="btn btn-sm btn-ghost mono" data-audit-note="${escapeHtml(item.id)}">NOTE</button>
+              </div>
+            </div>
+            <div class="audit-desc">${escapeHtml(item.tension)}</div>
+            <div class="mono-dim" style="font-size:11px"><strong>PROOF:</strong> ${escapeHtml(item.requiredProof)}</div>
+            ${item.resolutionNote ? `<div class="mono-tag tag-cyan" style="white-space:normal;text-align:left">LOG: ${escapeHtml(item.resolutionNote)}</div>` : ""}
+          </div>`;
+        })
+        .join("");
+      auditEl.querySelectorAll("[data-audit-cycle]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          mutateState(() => {
+            const target = (state.coherenceAudit || []).find((a) => a.id === btn.dataset.auditCycle);
+            if (!target) return;
+            const seq = ["OPEN", "CONFRONTED", "RESOLVED"];
+            target.status = seq[(seq.indexOf(target.status) + 1) % seq.length];
+          });
+        });
+      });
+      auditEl.querySelectorAll("[data-audit-note]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = (state.coherenceAudit || []).find((a) => a.id === btn.dataset.auditNote);
+          if (!target) return;
+          document.getElementById("coherenceEditId").value = target.id;
+          document.getElementById("coherenceEditStatus").value = target.status || "OPEN";
+          document.getElementById("coherenceEditNote").value = target.resolutionNote || "";
+          document.getElementById("coherenceNoteDialog").showModal();
+        });
+      });
+    }
+
+    // Weekly Founder Retrospection Log (v3.4)
+    const retros = state.weeklyRetros || [];
+    const retroEl = document.getElementById("weeklyRetrosList");
+    if (retroEl) {
+      retroEl.innerHTML = retros.length
+        ? retros
+            .map((r) => {
+              const drift = Number(r.buildHrs) > Math.max(2, Number(r.convos) * 4);
+              return `
+              <div class="retro-card">
+                <div class="retro-top">
+                  <strong class="mono">${escapeHtml(r.weekEnding)}</strong>
+                  <div class="audit-actions">
+                    <span class="mono-tag tag-cyan">${r.convos} CONVOS · ${r.buildHrs}H BUILD</span>
+                    ${drift ? `<span class="mono-tag tag-crimson">FREEZE_HARNESS</span>` : `<span class="mono-tag tag-emerald">DISCIPLINED</span>`}
+                    <button type="button" class="btn btn-sm btn-danger mono" data-retro-del="${escapeHtml(r.id)}">✕</button>
+                  </div>
+                </div>
+                <div class="audit-desc"><strong>Excuse:</strong> ${escapeHtml(r.excuse)}</div>
+                <div class="mono-dim" style="font-size:11px"><strong>Next 7d:</strong> ${escapeHtml(r.nextAction)}</div>
+              </div>`;
+            })
+            .join("")
+        : `<p class="mono-dim">NO_RETROS_LOGGED // RUN EVERY SUNDAY (15 MIN) USING + LOG_WEEKLY_RETRO TO PREVENT DECOUPLING FROM REAL BUYERS.</p>`;
+      retroEl.querySelectorAll("[data-retro-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          mutateState(() => {
+            state.weeklyRetros = (state.weeklyRetros || []).filter((r) => r.id !== btn.dataset.retroDel);
+          });
+        });
+      });
+    }
+  }
+
+  // ---------- MODALS ----------
+  function openCandidateModal(editId) {
+    const dlg = document.getElementById("candidateDialog");
+    const form = document.getElementById("candidateForm");
+    form.reset();
+
+    const existing = editId ? state.candidates.find((c) => c.id === editId) : null;
+    document.getElementById("candidateDialogTitle").textContent = existing ? "EDIT_CANDIDATE_KILL_SHEET" : "NEW_CANDIDATE_KILL_SHEET";
+    document.getElementById("candId").value = existing ? existing.id : "";
+    document.getElementById("candName").value = existing ? existing.name : "";
+    document.getElementById("candTrack").value = existing ? existing.track : "Hybrid Appliance";
+    document.getElementById("candTimeToCash").value = existing ? existing.timeToCash : "30–60 days";
+    document.getElementById("candBuyer").value = existing ? existing.buyer : "";
+    document.getElementById("candWhat").value = existing ? existing.whatItIs : "";
+    document.getElementById("candProblem").value = existing?.dossier?.problemSolved || "";
+    document.getElementById("candSra").value = existing ? existing.sra : "";
+    document.getElementById("candCompetitors").value = existing ? existing.competitors : "";
+    document.getElementById("candBlackbox").value = existing ? existing.blackbox : "";
+    document.getElementById("candMoat").value = existing ? existing.moat : "";
+    document.getElementById("candRisk").value = existing ? existing.riskCatch : "";
+
+    document.getElementById("flagColdFactory").checked = Boolean(existing?.flags?.requiresColdFactory);
+    document.getElementById("flagCustomAnalog").checked = Boolean(existing?.flags?.requiresCustomAnalog);
+    document.getElementById("flagCustomMech").checked = Boolean(existing?.flags?.requiresCustomMechChem);
+    document.getElementById("flagMobPolitical").checked = Boolean(existing?.flags?.requiresMobOrPoliticalExposure);
+    document.getElementById("flagHybridApp").checked = existing ? Boolean(existing.flags?.isHybridSoftwareAppliance) : true;
+    document.getElementById("flagQuietLowTech").checked = Boolean(existing?.flags?.isQuietLowTech);
+    document.getElementById("flagDeskVerified").checked = Boolean(existing?.deskPriceVerified);
+
+    document.getElementById("candKnockoutToggles").innerHTML = Engine.KNOCKOUTS.map((k) => {
+      const checked = existing ? Boolean(existing.knockouts?.[k.id]) : true;
+      return `<label class="toggle-pill"><input type="checkbox" name="ko_${k.id}" ${checked ? "checked" : ""} /><span>${escapeHtml(k.short)}</span></label>`;
+    }).join("");
+
+    document.getElementById("candRubricInputs").innerHTML = Engine.RUBRIC.map((r) => {
+      const val = existing?.scores?.[r.key] ?? Math.round(r.max * 0.7);
+      return `<label class="rubric-input-box"><span>${escapeHtml(r.label)} (0–${r.max})</span><input type="number" name="sc_${r.key}" min="0" max="${r.max}" value="${val}" required /></label>`;
+    }).join("");
+
+    dlg.showModal();
+  }
+
+  function openExperimentModal(editId, prefillCandidateId) {
+    const dlg = document.getElementById("experimentDialog");
+    const form = document.getElementById("experimentForm");
+    form.reset();
+
+    const sel = document.getElementById("expCandidateId");
+    const existing = editId ? state.experiments.find((e) => e.id === editId) : null;
+    const targetCid = existing ? existing.candidateId : prefillCandidateId || state.candidates[0]?.id || "";
+    const expOpts = buildCompactCandidateOptions(targetCid, 250);
+    sel.innerHTML = expOpts.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+
+    document.getElementById("experimentDialogTitle").textContent = existing ? "UPDATE_KILL_TEST" : "NEW_72H_KILL_TEST";
+    document.getElementById("expId").value = existing ? existing.id : "";
+    sel.value = targetCid;
+    document.getElementById("expStatus").value = existing ? existing.status : "Queued";
+    document.getElementById("expTitle").value = existing ? existing.title : "";
+    const linked = state.candidates.find((c) => c.id === sel.value);
+    document.getElementById("expSra").value = existing ? existing.sra : linked?.sra || "";
+    document.getElementById("expPlan").value = existing ? existing.testPlan : "";
+    document.getElementById("expTimeCap").value = existing ? existing.timeCapHrs : 4;
+    document.getElementById("expCashCap").value = existing ? existing.cashCap : 0;
+    document.getElementById("expDeadline").value = existing ? existing.deadline : todayISO();
+    document.getElementById("expPass").value = existing ? existing.passCriteria : "";
+    document.getElementById("expKill").value = existing ? existing.killCriteria : "";
+    document.getElementById("expOutcome").value = existing ? existing.outcomeNotes : "";
+    dlg.showModal();
+  }
+
+  function openBuyerModal(editId) {
+    const dlg = document.getElementById("buyerDialog");
+    const form = document.getElementById("buyerForm");
+    form.reset();
+
+    const candSel = document.getElementById("buyerCandidateId");
+    const existing = editId ? state.buyers.find((b) => b.id === editId) : null;
+    const targetBuyerCid = existing ? existing.candidateId : state.candidates[0]?.id || "";
+    const buyerOpts = buildCompactCandidateOptions(targetBuyerCid, 250);
+    candSel.innerHTML = buyerOpts.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+
+    const stSel = document.getElementById("buyerStatus");
+    stSel.innerHTML = Engine.BUYER_STAGES.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+
+    document.getElementById("buyerDialogTitle").textContent = existing ? `LOG_EVIDENCE // ${existing.company}` : "ADD_TARGET_BUYER";
+    document.getElementById("buyerId").value = existing ? existing.id : "";
+    document.getElementById("buyerCompany").value = existing ? existing.company : "";
+    candSel.value = targetBuyerCid;
+    document.getElementById("buyerLocation").value = existing ? existing.location : "Remote / Global";
+    document.getElementById("buyerChannel").value = existing ? existing.channel : "LinkedIn Technical DM";
+    stSel.value = existing ? existing.status : "Not Sent";
+    document.getElementById("buyerUrl").value = existing ? existing.url : "";
+    document.getElementById("buyerBudget").value = existing ? existing.budgetSignal : 0;
+    document.getElementById("buyerWhyFit").value = existing ? existing.whyFit : "";
+    document.getElementById("buyerPainQuote").value = existing ? existing.painQuote : "";
+    const mt = existing?.momTest || {};
+    document.getElementById("mtPastBehavior").checked = Boolean(mt.pastBehavior);
+    document.getElementById("mtSpendConfirmed").checked = Boolean(mt.spendConfirmed);
+    document.getElementById("mtConcreteCommit").checked = Boolean(mt.concreteCommitment);
+    document.getElementById("buyerNotes").value = existing ? existing.notes : "";
+    dlg.showModal();
+  }
+
+  // ---------- MARKDOWN SNAPSHOT ----------
+  function buildMarkdownSnapshot() {
+    const evaluated = getEvaluatedCandidates().sort((a, b) => b.eval.effectiveReadiness - a.eval.effectiveReadiness || b.eval.rawScore - a.eval.rawScore);
+    const focus = Engine.computeFocusMetrics(state);
+    const budget = Engine.computeBudgetHealth(state);
+    const lines = [
+      "# AIBO // PARTNER #1 — Snapshot Report",
+      "",
+      `- **Generated:** ${new Date().toISOString()}`,
+      `- **Feasibility Focus:** ${focus.feasibilityRatioPct}% (${focus.contacted} contacted, ${focus.confirmedSignals} confirmed, ${focus.knowledgeHrs}h study)`,
+      `- **Business Cash Remaining:** ${formatCurrency(budget.netBusinessBalance)} (Hard Cap ${formatCurrency(budget.hardCap)})`,
+      "",
+      "## Ranked Candidates",
+      "",
+      "| Candidate | Track | Raw | Evidence | Readiness | Verdict |",
+      "| :--- | :--- | ---: | :--- | ---: | :--- |"
+    ];
+    for (const { candidate: c, eval: ev } of evaluated) {
+      lines.push(`| ${c.name} | ${c.track} | ${ev.rawScore}/100 | ${ev.evidence.code} | ${ev.effectiveReadiness}% | ${ev.verdict.label} |`);
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function downloadFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // ---------- EVENT BINDINGS ----------
+  function bindGlobalEvents() {
+    // Task filters
+    document.getElementById("taskFilterPills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-task-filter]");
+      if (!btn) return;
+      taskFilter = btn.dataset.taskFilter;
+      document.querySelectorAll("#taskFilterPills [data-task-filter]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.taskFilter === taskFilter);
+      });
+      renderTasks();
+    });
+    document.getElementById("taskCandFilter").addEventListener("change", (e) => {
+      taskCandFilter = e.target.value;
+      renderTasks();
+    });
+    document.getElementById("addExperimentBtn").addEventListener("click", () => openExperimentModal(null, null));
+    document.getElementById("addBuyerBtn").addEventListener("click", () => openBuyerModal(null));
+
+    // Findings filters
+    document.getElementById("candFilterPills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-filter]");
+      if (!btn) return;
+      candFilter = btn.dataset.filter;
+      document.querySelectorAll("#candFilterPills [data-filter]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.filter === candFilter);
+      });
+      renderFindings();
+    });
+    document.getElementById("candSortSelect").addEventListener("change", (e) => {
+      candSort = e.target.value;
+      renderFindings();
+    });
+
+    document.getElementById("atlasFilterDrawerToggle")?.addEventListener("click", () => {
+      const drawer = document.getElementById("atlasFilterDrawer");
+      const btn = document.getElementById("atlasFilterDrawerToggle");
+      if (!drawer || !btn) return;
+      const collapsed = drawer.classList.toggle("collapsed");
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    });
+
+    document.getElementById("openDuplicatesModalBtn")?.addEventListener("click", () => {
+      openNearDuplicatesModal();
+    });
+    document.getElementById("headerGemmaBtn")?.addEventListener("click", () => openGemmaCorrelationModal());
+    document.getElementById("runGemmaCorrelateDrawerBtn")?.addEventListener("click", () => openGemmaCorrelationModal());
+    document.getElementById("gemmaRefreshStatusBtn")?.addEventListener("click", () => refreshGemmaStatus());
+    document.getElementById("gemmaMemoryProfileSelect")?.addEventListener("change", () => refreshGemmaStatus());
+    document.getElementById("gemmaRunBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("gemmaRunBtn");
+      const banner = document.getElementById("gemmaStatusBanner");
+      const profileVal = document.getElementById("gemmaMemoryProfileSelect")?.value || "auto";
+      const embedVal = document.getElementById("gemmaEmbedModelSelect")?.value || "";
+      const llmVal = document.getElementById("gemmaLlmModelSelect")?.value || "";
+      if (btn) { btn.disabled = true; btn.textContent = "RUNNING GEMMA…"; }
+      if (banner) { banner.className = "gemma-status-bar warn mono"; banner.textContent = "EMBEDDING & CLUSTERING LOCALLY VIA OLLAMA…"; }
+      try {
+        const res = await fetch("/api/gemma/correlate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Venture-Actor": "local_gemma" },
+          body: JSON.stringify({
+            memoryProfile: profileVal,
+            embedModel: embedVal || null,
+            llmModel: llmVal || null,
+            wedges: Number(document.getElementById("gemmaTargetWedges")?.value || 8),
+            corrThreshold: Number(document.getElementById("gemmaCorrThreshold")?.value || 0.72),
+            dupThreshold: Number(document.getElementById("gemmaDupThreshold")?.value || 0.88),
+            apply: false
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          if (banner) {
+            const cmds = Array.isArray(data.setupCommands) ? ` · Run: ${data.setupCommands.join(" && ")}` : "";
+            banner.textContent = `CORRELATION FAILED: ${data.error || "Unknown error"}${cmds}`;
+          }
+          return;
+        }
+        hygieneReport = data;
+        hygieneIndex = buildHygieneIndex(data);
+        updateHygieneBadgesDom();
+        renderGemmaResults(data);
+        refreshGemmaStatus();
+        renderAll();
+        setSyncPill("ok", `GEMMA CORRELATED · ${data.scope?.ideasProcessed ?? 0} IDEAS`);
+      } catch (err) {
+        if (banner) banner.textContent = `CORRELATION ERR: ${err.message}`;
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "✦ RUN CORRELATION"; }
+      }
+    });
+    document.getElementById("gemmaApplyNotesBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("gemmaApplyNotesBtn");
+      const includeCorr = Boolean(document.getElementById("gemmaApplyCorrelationsToggle")?.checked);
+      if (btn) { btn.disabled = true; btn.textContent = "APPLYING…"; }
+      try {
+        const res = await fetch("/api/hygiene/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Venture-Actor": "local_gemma" },
+          body: JSON.stringify({ applyDuplicates: true, applyCorrelations: includeCorr, dryRun: false })
+        });
+        const out = await res.json();
+        if (out && out.ok) {
+          await syncStateFromDisk({ forceRefresh: true });
+          setSyncPill("ok", `APPLIED ${out.appliedNotesCount ?? 0} AUDIT NOTES`);
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "APPLY AUDIT NOTES"; }
+      }
+    });
+    document.getElementById("dupSearchInput")?.addEventListener("input", () => renderNearDuplicatesModal());
+    document.getElementById("dupHighOnlyToggle")?.addEventListener("change", () => renderNearDuplicatesModal());
+    document.getElementById("dupHideDismissedToggle")?.addEventListener("change", () => renderNearDuplicatesModal());
+
+    document.getElementById("stressWeightLens")?.addEventListener("change", () => renderAssumptionStressTester());
+    document.getElementById("stressConstraintToggles")?.addEventListener("change", () => renderAssumptionStressTester());
+
+    document.getElementById("overviewLogBeliefBtn")?.addEventListener("click", () => openBeliefUpdateModal());
+    document.getElementById("tasksLogBeliefBtn")?.addEventListener("click", () => openBeliefUpdateModal(taskCandFilter !== "all" ? taskCandFilter : ""));
+    document.getElementById("telemetryLogBeliefBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      openBeliefUpdateModal();
+    });
+
+    document.getElementById("beliefUpdateForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const payload = {
+        date: document.getElementById("beliefDate").value || new Date().toISOString().slice(0, 10),
+        source_type: document.getElementById("beliefSourceType").value || "field_surprise",
+        linked_idea_id: document.getElementById("beliefLinkedIdea").value || "",
+        raw_observation: document.getElementById("beliefRawObs").value.trim(),
+        challenged_assumption: document.getElementById("beliefChallenged").value.trim(),
+        rule_change_proposed: document.getElementById("beliefRuleChange").value.trim()
+      };
+      if (!payload.raw_observation) return;
+
+      if (storageMode === "local-disk") {
+        try {
+          const res = await fetch("/api/belief-updates", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const out = await res.json();
+          if (!res.ok || !out.ok) {
+            setSyncPill("warn", `BELIEF_ERR · ${out.error || res.status}`);
+            return;
+          }
+          state.beliefUpdates = [out.beliefUpdate, ...(state.beliefUpdates || [])];
+          if (CacheStore) CacheStore.set("state_snapshot", state, { source: "mutation" }).catch(() => {});
+          document.getElementById("beliefUpdateDialog").close();
+          const det = document.getElementById("beliefUpdatesDetails");
+          if (det) det.open = true;
+          renderBeliefUpdatesLog();
+          setSyncPill("ok", `BELIEF_LOGGED · ${timeHHMMSS()}`);
+          return;
+        } catch (err) {
+          setSyncPill("warn", `BELIEF_NET_ERR · ${err.message}`);
+          return;
+        }
+      }
+
+      const localRec = {
+        id: "belief-" + Date.now(),
+        date: payload.date,
+        sourceType: payload.source_type,
+        rawObservation: payload.raw_observation,
+        challengedAssumption: payload.challenged_assumption,
+        ruleChangeProposed: payload.rule_change_proposed,
+        linkedIdeaId: payload.linked_idea_id,
+        createdAt: new Date().toISOString()
+      };
+      mutateState(() => {
+        state.beliefUpdates = [localRec, ...(state.beliefUpdates || [])];
+      });
+      document.getElementById("beliefUpdateDialog").close();
+      const det = document.getElementById("beliefUpdatesDetails");
+      if (det) det.open = true;
+      renderBeliefUpdatesLog();
+      setSyncPill("ok", `BELIEF_LOGGED · ${timeHHMMSS()}`);
+    });
+
+    document.getElementById("addCandidateBtn").addEventListener("click", () => openCandidateModal(null));
+    document.getElementById("importIdeasBtn").addEventListener("click", () => {
+      document.getElementById("importIdeasForm").reset();
+      document.getElementById("importBatchResult").textContent = "";
+      document.getElementById("importIdeasDialog").showModal();
+    });
+
+    document.getElementById("importBatchFileInput").addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        document.getElementById("importBatchTextarea").value = String(reader.result || "");
+      };
+      reader.readAsText(file);
+      e.target.value = "";
+    });
+
+    document.getElementById("importIdeasForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const resultEl = document.getElementById("importBatchResult");
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(document.getElementById("importBatchTextarea").value.trim());
+      } catch (err) {
+        resultEl.textContent = "ERR // INVALID_JSON: " + err.message;
+        return;
+      }
+      const advanceCursor = Boolean(document.getElementById("importAdvanceCursor").checked);
+
+      if (storageMode === "local-disk") {
+        try {
+          await persistNow();
+          const res = await fetch("/api/candidates/ingest", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ payload: parsed, advanceCursor })
+          });
+          const out = await res.json();
+          if (!res.ok || !out.ok) {
+            resultEl.textContent = "ERR // " + (out.error || "Ingest failed");
+            return;
+          }
+          const stRes = await fetch("/api/state", { cache: "no-store" });
+          const stJson = await stRes.json();
+          if (stJson && stJson.exists && stJson.state) {
+            state = mergeWithSeed(stJson.state);
+          }
+          await refreshResearchCursor();
+          candFilter = "inbox";
+          document.querySelectorAll("#candFilterPills [data-filter]").forEach((b) => {
+            b.classList.toggle("active", b.dataset.filter === "inbox");
+          });
+          renderAll();
+          resultEl.textContent = `INGEST_OK // Added ${out.addedCount}, skipped ${out.skippedDuplicates?.length || 0} duplicates.`;
+          return;
+        } catch (err) {
+          resultEl.textContent = "ERR // " + err.message;
+          return;
+        }
+      }
+
+      // Browser cache fallback ingest
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.candidates) ? parsed.candidates : null;
+      if (!list) {
+        resultEl.textContent = "ERR // JSON must have a 'candidates' array.";
+        return;
+      }
+      const existingIds = new Set(state.candidates.map((c) => c.id));
+      let addedCount = 0;
+      let skipped = 0;
+      mutateState(() => {
+        for (const item of list) {
+          if (!item || !item.name || !item.id) continue;
+          if (existingIds.has(item.id)) {
+            skipped += 1;
+            continue;
+          }
+          existingIds.add(item.id);
+          item.reviewStatus = item.reviewStatus || "inbox";
+          state.candidates.unshift(item);
+          addedCount += 1;
+        }
+      });
+      resultEl.textContent = `INGEST_OK (BROWSER_CACHE) // Added ${addedCount}, skipped ${skipped}.`;
+    });
+
+    // Candidate submit
+    document.getElementById("candidateForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const id = document.getElementById("candId").value || "cand-" + Date.now();
+      const existing = state.candidates.find((c) => c.id === id);
+      const knockouts = {};
+      Engine.KNOCKOUTS.forEach((k) => {
+        knockouts[k.id] = Boolean(form.querySelector(`input[name="ko_${k.id}"]`).checked);
+      });
+      const scores = {};
+      Engine.RUBRIC.forEach((r) => {
+        scores[r.key] = Number(form.querySelector(`input[name="sc_${r.key}"]`).value) || 0;
+      });
+      const ued = activeMeta.founderConstraints?.unitEconDefaults || Engine.UNIT_ECON_DEFAULTS || {};
+      const record = {
+        id,
+        name: document.getElementById("candName").value.trim(),
+        ideaKind: existing?.ideaKind || "product",
+        track: document.getElementById("candTrack").value,
+        timeToCash: document.getElementById("candTimeToCash").value.trim(),
+        buyer: document.getElementById("candBuyer").value.trim(),
+        whatItIs: document.getElementById("candWhat").value.trim(),
+        sra: document.getElementById("candSra").value.trim(),
+        competitors: document.getElementById("candCompetitors").value.trim(),
+        demandSupply: existing?.demandSupply || "",
+        blackbox: document.getElementById("candBlackbox").value.trim(),
+        moat: document.getElementById("candMoat").value.trim(),
+        riskCatch: document.getElementById("candRisk").value.trim(),
+        deskPriceVerified: document.getElementById("flagDeskVerified").checked,
+        dataProvenance: existing?.dataProvenance || (document.getElementById("flagDeskVerified").checked ? "url_scraped" : "ai_ballpark"),
+        outOfLimits: Boolean(existing?.outOfLimits),
+        knockouts,
+        flags: {
+          requiresColdFactory: document.getElementById("flagColdFactory").checked,
+          requiresInPersonVisits: existing?.flags?.requiresInPersonVisits || false,
+          requiresCustomAnalog: document.getElementById("flagCustomAnalog").checked,
+          requiresCustomMechChem: document.getElementById("flagCustomMech").checked,
+          requiresHeavyBenchHardware: existing?.flags?.requiresHeavyBenchHardware || false,
+          requiresMobOrPoliticalExposure: document.getElementById("flagMobPolitical").checked,
+          isHybridSoftwareAppliance: document.getElementById("flagHybridApp").checked,
+          isQuietLowTech: document.getElementById("flagQuietLowTech").checked,
+          requiresBespokeService: existing?.flags?.requiresBespokeService || false
+        },
+        reviewStatus: existing?.reviewStatus || "inbox",
+        parametricCell: existing?.parametricCell || "MANUAL",
+        sources: existing?.sources || [],
+        scores,
+        econ: existing?.econ || {
+          sellPrice: ued.fallbackManualSellPrice ?? 150000,
+          landedBom: ued.landedBom ?? 45000,
+          outsourcedMfg: ued.outsourcedMfg ?? 10000,
+          pkgShip: ued.pkgShip ?? 3000,
+          scrapPct: ued.scrapPct ?? 5,
+          capex: ued.fallbackManualCapex ?? 120000,
+          initialInventory: ued.fallbackManualInventory ?? 100000,
+          liquidationPct: ued.liquidationPct ?? 50,
+          targetMonthlyUnits: ued.targetMonthlyUnits ?? 2
+        },
+        dossier: {
+          ...(existing?.dossier || {}),
+          problemSolved: document.getElementById("candProblem").value.trim() || existing?.dossier?.problemSolved || ""
+        }
+      };
+      const limitInfo = Engine.classifyLimitStatus(record, state.profile);
+      record.limitStatus = limitInfo.limitStatus;
+      record.limitReasons = limitInfo.limitReasons;
+      if (typeof Engine.deriveTagsAndCluster === "function") {
+        const derived = Engine.deriveTagsAndCluster(record, { limitStatus: limitInfo.limitStatus, profile: state.profile });
+        record.tags = derived.tags;
+        record.semanticCluster = derived.semanticCluster;
+      }
+      mutateState(() => {
+        if (existing) Object.assign(existing, record);
+        else state.candidates.unshift(record);
+      });
+      document.getElementById("candidateDialog").close("save");
+    });
+
+    // Experiment submit
+    document.getElementById("experimentForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const id = document.getElementById("expId").value || "exp-" + Date.now();
+      const existing = state.experiments.find((x) => x.id === id);
+      const record = {
+        id,
+        candidateId: document.getElementById("expCandidateId").value,
+        status: document.getElementById("expStatus").value,
+        title: document.getElementById("expTitle").value.trim(),
+        sra: document.getElementById("expSra").value.trim(),
+        testPlan: document.getElementById("expPlan").value.trim(),
+        timeCapHrs: Number(document.getElementById("expTimeCap").value) || 4,
+        cashCap: Number(document.getElementById("expCashCap").value) || 0,
+        deadline: document.getElementById("expDeadline").value || todayISO(),
+        passCriteria: document.getElementById("expPass").value.trim(),
+        killCriteria: document.getElementById("expKill").value.trim(),
+        outcomeNotes: document.getElementById("expOutcome").value.trim(),
+        updatedAt: todayISO()
+      };
+      mutateState(() => {
+        if (existing) Object.assign(existing, record);
+        else state.experiments.unshift(record);
+      });
+      document.getElementById("experimentDialog").close("save");
+    });
+
+    // Buyer submit
+    document.getElementById("buyerForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const id = document.getElementById("buyerId").value || "b-" + Date.now();
+      const existing = state.buyers.find((b) => b.id === id);
+      const record = {
+        id,
+        company: document.getElementById("buyerCompany").value.trim(),
+        candidateId: document.getElementById("buyerCandidateId").value,
+        location: document.getElementById("buyerLocation").value.trim(),
+        channel: document.getElementById("buyerChannel").value.trim(),
+        status: document.getElementById("buyerStatus").value,
+        url: document.getElementById("buyerUrl").value.trim(),
+        budgetSignal: Number(document.getElementById("buyerBudget").value) || 0,
+        whyFit: document.getElementById("buyerWhyFit").value.trim(),
+        painQuote: document.getElementById("buyerPainQuote").value.trim(),
+        momTest: {
+          pastBehavior: document.getElementById("mtPastBehavior").checked,
+          spendConfirmed: document.getElementById("mtSpendConfirmed").checked,
+          concreteCommitment: document.getElementById("mtConcreteCommit").checked
+        },
+        notes: document.getElementById("buyerNotes").value.trim(),
+        updatedAt: todayISO()
+      };
+      mutateState(() => {
+        if (existing) Object.assign(existing, record);
+        else state.buyers.unshift(record);
+        const ent = (state.entities || []).find((x) => x.id === id);
+        if (ent) {
+          ent.status = record.status;
+          ent.painQuote = record.painQuote;
+          ent.budgetSignal = record.budgetSignal;
+          ent.momTest = record.momTest;
+          ent.notes = record.notes;
+          ent.updatedAt = record.updatedAt;
+          if (record.candidateId && !(ent.linkedIdeaIds || []).includes(record.candidateId)) {
+            ent.linkedIdeaIds = [...(ent.linkedIdeaIds || []), record.candidateId];
+          }
+        }
+      });
+      document.getElementById("buyerDialog").close("save");
+    });
+
+    // Entity modal submit (SQLite /api/entities)
+    document.getElementById("entityForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const eid = document.getElementById("entId").value || "ent-" + Date.now();
+      const role = document.getElementById("entRole").value;
+      const linkedIdeaIds = Array.from(document.querySelectorAll('input[name="entLinkedIdea"]:checked')).map((el) => el.value);
+      const payload = {
+        id: eid,
+        name: document.getElementById("entName").value.trim(),
+        role,
+        location: document.getElementById("entLocation").value.trim(),
+        corridor: document.getElementById("entCorridor").value.trim(),
+        productOrReq: document.getElementById("entProductOrReq").value.trim(),
+        moqQty: document.getElementById("entMoq").value.trim(),
+        priceBand: document.getElementById("entPriceBand").value.trim(),
+        minUnitPrice: Number(document.getElementById("entMinPrice").value) || 0,
+        leadTimeDays: Number(document.getElementById("entLeadDays").value) || 0,
+        contactInfo: document.getElementById("entContact").value.trim(),
+        channel: document.getElementById("entChannel").value.trim(),
+        url: document.getElementById("entUrl").value.trim(),
+        status: document.getElementById("entStatus").value.trim() || "Active",
+        scores: {
+          priceValue: Number(document.getElementById("entScorePrice").value) || 3,
+          reliability: Number(document.getElementById("entScoreReliability").value) || 3,
+          responsiveness: Number(document.getElementById("entScoreSpeed").value) || 3,
+          moqFlex: Number(document.getElementById("entScoreMoq").value) || 3,
+          proximitySafety: Number(document.getElementById("entScoreSafety").value) || 4
+        },
+        linkedIdeaIds,
+        notes: document.getElementById("entNotes").value.trim(),
+        updatedAt: todayISO()
+      };
+
+      if (storageMode === "local-disk") {
+        const res = await fetch("/api/entities", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          await syncStateFromDisk();
+        }
+      } else {
+        mutateState(() => {
+          state.entities = state.entities || [];
+          const ex = state.entities.find((x) => x.id === eid);
+          if (ex) Object.assign(ex, payload);
+          else state.entities.unshift(payload);
+        });
+      }
+      document.getElementById("entityDialog").close("save");
+    });
+
+    // Simulator bindings
+    document.getElementById("simPresetSelect").addEventListener("change", (e) => loadSimulatorPreset(e.target.value));
+    [
+      "simDraw",
+      "simLifeline",
+      "simOverhead",
+      "simSell",
+      "simBom",
+      "simMfg",
+      "simPkg",
+      "simScrap",
+      "simUnits",
+      "simCapex",
+      "simInventory",
+      "simLiquidation"
+    ].forEach((id) => {
+      document.getElementById(id).addEventListener("input", renderEconomicsOutput);
+    });
+
+    // Ledger modal
+    document.getElementById("addLedgerBtn").addEventListener("click", () => {
+      document.getElementById("ledgerForm").reset();
+      document.getElementById("txDate").value = todayISO();
+      document.getElementById("ledgerDialog").showModal();
+    });
+    document.getElementById("ledgerForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!e.target.checkValidity()) {
+        e.target.reportValidity();
+        return;
+      }
+      mutateState(() => {
+        state.ledger.push({
+          id: "tx-" + Date.now(),
+          date: document.getElementById("txDate").value || todayISO(),
+          gate: document.getElementById("txGate").value,
+          item: document.getElementById("txItem").value.trim(),
+          inflow: Number(document.getElementById("txInflow").value) || 0,
+          outflow: Number(document.getElementById("txOutflow").value) || 0,
+          liquidationPct: Number(document.getElementById("txLiq").value) || 0,
+          notes: document.getElementById("txNotes").value.trim()
+        });
+      });
+      document.getElementById("ledgerDialog").close("save");
+    });
+
+    // Auto-close top-bar overflow menu + workspace subviews + universal ⌘K search
+    const moreMenu = document.getElementById("headerMoreMenu");
+    if (moreMenu) {
+      moreMenu.querySelectorAll(".more-menu-nav").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          moreMenu.open = false;
+          if (btn.dataset.moreTab) switchTab(btn.dataset.moreTab);
+        });
+      });
+      moreMenu.querySelectorAll(".more-menu-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          moreMenu.open = false;
+        });
+      });
+      document.addEventListener("click", (e) => {
+        if (moreMenu.open && !moreMenu.contains(e.target)) {
+          moreMenu.open = false;
+        }
+      });
+    }
+
+    document.getElementById("headerSearchBtn")?.addEventListener("click", () => {
+      if (KnowledgeUI) KnowledgeUI.openGlobalSearchModal(buildUiCtx(), getDecisionCallbacks());
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (KnowledgeUI) KnowledgeUI.openGlobalSearchModal(buildUiCtx(), getDecisionCallbacks());
+        return;
+      }
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+      const isTyping = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+      if (!isTyping && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (KnowledgeUI) KnowledgeUI.openGlobalSearchModal(buildUiCtx(), getDecisionCallbacks());
+      }
+    });
+
+    // Focus time modal, Demo Mode & Help Quickstart/Glossary
+    document.getElementById("headerLogFocusBtn").addEventListener("click", () => {
+      document.getElementById("focusLogForm").reset();
+      document.getElementById("focusLogDialog").showModal();
+    });
+    document.getElementById("headerDemoBtn")?.addEventListener("click", () => {
+      if (DemoTour && typeof DemoTour.start === "function") {
+        DemoTour.start(getDemoHooks());
+      }
+    });
+    document.getElementById("headerHelpBtn")?.addEventListener("click", () => {
+      openHelpGlossary("");
+    });
+    document.getElementById("helpTabQuickstartBtn")?.addEventListener("click", () => {
+      setHelpTab("quickstart");
+    });
+    document.getElementById("helpTabPlaybooksBtn")?.addEventListener("click", () => {
+      setHelpTab("playbooks");
+    });
+    document.getElementById("helpTabAgentsBtn")?.addEventListener("click", () => {
+      setHelpTab("agents");
+    });
+    document.getElementById("helpTabGlossaryBtn")?.addEventListener("click", () => {
+      setHelpTab("glossary");
+    });
+    document.getElementById("helpSearchInput")?.addEventListener("input", (e) => {
+      const q = e.target.value || "";
+      const activeTab = document.querySelector("#helpGlossaryDialog .help-tab-bar [aria-selected='true']")?.dataset?.helpTab || "quickstart";
+      if (q.trim() && activeTab === "quickstart") {
+        setHelpTab("playbooks");
+      }
+      if (DemoTour && typeof DemoTour.renderHelpPlaybooks === "function") {
+        DemoTour.renderHelpPlaybooks(getDemoHooks(), q);
+      }
+      if (DemoTour && typeof DemoTour.renderHelpAgents === "function") {
+        DemoTour.renderHelpAgents(getDemoHooks(), q);
+      }
+      renderHelpGlossary(q);
+    });
+    document.getElementById("focusLogForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!e.target.checkValidity()) {
+        e.target.reportValidity();
+        return;
+      }
+      const type = document.getElementById("focusType").value;
+      const hours = Number(document.getElementById("focusHours").value) || 0;
+      const note = document.getElementById("focusNote").value.trim();
+      mutateState(() => {
+        if (type === "validation") state.focusLog.validationHrs = Number((state.focusLog.validationHrs + hours).toFixed(2));
+        else state.focusLog.knowledgeHrs = Number((state.focusLog.knowledgeHrs + hours).toFixed(2));
+        state.focusLog.entries.unshift({ date: todayISO(), type, hours, note });
+      });
+      document.getElementById("focusLogDialog").close("save");
+    });
+
+    // Weekly Retrospection & Coherence Audit modals (v3.4)
+    document.getElementById("addWeeklyRetroBtn").addEventListener("click", () => {
+      const form = document.getElementById("weeklyRetroForm");
+      form.reset();
+      document.getElementById("retroWeek").value = todayISO();
+      const sel = document.getElementById("retroAuditId");
+      sel.innerHTML = (state.coherenceAudit || []).map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.title)}</option>`).join("");
+      document.getElementById("weeklyRetroDialog").showModal();
+    });
+    document.getElementById("weeklyRetroForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!e.target.checkValidity()) {
+        e.target.reportValidity();
+        return;
+      }
+      const convos = Number(document.getElementById("retroConvos").value) || 0;
+      const buildHrs = Number(document.getElementById("retroBuildHrs").value) || 0;
+      const auditId = document.getElementById("retroAuditId").value;
+      const excuse = document.getElementById("retroExcuse").value.trim();
+      const nextAction = document.getElementById("retroNextAction").value.trim();
+      const weekEnding = document.getElementById("retroWeek").value || todayISO();
+      mutateState(() => {
+        state.weeklyRetros = state.weeklyRetros || [];
+        state.weeklyRetros.unshift({
+          id: "retro-" + Date.now(),
+          weekEnding,
+          convos,
+          buildHrs,
+          auditId,
+          excuse,
+          nextAction
+        });
+        const target = (state.coherenceAudit || []).find((a) => a.id === auditId);
+        if (target && target.status === "OPEN") target.status = "CONFRONTED";
+      });
+      document.getElementById("weeklyRetroDialog").close("save");
+    });
+
+    document.getElementById("coherenceNoteForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const id = document.getElementById("coherenceEditId").value;
+      const status = document.getElementById("coherenceEditStatus").value;
+      const note = document.getElementById("coherenceEditNote").value.trim();
+      mutateState(() => {
+        const target = (state.coherenceAudit || []).find((a) => a.id === id);
+        if (target) {
+          target.status = status;
+          target.resolutionNote = note;
+        }
+      });
+      document.getElementById("coherenceNoteDialog").close("save");
+    });
+
+    // Quick view buttons
+    document.getElementById("quickViewSimBtn").addEventListener("click", () => {
+      document.getElementById("candidateQuickViewDialog").close();
+      if (quickViewCandidateId) loadSimulatorPreset(quickViewCandidateId);
+      switchTab("telemetry");
+    });
+    document.getElementById("quickViewRadarBtn").addEventListener("click", () => {
+      document.getElementById("candidateQuickViewDialog").close();
+      if (quickViewCandidateId) {
+        window.location.hash = `#/ideas/${encodeURIComponent(quickViewCandidateId)}`;
+      } else {
+        switchTab("ideas");
+      }
+    });
+
+    // Profile Calibrator
+    ["profSalesMotion", "profDomainScope", "profCashBridge", "profHandsOn"].forEach((id) => {
+      document.getElementById(id).addEventListener("change", () => {
+        mutateState(() => {
+          state.profile.salesMotion = document.getElementById("profSalesMotion").value;
+          state.profile.domainScope = document.getElementById("profDomainScope").value;
+          state.profile.cashBridge = document.getElementById("profCashBridge").value;
+          state.profile.handsOnStyle = document.getElementById("profHandsOn").value;
+        });
+      });
+    });
+
+    // Backup / Export / Import
+    const setStatus = (msg) => {
+      document.getElementById("dataActionStatus").textContent = msg;
+    };
+    const doBackup = async () => {
+      if (storageMode === "local-disk") {
+        await persistNow();
+        const res = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (res.ok) {
+          const out = await res.json();
+          setStatus(`SNAPSHOT_OK // ${out.path}`);
+          return;
+        }
+      }
+      downloadFile("aibo_backup.json", JSON.stringify(state, null, 2), "application/json");
+      setStatus("DOWNLOADED_JSON_BACKUP");
+    };
+    document.getElementById("headerSyncCacheBtn")?.addEventListener("click", async () => {
+      if (storageMode !== "local-disk") {
+        setSyncPill("warn", "OFFLINE_CACHE_ONLY");
+        return;
+      }
+      setSyncPill("warn", "SYNCING_SQLITE…");
+      await syncStateFromDisk({ forceRefresh: true });
+      const [freshMeta, freshCaps] = await Promise.all([loadMetaBundle(true), loadCapabilitiesManifest(true)]);
+      activeMeta = freshMeta || {};
+      activeCapabilities = freshCaps || null;
+      Engine.configureMeta(activeMeta);
+      if (Atlas && Atlas.configureMeta) Atlas.configureMeta(activeMeta);
+      if (Ecosystem && Ecosystem.configureMeta) Ecosystem.configureMeta(activeMeta);
+      renderAll();
+    });
+    document.getElementById("headerBackupBtn").addEventListener("click", doBackup);
+    document.getElementById("backupDiskBtn").addEventListener("click", doBackup);
+
+    document.getElementById("exportJsonBtn").addEventListener("click", () => {
+      downloadFile(`aibo_state_${todayISO()}.json`, JSON.stringify(state, null, 2), "application/json");
+      setStatus("EXPORTED_JSON");
+    });
+    document.getElementById("exportMdBtn").addEventListener("click", async () => {
+      const md = buildMarkdownSnapshot();
+      if (storageMode === "local-disk") {
+        const res = await fetch("/api/export-markdown", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ markdown: md })
+        });
+        if (res.ok) {
+          const out = await res.json();
+          setStatus(`EXPORTED_MD // ${out.path}`);
+        }
+      }
+      downloadFile(`Aibo_Snapshot_${todayISO()}.md`, md, "text/markdown");
+    });
+    document.getElementById("headerGeminiIngestBtn")?.addEventListener("click", () => {
+      if (DecisionUI) DecisionUI.openGeminiIngestModal(buildUiCtx(), null, getDecisionCallbacks());
+    });
+    document.getElementById("ovParallelModeBtn")?.addEventListener("click", () => {
+      if (DecisionUI) DecisionUI.filterState.overviewPlotMode = "parallel";
+      renderOverview();
+    });
+    document.getElementById("ovCluster2dModeBtn")?.addEventListener("click", () => {
+      if (DecisionUI) DecisionUI.filterState.overviewPlotMode = "cluster2d";
+      renderOverview();
+    });
+    document.getElementById("loadSampleSeedBtn")?.addEventListener("click", async () => {
+      if (storageMode !== "local-disk") return;
+      const res = await fetch("/api/decision/seed-sample", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (res.ok) {
+        await syncStateFromDisk({ forceRefresh: true });
+        if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+        renderAll();
+        setStatus("SAMPLE_SEED_LOADED // 4 ENTITIES READY");
+      }
+    });
+    document.getElementById("resetBlankSlateBtn")?.addEventListener("click", async () => {
+      if (storageMode !== "local-disk") return;
+      const res = await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (res.ok) {
+        await syncStateFromDisk({ forceRefresh: true });
+        if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+        renderAll();
+        setStatus("BLANK_SLATE_RESET // 0 RECORDS");
+      }
+    });
+    document.getElementById("importJsonInput").addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result));
+          if (!parsed || !Array.isArray(parsed.candidates)) {
+            setStatus("ERR // INVALID_JSON_SCHEMA");
+            return;
+          }
+          mutateState(() => {
+            state = mergeWithSeed(parsed);
+          });
+          setStatus("IMPORT_OK // PERSISTED");
+        } catch (err) {
+          setStatus("ERR // " + err.message);
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = "";
+    });
+  }
+
+  function renderHelpGlossary(filterText = "", scrollSection = "") {
+    const bodyEl = document.getElementById("helpGlossaryBody");
+    if (!bodyEl) return;
+    const q = String(filterText || "").trim().toLowerCase();
+
+    const tax = activeMeta.taxonomy || {};
+    const rubMeta = activeMeta.rubric || {};
+    const koMeta = activeMeta.knockouts || {};
+    const ecoMeta = activeMeta.ecosystemRules || {};
+    const narMeta = activeMeta.narrativePolicy || {};
+
+    const fieldRules = narMeta.fieldRules || narMeta.fieldMinimums || narMeta.minimums || {};
+    const fmtMin = (k, def) => {
+      const v = fieldRules[k];
+      if (typeof v === "number") return `>= ${v} chars`;
+      if (v && typeof v === "object" && (v.minLength !== undefined || v.minChars !== undefined || v.min !== undefined)) {
+        const mn = v.minLength ?? v.minChars ?? v.min;
+        const mx = v.maxLength ?? v.maxChars ?? v.max;
+        const itemsNote = v.minItems ? `, >= ${v.minItems} steps` : "";
+        return mx ? `${mn}–${mx} chars${itemsNote}` : `>= ${mn} chars${itemsNote}`;
+      }
+      return def;
+    };
+    const principles = Array.isArray(narMeta.plainEnglishPrinciples) && narMeta.plainEnglishPrinciples.length
+      ? narMeta.plainEnglishPrinciples.join(" ")
+      : "Every idea must be completely understandable on first read without looking up industry jargon on Google—explaining who does the work, why manual/imported incumbents fail, how our product operates step-by-step, and expanding every technical acronym inline on first use.";
+    const narCode = narMeta.coherenceRule?.code || "THIN_NARRATIVE";
+    const narrativeItems = [
+      {
+        title: narMeta.standardName || "Zero-Google-Required Plain-English Narrative Standard",
+        badge: "Text-First Readability",
+        desc: narMeta.description || "Enforces self-contained, plain-English problem, solution, and workflow explanations so an intelligent reader understands the domain, buyer pain, and exact product operation without searching Google."
+      },
+      {
+        title: "Plain-English & Acronym Expansion Principles",
+        badge: "Self-Contained Clarity",
+        desc: principles
+      },
+      {
+        title: "Required Narrative Field Minimums",
+        badge: "meta/narrative_policy.json",
+        desc: `Title (${fmtMin("name", "40–120 chars")}), Executive Summary whatItIs (${fmtMin("whatItIs", ">= 200 chars")}), Problem Solved (${fmtMin("dossier.problemSolved", ">= 320 chars")}), Solution & How It Works (${fmtMin("dossier.solutionDetail", ">= 380 chars")}), Physical Form (${fmtMin("dossier.physicalForm", ">= 100 chars")}), Customer Workflow (${fmtMin("dossier.customerWorkflow", ">= 140 chars, >= 2 steps")}), Replaces (${fmtMin("dossier.replaces", ">= 60 chars")}).`
+      },
+      {
+        title: `Text-First UI Hierarchy & ${narCode} Gate`,
+        badge: "Coherence Audit",
+        desc: `Idea Atlas previews, Cluster Cards, Quick View modals, and Workbench Section 00 display full readable titles and Problem + Solution narratives BEFORE numeric scores, radar SVGs, or economics. Incomplete ideas raise a ${narCode} coherence warning.`
+      }
+    ];
+
+    const rubricItems = (Engine.RUBRIC && Engine.RUBRIC.length ? Engine.RUBRIC : rubMeta.rubric || []).map((r) => {
+      const legacyAbbr = r.key.replace(/[a-z]/g, (ch, i) => (i < 4 ? ch.toUpperCase() : "")).slice(0, 8);
+      return {
+        title: `${r.shortLabel || r.label} (${r.key})`,
+        badge: `0–${r.max} pts · prev "${legacyAbbr}"`,
+        desc: `${r.label} [${r.group || ""}]. ${r.help || ""}`.trim()
+      };
+    });
+
+    const parallelItems = (tax.parallelAxes || []).map((ax) => ({
+      title: `${ax.label} (${ax.key})`,
+      badge: `${ax.min}..${ax.max} ${ax.unit || ""}`,
+      desc: `${ax.hint || ""}${ax.invert ? " (Inverted axis: top of rail is faster/lower risk.)" : ""}`
+    }));
+
+    const tierObj = rubMeta.verdictPolicies?.shopperTiers || {};
+    const tierItems = Object.entries(tierObj).map(([k, v]) => ({
+      title: `${v.label || k} (${k})`,
+      badge: `Action: ${v.shopAction || "REVIEW"}`,
+      desc: [
+        v.minRawScore !== undefined ? `Min Score ${v.minRawScore}` : "",
+        v.minEvidenceLevel !== undefined ? `Min L${v.minEvidenceLevel}` : "",
+        v.maxTimeToCashDays !== undefined ? `TTC <=${v.maxTimeToCashDays}d` : "",
+        Array.isArray(v.allowedConservativeAlive) ? `Conservative Floor: ${v.allowedConservativeAlive.join("/")}` : ""
+      ].filter(Boolean).join(" · ") || "Calibrated shopper triage bucket based on knockouts, constraints, evidence tier, and conservative survival."
+    }));
+
+    const evObj = rubMeta.evidenceTiers || {};
+    const evidenceItems = Object.values(evObj).map((t) => ({
+      title: t.label || t.code,
+      badge: `Cap ${t.cap}%`,
+      desc: `${t.promotionRule || ""} ${t.guidance || "(Evidence tier tracks desk vs. market grounding without locking research.)"}`
+    }));
+
+    const koItems = (koMeta.knockouts || []).map((k) => ({
+      title: `${k.id?.toUpperCase()}: ${k.label}`,
+      badge: "Hard Gate",
+      desc: k.question || k.description || k.label
+    }));
+
+    const econConceptItems = [
+      { title: "OP Break-Even", badge: "Year 1 Lean Burn", desc: "Monthly unit sales required to cover lean business overhead assuming $0 personal draw in Year 1." },
+      { title: "LIVING Floor", badge: "Month-13 Living Floor", desc: "Units/mo required to cover personal living floor + monthly business overhead." },
+      { title: "SAFE TARGET Income", badge: "Target Comfort Bracket", desc: "Units/mo required to sustain full target income plus monthly business burn." },
+      { title: "CONSERVATIVE_STRESS", badge: "Solo Volume Stress-Test", desc: "Recomputes monthly survival after capping targetMonthlyUnits to a realistic solo founder pace; >=12 u/mo targets trigger an optimistic-volume warning." },
+      { title: "CAR & MAX_UNRECOV_LOSS", badge: "Downside Floor", desc: "Capital at Risk (CAR = CapEx + initial inventory). Max Unrecoverable Loss deducts 3-month resale liquidation recovery to measure worst-case exit loss." },
+      { title: "Pareto Frontier (✦ Spotlight)", badge: "Non-Dominated Winners", desc: "Highlights ideas where no other visible candidate beats them on all plotted dimensions simultaneously." },
+      { title: "Asymmetry Ratio", badge: "12M Surplus / Max Loss", desc: "12-month operating net surplus divided by Max Unrecoverable Loss; measures cash upside per unit of capital at risk." },
+      { title: "IN_LIMITS vs OUT_OF_LIMITS", badge: "Constraint Classifier", desc: "Stage-1 solo boundary (within configured CapEx+inventory limit, <=180d speed, passes K1–K5) vs Stage-2 concepts preserved honestly." }
+    ];
+
+    const ecoDims = (ecoMeta.entityScoreDimensions || []).map((d) => ({
+      title: `${d.short || d.key}: ${d.label}`,
+      badge: `${d.min ?? 1}–${d.max ?? 5} scale`,
+      desc: d.description || `Ecosystem vendor/buyer scoring axis (${d.key}).`
+    }));
+
+    const sections = [
+      { id: "narrative", title: "00 // ZERO-GOOGLE-REQUIRED NARRATIVE POLICY (TEXT-FIRST STANDARD)", items: narrativeItems },
+      { id: "rubric", title: "01 // 9 FEASIBILITY RUBRIC CRITERIA (STORED vs HEURISTIC)", items: rubricItems },
+      { id: "axes", title: "02 // 6D PARALLEL ATLAS AXES", items: parallelItems },
+      { id: "verdicts", title: "03 // SHOPPER VERDICT TIERS & RECOMMENDED ACTIONS", items: tierItems },
+      { id: "evidence", title: "04 // EVIDENCE TIERS (L0–L4) & MOM-TEST GATE", items: evidenceItems },
+      { id: "knockouts", title: "05 // 5 HARD KNOCKOUT GATES (K1–K5)", items: koItems },
+      { id: "economics", title: "06 // ECONOMICS, RISK & PARETO CONCEPTS", items: econConceptItems },
+      {
+        id: "clustering",
+        title: "07 // CLUSTERING MODES, ORTHOGONAL TAGS & ECOSYSTEM 5-SCALE (P·R·S·M·L)",
+        items: [
+          { title: "10 Semantic Domain Clusters", badge: "CLUSTER_BY: semantic", desc: (tax.semanticClusters || []).map((c) => c.label).join(" · ") },
+          { title: "26 Orthogonal Filter Tags", badge: "domain / stack / channel / fit", desc: "Combine multiple #tags across Domain, Stack, Channel, and Fit to isolate matching ideas." },
+          { title: "Parametric Cells (Lxx-Ax-Gx)", badge: `${(tax.lenses || []).length}×${(tax.archetypes || []).length}×${(tax.geos || []).length} Matrix`, desc: "Domain Lens × Product Archetype × Go-to-Market Channel (configurable in meta/taxonomy.json)." },
+          ...ecoDims
+        ]
+      },
+      {
+        id: "resources",
+        title: "08 // CAPEX, RECURRING BoM, WORKING CAPITAL & RESOURCE REPOSITORY",
+        items: [
+          {
+            title: "One-Time CapEx & Equipment (resources.capexItems[])",
+            badge: "Category: equipment",
+            desc: "Upfront Gate 1–2 benches, fixtures, calibration scopes, and reusable tooling investments. Reconciles with econ.capex and tracks salvage resale recovery."
+          },
+          {
+            title: "Recurring Per-Unit BoM: Raw Materials & Components (resources.bomItems[])",
+            badge: "raw_material / component",
+            desc: "Per-unit raw materials (sheets, billets, enclosures) and off-the-shelf components (PSUs, SBCs, sensors, actuators). Reconciles with econ.landedBom and adds Outsourced Mfg, Pkg & Ship, and Scrap % to compute Variable Cost / Unit."
+          },
+          {
+            title: "Initial Inventory & Working Capital (resources.workingCapitalItems[])",
+            badge: "Category: working_capital",
+            desc: "Initial pilot safety stock, long-lead component buffers, and calibration spares reconciling with econ.initialInventory. Combined with CapEx to calculate Total Capital at Risk (CAR) and Max Unrecoverable Loss."
+          },
+          {
+            title: "Reconciliation with econ & COHERENCE_RESOURCE_ECON_DELTA",
+            badge: "meta/founder_constraints.json",
+            desc: "Itemized totals reconcile deterministically against econ.capex, econ.landedBom, and econ.initialInventory. Divergences above policy thresholds raise a COHERENCE_RESOURCE_ECON_DELTA warning in Idea Workbench and Atlas."
+          },
+          {
+            title: "Cross-Project Resource Repository & Dependent Project Count (resources / idea_resources)",
+            badge: "#/resources",
+            desc: "Normalizes resource items deterministically to res-<slug> keys across all ideas so shared equipment, raw materials, and components show exact dependent project counts and allow one-click drill-down to all dependent ideas."
+          },
+          {
+            title: "Legacy Aggregate Fallback & Backfill Gaps (gap_planner.py)",
+            badge: "Zero-Wipe Migration",
+            desc: "Existing legacy ideas without itemized resources render clean aggregate econ values without errors, while research/gap_planner.py flags them as backfill gaps for future Gemini research batches."
+          }
+        ]
+      },
+      {
+        id: "cache",
+        title: "09 // PERFORMANCE, 30-MIN CACHING & 100K-IDEA RENDERING",
+        items: [
+          {
+            title: "Server In-Memory SWR Cache (cache_store.py)",
+            badge: "TTL 30m · ETag + Gzip",
+            desc: "Pre-builds compact JSON + gzip bytes in RAM for /api/state, /api/resources, /api/clusters, and /api/meta. Returns stale RAM instantly (STALE-REVALIDATING) while refreshing in background if external 30-min backfills modify SQLite."
+          },
+          {
+            title: "Browser Persistent IndexedDB Cache (cache.js · AiboCacheV1)",
+            badge: "Async · Instant Paint",
+            desc: "Persists state, resource repository, and meta bundles asynchronously in IndexedDB (bypassing 5 MB synchronous localStorage limits) and compares ETags against /api/cache/status so reloads paint immediately without hanging."
+          },
+          {
+            title: "Lazy Active-Tab Rendering & Stratified SVG Budgeting",
+            badge: "100K-Idea Smooth UI",
+            desc: "Evaluates candidates once per state revision (with O(1) buyer/experiment maps and chunked background hydration >3,000 ideas), renders only the active tab, uses O(N log N) 2D Pareto, and bounds scatter/parallel SVG nodes cleanly."
+          }
+        ]
+      },
+      {
+        id: "v2knowledge",
+        title: "10 // AIBO V2: THOUGHTS, INTEREST FIT, ANTI-GOALS, VOI, LINKS & PATTERNS",
+        items: [
+          {
+            title: "Thought Inbox (thoughts)",
+            badge: "#/thoughts · 6 Kinds",
+            desc: "Frictionless capture for spark, observation, market_note, interest, question, and gemini_snippet items (status: raw | incubating | promoted | archived, energy 1–5). Promote directly or batch-synthesize with Gemini v1.1."
+          },
+          {
+            title: "Interest Fit & Personal Edge Calibration",
+            badge: "interest_fit 0..100",
+            desc: "Measures how strongly an opportunity overlaps your selfGraph.interests[] (neutral 50 when none configured) and adjusts personal_edge by +/-8 points so sustainable passion counts alongside skills and access."
+          },
+          {
+            title: "Anti-Goal Conflict Advisory (ANTI_GOAL_CONFLICT)",
+            badge: "Whole-Word >=4-Char Match",
+            desc: "Extracts lowercase tokens >=4 chars from selfGraph.antiGoals[] and matches exact word boundaries against opportunity text. Flags non-blocking dealbreaker warnings without false substring hits."
+          },
+          {
+            title: "Value-of-Information Priority Queue (VoI)",
+            badge: "#/overview Right Panel",
+            desc: "VoI = round(max(0.25, (pull + edge)/200) * riskWeight^2 * urgency * constraintFit * 100) / 10, where Contradicted = 1.6x, Unknown = 1.25x, Assumed = 0.85x, and constraintFit = 1.0 (or 0.45 if over limit)."
+          },
+          {
+            title: "Knowledge Graph Cross-Links (idea_links)",
+            badge: "8 Typed Relations",
+            desc: "Directed edges linking Ideas or Thoughts across synergy, builds_on, variant_of, prerequisite, shared_buyer, shared_tech, conflicts_with, and inspired_by (manual, gemini, or local_gemma origin)."
+          },
+          {
+            title: "Sweet-Spot Convergence & Constellation Patterns",
+            badge: "#/patterns · GET /api/patterns",
+            desc: "Deterministic portfolio intelligence scoring Interest x Edge x Pull convergence, recurring cross-entity #themes, reused leverage/resources, and blind-spot risk concentrations."
+          }
+        ]
+      }
+    ];
+
+    const html = sections
+      .map((sec) => {
+        const filtered = sec.items.filter((it) => {
+          if (!q) return true;
+          return `${it.title} ${it.badge} ${it.desc} ${sec.title}`.toLowerCase().includes(q);
+        });
+        if (!filtered.length) return "";
+        return `<section class="help-section" id="help-sec-${escapeHtml(sec.id)}">
+          <h3>${escapeHtml(sec.title)}</h3>
+          <div class="help-grid">
+            ${filtered
+              .map(
+                (it) => `<div class="help-term">
+                  <div class="help-term-head">
+                    <strong>${escapeHtml(it.title)}</strong>
+                    <span class="help-term-sub">${escapeHtml(it.badge || "")}</span>
+                  </div>
+                  <p>${escapeHtml(it.desc || "")}</p>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </section>`;
+      })
+      .filter(Boolean)
+      .join("");
+
+    bodyEl.innerHTML = html || `<p class="mono-dim">NO_GLOSSARY_MATCHES // CLEAR FILTER TO VIEW ALL SECTIONS</p>`;
+
+    if (scrollSection && !q) {
+      const target = document.getElementById(`help-sec-${scrollSection}`);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function setHelpTab(tabName = "quickstart") {
+    const valid = new Set(["quickstart", "playbooks", "agents", "glossary"]);
+    const active = valid.has(tabName) ? tabName : "quickstart";
+    const tabs = [
+      { key: "quickstart", btnId: "helpTabQuickstartBtn", bodyId: "helpQuickstartBody" },
+      { key: "playbooks", btnId: "helpTabPlaybooksBtn", bodyId: "helpPlaybooksBody" },
+      { key: "agents", btnId: "helpTabAgentsBtn", bodyId: "helpAgentsBody" },
+      { key: "glossary", btnId: "helpTabGlossaryBtn", bodyId: "helpGlossaryBody" }
+    ];
+    for (const t of tabs) {
+      const isAct = t.key === active;
+      const btn = document.getElementById(t.btnId);
+      const body = document.getElementById(t.bodyId);
+      if (btn) {
+        btn.classList.toggle("btn-primary", isAct);
+        btn.classList.toggle("btn-ghost", !isAct);
+        btn.setAttribute("aria-selected", isAct ? "true" : "false");
+      }
+      if (body) body.style.display = isAct ? "" : "none";
+    }
+    const q = document.getElementById("helpSearchInput")?.value || "";
+    if (DemoTour) {
+      if (active === "quickstart" && typeof DemoTour.renderHelpQuickstart === "function") {
+        DemoTour.renderHelpQuickstart(getDemoHooks());
+      } else if (active === "playbooks" && typeof DemoTour.renderHelpPlaybooks === "function") {
+        DemoTour.renderHelpPlaybooks(getDemoHooks(), q);
+      } else if (active === "agents" && typeof DemoTour.renderHelpAgents === "function") {
+        DemoTour.renderHelpAgents(getDemoHooks(), q);
+      }
+    }
+  }
+
+  function getDemoHooks() {
+    return {
+      getState: () => state,
+      buildUiCtx,
+      getDecisionCallbacks,
+      switchTab,
+      openGlobalSearch: () => {
+        if (KnowledgeUI && typeof KnowledgeUI.openGlobalSearchModal === "function") {
+          KnowledgeUI.openGlobalSearchModal(buildUiCtx(), getDecisionCallbacks());
+        }
+      },
+      openSelfGraphModal: () => {
+        if (DecisionUI && typeof DecisionUI.openSelfGraphModal === "function") {
+          DecisionUI.openSelfGraphModal(buildUiCtx(), getDecisionCallbacks());
+        }
+      },
+      openGemmaModal: () => openGemmaCorrelationModal(),
+      openGeminiIngest: (oppId = "") => {
+        if (DecisionUI && typeof DecisionUI.openGeminiIngestModal === "function") {
+          DecisionUI.openGeminiIngestModal(buildUiCtx(), oppId || null, getDecisionCallbacks());
+        }
+      },
+      reloadDecisionState: async () => {
+        if (storageMode === "local-disk") {
+          await syncStateFromDisk({ forceRefresh: true });
+        }
+        if (DecisionUI && state.selfGraph) {
+          DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+        }
+        renderAll();
+      },
+      loadExampleProject: async () => {
+        if (storageMode === "local-disk") {
+          const res = await fetch("/api/decision/seed-sample", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+            body: JSON.stringify({ actor: "founder" })
+          });
+          if (!res.ok) throw new Error(`Seed HTTP ${res.status}`);
+          await syncStateFromDisk({ forceRefresh: true });
+        } else {
+          const resp = await fetch("./data/sample_decision_seed.json", { cache: "no-store" });
+          const seedJson = await resp.json();
+          state = mergeWithSeed(seedJson);
+          saveStateLocal();
+        }
+        if (DecisionUI && state.selfGraph) {
+          DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+        }
+        renderAll();
+        setSyncPill("ok", "EXAMPLE PROJECT LOADED");
+      },
+      backupWorkspace: async () => {
+        if (storageMode === "local-disk") {
+          await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        }
+      },
+      resetToBlankSlate: async () => {
+        if (storageMode === "local-disk") {
+          const res = await fetch("/api/reset", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+            body: JSON.stringify({ actor: "founder" })
+          });
+          if (!res.ok) throw new Error(`Reset HTTP ${res.status}`);
+          await syncStateFromDisk({ forceRefresh: true });
+        } else {
+          state = createEmptyStateShell();
+          saveStateLocal();
+        }
+        if (DecisionUI && state.selfGraph) {
+          DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+        }
+        renderAll();
+        setSyncPill("ok", "BLANK SLATE READY (0 IDEAS)");
+      },
+      openHelpQuickstart: () => openHelpGlossary(""),
+      openHelpGlossaryTab: (sec = "") => openHelpGlossary(sec || "rubric")
+    };
+  }
+
+  function openHelpGlossary(sectionKey = "") {
+    const dlg = document.getElementById("helpGlossaryDialog");
+    if (!dlg) return;
+    const searchEl = document.getElementById("helpSearchInput");
+    if (searchEl) searchEl.value = "";
+    renderHelpGlossary("", sectionKey);
+    if (DemoTour) {
+      if (typeof DemoTour.renderHelpQuickstart === "function") DemoTour.renderHelpQuickstart(getDemoHooks());
+      if (typeof DemoTour.renderHelpPlaybooks === "function") DemoTour.renderHelpPlaybooks(getDemoHooks(), "");
+      if (typeof DemoTour.renderHelpAgents === "function") DemoTour.renderHelpAgents(getDemoHooks(), "");
+    }
+    const namedTabs = new Set(["quickstart", "playbooks", "agents", "glossary"]);
+    if (namedTabs.has(sectionKey)) setHelpTab(sectionKey);
+    else setHelpTab(sectionKey ? "glossary" : "quickstart");
+    if (!dlg.open) dlg.showModal();
+  }
+
+  window.VentureOpenHelp = openHelpGlossary;
+  window.VentureAppHooks = getDemoHooks;
+
+  function updateNavCounts() {
+    const focus = Engine.computeFocusMetrics(state);
+    const now = new Date();
+    const endStr = state.profile.runwayEnd || "2027-12-04";
+    const end = new Date(endStr + "T00:00:00");
+    const daysLeft = Math.max(0, Math.round((end - now) / 86400000));
+
+    document.getElementById("navTaskCount").textContent = String((state.experiments || []).length + (state.buyers || []).length);
+    document.getElementById("navFindCount").textContent = String((state.candidates || []).length);
+    const thCountEl = document.getElementById("navThoughtCount");
+    if (thCountEl) thCountEl.textContent = String((state.thoughts || []).filter((t) => t.status !== "archived").length);
+    const lkCountEl = document.getElementById("navLinkCount");
+    if (lkCountEl) lkCountEl.textContent = String((state.ideaLinks || []).length);
+    const resCountEl = document.getElementById("navResCount");
+    if (resCountEl) resCountEl.textContent = String(getCachedResourceRepo().length);
+    const ecoCountEl = document.getElementById("navEcoCount");
+    if (ecoCountEl) ecoCountEl.textContent = String((state.entities || []).length);
+    const grvCountEl = document.getElementById("navGraveyardCount");
+    if (grvCountEl) {
+      const grvCnt = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) === "killed").length;
+      grvCountEl.textContent = String(grvCnt);
+    }
+    document.getElementById("navDaysCount").textContent = `${daysLeft}D`;
+
+    const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
+    document.getElementById("headerPhaseLabel").textContent = `GATE_0 · ${focus.confirmedSignals}/3 L2`;
+    document.getElementById("headerPhasePct").textContent = `${gate0Pct}%`;
+    document.getElementById("headerPhaseBar").style.width = `${gate0Pct}%`;
+  }
+
+  function renderActiveView(route = parseHashRoute()) {
+    const tab = route.panelId;
+    if (DecisionUI) {
+      DecisionUI.renderConstraintFilterBar(buildUiCtx(), getDecisionCallbacks());
+    }
+    if (tab === "dashboard" && dirtyTabs.has("dashboard")) {
+      dirtyTabs.delete("dashboard");
+      renderOverview();
+    } else if (tab === "thoughts" && KnowledgeUI) {
+      dirtyTabs.delete("thoughts");
+      KnowledgeUI.renderThoughtsView(buildUiCtx(), getDecisionCallbacks());
+    } else if (tab === "patterns" && KnowledgeUI) {
+      dirtyTabs.delete("patterns");
+      KnowledgeUI.renderPatternsView(buildUiCtx(), getDecisionCallbacks());
+    } else if (tab === "graveyard" && DecisionUI) {
+      dirtyTabs.delete("graveyard");
+      DecisionUI.renderGraveyardView(buildUiCtx(), getDecisionCallbacks());
+    } else if (tab === "tasks" && dirtyTabs.has("tasks")) {
+      dirtyTabs.delete("tasks");
+      renderTasks();
+    } else if (tab === "ideas" && dirtyTabs.has("ideas")) {
+      dirtyTabs.delete("ideas");
+      renderFindings();
+    } else if (tab === "telemetry" && dirtyTabs.has("telemetry")) {
+      dirtyTabs.delete("telemetry");
+      renderTelemetry();
+    } else if (tab === "resources" && Resources) {
+      dirtyTabs.delete("resources");
+      Resources.renderResources(buildUiCtx());
+    } else if (tab === "ecosystem" && Ecosystem && dirtyTabs.has("ecosystem")) {
+      dirtyTabs.delete("ecosystem");
+      Ecosystem.renderEcosystem(buildUiCtx());
+    } else if (tab === "idea-detail" && IdeaDetail && activeIdeaDetailId) {
+      dirtyTabs.delete("idea-detail");
+      IdeaDetail.renderIdeaDetail(buildUiCtx(), activeIdeaDetailId);
+    }
+  }
+
+  function renderAll() {
+    updateNavCounts();
+    markAllTabsDirty();
+    renderActiveView(parseHashRoute());
+  }
+
+  async function refreshResearchCursor() {
+    const pill = document.getElementById("researchCursorPill");
+    if (!pill) return;
+    if (storageMode !== "local-disk") {
+      pill.textContent = "CURSOR: START LOCAL SERVER FOR LIVE TRACKING";
+      return;
+    }
+    try {
+      const res = await fetch("/api/research-cursor", { cache: "no-store" });
+      if (!res.ok) return;
+      const out = await res.json();
+      if (out && out.exists && out.cursor) {
+        const cur = out.cursor;
+        const tax = activeMeta.taxonomy || {};
+        const lenses = cur.lenses || tax.lenses || [];
+        const archetypes = cur.archetypes || tax.archetypes || [];
+        const geos = cur.geos || tax.geos || [];
+        const l = lenses[cur.nextLensIndex || 0]?.code || "L01";
+        const a = archetypes[cur.nextArchetypeIndex || 0]?.code || "A1";
+        const g = geos[cur.nextGeoIndex || 0]?.code || "G1";
+        const done = (cur.completedCells || []).length;
+        const totalCells = lenses.length && archetypes.length && geos.length ? lenses.length * archetypes.length * geos.length : 180;
+        pill.textContent = `CURSOR: RUN ${cur.runCount || 0} · NEXT ${l}-${a}-${g} · ${done}/${totalCells} CELLS`;
+      }
+    } catch (_) {}
+  }
+
+  async function boot() {
+    setupColorScheme();
+    setupDialogFallbacks();
+    setupAccessibleValidation();
+    setupNavigation();
+    bindGlobalEvents();
+
+    const [meta, serverHealth, , caps] = await Promise.all([loadMetaBundle(), checkServerHealth(), loadHygieneReport(), loadCapabilitiesManifest()]);
+    activeMeta = meta || {};
+    activeCapabilities = caps || null;
+    Engine.configureMeta(activeMeta);
+    if (Atlas && Atlas.configureMeta) Atlas.configureMeta(activeMeta);
+    if (Ecosystem && Ecosystem.configureMeta) Ecosystem.configureMeta(activeMeta);
+    hydrateMetaControls(activeMeta);
+
+    activeSeed = await loadSeedBundle(serverHealth);
+    const initMeta = await initStorage(serverHealth);
+    if (DecisionUI && state.selfGraph) {
+      DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
+    }
+    renderCircuitBreaker();
+    if (!window.location.hash) window.location.hash = "#/overview";
+    applyRoute(false);
+    updateNavCounts();
+    renderActiveView(parseHashRoute());
+    document.getElementById("simDraw").value = state.profile.monthlyDraw ?? 0;
+    document.getElementById("simLifeline").value = state.profile.livingFloorMonthly ?? 3000;
+    document.getElementById("simOverhead").value = state.profile.monthlyBusinessBurn ?? 500;
+    if (state.candidates[0]) {
+      loadSimulatorPreset(state.candidates[0].id);
+    }
+
+    // Background Stale-While-Revalidate sync + 30-min periodic poll for external backfills
+    if (initMeta && initMeta.needsBgRevalidate && storageMode === "local-disk") {
+      setSyncPill("warn", `SYNCING_BACKFILL… (${state.candidates.length} CACHED)`);
+      syncStateFromDisk({
+        background: true,
+        prevStateEtag: initMeta.prevStateEtag,
+        prevResEtag: initMeta.prevResEtag
+      });
+    }
+    refreshResearchCursor();
+    if (bgPollTimer) clearInterval(bgPollTimer);
+    bgPollTimer = setInterval(async () => {
+      if (storageMode !== "local-disk") return;
+      const st = await fetchServerCacheStatus();
+      const cached = CacheStore ? await CacheStore.get("state_snapshot") : null;
+      if (st?.stateEtag && cached?.etag !== st.stateEtag) {
+        syncStateFromDisk({ background: true, prevStateEtag: cached?.etag });
+      }
+    }, CACHE_TTL_MS);
+  }
+
+  boot();
+})();

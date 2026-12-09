@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+data/aibo.db
+data/aibo.db-wal
+data/aibo.db-shm
+data/backups/*.db
+data/aibo_snapshot.json
+data/aibo_snapshot.md
+data/hygiene_report.json
+research/batches/*.json
+!research/batches/.gitkeep
+!data/backups/.gitkeep

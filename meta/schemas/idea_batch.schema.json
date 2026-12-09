@@ -1,0 +1,344 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aibo.local/meta/schemas/idea_batch.schema.json",
+  "title": "Aibo Idea & Unified Onboarding Batch Schema",
+  "description": "Canonical JSON Schema for onboarding IN_LIMITS (product and meta) and OUT_OF_LIMITS idea candidates, with optional co-bundled ecosystem entities and idea-entity links.",
+  "type": "object",
+  "required": ["batchMeta", "candidates"],
+  "properties": {
+    "batchMeta": {
+      "type": "object",
+      "required": ["parametricCell", "generatedAt"],
+      "properties": {
+        "parametricCell": { "type": "string", "description": "e.g., L01-A1-G1, META-CORE, or MANUAL" },
+        "lens": { "type": "string" },
+        "archetype": { "type": "string" },
+        "geoMode": { "type": "string" },
+        "generatedAt": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "entities": {
+      "type": "array",
+      "description": "Optional ecosystem entities (Suppliers, Vendors, Distributors, Buyers, Integrators) processed BEFORE candidates and links.",
+      "items": { "$ref": "./entity_batch.schema.json#/$defs/entity" }
+    },
+    "links": {
+      "type": "array",
+      "description": "Optional explicit idea-entity links processed AFTER entities and candidates.",
+      "items": { "$ref": "./entity_batch.schema.json#/$defs/link" }
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "track",
+          "timeToCash",
+          "whatItIs",
+          "buyer",
+          "competitors",
+          "blackbox",
+          "moat",
+          "sra",
+          "riskCatch",
+          "knockouts",
+          "flags",
+          "scores",
+          "econ",
+          "resources",
+          "dossier"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(cand|meta|ref)-[a-z0-9-]+$",
+            "description": "Unique kebab-case slug prefixed with cand- (product), meta- (reusable platform/harness), or ref- (archived reference)."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 40,
+            "maxLength": 120,
+            "description": "Clear plain-English product title (40-120 chars) communicating what it is and who uses it."
+          },
+          "ideaKind": {
+            "type": "string",
+            "enum": ["product", "meta"],
+            "default": "product",
+            "description": "'product' = direct commercial offering; 'meta' = reusable platform, SDK, or multiplier asset powering multiple ideas."
+          },
+          "track": {
+            "type": "string",
+            "enum": [
+              "SaaS & Workflow",
+              "AI & Automation",
+              "Developer & Data Tools",
+              "Connected Hardware & IoT",
+              "Hybrid HW/SW System",
+              "Physical Product & Supply",
+              "Marketplace & Distribution",
+              "Tech-Enabled Service"
+            ]
+          },
+          "timeToCash": { "type": "string" },
+          "parametricCell": { "type": "string" },
+          "reviewStatus": {
+            "type": "string",
+            "enum": ["inbox", "shortlisted", "dismissed"],
+            "default": "inbox"
+          },
+          "outOfLimits": {
+            "type": "boolean",
+            "default": false,
+            "description": "Set true ONLY to explicitly force OUT_OF_LIMITS classification."
+          },
+          "limitStatus": {
+            "type": "string",
+            "enum": ["IN_LIMITS", "OUT_OF_LIMITS"],
+            "description": "Derived dynamically from K1-K5, profile mismatches, CapEx/Capital-at-Risk ceiling, and explicit outOfLimits."
+          },
+          "limitReasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "KNOCKOUT_FAILED",
+                "PROFILE_MISMATCH",
+                "CAPEX_ABOVE_CAP",
+                "CAPITAL_AT_RISK_ABOVE_CAP",
+                "EXPLICIT_OUT_OF_LIMITS"
+              ]
+            }
+          },
+          "whatItIs": {
+            "type": "string",
+            "minLength": 200,
+            "description": "Plain-English executive summary of what the product is, how it works, and what outcome it delivers (>=200 chars)."
+          },
+          "buyer": { "type": "string" },
+          "competitors": { "type": "string" },
+          "demandSupply": { "type": "string" },
+          "blackbox": { "type": "string" },
+          "moat": { "type": "string" },
+          "sra": { "type": "string" },
+          "riskCatch": { "type": "string" },
+          "deskPriceVerified": { "type": "boolean" },
+          "sources": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "semanticCluster": { "type": "string" },
+          "knockouts": {
+            "type": "object",
+            "required": ["k1", "k2", "k3", "k4", "k5"],
+            "properties": {
+              "k1": { "type": "boolean", "description": "Technical Feasibility & Stack Fit" },
+              "k2": { "type": "boolean", "description": "Capital Efficiency & Reversible Downside" },
+              "k3": { "type": "boolean", "description": "Regulatory & Liability Safe Entry" },
+              "k4": { "type": "boolean", "description": "Defensible Differentiation & Margin" },
+              "k5": { "type": "boolean", "description": "Fast Validation Cycle (<=30-60d)" }
+            }
+          },
+          "flags": {
+            "type": "object",
+            "properties": {
+              "requiresEnterpriseFieldSales": { "type": "boolean" },
+              "requiresDeepCustomRAndD": { "type": "boolean" },
+              "requiresPhysicalHardwareOps": { "type": "boolean" },
+              "requiresHighRegulatoryApproval": { "type": "boolean" },
+              "isSoftwareOrDigital": { "type": "boolean" },
+              "requiresBespokeServiceLabor": { "type": "boolean" }
+            }
+          },
+          "scores": {
+            "type": "object",
+            "required": [
+              "bleedingBudget",
+              "speedToCash",
+              "channelReach",
+              "unitEcon",
+              "blackBoxPurity",
+              "gate0SpeedCost",
+              "ipPilotFit",
+              "softwareAiMoat",
+              "volumeSafety"
+            ],
+            "properties": {
+              "bleedingBudget": { "type": "integer", "minimum": 0, "maximum": 20 },
+              "speedToCash": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "channelReach": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "unitEcon": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "blackBoxPurity": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "gate0SpeedCost": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "ipPilotFit": { "type": "integer", "minimum": 0, "maximum": 5 },
+              "softwareAiMoat": { "type": "integer", "minimum": 0, "maximum": 10 },
+              "volumeSafety": { "type": "integer", "minimum": 0, "maximum": 5 }
+            }
+          },
+          "econ": {
+            "type": "object",
+            "required": [
+              "sellPrice",
+              "landedBom",
+              "outsourcedMfg",
+              "pkgShip",
+              "scrapPct",
+              "capex",
+              "initialInventory",
+              "liquidationPct",
+              "targetMonthlyUnits"
+            ],
+            "properties": {
+              "sellPrice": { "type": "number", "minimum": 1, "maximum": 100000000 },
+              "landedBom": { "type": "number", "minimum": 0, "maximum": 100000000 },
+              "outsourcedMfg": { "type": "number", "minimum": 0, "maximum": 100000000 },
+              "pkgShip": { "type": "number", "minimum": 0, "maximum": 10000000 },
+              "scrapPct": { "type": "number", "minimum": 0, "maximum": 50 },
+              "capex": { "type": "number", "minimum": 0, "maximum": 100000000 },
+              "initialInventory": { "type": "number", "minimum": 0, "maximum": 100000000 },
+              "liquidationPct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "targetMonthlyUnits": { "type": "number", "minimum": 1, "maximum": 100000 }
+            }
+          },
+          "resources": {
+            "type": "object",
+            "description": "Itemized one-time CapEx/equipment investments, recurring per-unit raw materials/components/services (BoM), and optional initial inventory/working capital items reconciling with econ.",
+            "required": ["capexItems", "bomItems"],
+            "properties": {
+              "capexItems": {
+                "type": "array",
+                "minItems": 0,
+                "items": { "$ref": "#/$defs/resourceLineItem" }
+              },
+              "bomItems": {
+                "type": "array",
+                "minItems": 0,
+                "items": { "$ref": "#/$defs/resourceLineItem" }
+              },
+              "workingCapitalItems": {
+                "type": "array",
+                "minItems": 0,
+                "items": { "$ref": "#/$defs/resourceLineItem" }
+              }
+            }
+          },
+          "linkedEntities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["entityId", "relation"],
+              "properties": {
+                "entityId": { "type": "string", "minLength": 1 },
+                "relation": { "type": "string", "enum": ["supplier", "vendor", "distributor", "buyer", "integrator"] },
+                "sequenceStep": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1 },
+                "roleNote": { "type": "string" }
+              }
+            }
+          },
+          "dossier": {
+            "type": "object",
+            "required": [
+              "problemSolved",
+              "solutionDetail",
+              "physicalForm",
+              "customerWorkflow",
+              "replaces",
+              "ballpark",
+              "swot",
+              "launchRoadmap",
+              "preMortem",
+              "distributionEngine",
+              "fourRisks"
+            ],
+            "properties": {
+              "problemSolved": { "type": "string", "minLength": 320 },
+              "solutionDetail": { "type": "string", "minLength": 380 },
+              "physicalForm": { "type": "string", "minLength": 100 },
+              "customerWorkflow": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 2
+              },
+              "replaces": { "type": "string", "minLength": 60 },
+              "preMortem": { "type": "string" },
+              "distributionEngine": { "type": "string" },
+              "fourRisks": {
+                "type": "object",
+                "required": ["desirability", "viability", "feasibility", "channelSafety"],
+                "properties": {
+                  "desirability": { "type": "string", "enum": ["LOW", "MED", "HIGH"] },
+                  "viability": { "type": "string", "enum": ["LOW", "MED", "HIGH"] },
+                  "feasibility": { "type": "string", "enum": ["LOW", "MED", "HIGH"] },
+                  "channelSafety": { "type": "string", "enum": ["LOW", "MED", "HIGH"] }
+                }
+              },
+              "ballpark": {
+                "type": "object",
+                "required": ["gate0Cost", "gate0Time", "pilotPrice", "marginBand", "minBreakEven"],
+                "properties": {
+                  "gate0Cost": { "type": "string" },
+                  "gate0Time": { "type": "string" },
+                  "pilotPrice": { "type": "string" },
+                  "marginBand": { "type": "string" },
+                  "minBreakEven": { "type": "string" }
+                }
+              },
+              "swot": {
+                "type": "object",
+                "required": ["strengths", "weaknesses", "opportunities", "threats"],
+                "properties": {
+                  "strengths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                  "weaknesses": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                  "opportunities": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                  "threats": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+                }
+              },
+              "launchRoadmap": { "type": "array", "items": { "type": "string" }, "minItems": 3 },
+              "integrationSequence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["step", "phase", "partyRole", "detail"],
+                  "properties": {
+                    "step": { "type": "integer", "minimum": 1 },
+                    "phase": { "type": "string" },
+                    "partyRole": { "type": "string" },
+                    "detail": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "resourceLineItem": {
+      "type": "object",
+      "required": ["name", "category", "qty"],
+      "properties": {
+        "resourceId": { "type": "string", "pattern": "^res-[a-z0-9-]+$" },
+        "name": { "type": "string", "minLength": 2 },
+        "category": { "type": "string", "enum": ["equipment", "raw_material", "component", "working_capital"] },
+        "spec": { "type": "string" },
+        "qty": { "type": "number", "exclusiveMinimum": 0 },
+        "unit": { "type": "string", "default": "pcs" },
+        "unitCost": { "type": "number", "minimum": 0 },
+        "lineTotal": { "type": "number", "minimum": 0 },
+        "isOts": { "type": "boolean", "default": true },
+        "salvagePct": { "type": "number", "minimum": 0, "maximum": 100, "default": 50 },
+        "sourceUrl": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

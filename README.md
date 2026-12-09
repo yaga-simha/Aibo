@@ -1,0 +1,90 @@
+<p align="left">
+  <img src="assets/aibo-logo.svg" alt="Aibo — Partner #1" height="48" />
+</p>
+
+# Aibo (相棒) — Partner #1 · Entrepreneur Brain-to-Business OS
+
+**Turn scattered startup sparks, personal constraints, interests, and AI research into clear, evidence-backed decisions.** Aibo is a local-first Entrepreneur Decision Workbench built on SQLite (`data/aibo.db`), declarative rules (`meta/*.json`), a 3-mode bidirectional Gemini loop, and 16GB-ready offline Ollama Gemma correlation.
+
+---
+
+## Documentation Map (By Reader)
+
+| Reader / Role | Start With | What You'll Get |
+| :--- | :--- | :--- |
+| **Founder / New User (2 min)** | [HOW_TO_USE.md](HOW_TO_USE.md) | 60-second launch, UI tour, scenario chooser, shortcuts, and troubleshooting. |
+| **Specific Use Case / Workflow** | [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md) | 10 deep end-to-end recipes (UI + API/CLI) from brain dumps to offline privacy mode. |
+| **Architecture & Product Spec** | [SPEC.md](SPEC.md) | System vision, 6-entity data model, Pattern Engine, and non-negotiable invariants. |
+| **Companion Gemini Gem Setup** | [GEMINI_GEM_PROMPT.md](GEMINI_GEM_PROMPT.md) | Paste-ready system prompt + strict v1.0/v1.1 JSON Schema for any business domain. |
+| **AI Coding / Research Agents** | [AGENTS.md](AGENTS.md) · [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) | Complete REST API, SQLite schema, 6 MCP tools, deterministic formulas, and safety checks. |
+| **Batch Research Onboarding** | [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) | Dry-run batch validation, itemized BoM/CapEx standards, and offline Gemma commands. |
+
+---
+
+## Super-Simple Quick Start
+
+1. **Launch Aibo** (100% Python stdlib + zero external runtime dependencies):
+   ```bash
+   ./start.sh
+   # or: python3 server.py --port 8790 (or double-click start_aibo.command)
+   ```
+   Open **`http://127.0.0.1:8790/`** in your browser.
+2. **Explore in 1 Click (`▶ Demo` or `?`):**
+   - Click **`▶ Demo`** to pick from **4 interactive guided tracks** (*Full Brain-to-Business 9-step*, *Overwhelmed Brain Dump*, *Stress-Test 1 Flagship Idea*, or *Compare Models & Offline Gemma*) backed by a safe 4-idea Example Project.
+   - Click **`?`** for the **4-tab Help & Guide Center** (*Start Here*, *Use Cases*, *AI, Gemma & API*, and *Glossary & Formulas*).
+3. **Top-Bar Workspace Map:**
+   - **6 Primary Views:** `Overview` (6D Parallel Axes + `#1` Next-Best Action) · `Thoughts` · `Ideas` · `Patterns` (Constellation Graph + `Interest × Edge × Pull` Sweet Spots) · `Tasks` · `Graveyard`.
+   - **Global Actions:** `⌘K Search` · `+ Ingest` · `▶ Demo` · `?` · `⋯` (`Resources Repository`, `Buyers & Ecosystem`, `Runway & Telemetry`, `✦ Local Gemma (Ollama)`, theme, sync, backup).
+4. **Reset or Reload the Example Anytime:**
+   ```bash
+   python3 scripts/seed_sample_data.py --reset   # Clean 0-record blank slate
+   python3 scripts/seed_sample_data.py --apply   # Load the 5-thought / 4-idea Example Project
+   ```
+
+---
+
+## Local Offline Gemma Setup (16GB MacBook Pro Ready)
+
+Run semantic clustering, Buyer-Problem Wedges, cross-idea synergies (`0.72 < cos <= 0.88`), duplicate checks (`cos > 0.88`), resource families (`cos > 0.82`), and knockout pre-screening with zero cloud calls:
+
+```bash
+ollama serve
+ollama pull embeddinggemma:300m-qat-q8_0   # ~0.4 GB quantized embedder
+ollama pull gemma4:e4b                      # ~5.5 GB Edge 4B (or gemma3:4b-it-qat / gemma4:e2b)
+```
+
+- **RAM Profiles:** `compact_16gb` (sequential model unload, 4K context), `balanced_24gb`, `full_32gb_plus`, or `auto` detection.
+- **Supported Gemma Variants:** `gemma4`, `gemma4:e4b`, `gemma4:e2b`, `gemma3:4b-it-qat`, `gemma3:4b-it-q4_K_M`, `gemma3:12b-it-qat`, `gemma3n:e4b`, `gemma2:2b-instruct-q4_K_M`, plus `embeddinggemma:300m-qat-q8_0` / `embeddinggemma:300m-qat-q4_0`.
+- Trigger via **`⋯ → ✦ Local Gemma`** in the UI, or CLI:
+  ```bash
+  python3 scripts/gemma_correlate.py --profile compact_16gb --dry-run
+  ```
+
+---
+
+## Core Repository Architecture
+
+| File / Directory | Purpose |
+| :--- | :--- |
+| `meta/*.json`, `meta/schemas/*.json` | Declarative defaults (`USD` `$`), knockouts `K1–K5`, 9-criterion rubric, narrative policy, taxonomy, Gemini v1.0/v1.1 & batch schemas. |
+| `meta_loader.py` & `engine.js` | Parity-locked (`maxDiff: 0`) MCDA (`personal_edge`, `market_pull`, `confidence`, `effort`, `interest_fit`), `VoI` ranking, whole-word `ANTI_GOAL_CONFLICT`, 3-tier break-even. |
+| `db.py` & `domain_service.py` | SQLite WAL persistence (`data/aibo.db`), atomic snapshots, 6-entity coordination, `search_workspace()`, `analyze_patterns()`, Thought promotion, Cross-Links. |
+| `gemini_bridge.py` | Context-In prompt compiler (Gap, Spark Synthesis, Portfolio Patterns), fenced JSON parser, schema validator, contradiction detector, atomic commit. |
+| `server.py` & `cache_store.py` | Stdlib HTTP server (port `8790`), REST endpoints, and 30-min SWR memory/gzip cache. |
+| `scripts/local_hygiene.py`, `scripts/gemma_correlate.py` | Local Ollama Gemma correlation engine & non-destructive audit attachment. |
+| `scripts/aibo_mcp.py` | Stdio JSON-RPC 2.0 MCP server (`vos_get_capabilities`, `vos_query_ideas`, `vos_get_idea_dossier`, `vos_log_belief_update`, `vos_log_buyer_signal`, `vos_get_agent_runs`). |
+| `research/ingest_ideas.py`, `research/gap_planner.py` | Strict schema batch ingestor & 6D coverage gap prompt planner. |
+| `index.html`, `app.js`, `decision_ui.js`, `knowledge_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js` | Browser workbench (6 primary tabs, 4-tab Help Center, Multi-Track Demo Tour, `⌘K` Command Palette, SVG Constellation Graph, 6D Parallel Axes, 3-Tier Kill-Sheet). |
+
+---
+
+## Verification Suite
+
+```bash
+python3 db.py --verify
+python3 scripts/check_meta_coherence.py
+node tests/test_engine_parity.mjs
+python3 -W default -m unittest discover -s tests -v
+python3 scripts/aibo_mcp.py --self-test
+./scripts/verify_and_backup.sh
+```

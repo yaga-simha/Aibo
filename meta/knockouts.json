@@ -1,0 +1,56 @@
+{
+  "version": "1.0.0",
+  "description": "Generic hard knockouts (K1-K5) and first-class IN_LIMITS / OUT_OF_LIMITS classification policy for Aibo.",
+  "knockouts": [
+    {
+      "id": "k1",
+      "short": "K1 · Technical Feasibility & Stack Fit",
+      "title": "Buildable Within Team Capabilities & Proven Components",
+      "pass": "Can be built reliably using proven frameworks, APIs, off-the-shelf hardware modules, or standard fabrication within current team skills.",
+      "kill": "Depends on unproven fundamental science, speculative deep-R&D breakthroughs, or unobtainable tooling."
+    },
+    {
+      "id": "k2",
+      "short": "K2 · Capital Efficiency & Reversible Downside",
+      "title": "Fits Stage-Gate Budget With Recoverable Assets",
+      "pass": "Initial setup and inventory stay within the configured stage-gate capital ceiling with modular, repurposable assets.",
+      "kill": "Requires heavy non-recoverable upfront CapEx or locked inventory exceeding the venture capital ceiling."
+    },
+    {
+      "id": "k3",
+      "short": "K3 · Regulatory & Liability Safe Entry",
+      "title": "Safe Pilot Entry Without Multi-Year Licensing Blocks",
+      "pass": "Can enter via low-liability pilot workflows without multi-year statutory certifications or catastrophic Day-1 operational risk.",
+      "kill": "Blocked on Day 1 by mandatory multi-year regulatory approvals or uninsurable safety-critical failure liability."
+    },
+    {
+      "id": "k4",
+      "short": "K4 · Defensible Differentiation & Margin",
+      "title": "Clear Workflow, Data, Product, or Distribution Moat",
+      "pass": "Delivers durable switching costs, proprietary workflow integration, specialized hardware/software coupling, or distribution advantage.",
+      "kill": "Undifferentiated commodity resale or trivial wrapper with zero pricing power or defensibility."
+    },
+    {
+      "id": "k5",
+      "short": "K5 · Fast Validation Cycle (<=30-60d)",
+      "title": "Tangible Prototype, Pilot, or Revenue Signal Within 30-60 Days",
+      "pass": "Core riskiest assumption can be falsified with a low-cost Gate-0 test and customer signal inside 30-60 days.",
+      "kill": "Requires >6 months of unpaid development before any falsifiable market or technical signal."
+    }
+  ],
+  "limitPolicy": {
+    "maxInLimitCapex": 25000,
+    "maxInLimitCapitalAtRisk": 25000,
+    "maxIngestableCapex": 10000000,
+    "requireAllKnockoutsPass": true,
+    "requireZeroProfileMismatches": true,
+    "limitStatuses": ["IN_LIMITS", "OUT_OF_LIMITS"],
+    "outOfLimitsReasons": {
+      "KNOCKOUT_FAILED": "Fails one or more hard knockouts (K1-K5)",
+      "PROFILE_MISMATCH": "Triggers founder profile constraint mismatch flag(s)",
+      "CAPEX_ABOVE_CAP": "Upfront CapEx exceeds baseline capital ceiling",
+      "CAPITAL_AT_RISK_ABOVE_CAP": "CapEx + Initial Inventory exceeds baseline capital ceiling",
+      "EXPLICIT_OUT_OF_LIMITS": "Explicitly marked OUT_OF_LIMITS by author/agent"
+    }
+  }
+}

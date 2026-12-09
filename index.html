@@ -1,0 +1,2003 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <script>
+    try {
+      var savedScheme = localStorage.getItem("aibo_color_scheme");
+      document.querySelector('meta[name="color-scheme"]').content = savedScheme || "dark";
+      var effDark = !savedScheme || savedScheme === "dark" || (savedScheme === "light dark" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = effDark ? "dark" : "light";
+    } catch (_) {}
+  </script>
+  <title>AIBO // PARTNER #1 — Entrepreneur Copilot &amp; Feasibility Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="console-shell">
+    <!-- TOP HEADER -->
+    <header class="telemetry-bar" aria-label="Primary Navigation Header">
+      <div class="bar-left">
+        <div class="codename-block">
+          <span class="codename-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="16" height="16" fill="none">
+              <path d="M32 13L15 49M32 13L49 49" stroke="currentColor" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M23.2 38.4H40.8" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
+              <circle cx="32" cy="28.4" r="3.2" fill="currentColor"/>
+            </svg>
+          </span>
+          <div class="codename-title">Aibo</div>
+        </div>
+
+        <div class="status-chip" id="syncPill" role="status" aria-live="polite" title="SQLite storage status">
+          <span class="status-led" aria-hidden="true"></span>
+          <span id="syncPillText" class="mono">BOOTING…</span>
+        </div>
+      </div>
+
+      <nav class="view-tabs" id="navList" aria-label="Primary Views">
+        <button class="view-tab active" type="button" data-tab="dashboard" data-route="#/overview" aria-current="page">
+          <span>Overview</span>
+        </button>
+        <button class="view-tab" type="button" data-tab="thoughts" data-route="#/thoughts">
+          <span>Thoughts</span>
+          <span class="tab-count mono" id="navThoughtCount">0</span>
+        </button>
+        <button class="view-tab" type="button" data-tab="ideas" data-route="#/ideas">
+          <span>Ideas</span>
+          <span class="tab-count mono" id="navFindCount">0</span>
+        </button>
+        <button class="view-tab" type="button" data-tab="patterns" data-route="#/patterns">
+          <span>Patterns</span>
+          <span class="tab-count mono" id="navLinkCount">0</span>
+        </button>
+        <button class="view-tab" type="button" data-tab="tasks" data-route="#/tasks">
+          <span>Tasks</span>
+          <span class="tab-count mono" id="navTaskCount">0</span>
+        </button>
+        <button class="view-tab" type="button" data-tab="graveyard" data-route="#/graveyard">
+          <span>Graveyard</span>
+          <span class="tab-count mono" id="navGraveyardCount">0</span>
+        </button>
+      </nav>
+
+      <div class="bar-right">
+        <button class="btn btn-sm btn-ghost mono" id="headerSearchBtn" type="button" title="Search across Thoughts, Ideas, Evidence &amp; Graveyard (⌘K or /)">⌘K Search</button>
+        <button class="btn btn-sm btn-primary" id="headerGeminiIngestBtn" type="button" title="Paste or drop structured Gemini research JSON">+ Ingest</button>
+        <button class="btn btn-sm btn-ghost" id="headerDemoBtn" type="button" title="Start Interactive 7-Step Guided Demo Tour">▶ Demo</button>
+        <button class="btn btn-sm btn-ghost" id="headerHelpBtn" type="button" title="Open Simple 5-Step How-to-Use Guide &amp; Glossary">?</button>
+        <details class="header-overflow-menu" id="headerMoreMenu">
+          <summary class="btn btn-sm btn-ghost" title="Resources, Ecosystem, Telemetry, Local Gemma, Theme &amp; Backup" aria-label="More Tools">⋯</summary>
+          <div class="header-more-dropdown">
+            <div class="more-menu-section-lbl mono">WORKSPACE VIEWS</div>
+            <button class="more-menu-item more-menu-nav" type="button" data-more-tab="resources">
+              <span>📦 Resources Repository</span>
+              <span class="tab-count mono" id="navResCount">0</span>
+            </button>
+            <button class="more-menu-item more-menu-nav" type="button" data-more-tab="ecosystem">
+              <span>🌐 Buyers &amp; Ecosystem</span>
+              <span class="tab-count mono" id="navEcoCount">0</span>
+            </button>
+            <button class="more-menu-item more-menu-nav" type="button" data-more-tab="telemetry">
+              <span>📊 Runway &amp; Telemetry</span>
+              <span class="tab-count mono" id="navDaysCount">--D</span>
+            </button>
+            <div class="more-menu-divider"></div>
+            <div class="more-menu-section-lbl mono">TOOLS</div>
+            <button class="more-menu-item" id="headerGemmaBtn" type="button">✦ Local Gemma (Ollama)</button>
+            <button class="more-menu-item" id="headerThemeBtn" type="button" aria-label="Toggle Light or Dark color scheme">☀ Light Mode</button>
+            <button class="more-menu-item" id="headerLogFocusBtn" type="button">+ Log Focus Time</button>
+            <button class="more-menu-item" id="headerSyncCacheBtn" type="button">↻ Sync from SQLite</button>
+            <button class="more-menu-item" id="headerBackupBtn" type="button">↓ Backup Snapshot</button>
+            <div class="more-menu-divider"></div>
+            <div class="more-menu-phase">
+              <div class="phase-mini-head mono">
+                <span id="headerPhaseLabel">GATE_0 · VALIDATION</span>
+                <span id="headerPhasePct">0%</span>
+              </div>
+              <div class="hairline-track" aria-hidden="true">
+                <div class="hairline-fill" id="headerPhaseBar"></div>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <!-- PERSISTENT SELF-GRAPH CONSTRAINT FILTER BAR -->
+    <section class="constraint-filter-bar" id="constraintFilterBar" aria-label="Self-Graph Constraint Filter Bar"></section>
+
+    <main class="console-main" id="mainContent">
+      <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+      <section class="tab-panel active" id="tab-dashboard" aria-labelledby="overviewHeading">
+        <div class="section-head section-head-compact">
+          <div>
+            <h1 id="overviewHeading">Decision Overview</h1>
+          </div>
+          <div class="head-actions">
+            <span class="mono-pill" id="overviewClockPill">RUNWAY: --D</span>
+            <button class="btn btn-sm btn-ghost" id="overviewLogBeliefBtn" type="button" title="Log a real-world buyer contradiction, vendor quote shock, or field surprise">+ Log Belief</button>
+            <button class="btn btn-sm btn-primary" id="dashStartActionBtn" type="button">Tasks →</button>
+          </div>
+        </div>
+
+        <div id="welcomeQuickstartBar"></div>
+
+        <!-- HERO WORKSPACE ABOVE THE FOLD: 6D PARALLEL AXES + NEXT-BEST-ACTION QUEUE -->
+        <div class="grid-main-side mt-12">
+          <section class="panel" aria-labelledby="matrixTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="matrixTitle">6D Parallel Axes <span class="mono-dim" id="ovMatrixCountTag"></span></h2>
+                <p class="panel-sub">Higher curves fit stronger · Dashed strands breach active limits · Click any strand for Kill Tree.</p>
+              </div>
+              <div class="head-actions">
+                <div class="filter-group" role="group" aria-label="Overview Plot Mode">
+                  <button type="button" class="btn btn-sm btn-primary" id="ovParallelModeBtn" aria-pressed="true">6D Axes</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="ovCluster2dModeBtn" aria-pressed="false">2D Cluster</button>
+                </div>
+                <div class="zoom-group mono" id="ovClassicZoomGroup" style="display:none">
+                  <button type="button" class="btn btn-sm btn-ghost mono" id="ovZoomIn" title="Zoom in">+</button>
+                  <button type="button" class="btn btn-sm btn-ghost mono" id="ovZoomOut" title="Zoom out">−</button>
+                  <button type="button" class="btn btn-sm btn-ghost mono" id="ovZoomReset" title="Reset view">1×</button>
+                </div>
+                <a class="btn btn-sm btn-ghost" href="#/ideas">Full Atlas →</a>
+              </div>
+            </div>
+            <div class="ov-matrix-controls hidden" id="ovClassicMatrixControls">
+              <label class="select-field mono"><span>X</span>
+                <select id="ovMatrixX">
+                  <option value="rawScore">FEASIBILITY (0–100)</option>
+                  <option value="grossMarginPct">GROSS MARGIN %</option>
+                  <option value="timeToCashDays">TIME TO CASH (D)</option>
+                  <option value="capitalAtRiskK">RISK CAPITAL ($k)</option>
+                  <option value="moat">SW/AUTO MOAT</option>
+                </select>
+              </label>
+              <label class="select-field mono"><span>Y</span>
+                <select id="ovMatrixY">
+                  <option value="grossMarginPct">GROSS MARGIN %</option>
+                  <option value="effectiveReadiness">EVIDENCE READINESS %</option>
+                  <option value="annualSurplusK">12-MO SURPLUS ($k)</option>
+                  <option value="rawScore">FEASIBILITY (0–100)</option>
+                  <option value="channelReach">CHANNEL REACH</option>
+                </select>
+              </label>
+              <label class="select-field mono"><span>COLOR</span>
+                <select id="ovMatrixColor">
+                  <option value="track">TECH ARCHETYPE</option>
+                  <option value="lens">DOMAIN LENS (L01–L12)</option>
+                  <option value="review">TRIAGE STATUS</option>
+                  <option value="evidence">EVIDENCE TIER</option>
+                </select>
+              </label>
+            </div>
+            <div class="matrix-wrap mt-8" id="matrixContainer"></div>
+            <div class="ov-hover-bar mono mt-8" id="ovMatrixHoverBar" aria-live="polite">HOVER ANY STRAND TO INSPECT DIMENSIONS · CLICK TO OPEN KILL TREE</div>
+          </section>
+
+          <section class="panel" aria-labelledby="queueTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="queueTitle">Next-Best Action</h2>
+                <p class="panel-sub">Highest-leverage gap to research or test next.</p>
+              </div>
+            </div>
+            <ol class="vector-list" id="actionQueueList"></ol>
+
+            <div class="panel-rule"></div>
+            <div class="subhead mono">ACTIVE LIMITS</div>
+            <div class="chip-grid mt-8" id="dashProfileChips"></div>
+          </section>
+        </div>
+
+        <!-- LOW-PROFILE 4-METRIC SUMMARY STRIP -->
+        <div class="kpi-strip kpi-strip-sleek mt-16" id="dashKpiGrid">
+          <article class="kpi-tile">
+            <div class="kpi-top">
+              <span class="kpi-label">Focus</span>
+              <span class="kpi-tag mono" id="kpiFocusTag">0%</span>
+            </div>
+            <div class="kpi-val mono" id="kpiFocusVal">0%</div>
+            <div class="kpi-meta" id="kpiFocusMeta">0 touches · 0h study</div>
+            <svg class="sparkline-svg" viewBox="0 0 180 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="spark-area spark-cyan-area" id="sparkFocusArea"></path>
+              <path class="spark-line spark-cyan" id="sparkFocusLine"></path>
+            </svg>
+          </article>
+
+          <article class="kpi-tile">
+            <div class="kpi-top">
+              <span class="kpi-label">Top Readiness</span>
+              <span class="kpi-tag mono" id="kpiReadyTag">L0 CAP</span>
+            </div>
+            <div class="kpi-val mono" id="kpiReadyVal">0%</div>
+            <div class="kpi-meta" id="kpiReadyMeta">Add an idea to begin</div>
+            <svg class="sparkline-svg" viewBox="0 0 180 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="spark-area spark-amber-area" id="sparkReadyArea"></path>
+              <path class="spark-line spark-amber" id="sparkReadyLine"></path>
+            </svg>
+          </article>
+
+          <article class="kpi-tile">
+            <div class="kpi-top">
+              <span class="kpi-label">Capital Pool</span>
+              <span class="kpi-tag mono" id="kpiCashTag">$25k</span>
+            </div>
+            <div class="kpi-val mono" id="kpiCashVal">$25.0k</div>
+            <div class="kpi-meta" id="kpiCashMeta">Dedicated venture capital</div>
+            <svg class="sparkline-svg" viewBox="0 0 180 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="spark-area spark-emerald-area" id="sparkCashArea"></path>
+              <path class="spark-line spark-emerald" id="sparkCashLine"></path>
+            </svg>
+          </article>
+
+          <article class="kpi-tile">
+            <div class="kpi-top">
+              <span class="kpi-label">Buyer Signals</span>
+              <span class="kpi-tag mono" id="kpiSignalTag">0/3 L2</span>
+            </div>
+            <div class="kpi-val mono" id="kpiSignalVal">0 / 10</div>
+            <div class="kpi-meta" id="kpiSignalMeta">0 active tests</div>
+            <svg class="sparkline-svg" viewBox="0 0 180 38" preserveAspectRatio="none" aria-hidden="true">
+              <path class="spark-area spark-cyan-area" id="sparkSignalArea"></path>
+              <path class="spark-line spark-cyan" id="sparkSignalLine"></path>
+            </svg>
+          </article>
+        </div>
+
+        <!-- COLLAPSIBLE SECONDARY TELEMETRY & PHASE TRACKER (KEEPS MAIN SCREEN CALM) -->
+        <details class="more-telemetry-drawer mt-16" id="moreTelemetryDrawer">
+          <summary>
+            <span>More Telemetry, Gate Sequence &amp; Harness Metrics</span>
+            <span class="mono-dim" id="funnelSummaryPill">LOCK: NONE</span>
+          </summary>
+          <div class="more-telemetry-body">
+            <div class="telemetry-notice" id="focusAlertBanner" role="status"></div>
+            <div class="harness-strip mt-12" id="overviewHarnessStrip"></div>
+            <section class="panel mt-12" aria-labelledby="phaseTrackerTitle">
+              <div class="panel-head">
+                <div>
+                  <h2 id="phaseTrackerTitle">Phase Progression</h2>
+                  <p class="panel-sub">Click any stage to jump to its workspace view.</p>
+                </div>
+              </div>
+              <div class="phase-stepper" id="phaseStepper"></div>
+            </section>
+            <section class="panel mt-12" id="coPilotContractPanel" aria-labelledby="coPilotContractTitle"></section>
+          </div>
+        </details>
+      </section>
+
+      <!-- ==================== VIEW 1B: THOUGHT INBOX (#/thoughts) ==================== -->
+      <section class="tab-panel" id="tab-thoughts" aria-labelledby="thoughtsHeading">
+        <div id="thoughtsViewHost"></div>
+      </section>
+
+      <!-- ==================== VIEW 1C: PATTERNS & KNOWLEDGE GRAPH (#/patterns) ==================== -->
+      <section class="tab-panel" id="tab-patterns" aria-labelledby="patternsHeading">
+        <div id="patternsViewHost"></div>
+      </section>
+
+      <!-- ==================== VIEW 2: TASKS (EXECUTION MATRIX) ==================== -->
+      <section class="tab-panel" id="tab-tasks" aria-labelledby="tasksHeading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow mono">SYS.02 // TASK EXECUTION MATRIX · KILL-TESTS &amp; BUYER OUTREACH</div>
+            <h1 id="tasksHeading">Task Execution Matrix</h1>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-ghost mono" id="tasksLogBeliefBtn" type="button" title="Log a real-world buyer contradiction, vendor quote shock, or field surprise">+ LOG_BELIEF</button>
+            <button class="btn btn-ghost mono" id="addExperimentBtn" type="button">+ NEW_KILL_TEST</button>
+            <button class="btn btn-primary mono" id="addBuyerBtn" type="button">+ ADD_BUYER</button>
+          </div>
+        </div>
+
+        <!-- COMPACT LIVE METRIC BAR FOR TASKS -->
+        <div class="task-stat-bar mono" id="taskStatBar"></div>
+
+        <details class="view-guide">
+          <summary>
+            <span class="view-guide-title">TASKS_GUIDE // Kill-Tests, Mom-Test Outreach &amp; Circuit Breaker</span>
+            <span class="mono-dim">HOW TO USE</span>
+          </summary>
+          <div class="view-guide-body">
+            <div class="guide-grid">
+              <div class="guide-item"><strong>1. PRI &amp; CLICK-TO-ADVANCE</strong>Rows sort by execution leverage (<code>PRI</code> = P1/P2/P3). Click any status badge to advance Kill-Tests (<code>Queued → Running → Passed/Killed</code>) or Outreach (<code>Not Sent → Sent → Pain/LOI</code>).</div>
+              <div class="guide-item"><strong>2. STRICT MOM-TEST CHECKS</strong>Open <code>EDIT</code> on a buyer to record past spend &amp; concrete commitments—polite compliments stay flagged <code>SOFT_COMPLIMENT</code> so you stay honest.</div>
+              <div class="guide-item"><strong>3. TEMPLATES &amp; EFFORT LEDGER</strong>Expand <code>Outreach Templates</code> below for Vendor Quote, Proof-First Async, and Value-Add Distribution templates, and log research, tooling, and field learnings in the <code>Effort Ledger</code> and <code>Belief Log</code>.</div>
+              <div class="guide-item"><strong>4. CIRCUIT BREAKER GUARDRAIL</strong>Check all items in the collapsible <code>Pre-Deep-Dive Circuit Breaker</code> below before spending &gt;2h on CAD/research for any idea.</div>
+            </div>
+          </div>
+        </details>
+
+        <!-- FILTER & CONTROL TOOLBAR -->
+        <div class="toolbar mt-12">
+          <div class="filter-group" id="taskFilterPills" role="group" aria-label="Filter tasks">
+            <button type="button" class="filter-btn active mono" data-task-filter="shortlist">SHORTLIST</button>
+            <button type="button" class="filter-btn mono" data-task-filter="kill-test">KILL_TESTS</button>
+            <button type="button" class="filter-btn mono" data-task-filter="outreach">OUTREACH</button>
+            <button type="button" class="filter-btn mono" data-task-filter="open">OPEN</button>
+            <button type="button" class="filter-btn mono" data-task-filter="active">IN_PROGRESS</button>
+            <button type="button" class="filter-btn mono" data-task-filter="verified">VERIFIED</button>
+            <button type="button" class="filter-btn mono" data-task-filter="all">ALL</button>
+          </div>
+          <label class="select-field mono">
+            <span>TRACK</span>
+            <select id="taskCandFilter"></select>
+          </label>
+        </div>
+
+        <!-- SPLIT WORKBENCH: EXECUTION MATRIX + CALL/EMAIL/WHATSAPP PREP -->
+        <div class="tasks-split-grid">
+          <div class="panel panel-flush">
+            <div tabindex="0" role="region" aria-labelledby="taskMatrixCaption" class="table-wrapper">
+              <table class="data-table" id="taskMatrixTable">
+                <caption id="taskMatrixCaption" class="visually-hidden">Task Execution Matrix combining Kill-Tests and Buyer Outreach</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">ID</th>
+                    <th scope="col">PRI</th>
+                    <th scope="col">TYPE</th>
+                    <th scope="col">TASK / TARGET</th>
+                    <th scope="col">CANDIDATE</th>
+                    <th scope="col">UPDATED</th>
+                    <th scope="col" title="Click status pill to advance">STATUS</th>
+                    <th scope="col">ACT</th>
+                  </tr>
+                </thead>
+                <tbody id="taskMatrixBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside class="panel task-prep-workbench" id="taskOutreachWorkbench" aria-label="Outreach Script and Call Prep Workbench">
+            <div class="mono-dim" style="padding:16px">Select any task on the left to open its Vendor Inquiry, Proof-Artifact Async &amp; Warm Call Prep Workbench.</div>
+          </aside>
+        </div>
+
+        <!-- COLLAPSIBLE OPERATIONAL TOOLS -->
+        <div class="collapsible-stack mt-16">
+          <details class="accordion-panel">
+            <summary class="accordion-head">
+              <div>
+                <span class="mono-tag">PROTOCOL</span>
+                <strong>Pre-Deep-Dive Circuit Breaker</strong>
+              </div>
+              <span class="mono-pill" id="breakerMiniPill">BLOCKED</span>
+            </summary>
+            <div class="accordion-body">
+              <p class="panel-sub">Run before spending &gt;2 hours studying, building CAD, or writing docs for any single domain.</p>
+              <div class="checklist mt-12" id="circuitBreakerChecklist"></div>
+              <div class="breaker-status mt-12 mono" id="breakerStatus" role="status"></div>
+            </div>
+          </details>
+
+          <details class="accordion-panel">
+            <summary class="accordion-head">
+              <div>
+                <span class="mono-tag">SCRIPTS</span>
+                <strong>Vendor Inquiry, Proof-First &amp; Distribution Templates (3)</strong>
+              </div>
+              <span class="mono-dim">EXPAND TO COPY</span>
+            </summary>
+            <div class="accordion-body">
+              <div class="scripts-grid" id="scriptsContainer"></div>
+            </div>
+          </details>
+
+          <details class="accordion-panel">
+            <summary class="accordion-head">
+              <div>
+                <span class="mono-tag">TIME_LOG</span>
+                <strong>Validation vs. Knowledge Effort Ledger</strong>
+              </div>
+              <span class="mono-dim" id="focusLogSummaryLabel">0H VAL · 0H STUDY</span>
+            </summary>
+            <div class="accordion-body">
+              <div class="focus-summary-row" id="focusSummaryRow"></div>
+              <div class="mini-log-list mt-12" id="focusLogList"></div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: IDEAS (MULTI-DIMENSIONAL CLUSTER ATLAS) ==================== -->
+      <section class="tab-panel" id="tab-ideas" aria-labelledby="findingsHeading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow mono">SYS.03 // MULTI-DIMENSIONAL IDEA CLUSTER ATLAS · COMMONALITY &amp; WORKSPACES</div>
+            <h1 id="findingsHeading" tabindex="-1">Idea Cluster Atlas</h1>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-ghost mono" id="importIdeasBtn" type="button">+ IMPORT_IDEAS</button>
+            <button class="btn btn-primary mono" id="addCandidateBtn" type="button">+ NEW_CANDIDATE</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="filter-group" id="candFilterPills" role="group" aria-label="Filter ideas">
+            <button type="button" class="filter-btn active mono" data-filter="all">ALL</button>
+            <button type="button" class="filter-btn mono" data-filter="inbox">INBOX <span id="inboxCountTag">0</span></button>
+            <button type="button" class="filter-btn mono" data-filter="shortlisted">SHORTLISTED</button>
+            <button type="button" class="filter-btn mono" data-filter="automation">AUTOMATION_HW_SW</button>
+            <button type="button" class="filter-btn mono" data-filter="lowtech">QUIET_LOW_TECH</button>
+            <button type="button" class="filter-btn mono" data-filter="meta">META_IDEAS</button>
+            <button type="button" class="filter-btn mono" data-filter="outside">OUT_OF_LIMITS</button>
+            <button type="button" class="filter-btn mono" data-filter="killed">KILLED_DISMISSED</button>
+          </div>
+          <div class="toolbar-right-group">
+            <button type="button" class="btn btn-sm btn-ghost mono" id="atlasSuspectFilterBtn" aria-pressed="false" title="Click to hide local Gemma knockout suspects · Click again to isolate suspects only · Click 3rd time to show all">⚠ HIDE SUSPECTS</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="atlasFilterDrawerToggle" aria-expanded="false" aria-controls="atlasFilterDrawer">⚙ FILTERS &amp; TAGS <span id="atlasActiveFilterBadge" class="mono-dim"></span></button>
+            <label class="select-field mono">
+              <span>SORT</span>
+              <select id="candSortSelect">
+                <option value="effective">EFFECTIVE_READINESS</option>
+                <option value="fit">FIT_TIER</option>
+                <option value="conservative_surplus">CONSERVATIVE_SURPLUS</option>
+                <option value="capital_safety">CAPITAL_SAFETY</option>
+                <option value="raw">RAW_FEASIBILITY</option>
+                <option value="speed">TIME_TO_CASH</option>
+                <option value="evidence">EVIDENCE_TIER</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="atlas-filter-drawer collapsed" id="atlasFilterDrawer">
+          <div class="drawer-hygiene-bar" id="atlasDrawerHygieneBar">
+            <span class="mono-dim" style="font-size:10px">GEMMA_CORRELATION:</span>
+            <button type="button" class="btn btn-sm btn-primary mono" id="runGemmaCorrelateDrawerBtn" title="Run local Ollama Gemma correlation, wedge clustering &amp; knockout pre-screen">✦ RUN GEMMA CORRELATION</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="openDuplicatesModalBtn" title="Review high-similarity near-duplicate pairs (cosine > 0.92)">⧉ DUPLICATES (cosine &gt; 0.92: <span id="dupCountBadge">0</span>)</button>
+            <span class="mono-dim" id="hygieneSummaryBadge" style="font-size:10.5px"></span>
+          </div>
+          <div class="shopping-preset-bar mt-8" id="candPresetPills" role="group" aria-label="Constraint-Fit Shopping Presets"></div>
+          <div class="tag-filter-bar mt-8" id="atlasTagFilterBar" role="group" aria-label="Filter ideas by orthogonal tags"></div>
+          <details class="view-guide">
+            <summary>
+              <span class="view-guide-title">SHOPPING_FILTERS_GUIDE // Presets, Orthogonal Tags, Sort Modes &amp; Pareto Spotlight</span>
+              <span class="mono-dim">HOW TO USE</span>
+            </summary>
+            <div class="view-guide-body">
+              <div class="guide-grid">
+                <div class="guide-item"><strong>SHOP PRESETS &amp; TRIAGE PILLS</strong>Use <code>SHOP_PRESETS</code> to isolate ideas matching immediate goals (e.g. <code>Strong Contenders</code>, <code>Fast Cash &lt;=30d</code>, <code>Low CapEx</code>, or <code>Needs L1 Proof</code>). Top pills filter by review state (<code>Inbox</code>, <code>Shortlisted</code>, <code>Out-of-Limits</code>).</div>
+                <div class="guide-item"><strong>ORTHOGONAL TAGS (AND LOGIC)</strong>Click one or more tags across <code>domain</code>, <code>stack</code>, <code>channel</code>, and <code>fit</code> to narrow by shared capabilities.</div>
+                <div class="guide-item"><strong>SORT MODES &amp; COMPARATOR</strong>Sort by <code>FIT_TIER</code> (shopper tier + score), <code>CONSERVATIVE_SURPLUS</code>, or <code>CAPITAL_SAFETY</code>. Tick <code>CMP</code> on 2–3 cards below to launch the side-by-side Head-to-Head Comparator.</div>
+                <div class="guide-item"><strong>✦ PARETO_SPOTLIGHT</strong>Highlights non-dominated frontier winners where no other visible idea beats them simultaneously on both displayed dimensions (in 2D) or all 6 axes (in 6D).</div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="alert-banner alert-amber hidden mt-12" id="findingsWipBanner" role="status"></div>
+
+        <!-- MULTI-DIMENSIONAL CLUSTER VISUALIZATION -->
+        <section class="panel mt-12" id="atlasPanel" data-atlas-mode="parallel" aria-label="Multi-Dimensional Idea Cluster Plot">
+          <div class="atlas-controls-bar">
+            <div class="filter-group" id="atlasModeToggle" role="group" aria-label="Visualization mode">
+              <button type="button" class="filter-btn active mono" data-atlas-mode="parallel" aria-pressed="true">6D PARALLEL AXES</button>
+              <button type="button" class="filter-btn mono" data-atlas-mode="scatter" aria-pressed="false">2D CLUSTER VIEW</button>
+              <button type="button" class="filter-btn mono" data-atlas-mode="wedges" aria-pressed="false">GEMMA WEDGES</button>
+            </div>
+            <label class="select-field mono atlas-plot-only"><span>CLUSTER_BY</span>
+              <select id="atlasClusterMode">
+                <option value="track">TECH &amp; ARCHETYPE</option>
+                <option value="semantic">SEMANTIC DOMAIN (10 CLUSTERS)</option>
+                <option value="verdict">VERDICT &amp; SHOPPING FIT</option>
+                <option value="lens">DOMAIN LENS (L01–L12)</option>
+                <option value="ecosystem">SHARED SUPPLIER / BUYER ECOSYSTEM</option>
+                <option value="geo">GEO &amp; CHANNEL MODE</option>
+                <option value="kmeans">6D K-MEANS SIMILARITY</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-sm btn-ghost mono atlas-plot-only" id="atlasParetoBtn" aria-pressed="false" title="Spotlight Pareto-optimal frontier and Strong Contenders in 2D and 6D views">✦ PARETO_SPOTLIGHT</button>
+            <label class="select-field mono atlas-2d-only"><span>X_AXIS</span><select id="atlasXDim"></select></label>
+            <label class="select-field mono atlas-2d-only"><span>Y_AXIS</span><select id="atlasYDim"></select></label>
+            <label class="select-field mono atlas-2d-only"><span>SIZE</span>
+              <select id="atlasSizeDim">
+                <option value="surplus">12-MO SURPLUS</option>
+                <option value="price">SELL PRICE</option>
+                <option value="links">ECOSYSTEM LINKS</option>
+              </select>
+            </label>
+            <input type="search" id="atlasSearchInput" class="search-input mono" placeholder="Spotlight keyword (e.g. RS232, laser)…" aria-label="Search ideas" />
+            <div class="zoom-group mono atlas-2d-only">
+              <button type="button" class="btn btn-sm btn-ghost mono" id="atlasZoomIn" title="Zoom in">+</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" id="atlasZoomOut" title="Zoom out">−</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" id="atlasZoomReset" title="Reset view">RST</button>
+            </div>
+            <div class="filter-group atlas-plot-only" id="atlasLayoutToggle" role="group" aria-label="Atlas viewport size">
+              <button type="button" class="filter-btn active mono" data-atlas-layout="split" aria-pressed="true" title="Default split view">SPLIT</button>
+              <button type="button" class="filter-btn mono" data-atlas-layout="wide" aria-pressed="false" title="Full-width tall canvas">⤢ WIDE</button>
+              <button type="button" class="filter-btn mono" data-atlas-layout="fullscreen" aria-pressed="false" title="Full-screen 6D studio (Esc to exit)">⛶ FULL</button>
+            </div>
+          </div>
+
+          <div class="atlas-active-chips hidden mt-8" id="atlasActiveChips" aria-live="polite"></div>
+          <div class="atlas-legend-bar mt-8 atlas-plot-only" id="atlasLegendBar" aria-label="Cluster Legend Filter"></div>
+          <div class="parallel-toolbar mt-8 hidden" id="atlasParallelBar" aria-label="6D Parallel Axes Threshold and Gap Controls"></div>
+          <div class="gap-brief-drawer hidden mt-8" id="atlasGapDrawer" aria-live="polite"></div>
+
+          <div class="wedges-grid-wrap hidden mt-12" id="atlasWedgesGrid" aria-label="Local Gemma Buyer-Problem Wedges"></div>
+
+          <div class="atlas-split mt-12" id="atlasSplitPane">
+            <div class="atlas-svg-wrap">
+              <svg id="atlasClusterSvg" viewBox="0 0 880 440" class="atlas-svg" role="img" aria-label="Interactive multi-dimensional cluster map of venture ideas"></svg>
+              <div class="strand-dock hidden" id="atlasStrandDock" aria-label="Matched 6D Strands Selector"></div>
+            </div>
+            <aside class="atlas-inspector" id="atlasInspector" aria-live="polite"></aside>
+          </div>
+          <details class="view-guide">
+            <summary>
+              <span class="view-guide-title">ATLAS_GUIDE // Reading Axes, 6D Brushing, Anti-Bunching &amp; Gemini Gap Briefs</span>
+              <span class="mono-dim">EXPAND WALKTHROUGH</span>
+            </summary>
+            <div class="view-guide-body">
+              <div class="guide-grid">
+                <div class="guide-item"><strong>7 CLUSTERING MODES &amp; TAGS</strong>Switch <code>CLUSTER_BY</code> between <code>Tech &amp; Archetype</code>, <code>10 Semantic Domains</code>, <code>Verdict &amp; Shopping Fit</code>, <code>Domain Lens (L01–L12)</code>, <code>Shared Ecosystem</code>, <code>Geo Channel (G1–G3)</code>, and <code>6D K-Means</code>. Click legend tags to isolate, or <code>MODE: EXCLUDE</code> / <code>⇄ INVERT</code> to flip selection.</div>
+                <div class="guide-item"><strong>6D BRUSHING &amp; CLOSED-LOOP GAPS</strong>In <code>6D PARALLEL AXES</code>, drag vertically on any axis rail to set a threshold window (toggle <code>+MORE</code> / <code>−AVOID</code>; double-click axis to clear). Click <code>✦ GEMINI GAP BRIEF</code> to export prompts or automate via <code>GET /api/gaps/6d?count=40&amp;shards=8</code>.</div>
+                <div class="guide-item"><strong>UN-BUNCHING &amp; STRAND DOCK</strong>Use <code>SCALE: FOCUS</code>, toggle <code>SPREAD: ON</code>, reorder adjacent axes via <code>‹ ›</code>, expand to <code>⤢ WIDE</code> / <code>⛶ FULL</code> (<code>Esc</code> exits), and step overlapping curves 1-by-1 via the <code>Matched Strands Dock</code> (<code>◀ / ▶</code>).</div>
+                <div class="guide-item"><strong>INSPECTOR, 9-CRITERION BARS &amp; STRESS</strong>Hover/click any bubble or strand to inspect its 6D radar, <code>TARGET vs CONSERVATIVE</code> survival, and <strong>9-Criterion bars</strong> (cyan bar = stored score, amber tick = heuristic target; click <code>? WHAT ARE THESE</code> for definitions).</div>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- SIDE-BY-SIDE IDEA COMPARISON TRAY -->
+        <section class="panel hidden mt-12" id="ideaComparePanel" aria-label="Side-by-Side Idea Comparator"></section>
+
+        <!-- COMPACT CLUSTERED WORKSPACE CARDS (REPLACES COLLAPSIBLE LIST) -->
+        <div id="atlasClusterCards"></div>
+
+        <!-- VERIFIED BUYER QUOTES & EMPIRICAL NOTES -->
+        <div class="subhead mono mt-20">VERIFIED_BUYER_EVIDENCE_LOGS</div>
+        <div class="findings-stack mt-8" id="findingsBuyerQuotesList"></div>
+      </section>
+
+      <!-- ==================== VIEW 3B: DEDICATED IDEA DETAIL WORKSPACE (#/ideas/<id>) ==================== -->
+      <section class="tab-panel" id="tab-idea-detail" aria-label="Idea Workspace">
+        <div id="ideaDetailRoot"></div>
+      </section>
+
+      <!-- ==================== VIEW 3R: CROSS-PROJECT RESOURCE REPOSITORY (#/resources) ==================== -->
+      <section class="tab-panel" id="tab-resources" aria-labelledby="resourcesHeading">
+        <div id="resourcesRoot"></div>
+      </section>
+
+      <!-- ==================== VIEW 4: LOCAL ECOSYSTEM DIRECTORY (#/ecosystem) ==================== -->
+      <section class="tab-panel" id="tab-ecosystem" aria-labelledby="ecosystemHeading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow mono">SYS.04 // SUPPLY &amp; DEMAND ECOSYSTEM REGISTRY · MULTI-SCALE COMPARATOR</div>
+            <h1 id="ecosystemHeading" tabindex="-1">Ecosystem Directory &amp; Multi-Scale Comparator</h1>
+          </div>
+          <div class="head-actions">
+            <a class="btn btn-ghost mono" href="#/resources">RESOURCE_REPOSITORY →</a>
+            <button class="btn btn-primary mono" id="addEntityBtn" type="button">+ ADD_ENTITY</button>
+          </div>
+        </div>
+
+        <div class="harness-strip" id="ecoKpiStrip"></div>
+
+        <details class="view-guide">
+          <summary>
+            <span class="view-guide-title">ECOSYSTEM_GUIDE // Supply &amp; Buyer Registry &amp; Multi-Scale Comparator</span>
+            <span class="mono-dim">HOW TO USE</span>
+          </summary>
+          <div class="view-guide-body">
+            <div class="guide-grid">
+              <div class="guide-item"><strong>1. ROLE, OUTREACH &amp; WEIGHT SCALES</strong>Filter by Role, <code>OUTREACH</code> stage (<code>NOT_SENT</code>, <code>ACTIVE_CONTACTED</code>, <code>MOM_VERIFIED</code>), or Idea, then swap <code>SCALE_WEIGHT</code> presets to re-rank suppliers &amp; buyers.</div>
+              <div class="guide-item"><strong>2. 5-SCALE PROFILE &amp; HUB LEVERAGE</strong>The mini bars show <code>P</code>=Price Value, <code>R</code>=Reliability/SLA, <code>S</code>=Response Speed, <code>M</code>=Low-MOQ Flex, and <code>L</code>=Operational Fit (1–5). Sort by <code>LINKED IDEAS</code> (Hub Leverage) to find multi-idea shared contacts.</div>
+              <div class="guide-item"><strong>3. HEAD-TO-HEAD COMPARE</strong>Tick <code>CMP</code> checkboxes on 2–4 rows for side-by-side MOQ, unit pricing, and lead-time comparison.</div>
+            </div>
+          </div>
+        </details>
+
+        <div class="toolbar mt-12">
+          <div class="filter-group" id="ecoRolePills" role="group" aria-label="Filter by role">
+            <button type="button" class="filter-btn active mono" data-eco-role="all">ALL</button>
+            <button type="button" class="filter-btn mono" data-eco-role="Supplier">SUPPLIER</button>
+            <button type="button" class="filter-btn mono" data-eco-role="Vendor">VENDOR</button>
+            <button type="button" class="filter-btn mono" data-eco-role="Distributor">DISTRIBUTOR</button>
+            <button type="button" class="filter-btn mono" data-eco-role="Buyer">BUYER</button>
+            <button type="button" class="filter-btn mono" data-eco-role="Integrator">INTEGRATOR</button>
+          </div>
+          <div class="head-actions">
+            <div class="filter-group" id="ecoOutreachPills" role="group" aria-label="Filter by outreach stage">
+              <button type="button" class="filter-btn active mono" data-eco-outreach="all">OUTREACH: ALL</button>
+              <button type="button" class="filter-btn mono" data-eco-outreach="not_sent">NOT_SENT</button>
+              <button type="button" class="filter-btn mono" data-eco-outreach="contacted">ACTIVE_CONTACTED</button>
+              <button type="button" class="filter-btn mono" data-eco-outreach="verified">MOM_VERIFIED</button>
+            </div>
+            <input type="search" id="ecoSearchInput" class="search-input mono" placeholder="Search entity, corridor, spec…" aria-label="Search ecosystem entities" />
+            <label class="select-field mono"><span>IDEA</span><select id="ecoIdeaFilter"></select></label>
+            <label class="select-field mono"><span>SCALE_WEIGHT</span><select id="ecoWeightPreset"></select></label>
+          </div>
+        </div>
+
+        <div class="mono-dim mt-8" id="ecoWeightReadout"></div>
+
+        <section class="panel hidden mt-12" id="ecosystemComparePanel" aria-label="Multi-Scale Head-to-Head Comparison"></section>
+
+        <section class="panel panel-flush mt-12">
+          <div id="ecosystemSortStatus" role="status" class="visually-hidden"></div>
+          <div tabindex="0" role="region" aria-labelledby="ecosystemTableCaption" class="table-wrapper">
+            <table id="ecosystemTable">
+              <caption id="ecosystemTableCaption" class="visually-hidden">Vendors, Suppliers, Distributors, Buyers and Integrators Comparison Table</caption>
+              <thead>
+                <tr>
+                  <th scope="col">CMP</th>
+                  <th scope="col" data-type="text"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">ENTITY &amp; CORRIDOR</button></th>
+                  <th scope="col" data-type="text"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">ROLE</button></th>
+                  <th scope="col">PRODUCT / REQUIREMENT</th>
+                  <th scope="col">BALLPARK MOQ</th>
+                  <th scope="col" data-type="number"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">PRICE ($)</button></th>
+                  <th scope="col" data-type="number"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">LEAD (D)</button></th>
+                  <th scope="col">5-SCALE PROFILE</th>
+                  <th scope="col" data-type="number" aria-sort="descending"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">SCORE</button></th>
+                  <th scope="col" data-type="number"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">LINKED IDEAS</button></th>
+                  <th scope="col">ACT</th>
+                </tr>
+              </thead>
+              <tbody id="ecosystemTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ==================== VIEW 4: TELEMETRY (ECONOMICS, LEDGER & CALIBRATOR) ==================== -->
+      <section class="tab-panel" id="tab-telemetry" aria-labelledby="telemetryHeading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow mono">SYS.04 // UNIT ECONOMICS, RISK ASYMMETRY, STAGE-GATE LEDGER &amp; CALIBRATION</div>
+            <h1 id="telemetryHeading">Economics &amp; System Telemetry</h1>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-primary mono" id="addLedgerBtn" type="button">+ LOG_TRANSACTION</button>
+          </div>
+        </div>
+
+        <details class="view-guide">
+          <summary>
+            <span class="view-guide-title">TELEMETRY_GUIDE // Break-Even Simulator, Capital Ceiling &amp; Safe Backups</span>
+            <span class="mono-dim">HOW TO USE</span>
+          </summary>
+          <div class="view-guide-body">
+            <div class="guide-grid">
+              <div class="guide-item"><strong>1. BACKWARD BREAK-EVEN</strong>Select any candidate in <code>PRESET</code>, then tweak sell price, BOM, CapEx, or salvage %—the C² curve updates units needed for operating break-even (<code>$500/mo</code>) and your living floor (<code>$3,000/mo</code>).</div>
+              <div class="guide-item"><strong>2. $25k STAGE-GATE CEILING</strong>Track Gate 0 (<code>≤$1,000</code>), Gate 1 (<code>≤$4,000</code>), Gate 2 (<code>≤$8,000</code>), and Gate 3 reserves; unlocking higher capital requires Score &gt; 85 + Paid Pilot L4.</div>
+              <div class="guide-item"><strong>3. PERSISTENCE &amp; SNAPSHOTS</strong>SQLite writes locally to <code>data/aibo.db</code> and exports a diffable <code>data/aibo_snapshot.json</code> backup automatically; dropping new JSONs into <code>research/batches/</code> appends without overwriting existing ideas or notes.</div>
+            </div>
+          </div>
+        </details>
+
+        <!-- BACKWARD BREAK-EVEN SIMULATOR + C2 SPLINE SENSITIVITY CURVE -->
+        <div class="grid-main-side">
+          <section class="panel" aria-labelledby="simTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="simTitle">Backward Break-Even &amp; Downside Simulator</h2>
+                <p class="panel-sub">Adjust assumptions or load a candidate preset to observe real-time C<sup>2</sup> surplus sensitivity.</p>
+              </div>
+              <label class="select-field mono">
+                <span>PRESET</span>
+                <select id="simPresetSelect"></select>
+              </label>
+            </div>
+
+            <div class="sim-form-grid">
+              <label>Personal Draw ($/mo · Year 1)<input type="number" id="simDraw" min="0" step="100" value="0" /></label>
+              <label>Living Floor ($/mo · M13+)<input type="number" id="simLifeline" min="0" step="100" value="3000" /></label>
+              <label>Lean Business Burn ($/mo)<input type="number" id="simOverhead" min="0" step="50" value="500" /></label>
+              <label>Target Sell Price ($)<input type="number" id="simSell" min="10" step="50" value="2500" /></label>
+              <label>Landed OTS BOM ($)<input type="number" id="simBom" min="0" step="25" value="700" /></label>
+              <label>Outsourced Mfg ($)<input type="number" id="simMfg" min="0" step="25" value="150" /></label>
+              <label>Packaging &amp; Ship ($)<input type="number" id="simPkg" min="0" step="10" value="50" /></label>
+              <label>Scrap / Warranty (%)<input type="number" id="simScrap" min="0" max="50" step="1" value="4" /></label>
+              <label>Target Volume (Units/mo)<input type="number" id="simUnits" min="1" max="500" step="1" value="4" /></label>
+              <label>Gate 1–2 CapEx ($)<input type="number" id="simCapex" min="0" step="100" value="1500" /></label>
+              <label>Initial Inventory ($)<input type="number" id="simInventory" min="0" step="100" value="1500" /></label>
+              <label class="span-2"><span>Liquidation Recovery (<strong class="mono" id="simLiqLabel">50%</strong> salvageable on wind-down)</span>
+                <input type="range" id="simLiquidation" min="0" max="100" step="5" value="50" />
+              </label>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="simOutTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="simOutTitle">Asymmetry &amp; C<sup>2</sup> Surplus Curve</h2>
+                <p class="panel-sub">Monthly net surplus trajectory across 1–10 units/mo (morphed via quintic smoothstep).</p>
+              </div>
+              <span class="mono-pill" id="simAsymBadge">--×</span>
+            </div>
+
+            <div class="sim-output-grid" id="simOutputGrid"></div>
+
+            <div class="spline-chart-box mt-12">
+              <div class="chart-head mono">
+                <span>NET_SURPLUS_CURVE (1 → 10 UNITS/MO)</span>
+                <span id="simBreakEvenReadout">Q_BE: --</span>
+              </div>
+              <svg class="sensitivity-svg" viewBox="0 0 420 148" role="img" aria-label="C2 cubic spline chart of monthly net surplus versus unit volume">
+                <line class="chart-grid-line" x1="42" y1="20" x2="404" y2="20"></line>
+                <line class="chart-grid-line" x1="42" y1="74" x2="404" y2="74"></line>
+                <line class="chart-lifeline-line" id="simLifelineLine" x1="42" y1="68" x2="404" y2="68"></line>
+                <line class="chart-zero-line" id="simZeroLine" x1="42" y1="100" x2="404" y2="100"></line>
+                <path class="spark-area spark-emerald-area" id="simSplineArea"></path>
+                <path class="spark-line spark-emerald" id="simSplineLine"></path>
+                <g id="simSplineDots"></g>
+                <text class="chart-axis-text" x="42" y="140">1u</text>
+                <text class="chart-axis-text" x="223" y="140" text-anchor="middle">5u</text>
+                <text class="chart-axis-text" x="404" y="140" text-anchor="end">10u/mo</text>
+                <text class="chart-axis-text" x="36" y="24" text-anchor="end" id="simMaxLabel">MAX</text>
+                <text class="chart-axis-text" x="36" y="104" text-anchor="end">OP $0</text>
+                <text class="chart-axis-text chart-lifeline-text" id="simLifelineLabel" x="404" y="64" text-anchor="end">LIVING -$3k</text>
+              </svg>
+            </div>
+            <details class="view-guide mt-12">
+              <summary>
+                <span class="view-guide-title">SIMULATOR_GUIDE // Asymmetry Ratio, 3-Tier Floor &amp; Salvage Floor</span>
+                <span class="mono-dim">HOW TO USE</span>
+              </summary>
+              <div class="view-guide-body">
+                <div class="guide-grid">
+                  <div class="guide-item"><strong>OP $0 vs LIVING FLOOR</strong><code>OP $0</code> marks monthly operating break-even; the amber <code>LIVING</code> line shows your Month-13 living floor.</div>
+                  <div class="guide-item"><strong>ASYMMETRY RATIO</strong>12-month operating net surplus divided by <code>MAX_UNRECOV_LOSS</code> (after liquidation salvage recovery). Higher ratio = higher upside per unit of capital at risk.</div>
+                </div>
+              </div>
+            </details>
+          </section>
+        </div>
+
+        <!-- STAGE-GATE ENVELOPE + LIVE LEDGER -->
+        <div class="grid-two mt-16">
+          <section class="panel" aria-labelledby="budgetTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="budgetTitle">Stage-Gate Capital Envelope</h2>
+                <p class="panel-sub">Dedicated $25,000 venture pool (living runway parked separately). Score &gt; 85 + L4 Paid Pilot unlocks higher reserve.</p>
+              </div>
+              <strong class="mono" id="ledgerBalancePill">$25,000</strong>
+            </div>
+            <div class="budget-list" id="budgetList"></div>
+            <details class="view-guide mt-12">
+              <summary>
+                <span class="view-guide-title">ENVELOPE_GUIDE // Stage-Gate Ceilings &amp; Capital Discipline</span>
+                <span class="mono-dim">HOW TO USE</span>
+              </summary>
+              <div class="view-guide-body">
+                <div class="guide-grid">
+                  <div class="guide-item"><strong>HARD LOCKED CEILINGS</strong>Gate 0 (<code>≤$1,000</code>), Gate 1 (<code>≤$4,000</code>), Gate 2 (<code>≤$8,000</code>), and Gate 3 reserves prevent early sunk-cost drift. Log real outflows/inflows in <code>Live Cash Ledger</code> right beside this panel.</div>
+                </div>
+              </div>
+            </details>
+          </section>
+
+          <section class="panel panel-flush" aria-labelledby="ledgerTitle">
+            <div class="panel-head panel-pad">
+              <div>
+                <h2 id="ledgerTitle">Live Cash Ledger</h2>
+                <p class="panel-sub">Atomic disk log linked directly to Stage-Gate ceilings.</p>
+              </div>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="ledgerTableCaption" class="table-wrapper">
+              <table class="data-table" id="ledgerTable">
+                <caption id="ledgerTableCaption" class="visually-hidden">Live Expense and Revenue Ledger</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">DATE</th>
+                    <th scope="col">GATE</th>
+                    <th scope="col">ITEM</th>
+                    <th scope="col">INFLOW</th>
+                    <th scope="col">OUTFLOW</th>
+                    <th scope="col">ACT</th>
+                  </tr>
+                </thead>
+                <tbody id="ledgerTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- CORPUS CALIBRATION & VERDICT DISTRIBUTION (R3/R4/R5) -->
+        <section class="panel mt-16" id="corpusCalibrationPanel" aria-labelledby="corpusCalibrationTitle">
+          <div class="panel-head">
+            <div>
+              <h2 id="corpusCalibrationTitle">Corpus Calibration, Verdict Distribution &amp; Track Parity</h2>
+              <p class="panel-sub">Live distribution across all SQLite ideas: verdict shopping tiers, L0–L4 evidence funnel, Quiet Low-Tech vs HW/SW score parity, and coherence audit.</p>
+            </div>
+            <span class="mono-pill tag-cyan" id="corpusCalibrationPill">0 IDEAS</span>
+          </div>
+          <details class="view-guide">
+            <summary>
+              <span class="view-guide-title">CALIBRATION_GUIDE // Verdict Tiers, L0–L4 Funnel, Coherence &amp; Track Parity</span>
+              <span class="mono-dim">HOW TO USE</span>
+            </summary>
+            <div class="view-guide-body">
+              <div class="guide-grid">
+                <div class="guide-item"><strong>SHOPPER VERDICT TIERS</strong>Shows portfolio balance across actionable tiers (<code>STRONG_CONTENDER</code>, <code>SOLID_DESK_VERIFIED</code>, <code>NEEDS_PRICE_PROOF</code>, <code>MARGIN_OR_VOLUME_WATCH</code>, <code>KILL_STAGE2_OOL</code>, <code>KILL_HARD</code>).</div>
+                <div class="guide-item"><strong>EVIDENCE &amp; COHERENCE</strong><code>ERROR-FREE COHERENCE</code> counts ideas with zero blocking contradictions; <code>HEURISTIC RAW PARITY</code> checks alignment between saved rubric points and deterministic formulas.</div>
+                <div class="guide-item"><strong>TRACK SCORE PARITY</strong>Monitors whether <code>Quiet Low-Tech</code> vs <code>Hybrid Appliance</code> vs <code>Mechatronics</code> scores stay balanced within <code>±4 pts</code> so hardware bias cannot skew selection.</div>
+              </div>
+            </div>
+          </details>
+          <div id="corpusCalibrationBody"></div>
+        </section>
+
+        <!-- ANTI-ECHO-CHAMBER ASSUMPTION STRESS-TESTER -->
+        <section class="panel mt-16" id="assumptionStressPanel" aria-labelledby="stressPanelTitle">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow mono">ANTI_ECHO_CHAMBER // WHAT IF MY META-RULES ARE WRONG?</div>
+              <h2 id="stressPanelTitle">Challenge My Assumptions &amp; Ranking Sensitivity</h2>
+              <p class="panel-sub">Relax your own knockouts or swap scoring weights live across your entire idea corpus to surface hidden gems and expose fragile keyword-inflated Top-10 winners.</p>
+            </div>
+            <div class="stress-lens-bar">
+              <label class="select-field mono">
+                <span>WEIGHT_LENS</span>
+                <select id="stressWeightLens">
+                  <option value="current">CURRENT RUBRIC (9-AXIS)</option>
+                  <option value="equal">EQUAL WEIGHTS (ANTI-KEYWORD BIAS)</option>
+                  <option value="moat">TECH / IP MOAT 2×</option>
+                  <option value="cash">SPEED TO CASH + UNIT ECON 2×</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="stress-toggles-row" id="stressConstraintToggles">
+            <label class="stress-toggle mono"><input type="checkbox" id="stressRelaxK1" /> Relax K1 (Allow Custom/Complex Engineering)</label>
+            <label class="stress-toggle mono"><input type="checkbox" id="stressRelaxK2" /> Relax K2 (Allow CapEx &gt; Hard Cap)</label>
+            <label class="stress-toggle mono"><input type="checkbox" id="stressRelaxK3" /> Relax K3 (Allow Heavy Regulatory Gate)</label>
+            <label class="stress-toggle mono"><input type="checkbox" id="stressRelaxK5" /> Relax K5 (Allow &gt;60d Proof)</label>
+            <label class="stress-toggle mono"><input type="checkbox" id="stressRelaxProfile" /> Ignore Profile Mismatches</label>
+          </div>
+          <div class="stress-results-grid mt-12" id="stressResultsHost"></div>
+          <details class="belief-log-details mt-12" id="beliefUpdatesDetails">
+            <summary class="belief-log-summary">
+              <div class="belief-log-summary-left">
+                <span class="view-guide-title mono">FIELD SURPRISE &amp; BELIEF-UPDATE LOG</span>
+                <span class="mono-tag tag-cyan" id="beliefLogCountPill">0 LOGGED</span>
+              </div>
+              <div class="belief-log-summary-right">
+                <button type="button" class="btn btn-sm btn-ghost mono" id="telemetryLogBeliefBtn">+ LOG_BELIEF</button>
+              </div>
+            </summary>
+            <div class="belief-log-body" id="beliefUpdatesBody"></div>
+          </details>
+        </section>
+
+        <!-- FOUNDER CALIBRATOR + SYSTEM CONTROLS -->
+        <div class="grid-two mt-16">
+          <section class="panel" aria-labelledby="calibratorTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="calibratorTitle">Founder Constraint Calibrator</h2>
+                <p class="panel-sub">Changes dynamically re-evaluate all candidates for contradictions.</p>
+              </div>
+            </div>
+            <div class="calibrator-form" id="profileCalibrator">
+              <label>Sales &amp; Outreach Motion
+                <select id="profSalesMotion">
+                  <option value="proof-first-async">Proof-Artifact Async / Value-Add Distribution / Vendor Quote First</option>
+                  <option value="high-trust-hybrid">High-Trust Hybrid (Tech DMs, demos, selective calls)</option>
+                  <option value="online-first">Online-First &amp; Async (GitHub/YouTube demos, direct online)</option>
+                  <option value="outbound-direct">Direct Outbound &amp; Field Visits</option>
+                  <option value="channel-partner">Channel / Integrator Partner-Led</option>
+                </select>
+              </label>
+              <label>Search Scope
+                <select id="profDomainScope">
+                  <option value="balanced-portfolio">Balanced Portfolio (Software/AI, Hybrid Systems &amp; Low-Tech)</option>
+                  <option value="hardware-software-hybrid">Hardware-Software Hybrid &amp; Instrumentation</option>
+                  <option value="software-ai-first">Pure Software / AI / SaaS</option>
+                  <option value="services-productized">Productized Services &amp; B2B Workflows</option>
+                </select>
+              </label>
+              <label>Cash-Flow Bridge (Months 1–4)
+                <select id="profCashBridge">
+                  <option value="fast-proof-then-sku">Fast Proof-of-Life → Repeatable SKU / Co-Funded Pilot</option>
+                  <option value="co-funded-pilot">Co-Funded Pilot (Customer funds NRE/setup upfront)</option>
+                  <option value="services-to-product">Paid Custom Service / Integration Bridge First</option>
+                  <option value="standardized-kit">Standardized Self-Serve Product Only</option>
+                </select>
+              </label>
+              <label>Hands-On Execution Fit
+                <select id="profHandsOn">
+                  <option value="systems-software-hardware">Systems / Embedded / Software + OTS Integration</option>
+                  <option value="software-ai-engineer">Full-Stack / AI / Data Engineering</option>
+                  <option value="hardware-prototyper">Generalist Hardware &amp; Mechanical Prototyping</option>
+                  <option value="no-code-operator">Operations, Supply-Chain &amp; Go-To-Market Operator</option>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="sysCtrlTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="sysCtrlTitle">Display &amp; Disk Persistence Controls</h2>
+                <p class="panel-sub">Auto-saves atomically to <code>data/aibo.db</code> (SQLite) + <code>data/aibo_snapshot.json</code>.</p>
+              </div>
+            </div>
+
+            <fieldset class="inline-fieldset">
+              <legend class="mono">COLOR_SCHEME</legend>
+              <div class="segmented" id="themeControl" role="group" aria-label="Color scheme">
+                <button type="button" class="seg-btn mono" data-scheme="dark" aria-pressed="true">DARK</button>
+                <button type="button" class="seg-btn mono" data-scheme="light" aria-pressed="false">LIGHT</button>
+                <button type="button" class="seg-btn mono" data-scheme="system" aria-pressed="false">SYSTEM</button>
+              </div>
+            </fieldset>
+
+            <div class="data-actions-grid mt-12">
+              <button class="btn btn-ghost mono" id="backupDiskBtn" type="button">SAVE_DISK_BACKUP</button>
+              <button class="btn btn-ghost mono" id="exportMdBtn" type="button">EXPORT_MARKDOWN</button>
+              <button class="btn btn-ghost mono" id="exportJsonBtn" type="button">DOWNLOAD_JSON</button>
+              <label class="btn btn-ghost mono file-btn">
+                <span>IMPORT_JSON</span>
+                <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
+              </label>
+              <button class="btn btn-ghost mono" id="loadSampleSeedBtn" type="button">LOAD_SAMPLE_SEED</button>
+              <button class="btn btn-ghost mono" id="resetBlankSlateBtn" type="button">RESET_BLANK_SLATE</button>
+            </div>
+            <div class="mt-12 mono-dim" id="dataActionStatus" role="status" aria-live="polite"></div>
+          </section>
+        </div>
+
+        <!-- PARAMETRIC RESEARCH SPECS & CURSOR -->
+        <section class="panel mt-16" aria-labelledby="specScheduleTitle">
+          <div class="panel-head">
+            <div>
+              <h2 id="specScheduleTitle">Parametric Research Schedule &amp; Spec Suite (180-Cell Idea Hunter)</h2>
+              <p class="panel-sub">Feed these specs to Antigravity Scheduled Automations or Gemini Tasks to continuously populate <code>IDEAS → INBOX</code>.</p>
+            </div>
+            <span class="mono-pill tag-cyan" id="researchCursorPill">CURSOR: RUN 0 · NEXT L01-A1-G1</span>
+          </div>
+          <div class="grid-two">
+            <ul class="archive-links">
+              <li>
+                <a href="specs/01_VENTURE_CONSTITUTION_AND_CONSTRAINTS.md" target="_blank" rel="noopener noreferrer">01_VENTURE_CONSTITUTION_AND_CONSTRAINTS.md</a>
+                <span class="mono-dim">Customizable founder profile, stage-gate capital caps, and operational boundaries</span>
+              </li>
+              <li>
+                <a href="specs/02_PARAMETRIC_RESEARCH_SCHEDULE_SPEC.md" target="_blank" rel="noopener noreferrer">02_PARAMETRIC_RESEARCH_SCHEDULE_SPEC.md</a>
+                <span class="mono-dim">12 Domain Lenses × 8 Archetypes × 3 Geos parametric cell matrix + WIP cap</span>
+              </li>
+              <li>
+                <a href="specs/05_COHERENCE_AUDIT_FRAMEWORK.md" target="_blank" rel="noopener noreferrer">05_COHERENCE_AUDIT_FRAMEWORK.md</a>
+                <span class="mono-dim">8 Coherence Tensions, Circuit-Breaker Self-Audit &amp; Weekly Retrospection Loop</span>
+              </li>
+            </ul>
+            <ul class="archive-links">
+              <li>
+                <a href="specs/03_IDEA_OUTPUT_JSON_SCHEMA.json" target="_blank" rel="noopener noreferrer">03_IDEA_OUTPUT_JSON_SCHEMA.json</a>
+                <span class="mono-dim">Strict JSON schema accepted by + IMPORT_IDEAS and ingest_ideas.py</span>
+              </li>
+              <li>
+                <a href="specs/04_AGENT_AND_LLM_TASK_PROMPTS.md" target="_blank" rel="noopener noreferrer">04_AGENT_AND_LLM_TASK_PROMPTS.md</a>
+                <span class="mono-dim">Ready-to-run Research Agent + Local Ollama Gemma Correlation prompts</span>
+              </li>
+              <li>
+                <a href="docs/AGENT_ONBOARDING.md" target="_blank" rel="noopener noreferrer">docs/AGENT_ONBOARDING.md</a>
+                <span class="mono-dim">Standalone external agent onboarding guide + meta/README.md single source of truth</span>
+              </li>
+              <li>
+                <a href="meta/README.md" target="_blank" rel="noopener noreferrer">meta/README.md</a>
+                <span class="mono-dim">Consolidated machine-readable meta index (founder_constraints, knockouts, rubric, taxonomy)</span>
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- ADVERSARIAL COHERENCE AUDIT & WEEKLY FOUNDER RETRO -->
+        <div class="grid-two mt-16">
+          <section class="panel" aria-labelledby="coherenceAuditTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="coherenceAuditTitle">Adversarial Coherence Audit (8 Tensions)</h2>
+                <p class="panel-sub">Click state pill to step <code>OPEN → CONFRONTED → RESOLVED</code> and record concrete proof.</p>
+              </div>
+              <span class="mono-pill" id="coherenceSummaryPill">0 / 8 RESOLVED</span>
+            </div>
+            <div class="audit-list" id="coherenceAuditList"></div>
+            <details class="view-guide mt-12">
+              <summary>
+                <span class="view-guide-title">COHERENCE_RETRO_GUIDE // 8 Structural Tensions &amp; Sunday Loop</span>
+                <span class="mono-dim">HOW TO USE</span>
+              </summary>
+              <div class="view-guide-body">
+                <div class="guide-grid">
+                  <div class="guide-item"><strong>STEP TENSION STATE</strong>Click any status pill (<code>OPEN → CONFRONTED → RESOLVED</code>) only once empirical proof or a hard architectural rule closes that contradiction. Pair with weekly retro entries to stop silent study drift.</div>
+                </div>
+              </div>
+            </details>
+          </section>
+
+          <section class="panel" aria-labelledby="weeklyRetroTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="weeklyRetroTitle">Weekly Founder Retrospection (Sunday Loop)</h2>
+                <p class="panel-sub">Track external conversations vs. harness tinkering to crush sophisticated procrastination.</p>
+              </div>
+              <button class="btn btn-sm btn-primary mono" id="addWeeklyRetroBtn" type="button">+ LOG_WEEKLY_RETRO</button>
+            </div>
+            <div class="retro-list" id="weeklyRetrosList"></div>
+          </section>
+        </div>
+
+        <!-- COLLAPSIBLE CONSTITUTION REFERENCE -->
+        <div class="collapsible-stack mt-16">
+          <details class="accordion-panel">
+            <summary class="accordion-head">
+              <div>
+                <span class="mono-tag">RULESET</span>
+                <strong>5 Hard Knockouts (K1–K5) &amp; Weighted Feasibility Rubric</strong>
+              </div>
+              <span class="mono-dim">EXPAND</span>
+            </summary>
+            <div class="accordion-body">
+              <div class="gates-grid" id="knockoutsGrid"></div>
+              <div class="rubric-grid mt-12" id="rubricGrid"></div>
+            </div>
+          </details>
+
+          <details class="accordion-panel">
+            <summary class="accordion-head">
+              <div>
+                <span class="mono-tag tag-amber">SAFEGUARDS</span>
+                <strong>Hard Cognitive Safeguards (Anti-Hyperfixation)</strong>
+              </div>
+              <span class="mono-dim">EXPAND</span>
+            </summary>
+            <div class="accordion-body">
+              <div class="safeguard-list" id="safeguardList"></div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: GRAVEYARD LOG (#/graveyard) ==================== -->
+      <section class="tab-panel" id="tab-graveyard" aria-labelledby="graveyardHeading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow mono">SYS.05 // PERMANENT FALSIFICATION ARCHIVE · TRIGGERED KILL CRITERIA</div>
+            <h1 id="graveyardHeading" tabindex="-1">Graveyard Log</h1>
+          </div>
+          <div class="head-actions">
+            <a class="btn btn-ghost mono" href="#/overview">&larr; DECISION RADAR</a>
+          </div>
+        </div>
+        <div id="graveyardRoot"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== NATIVE DIALOG MODALS (PRESERVED) ==================== -->
+  <dialog id="candidateDialog" closedby="any" aria-labelledby="candidateDialogTitle">
+    <div class="dialog-header">
+      <h1 id="candidateDialogTitle">Candidate Kill-Sheet</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="candidateDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="candidateForm" class="modal-form" novalidate>
+      <input type="hidden" id="candId" />
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="candName">Candidate Name</label>
+          <input type="text" id="candName" required minlength="3" data-error="candNameErr" placeholder="e.g., Automated Compliance QA Workflow Tool" />
+          <div id="candNameErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Enter a candidate name (at least 3 characters).</div>
+        </div>
+        <div class="field">
+          <label for="candTrack">Track</label>
+          <select id="candTrack">
+            <option value="SaaS &amp; Workflow">SaaS &amp; Workflow</option>
+            <option value="AI &amp; Automation">AI &amp; Automation</option>
+            <option value="Developer &amp; Data Tools">Developer &amp; Data Tools</option>
+            <option value="Connected Hardware &amp; IoT">Connected Hardware &amp; IoT</option>
+            <option value="Hybrid HW/SW System">Hybrid HW/SW System</option>
+            <option value="Physical Product &amp; Supply">Physical Product &amp; Supply</option>
+            <option value="Marketplace &amp; Distribution">Marketplace &amp; Distribution</option>
+            <option value="Tech-Enabled Service">Tech-Enabled Service</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="candTimeToCash">Est. Time-to-First-Revenue</label>
+          <input type="text" id="candTimeToCash" required data-error="candTimeErr" placeholder="e.g., 30–45 days" />
+          <div id="candTimeErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Specify estimated time to first revenue.</div>
+        </div>
+        <div class="field">
+          <label for="candBuyer">Target Buyer &amp; Ticket Size</label>
+          <input type="text" id="candBuyer" required data-error="candBuyerErr" placeholder="e.g., Hardware QA teams · $2,500–$5,000/unit" />
+          <div id="candBuyerErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Specify target buyer and ticket size.</div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="candWhat">What It Is (1-sentence plain description)</label>
+        <textarea id="candWhat" rows="2" required data-error="candWhatErr" placeholder="What physical or workflow problem does it solve?"></textarea>
+        <div id="candWhatErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Provide a 1-sentence description.</div>
+      </div>
+      <div class="field">
+        <label for="candProblem">What Specific Problem It Solves (Buyer Pain &amp; Broken Workaround)</label>
+        <textarea id="candProblem" rows="2" placeholder="What breaks today for the buyer, what are they hacking/overpaying now, and what exact job this fixes…"></textarea>
+      </div>
+      <div class="field">
+        <label for="candSra">Single Riskiest Assumption (SRA)</label>
+        <input type="text" id="candSra" required data-error="candSraErr" placeholder="What fatal assumption would kill this fastest?" />
+        <div id="candSraErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Define the Single Riskiest Assumption.</div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="candCompetitors">Competitors &amp; Prices</label>
+          <input type="text" id="candCompetitors" placeholder="e.g., Legacy enterprise tools at $15k–$40k+" />
+        </div>
+        <div class="field">
+          <label for="candBlackbox">OTS Black-Box Hardware Stack</label>
+          <input type="text" id="candBlackbox" placeholder="e.g., USB3 camera, 24V PSU, DAQ, mini-PC" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="candMoat">Software / FPGA / AI / Calibration Moat</label>
+          <input type="text" id="candMoat" placeholder="e.g., Automated calibration + Python/Modbus API" />
+        </div>
+        <div class="field">
+          <label for="candRisk">Critical Catch / Risk</label>
+          <input type="text" id="candRisk" placeholder="e.g., Must keep ≥80% standardized across buyers" />
+        </div>
+      </div>
+
+      <fieldset class="modal-fieldset">
+        <legend class="mono">HARD_KNOCKOUTS (UNCHECK = AUTO_KILL)</legend>
+        <div class="toggle-grid" id="candKnockoutToggles"></div>
+      </fieldset>
+
+      <fieldset class="modal-fieldset">
+        <legend class="mono">PROFILE_CONTRADICTION_FLAGS</legend>
+        <div class="toggle-grid">
+          <label class="toggle-pill"><input type="checkbox" id="flagColdFactory" /><span>Requires cold factory visits / 24h plant service</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="flagCustomAnalog" /><span>Requires custom analog / power electronics R&amp;D</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="flagCustomMech" /><span>Requires custom elastomer / optical / gearbox R&amp;D</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="flagMobPolitical" /><span>Exposes to commodity mobs / political predation</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="flagHybridApp" checked /><span>HW/SW Automation / Edge-AI / Dev-Tool</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="flagQuietLowTech" /><span>Quiet Ultra-Low-Tech / Pure Mechanical</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="flagDeskVerified" /><span>Desk BOM &amp; competitor prices verified (L1)</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="modal-fieldset">
+        <legend class="mono">WEIGHTED_FEASIBILITY_SCORES (0–100)</legend>
+        <div class="rubric-inputs" id="candRubricInputs"></div>
+      </fieldset>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="candidateDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_CANDIDATE</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="experimentDialog" closedby="any" aria-labelledby="experimentDialogTitle">
+    <div class="dialog-header">
+      <h1 id="experimentDialogTitle">72-Hour Kill-Test</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="experimentDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="experimentForm" class="modal-form" novalidate>
+      <input type="hidden" id="expId" />
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="expCandidateId">Linked Candidate</label>
+          <select id="expCandidateId" required></select>
+        </div>
+        <div class="field">
+          <label for="expStatus">Status</label>
+          <select id="expStatus">
+            <option value="Queued">Queued</option>
+            <option value="Running">Running</option>
+            <option value="Passed">Passed (Lifts Evidence Tier)</option>
+            <option value="Pivoted">Pivoted</option>
+            <option value="Killed">Killed (Falsified)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="expTitle">Experiment Title</label>
+        <input type="text" id="expTitle" required minlength="3" data-error="expTitleErr" placeholder="e.g., 72h 60-sec Demo Clip + 5 Technical DMs" />
+        <div id="expTitleErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Enter an experiment title.</div>
+      </div>
+      <div class="field">
+        <label for="expSra">Single Riskiest Assumption</label>
+        <input type="text" id="expSra" required data-error="expSraErr" placeholder="What fatal assumption is being tested?" />
+        <div id="expSraErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Enter the assumption being tested.</div>
+      </div>
+      <div class="field">
+        <label for="expPlan">Cheap Falsification Test Plan</label>
+        <textarea id="expPlan" rows="2" required data-error="expPlanErr" placeholder="Concrete action executed in ≤72 hours"></textarea>
+        <div id="expPlanErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Describe the test plan.</div>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="expTimeCap">Time Cap (hrs)</label>
+          <input type="number" id="expTimeCap" min="1" max="40" value="4" required />
+        </div>
+        <div class="field">
+          <label for="expCashCap">Cash Cap ($)</label>
+          <input type="number" id="expCashCap" min="0" max="25000" step="50" value="0" required />
+        </div>
+        <div class="field">
+          <label for="expDeadline">Deadline</label>
+          <input type="date" id="expDeadline" required />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="expPass">Explicit Pass Threshold</label>
+          <input type="text" id="expPass" required data-error="expPassErr" placeholder="e.g., ≥ 2 replies confirming pain &amp; $2k+ budget" />
+          <div id="expPassErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Define a numeric pass bar.</div>
+        </div>
+        <div class="field">
+          <label for="expKill">Explicit Kill Threshold</label>
+          <input type="text" id="expKill" required data-error="expKillErr" placeholder="e.g., 0/6 replies or &lt;$500 ceiling" />
+          <div id="expKillErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Define a numeric kill bar.</div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="expOutcome">Outcome Evidence &amp; Lesson Learned</label>
+        <textarea id="expOutcome" rows="2" placeholder="Record raw numbers, buyer objections, and findings…"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="experimentDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_KILL_TEST</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="buyerDialog" closedby="any" aria-labelledby="buyerDialogTitle">
+    <div class="dialog-header">
+      <h1 id="buyerDialogTitle">Buyer Evidence Log</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="buyerDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="buyerForm" class="modal-form" novalidate>
+      <input type="hidden" id="buyerId" />
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="buyerCompany">Company / Team Name</label>
+          <input type="text" id="buyerCompany" required minlength="2" data-error="buyerCompErr" placeholder="e.g., Acme Robotics Lab" />
+          <div id="buyerCompErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Enter the buyer or company name.</div>
+        </div>
+        <div class="field">
+          <label for="buyerCandidateId">Linked Candidate</label>
+          <select id="buyerCandidateId" required></select>
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="buyerLocation">Location</label>
+          <input type="text" id="buyerLocation" placeholder="Remote / Global" />
+        </div>
+        <div class="field">
+          <label for="buyerChannel">Channel</label>
+          <input type="text" id="buyerChannel" placeholder="LinkedIn DM / Demo Call" />
+        </div>
+        <div class="field">
+          <label for="buyerStatus">Evidence Stage</label>
+          <select id="buyerStatus"></select>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="buyerUrl">Website / Profile URL</label>
+          <input type="url" id="buyerUrl" placeholder="https://…" />
+        </div>
+        <div class="field">
+          <label for="buyerBudget">Verified Budget Signal ($)</label>
+          <input type="number" id="buyerBudget" min="0" step="100" value="0" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="buyerWhyFit">Why They Fit</label>
+        <input type="text" id="buyerWhyFit" placeholder="Relevant product or engineering pain" />
+      </div>
+      <div class="field">
+        <label for="buyerPainQuote">Verbatim Buyer Pain / Spec Quote</label>
+        <textarea id="buyerPainQuote" rows="2" placeholder="Exact quote confirming cost, lead time, or spec…"></textarea>
+      </div>
+      <div class="momtest-box">
+        <div class="momtest-title mono">MOM_TEST_EVIDENCE_GATE (&gt;= 2/3 REQUIRED FOR PAIN / SPEC CONFIRMED)</div>
+        <div class="momtest-checks">
+          <label class="toggle-pill"><input type="checkbox" id="mtPastBehavior" /><span>Past Behavior Verified</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="mtSpendConfirmed" /><span>Current Spend Confirmed</span></label>
+          <label class="toggle-pill"><input type="checkbox" id="mtConcreteCommit" /><span>Concrete Commitment Given</span></label>
+        </div>
+      </div>
+      <div class="field">
+        <label for="buyerNotes">Call Notes &amp; Next Step</label>
+        <textarea id="buyerNotes" rows="2" placeholder="Objections, decision maker, next follow-up…"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="buyerDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_EVIDENCE</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="ledgerDialog" closedby="any" aria-labelledby="ledgerDialogTitle">
+    <div class="dialog-header">
+      <h1 id="ledgerDialogTitle">Log Transaction</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="ledgerDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="ledgerForm" class="modal-form" novalidate>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="txDate">Date</label>
+          <input type="date" id="txDate" required />
+        </div>
+        <div class="field">
+          <label for="txGate">Stage-Gate Bucket</label>
+          <select id="txGate">
+            <option value="Gate 0">Gate 0 (Cap $1,000)</option>
+            <option value="Gate 1">Gate 1 (Cap $4,000)</option>
+            <option value="Gate 2">Gate 2 (Cap $8,000)</option>
+            <option value="Working Capital">Working Capital ($12,000)</option>
+            <option value="Pilot Revenue">Pilot Revenue (Inflow)</option>
+            <option value="Survival Reserve">Personal Living Reserve (Outside Pool)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="txItem">Item / Vendor / Buyer</label>
+        <input type="text" id="txItem" required minlength="2" data-error="txItemErr" placeholder="e.g., Industrial Sensor Evaluation Kit" />
+        <div id="txItemErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Describe the transaction item.</div>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="txOutflow">Outflow ($)</label>
+          <input type="number" id="txOutflow" min="0" step="25" value="0" />
+        </div>
+        <div class="field">
+          <label for="txInflow">Inflow ($)</label>
+          <input type="number" id="txInflow" min="0" step="25" value="0" />
+        </div>
+        <div class="field">
+          <label for="txLiq">Liquidation %</label>
+          <input type="number" id="txLiq" min="0" max="100" step="5" value="50" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="txNotes">Notes</label>
+        <input type="text" id="txNotes" placeholder="Invoice/link or salvageability note" />
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="ledgerDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">COMMIT_TX</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="focusLogDialog" closedby="any" aria-labelledby="focusLogDialogTitle">
+    <div class="dialog-header">
+      <h1 id="focusLogDialogTitle">Log Validation vs. Study Time</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="focusLogDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="focusLogForm" class="modal-form" novalidate>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="focusType">Activity Type</label>
+          <select id="focusType">
+            <option value="validation">Validation (Outreach, Calls, Kill-Test, Quotes)</option>
+            <option value="knowledge">Knowledge / Tooling (Reading, Docs, Slides, OS)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="focusHours">Hours Spent</label>
+          <input type="number" id="focusHours" min="0.25" max="24" step="0.25" value="1" required />
+        </div>
+      </div>
+      <div class="field">
+        <label for="focusNote">Activity Summary</label>
+        <input type="text" id="focusNote" required minlength="2" data-error="focusNoteErr" placeholder="e.g., Reviewed H1/H2 unit economics and BOM quotes" />
+        <div id="focusNoteErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Enter a brief description.</div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="focusLogDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">RECORD_LOG</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="candidateQuickViewDialog" closedby="any" aria-labelledby="quickViewTitle">
+    <div class="dialog-header">
+      <h1 id="quickViewTitle">Candidate Snapshot</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="candidateQuickViewDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <div id="quickViewBody" class="quick-view-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost mono" data-close-dialog="candidateQuickViewDialog">CLOSE</button>
+      <button type="button" class="btn btn-ghost mono" id="quickViewSimBtn">SIMULATE_$</button>
+      <button type="button" class="btn btn-primary mono" id="quickViewRadarBtn">OPEN_IDEA_WORKSPACE →</button>
+    </div>
+  </dialog>
+
+  <dialog id="importIdeasDialog" closedby="any" aria-labelledby="importIdeasTitle">
+    <div class="dialog-header">
+      <h1 id="importIdeasTitle">Import Parametric Idea Batch (JSON)</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="importIdeasDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="importIdeasForm" class="modal-form" novalidate>
+      <p class="panel-sub">Paste a JSON batch generated by <strong>Gemini Tasks</strong> or load a <code>.json</code> file matching <code>specs/03_IDEA_OUTPUT_JSON_SCHEMA.json</code>. Duplicates are auto-skipped and valid ideas land in <code>INBOX</code>.</p>
+      <div class="head-actions">
+        <label class="btn btn-sm btn-ghost mono file-btn">
+          <span>LOAD_BATCH_FILE (.JSON)</span>
+          <input type="file" id="importBatchFileInput" accept="application/json,.json" hidden />
+        </label>
+        <label class="toggle-pill"><input type="checkbox" id="importAdvanceCursor" /><span>Advance Parametric Cursor</span></label>
+      </div>
+      <div class="field">
+        <label for="importBatchTextarea">JSON Batch Payload</label>
+        <textarea id="importBatchTextarea" rows="10" required data-error="importBatchErr" placeholder='{"batchMeta":{"parametricCell":"L03-A2-G1"},"candidates":[...]}'></textarea>
+        <div id="importBatchErr" class="error-msg"><span role="img" aria-label="Error">✕</span> Paste a valid JSON batch object or array.</div>
+      </div>
+      <div class="mono-dim" id="importBatchResult" role="status" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="importIdeasDialog">CLOSE</button>
+        <button type="submit" class="btn btn-primary mono">INGEST_INTO_INBOX</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="weeklyRetroDialog" closedby="any" aria-labelledby="weeklyRetroDialogTitle">
+    <div class="dialog-header">
+      <h1 id="weeklyRetroDialogTitle">Weekly Founder Retrospection</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="weeklyRetroDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="weeklyRetroForm" class="modal-form" novalidate>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="retroWeek">Week Ending</label>
+          <input type="date" id="retroWeek" required />
+        </div>
+        <div class="field">
+          <label for="retroConvos">Real Buyer Conversations</label>
+          <input type="number" id="retroConvos" min="0" step="1" value="0" required />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="retroBuildHrs">Harness / Reading / Tinkering (hrs)</label>
+          <input type="number" id="retroBuildHrs" min="0" step="0.5" value="0" required />
+        </div>
+        <div class="field">
+          <label for="retroAuditId">Primary Tension Audited</label>
+          <select id="retroAuditId"></select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="retroExcuse">Honest Excuse / Avoidance Pattern Spotted</label>
+        <input type="text" id="retroExcuse" required minlength="3" placeholder="e.g., Tweaked docs all week instead of sending 3 outreach DMs" />
+      </div>
+      <div class="field">
+        <label for="retroNextAction">Non-Negotiable 7-Day External Commitment</label>
+        <textarea id="retroNextAction" rows="2" required minlength="4" placeholder="Exact buyer names + outreach deliverable by next Sunday…"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="weeklyRetroDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_RETRO</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="coherenceNoteDialog" closedby="any" aria-labelledby="coherenceNoteTitle">
+    <div class="dialog-header">
+      <h1 id="coherenceNoteTitle">Record Coherence Proof / Note</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="coherenceNoteDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="coherenceNoteForm" class="modal-form" novalidate>
+      <input type="hidden" id="coherenceEditId" />
+      <div class="field">
+        <label for="coherenceEditStatus">Audit Status</label>
+        <select id="coherenceEditStatus">
+          <option value="OPEN">OPEN</option>
+          <option value="CONFRONTED">CONFRONTED</option>
+          <option value="RESOLVED">RESOLVED</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="coherenceEditNote">Concrete Evidence / Behavior Change</label>
+        <textarea id="coherenceEditNote" rows="3" placeholder="What real external proof or constraint change resolves this tension?"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="coherenceNoteDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_AUDIT</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="entityDialog" closedby="any" aria-labelledby="entityDialogTitle">
+    <div class="dialog-header">
+      <h1 id="entityDialogTitle">Add / Edit Ecosystem Entity</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="entityDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="entityForm" class="modal-form" novalidate>
+      <input type="hidden" id="entId" />
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="entName">Entity / Company Name</label>
+          <input type="text" id="entName" required minlength="2" placeholder="e.g., Precision Works Manufacturing" />
+        </div>
+        <div class="field">
+          <label for="entRole">Role</label>
+          <select id="entRole">
+            <option value="Supplier">Supplier (CNC / Sheet Metal / Raw Parts)</option>
+            <option value="Vendor">Vendor (Finishing / PCBA / Services)</option>
+            <option value="Distributor">Distributor (OTS Modules / Components)</option>
+            <option value="Buyer">Buyer (End Customer)</option>
+            <option value="Integrator">Integrator (Channel Partner)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="entLocation">City / Hub</label>
+          <input type="text" id="entLocation" placeholder="Remote / Global" />
+        </div>
+        <div class="field">
+          <label for="entCorridor">Market / Region</label>
+          <input type="text" id="entCorridor" placeholder="Regional Hub / Global Direct" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="entProductOrReq">Product Supplied / Exact Requirement</label>
+        <textarea id="entProductOrReq" rows="2" required placeholder="What parts they make OR what exact workflow/hardware problem they need solved…"></textarea>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="entMoq">Ballpark Qty / MoQ</label>
+          <input type="text" id="entMoq" placeholder="1–20 pcs" />
+        </div>
+        <div class="field">
+          <label for="entPriceBand">Ballpark Price Band ($)</label>
+          <input type="text" id="entPriceBand" placeholder="$25 – $150 / unit" />
+        </div>
+        <div class="field">
+          <label for="entMinPrice">Min Unit $ (for Sort)</label>
+          <input type="number" id="entMinPrice" min="0" step="1" value="0" />
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="entLeadDays">Lead Time (Days)</label>
+          <input type="number" id="entLeadDays" min="0" step="1" value="5" />
+        </div>
+        <div class="field">
+          <label for="entContact">Email / Contact</label>
+          <input type="text" id="entContact" placeholder="email@domain.com / Contact name" />
+        </div>
+        <div class="field">
+          <label for="entChannel">Outreach Channel / Source</label>
+          <input type="text" id="entChannel" placeholder="LinkedIn / Supplier Portal / Direct Email" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="entUrl">Website / Listing URL</label>
+          <input type="url" id="entUrl" placeholder="https://…" />
+        </div>
+        <div class="field">
+          <label for="entStatus">Stage / Status</label>
+          <input type="text" id="entStatus" placeholder="Active / Quoted / Pain Confirmed" />
+        </div>
+      </div>
+      <div class="rubric-inputs">
+        <div class="rubric-input-box"><label for="entScorePrice">Price Value (1–5)</label><input type="number" id="entScorePrice" min="1" max="5" value="3" /></div>
+        <div class="rubric-input-box"><label for="entScoreReliability">Reliability (1–5)</label><input type="number" id="entScoreReliability" min="1" max="5" value="3" /></div>
+        <div class="rubric-input-box"><label for="entScoreSpeed">Response Speed (1–5)</label><input type="number" id="entScoreSpeed" min="1" max="5" value="3" /></div>
+        <div class="rubric-input-box"><label for="entScoreMoq">Low-MoQ Flex (1–5)</label><input type="number" id="entScoreMoq" min="1" max="5" value="3" /></div>
+        <div class="rubric-input-box"><label for="entScoreSafety">Operational Fit (1–5)</label><input type="number" id="entScoreSafety" min="1" max="5" value="4" /></div>
+      </div>
+      <div class="field">
+        <label>Link to Venture Ideas</label>
+        <div class="toggle-grid" id="entLinkedIdeasChecklist"></div>
+      </div>
+      <div class="field">
+        <label for="entNotes">Notes / Cost-Driver Remarks</label>
+        <textarea id="entNotes" rows="2" placeholder="Tolerance feedback, setup charges, bluff warnings, or next steps…"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="entityDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_TO_SQLITE</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="beliefUpdateDialog" closedby="any" aria-labelledby="beliefDialogTitle">
+    <div class="dialog-header">
+      <h1 id="beliefDialogTitle">Log Field Surprise / Belief Update</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="beliefUpdateDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="beliefUpdateForm" class="modal-form" novalidate>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="beliefDate">Date</label>
+          <input type="date" id="beliefDate" required />
+        </div>
+        <div class="field">
+          <label for="beliefSourceType">Evidence Source</label>
+          <select id="beliefSourceType" required>
+            <option value="buyer_call">Buyer Call (buyer_call)</option>
+            <option value="vendor_quote">Vendor Quote / Inquiry (vendor_quote)</option>
+            <option value="field_surprise" selected>Field Surprise (field_surprise)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="beliefLinkedIdea">Linked Idea (Optional)</label>
+        <select id="beliefLinkedIdea">
+          <option value="">None / General Portfolio Rule</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="beliefRawObs">Raw Real-World Observation</label>
+        <textarea id="beliefRawObs" rows="3" required placeholder="Exact quote, actual vendor price, MOQ surprise, or buyer objection observed in the real world…"></textarea>
+      </div>
+      <div class="field">
+        <label for="beliefChallenged">Challenged Assumption / Meta-Rule</label>
+        <input type="text" id="beliefChallenged" placeholder="e.g., Assumed small-batch CNC MOQ=1 costs $45; actual setup quote is $180" />
+      </div>
+      <div class="field">
+        <label for="beliefRuleChange">Proposed Rule / Scoring Change</label>
+        <input type="text" id="beliefRuleChange" placeholder="e.g., Raise custom-machining BOM floor by +$120 for Qty &lt; 10 batches" />
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="beliefUpdateDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE_BELIEF_UPDATE</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="gemmaCorrelationDialog" class="dup-dialog" closedby="any" aria-labelledby="gemmaCorrelateTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h1 id="gemmaCorrelateTitle" class="dup-dialog-title">Local Gemma Engine (Offline Ollama · 16GB-Ready)</h1>
+        <div class="mono-dim" style="font-size:11px">Zero cloud API calls. Supports quantized Gemma 4 / 3n / 3 / 2 variants and automatically scales context &amp; unloading for 16GB MacBook Pros.</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="gemmaCorrelationDialog">ESC / CLOSE</button>
+    </div>
+    <div class="gemma-status-bar mono" id="gemmaStatusBanner">CHECKING LOCAL OLLAMA DAEMON…</div>
+    <div class="dup-dialog-tools gemma-variant-bar">
+      <label class="select-field mono"><span>PROFILE</span>
+        <select id="gemmaMemoryProfileSelect" aria-label="Memory Profile">
+          <option value="auto">AUTO (DETECT RAM)</option>
+          <option value="compact_16gb">16GB MACBOOK PRO (4K CTX)</option>
+          <option value="balanced_24gb">24GB BALANCED (8K CTX)</option>
+          <option value="full_32gb_plus">32GB+ FULL (16K CTX)</option>
+        </select>
+      </label>
+      <label class="select-field mono"><span>EMBED MODEL</span>
+        <select id="gemmaEmbedModelSelect" aria-label="Embedding Model">
+          <option value="">Auto (Recommended)</option>
+        </select>
+      </label>
+      <label class="select-field mono"><span>GEMMA VARIANT</span>
+        <select id="gemmaLlmModelSelect" aria-label="Gemma Variant and Quantization">
+          <option value="">Auto (Best Fit for RAM)</option>
+        </select>
+      </label>
+    </div>
+    <div class="dup-dialog-tools">
+      <label class="select-field mono"><span>WEDGES</span><input type="number" id="gemmaTargetWedges" min="2" max="24" value="8" style="width:60px" /></label>
+      <label class="select-field mono"><span>CORR COS</span><input type="number" id="gemmaCorrThreshold" min="0.40" max="0.95" step="0.02" value="0.72" style="width:68px" /></label>
+      <label class="select-field mono"><span>DUP COS</span><input type="number" id="gemmaDupThreshold" min="0.70" max="0.99" step="0.01" value="0.88" style="width:68px" /></label>
+      <label class="toggle-pill mono"><input type="checkbox" id="gemmaApplyCorrelationsToggle" /><span>Include synergy notes on Apply</span></label>
+      <div class="head-actions" style="margin-left:auto">
+        <button type="button" class="btn btn-sm btn-ghost mono" id="gemmaRefreshStatusBtn">↻ CHECK OLLAMA</button>
+        <button type="button" class="btn btn-sm btn-primary mono" id="gemmaRunBtn">✦ RUN CORRELATION</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="gemmaApplyNotesBtn" disabled>APPLY AUDIT NOTES</button>
+      </div>
+    </div>
+    <div class="dup-dialog-body" id="gemmaResultsHost">
+      <div class="panel"><p class="mono-dim">Click <strong>✦ RUN CORRELATION</strong> to embed your workspace ideas locally with EmbeddingGemma and synthesize Buyer-Problem Wedges + semantic correlations with your chosen Gemma variant.</p></div>
+    </div>
+  </dialog>
+
+  <dialog id="nearDuplicatesDialog" class="dup-dialog" closedby="any" aria-labelledby="nearDuplicatesTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h1 id="nearDuplicatesTitle" class="dup-dialog-title">Near-Duplicate Review Queue (EmbeddingGemma 2)</h1>
+        <div class="mono-dim" style="font-size:11px">Inspect high-similarity pairs from <code>/api/hygiene/report</code>. Dismissing Idea B sets <code>reviewStatus=dismissed</code>, logs a <code>DECISION</code> note + <code>agent_runs</code> audit trace, and never deletes rows.</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="nearDuplicatesDialog">ESC / CLOSE</button>
+    </div>
+    <div class="dup-dialog-tools">
+      <input type="search" id="dupSearchInput" class="search-input mono" placeholder="Filter duplicate pairs by keyword…" aria-label="Filter duplicate pairs" />
+      <label class="toggle-pill mono"><input type="checkbox" id="dupHighOnlyToggle" checked /><span>Only cosine &gt; 0.92</span></label>
+      <label class="toggle-pill mono"><input type="checkbox" id="dupHideDismissedToggle" checked /><span>Hide already dismissed</span></label>
+      <span class="mono-dim" id="dupModalStatus" style="margin-left:auto;font-size:11px"></span>
+    </div>
+    <div class="dup-dialog-body" id="nearDuplicatesBody"></div>
+  </dialog>
+
+  <dialog id="helpGlossaryDialog" class="help-dialog" closedby="any" aria-labelledby="helpGlossaryTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h2 id="helpGlossaryTitle">Aibo // Guide, Use-Case Playbooks &amp; Technical Reference</h2>
+        <div class="mono-dim" style="font-size:11px">Start with the 6-Step Overview, pick a Use-Case Playbook, copy Gemini / Local Gemma / API recipes, or look up exact formulas.</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="helpGlossaryDialog">ESC / CLOSE</button>
+    </div>
+    <div class="help-dialog-tools help-tab-tools">
+      <div class="help-tab-bar" role="tablist" aria-label="Help Sections">
+        <button type="button" class="btn btn-sm btn-primary mono" id="helpTabQuickstartBtn" data-help-tab="quickstart" role="tab" aria-selected="true">★ Start Here</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="helpTabPlaybooksBtn" data-help-tab="playbooks" role="tab" aria-selected="false">🧭 Use Cases</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="helpTabAgentsBtn" data-help-tab="agents" role="tab" aria-selected="false">🤖 AI, Gemma &amp; API</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="helpTabGlossaryBtn" data-help-tab="glossary" role="tab" aria-selected="false">📖 Glossary &amp; Formulas</button>
+      </div>
+      <input type="search" id="helpSearchInput" class="help-search mono" placeholder="Search use cases, Gemma/API, or glossary terms (e.g. Brain Dump, VoI, compact_16gb, Anti-Goal)…" aria-label="Filter help sections" />
+    </div>
+    <div class="help-dialog-body" id="helpQuickstartBody"></div>
+    <div class="help-dialog-body" id="helpPlaybooksBody" style="display:none"></div>
+    <div class="help-dialog-body" id="helpAgentsBody" style="display:none"></div>
+    <div class="help-dialog-body" id="helpGlossaryBody" style="display:none"></div>
+  </dialog>
+
+  <!-- OPPORTUNITY DETAIL + ASSUMPTION / KILL TREE DRAWER -->
+  <dialog id="opportunityDrawerDialog" class="dup-dialog" closedby="any" aria-label="Opportunity Kill Tree and Evidence Drawer">
+    <div class="help-dialog-head">
+      <div class="mono-dim" style="font-size:11px">OPPORTUNITY DECISION TREE // FALSIFICATION GATES &amp; VALIDATION BETS</div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="opportunityDrawerDialog">ESC / CLOSE</button>
+    </div>
+    <div class="dup-dialog-body" id="opportunityDrawerBody"></div>
+  </dialog>
+
+  <!-- GEMINI GAP-DRIVEN PROMPT COMPILER MODAL -->
+  <dialog id="geminiPromptDialog" class="dup-dialog" closedby="any" aria-labelledby="geminiPromptTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h1 id="geminiPromptTitle" class="dup-dialog-title">Context-In / Schema-Out Gemini Prompt Bundle</h1>
+        <div class="mono-dim" id="geminiPromptStatus" style="font-size:11px">Ready to copy into Gemini or your Companion Gem.</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="geminiPromptDialog">ESC / CLOSE</button>
+    </div>
+    <div class="modal-form">
+      <textarea id="geminiPromptTextarea" rows="16" class="mono" style="font-size:11.5px" readonly></textarea>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" id="geminiCopyPromptBtn">COPY PROMPT</button>
+        <button type="button" class="btn btn-primary mono" id="geminiOpenIngestFromPromptBtn">PASTE GEMINI RESPONSE &rarr;</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- GEMINI PASTE / DROP INGESTION & CONTRADICTION MODAL -->
+  <dialog id="geminiIngestDialog" class="dup-dialog" closedby="any" aria-labelledby="geminiIngestTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h1 id="geminiIngestTitle" class="dup-dialog-title">Gemini Structured Response Ingestion &amp; Contradiction Check</h1>
+        <div class="mono-dim" style="font-size:11px">Paste raw Gemini markdown (fenced <code>json</code> extracted automatically) or drop a <code>.json</code>/<code>.md</code> file. Preview diffs &amp; contradictions before SQLite commit.</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="geminiIngestDialog">ESC / CLOSE</button>
+    </div>
+    <div class="modal-form">
+      <div class="gemini-drop-zone" id="geminiDropZone">
+        <span>Drop Gemini <code>.json</code> / <code>.md</code> output here, or </span>
+        <label class="btn btn-sm btn-ghost mono file-btn">
+          <span>CHOOSE FILE</span>
+          <input type="file" id="geminiIngestFileInput" accept=".json,.md,.txt,application/json,text/markdown,text/plain" hidden />
+        </label>
+      </div>
+      <textarea id="geminiIngestTextarea" rows="8" class="mono" style="font-size:11.5px" placeholder='Paste raw Gemini response containing ```json { "schema_version": "1.0", ... } ```'></textarea>
+      <div class="head-actions">
+        <label class="toggle-pill mono"><input type="checkbox" id="geminiFlipContradictedToggle" checked /><span>Auto-flag conflicted Assumed claims as Contradicted</span></label>
+        <label class="toggle-pill mono"><input type="checkbox" id="geminiCreateBetsToggle" checked /><span>Queue suggested Validation Bets</span></label>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="geminiPreviewBtn">PREVIEW &amp; CHECK CONTRADICTIONS</button>
+        <button type="button" class="btn btn-sm btn-primary mono" id="geminiCommitBtn" disabled>COMMIT TO SQLITE</button>
+      </div>
+      <div id="geminiPreviewHost" class="mt-8"></div>
+    </div>
+  </dialog>
+
+  <!-- SELF-GRAPH EDITOR MODAL -->
+  <dialog id="selfGraphDialog" class="dup-dialog" closedby="any" aria-labelledby="selfGraphTitle">
+    <div class="dialog-header">
+      <h1 id="selfGraphTitle">Self-Graph: Baseline Constraints &amp; Leverage Inventory</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="selfGraphDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="selfGraphForm" class="modal-form">
+      <div class="form-grid-3">
+        <div class="field"><label for="sgCap">Capital Ceiling ($)</label><input type="number" id="sgCap" min="0" step="500" required /></div>
+        <div class="field"><label for="sgRunway">Runway (Months)</label><input type="number" id="sgRunway" min="1" step="0.5" required /></div>
+        <div class="field"><label for="sgHours">Weekly Hours Available</label><input type="number" id="sgHours" min="1" max="80" step="1" required /></div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field"><label for="sgPayback">Max Payback Horizon (Days)</label><input type="number" id="sgPayback" min="1" step="5" required /></div>
+        <div class="field"><label for="sgRisk">Risk Tolerance</label>
+          <select id="sgRisk">
+            <option value="conservative">Conservative</option>
+            <option value="balanced">Balanced</option>
+            <option value="aggressive">Aggressive</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Personal Interests &amp; Curiosity Domains (boosts Interest Fit)</label>
+        <div class="inline-add-bar"><input type="text" id="sgInterestInput" placeholder="e.g., Developer security tools, local AI privacy, workflow automation" /><button type="button" class="btn btn-sm btn-ghost mono" id="sgAddInterestBtn">+ ADD</button></div>
+        <div class="chip-grid mt-8" id="sgInterestsList"></div>
+      </div>
+      <div class="field">
+        <label>Anti-Goals / Non-Negotiables (flags conflicts early)</label>
+        <div class="inline-add-bar"><input type="text" id="sgAntiGoalInput" placeholder="e.g., Commercial warehouse leases, paid-ads DTC apparel, on-site travel" /><button type="button" class="btn btn-sm btn-ghost mono" id="sgAddAntiGoalBtn">+ ADD</button></div>
+        <div class="chip-grid mt-8" id="sgAntiGoalsList"></div>
+      </div>
+      <div class="field">
+        <label for="sgGroundNote">Ground Realities Note</label>
+        <textarea id="sgGroundNote" rows="2" placeholder="Personal schedule realities, distribution advantages, or constraints Gemini should respect…"></textarea>
+      </div>
+      <div class="field">
+        <label>Verifiable Skills</label>
+        <div class="inline-add-bar"><input type="text" id="sgSkillInput" placeholder="e.g., Python/TypeScript automation, cloud IAM APIs" /><button type="button" class="btn btn-sm btn-ghost mono" id="sgAddSkillBtn">+ ADD</button></div>
+        <div class="chip-grid mt-8" id="sgSkillsList"></div>
+      </div>
+      <div class="field">
+        <label>Owned Assets &amp; Tools</label>
+        <div class="inline-add-bar"><input type="text" id="sgAssetInput" placeholder="e.g., Local GPU workstation, bench electronics test rig" /><button type="button" class="btn btn-sm btn-ghost mono" id="sgAddAssetBtn">+ ADD</button></div>
+        <div class="chip-grid mt-8" id="sgAssetsList"></div>
+      </div>
+      <div class="field">
+        <label>Social Agency &amp; Distribution Access</label>
+        <div class="inline-add-bar"><input type="text" id="sgAgencyInput" placeholder="e.g., Warm intros to 20 B2B SaaS engineering VPs" /><button type="button" class="btn btn-sm btn-ghost mono" id="sgAddAgencyBtn">+ ADD</button></div>
+        <div class="chip-grid mt-8" id="sgAgencyList"></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="selfGraphDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE SELF-GRAPH</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- EVIDENCE ATOM MODAL -->
+  <dialog id="evidenceAtomDialog" closedby="any" aria-labelledby="evDialogTitle">
+    <div class="dialog-header">
+      <h1 id="evDialogTitle">Evidence Ledger Atom</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="evidenceAtomDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="evidenceAtomForm" class="modal-form">
+      <input type="hidden" id="evId" />
+      <div class="field"><label for="evOppSelect">Target Opportunity</label><select id="evOppSelect" required></select></div>
+      <div class="field"><label for="evClaim">Atomic Claim / Finding</label><textarea id="evClaim" rows="3" required minlength="6" placeholder="State a discrete, falsifiable claim…"></textarea></div>
+      <div class="form-grid-3">
+        <div class="field"><label for="evCategory">Category</label>
+          <select id="evCategory">
+            <option value="demand">Demand</option><option value="pricing">Pricing</option><option value="buyer_access">Buyer Access</option>
+            <option value="feasibility">Feasibility</option><option value="unit_economics">Unit Economics</option><option value="competition">Competition</option><option value="regulatory">Regulatory</option>
+          </select>
+        </div>
+        <div class="field"><label for="evConfidence">Confidence</label>
+          <select id="evConfidence"><option value="Unknown">Unknown</option><option value="Assumed">Assumed</option><option value="Verified">Verified</option><option value="Contradicted">Contradicted</option></select>
+        </div>
+        <div class="field"><label for="evRiskWeight">Risk Weight (1-5)</label><input type="number" id="evRiskWeight" min="1" max="5" value="4" required /></div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field"><label for="evMode">Resolution Mode</label><select id="evMode"><option value="desk">Desk Research (Gemini)</option><option value="market">Market Loop (Validation Bet)</option></select></div>
+        <div class="field"><label for="evSourceUrl">Source URL (Required for Verified)</label><input type="url" id="evSourceUrl" placeholder="https://…" /></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="evidenceAtomDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE EVIDENCE</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- VALIDATION BET MODAL -->
+  <dialog id="validationBetDialog" closedby="any" aria-labelledby="betDialogTitle">
+    <div class="dialog-header">
+      <h1 id="betDialogTitle">Time-Boxed Validation Bet</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="validationBetDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="validationBetForm" class="modal-form">
+      <div class="field"><label for="betOppSelect">Opportunity Node</label><select id="betOppSelect" required></select></div>
+      <div class="field"><label for="betEvSelect">Linked Evidence Gap</label><select id="betEvSelect"></select></div>
+      <div class="field"><label for="betHypothesis">Falsifiable Hypothesis</label><input type="text" id="betHypothesis" required minlength="6" placeholder="e.g., 5 buyer calls confirm >= $400/mo willingness to pay" /></div>
+      <div class="field"><label for="betMetric">Pass / Fail Success Metric</label><input type="text" id="betMetric" required minlength="4" placeholder="e.g., >= 3/5 agree to LOI or paid pilot" /></div>
+      <div class="form-grid-3">
+        <div class="field"><label for="betDeadline">Deadline</label><input type="date" id="betDeadline" required /></div>
+        <div class="field"><label for="betHours">Time Box (hrs)</label><input type="number" id="betHours" min="0.5" step="0.5" value="4" /></div>
+        <div class="field"><label for="betBudget">Budget ($)</label><input type="number" id="betBudget" min="0" step="25" value="0" /></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="validationBetDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">LAUNCH BET</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- KILL OPPORTUNITY CONFIRMATION MODAL -->
+  <dialog id="killOpportunityDialog" closedby="any" aria-labelledby="killOppDialogTitle">
+    <div class="dialog-header">
+      <h1 id="killOppDialogTitle">Kill Opportunity &rarr; Move to Graveyard</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="killOpportunityDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="killOpportunityForm" class="modal-form">
+      <input type="hidden" id="killOppId" />
+      <p class="panel-sub">Archiving <strong id="killOppTitle"></strong> into the permanent Graveyard Log so it is never accidentally revisited.</p>
+      <div class="field">
+        <label>Triggered Kill Criteria (Optional)</label>
+        <div class="toggle-grid" id="killCriteriaCheckboxes"></div>
+      </div>
+      <div class="field">
+        <label for="killReasonInput">Mandatory Kill Reason (Required)</label>
+        <textarea id="killReasonInput" rows="3" required minlength="5" placeholder="Concrete evidence or constraint breach that falsified this wedge…"></textarea>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="killOpportunityDialog">CANCEL</button>
+        <button type="submit" class="btn btn-danger mono">☠ CONFIRM KILL</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- UNIVERSAL ⌘K SEARCH & COMMAND PALETTE MODAL -->
+  <dialog id="globalSearchDialog" class="dup-dialog search-dialog" closedby="any" aria-labelledby="globalSearchTitle">
+    <div class="help-dialog-head">
+      <div>
+        <h1 id="globalSearchTitle" class="dup-dialog-title">Search Workspace &amp; Quick Actions</h1>
+        <div class="mono-dim" style="font-size:11px">Filter across Thoughts, Ideas, Evidence, Validation Bets, Graveyard, Buyers &amp; Resources · ↑/↓ + Enter</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost mono" data-close-dialog="globalSearchDialog">ESC</button>
+    </div>
+    <div class="modal-form">
+      <input type="search" id="globalSearchInput" class="help-search" placeholder="Search anything (e.g., SOC2, API, margin, clinic, workflow)…" aria-label="Search workspace" />
+      <div class="filter-group" id="globalSearchTypeFilters"></div>
+      <div class="search-results-host" id="globalSearchResultsHost"></div>
+    </div>
+  </dialog>
+
+  <!-- CROSS-REFERENCE / INTERLINK MODAL -->
+  <dialog id="ideaLinkDialog" closedby="any" aria-labelledby="ideaLinkTitle">
+    <div class="dialog-header">
+      <h1 id="ideaLinkTitle">Cross-Reference &amp; Interlink</h1>
+      <button type="button" class="icon-close mono" data-close-dialog="ideaLinkDialog" aria-label="Close dialog">✕</button>
+    </div>
+    <form id="ideaLinkForm" class="modal-form">
+      <div class="field"><label for="lkSourceSelect">From Idea / Thought</label><select id="lkSourceSelect" required></select></div>
+      <div class="form-grid-2">
+        <div class="field"><label for="lkRelationSelect">Relationship</label>
+          <select id="lkRelationSelect">
+            <option value="synergy">synergy (compound value)</option>
+            <option value="builds_on">builds_on</option>
+            <option value="variant_of">variant_of</option>
+            <option value="prerequisite">prerequisite</option>
+            <option value="shared_buyer">shared_buyer</option>
+            <option value="shared_tech">shared_tech</option>
+            <option value="conflicts_with">conflicts_with</option>
+            <option value="inspired_by">inspired_by</option>
+          </select>
+        </div>
+        <div class="field"><label for="lkStrengthInput">Link Strength (1–5)</label><input type="number" id="lkStrengthInput" min="1" max="5" value="4" required /></div>
+      </div>
+      <div class="field"><label for="lkTargetSelect">To Idea / Thought</label><select id="lkTargetSelect" required></select></div>
+      <div class="field"><label for="lkNoteInput">Why These Connect (Optional)</label><input type="text" id="lkNoteInput" placeholder="e.g., Reuses the same zero-egress connector SDK" /></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="ideaLinkDialog">CANCEL</button>
+        <button type="submit" class="btn btn-primary mono">SAVE CROSS-LINK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="spline.js"></script>
+  <script src="cache.js"></script>
+  <script src="engine.js"></script>
+  <script src="seed_data.js"></script>
+  <script src="atlas.js"></script>
+  <script src="idea_detail.js"></script>
+  <script src="resources.js"></script>
+  <script src="ecosystem.js"></script>
+  <script src="decision_ui.js"></script>
+  <script src="knowledge_ui.js"></script>
+  <script src="demo_tour.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

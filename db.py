@@ -1,0 +1,4013 @@
+#!/usr/bin/env python3
+"""
+Aibo — SQLite Database Persistence Layer
+Stores ideas, ecosystem entities (Suppliers, Vendors, Distributors, Buyers, Integrators),
+many-to-many idea-entity relationships + integration step mapping, timestamped idea notes,
+experiments, cash ledger, belief updates, agent_runs, and calibration state in SQLite (WAL mode).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+import meta_loader
+
+APP_DIR = Path(__file__).resolve().parent
+DATA_DIR = APP_DIR / "data"
+DB_PATH = DATA_DIR / "aibo.db"
+SNAPSHOT_PATH = DATA_DIR / "aibo_snapshot.json"
+SEED_JSON_PATH = DATA_DIR / "seed_data.json"
+BACKUPS_DIR = DATA_DIR / "backups"
+BATCHES_DIR = APP_DIR / "research" / "batches"
+MAX_BACKUPS = 30
+
+_DB_LOCK = threading.RLock()
+_LAST_BATCH_SIG: tuple[tuple[str, int, int], ...] | None = None
+
+PERSISTED_META_KEYS = (
+    "schemaVersion",
+    "createdAt",
+    "activeLockCandidateId",
+    "_lastSavedAt",
+    "profile",
+    "focusLog",
+    "coherenceAudit",
+    "weeklyRetros",
+)
+STATIC_COHERENCE_KEYS = ("safeguards", "circuitBreakerQuestions", "outreachScripts")
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS meta_kv (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ideas (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    track TEXT DEFAULT 'SaaS & Workflow',
+    review_status TEXT DEFAULT 'inbox',
+    parametric_cell TEXT DEFAULT 'MANUAL',
+    time_to_cash TEXT DEFAULT '30-60 days',
+    what_it_is TEXT DEFAULT '',
+    buyer TEXT DEFAULT '',
+    competitors TEXT DEFAULT '',
+    demand_supply TEXT DEFAULT '',
+    blackbox TEXT DEFAULT '',
+    moat TEXT DEFAULT '',
+    sra TEXT DEFAULT '',
+    risk_catch TEXT DEFAULT '',
+    desk_price_verified INTEGER DEFAULT 0,
+    data_provenance TEXT DEFAULT 'ai_ballpark',
+    sources_json TEXT DEFAULT '[]',
+    knockouts_json TEXT DEFAULT '{}',
+    flags_json TEXT DEFAULT '{}',
+    scores_json TEXT DEFAULT '{}',
+    econ_json TEXT DEFAULT '{}',
+    dossier_json TEXT DEFAULT '{}',
+    idea_kind TEXT DEFAULT 'product',
+    limit_status TEXT DEFAULT 'IN_LIMITS',
+    limit_reasons_json TEXT DEFAULT '[]',
+    tags_json TEXT DEFAULT '[]',
+    semantic_cluster TEXT DEFAULT '',
+    opp_status TEXT DEFAULT 'exploring',
+    kill_criteria_json TEXT DEFAULT '[]',
+    kill_reason TEXT DEFAULT '',
+    required_weekly_hours REAL DEFAULT 15,
+    payback_days INTEGER DEFAULT 45,
+    leverage_tags_json TEXT DEFAULT '[]',
+    derived_scores_json TEXT DEFAULT '{}',
+    sort_order INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS self_graph (
+    id TEXT PRIMARY KEY DEFAULT 'default',
+    capital_ceiling REAL NOT NULL DEFAULT 25000,
+    runway_months REAL NOT NULL DEFAULT 12,
+    weekly_hours_available REAL NOT NULL DEFAULT 20,
+    payback_horizon_days INTEGER NOT NULL DEFAULT 60,
+    risk_tolerance TEXT NOT NULL DEFAULT 'balanced',
+    verifiable_skills_json TEXT NOT NULL DEFAULT '[]',
+    owned_assets_json TEXT NOT NULL DEFAULT '[]',
+    social_agency_json TEXT NOT NULL DEFAULT '[]',
+    interests_json TEXT NOT NULL DEFAULT '[]',
+    anti_goals_json TEXT NOT NULL DEFAULT '[]',
+    ground_realities_note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS thoughts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'spark',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    energy_score INTEGER NOT NULL DEFAULT 3,
+    status TEXT NOT NULL DEFAULT 'raw',
+    linked_idea_ids_json TEXT NOT NULL DEFAULT '[]',
+    promoted_idea_id TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_thoughts_status ON thoughts(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS idea_links (
+    id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL DEFAULT 'idea',
+    source_id TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT 'idea',
+    target_id TEXT NOT NULL,
+    relation TEXT NOT NULL DEFAULT 'synergy',
+    note TEXT NOT NULL DEFAULT '',
+    strength INTEGER NOT NULL DEFAULT 3,
+    origin TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(source_type, source_id, target_type, target_id, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_idea_links_src ON idea_links(source_type, source_id);
+CREATE INDEX IF NOT EXISTS idx_idea_links_tgt ON idea_links(target_type, target_id);
+
+CREATE TABLE IF NOT EXISTS evidence_ledger (
+    id TEXT PRIMARY KEY,
+    opportunity_id TEXT NOT NULL,
+    claim TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'demand',
+    confidence TEXT NOT NULL DEFAULT 'Unknown',
+    risk_weight INTEGER NOT NULL DEFAULT 3,
+    evidence_mode TEXT NOT NULL DEFAULT 'desk',
+    kill_criterion_index INTEGER NOT NULL DEFAULT -1,
+    source_url TEXT NOT NULL DEFAULT '',
+    contradicts_id TEXT DEFAULT NULL,
+    actor TEXT NOT NULL DEFAULT 'founder',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_evidence_opp ON evidence_ledger(opportunity_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_conf ON evidence_ledger(confidence, risk_weight DESC);
+
+CREATE TABLE IF NOT EXISTS evidence_opportunity_links (
+    evidence_id TEXT NOT NULL REFERENCES evidence_ledger(id) ON DELETE CASCADE,
+    opportunity_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    PRIMARY KEY (evidence_id, opportunity_id)
+);
+
+CREATE TABLE IF NOT EXISTS validation_bets (
+    id TEXT PRIMARY KEY,
+    opportunity_id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    hypothesis TEXT NOT NULL,
+    success_metric TEXT NOT NULL,
+    deadline TEXT NOT NULL DEFAULT '',
+    time_box_hours REAL NOT NULL DEFAULT 4,
+    budget_usd REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'planned',
+    outcome TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bets_opp ON validation_bets(opportunity_id);
+CREATE INDEX IF NOT EXISTS idx_bets_ev ON validation_bets(evidence_id);
+
+CREATE TABLE IF NOT EXISTS entities (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    location TEXT DEFAULT 'Remote / Global',
+    corridor TEXT DEFAULT '',
+    product_or_req TEXT DEFAULT '',
+    moq_qty TEXT DEFAULT '1-5 pcs',
+    price_band TEXT DEFAULT 'TBD',
+    min_unit_price REAL DEFAULT 0,
+    lead_time_days REAL DEFAULT 7,
+    contact_info TEXT DEFAULT '',
+    url TEXT DEFAULT '',
+    channel TEXT DEFAULT '',
+    status TEXT DEFAULT 'Active',
+    pain_quote TEXT DEFAULT '',
+    budget_signal REAL DEFAULT 0,
+    mom_test_json TEXT DEFAULT '{"pastBehavior":false,"spendConfirmed":false,"concreteCommitment":false}',
+    scores_json TEXT DEFAULT '{"priceValue":3,"reliability":3,"responsiveness":3,"moqFlex":3,"proximitySafety":3}',
+    notes TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS idea_entities (
+    idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL,
+    sequence_step INTEGER DEFAULT 1,
+    role_note TEXT DEFAULT '',
+    PRIMARY KEY (idea_id, entity_id, relation)
+);
+
+CREATE TABLE IF NOT EXISTS idea_notes (
+    id TEXT PRIMARY KEY,
+    idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    category TEXT DEFAULT 'FIELD_NOTE',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS experiments (
+    id TEXT PRIMARY KEY,
+    candidate_id TEXT DEFAULT '',
+    status TEXT DEFAULT 'Queued',
+    title TEXT NOT NULL,
+    sra TEXT DEFAULT '',
+    test_plan TEXT DEFAULT '',
+    time_cap_hrs REAL DEFAULT 4,
+    cash_cap REAL DEFAULT 0,
+    deadline TEXT DEFAULT '',
+    pass_criteria TEXT DEFAULT '',
+    kill_criteria TEXT DEFAULT '',
+    outcome_notes TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    gate TEXT NOT NULL,
+    item TEXT NOT NULL,
+    inflow REAL DEFAULT 0,
+    outflow REAL DEFAULT 0,
+    liquidation_pct REAL DEFAULT 0,
+    notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS resources (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    normalized_key TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL DEFAULT 'component',
+    spec TEXT DEFAULT '',
+    unit TEXT DEFAULT 'pcs',
+    unit_cost REAL NOT NULL DEFAULT 0,
+    source_url TEXT DEFAULT '',
+    supplier_hint TEXT DEFAULT '',
+    salvageable INTEGER NOT NULL DEFAULT 1,
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS idea_resources (
+    idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+    expense_group TEXT NOT NULL,
+    resource_type TEXT NOT NULL DEFAULT 'component',
+    item_name TEXT NOT NULL DEFAULT '',
+    spec TEXT DEFAULT '',
+    qty REAL NOT NULL DEFAULT 1,
+    unit TEXT DEFAULT 'pcs',
+    unit_cost REAL NOT NULL DEFAULT 0,
+    line_total REAL NOT NULL DEFAULT 0,
+    is_ots INTEGER NOT NULL DEFAULT 1,
+    salvage_pct REAL NOT NULL DEFAULT 50,
+    source_url TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (idea_id, expense_group, sort_order)
+);
+
+CREATE INDEX IF NOT EXISTS idx_idea_resources_resource ON idea_resources(resource_id);
+CREATE INDEX IF NOT EXISTS idx_idea_resources_res_idea ON idea_resources(resource_id, idea_id);
+CREATE INDEX IF NOT EXISTS idx_idea_resources_idea ON idea_resources(idea_id);
+
+CREATE TABLE IF NOT EXISTS belief_updates (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'field_surprise',
+    raw_observation TEXT NOT NULL,
+    challenged_assumption TEXT DEFAULT '',
+    rule_change_proposed TEXT DEFAULT '',
+    linked_idea_id TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_belief_updates_date ON belief_updates(date DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL DEFAULT 'founder',
+    action TEXT NOT NULL,
+    dry_run INTEGER NOT NULL DEFAULT 0,
+    affected_count INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_runs_created ON agent_runs(created_at DESC, id DESC);
+"""
+
+VALID_BELIEF_SOURCE_TYPES = ("buyer_call", "vendor_rfq", "field_surprise")
+VALID_AGENT_ACTORS = ("founder", "gemini", "antigravity", "local_gemma")
+_ACTOR_ALIASES = {
+    "founder": "founder",
+    "human": "founder",
+    "user": "founder",
+    "gemini": "gemini",
+    "gemini_frontier": "gemini",
+    "gemini-frontier": "gemini",
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+    "local_gemma": "local_gemma",
+    "local-gemma": "local_gemma",
+    "gemma": "local_gemma",
+    "ollama": "local_gemma",
+}
+
+
+def normalize_actor(value: Any, default: str = "founder", strict: bool = False) -> str:
+    raw = str(value or "").strip().lower().replace(" ", "_")
+    if not raw:
+        return default
+    if raw in _ACTOR_ALIASES:
+        return _ACTOR_ALIASES[raw]
+    if strict:
+        raise ValueError(f"Invalid actor '{value}' (expected one of {VALID_AGENT_ACTORS})")
+    return default
+
+
+def utc_now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _valid_roles_and_relations(meta: dict[str, Any] | None = None) -> tuple[set[str], set[str]]:
+    m = meta or meta_loader.load_meta_bundle()
+    eco = m.get("ecosystemRules", {})
+    roles = set(eco.get("validRoles", ["Supplier", "Vendor", "Distributor", "Buyer", "Integrator"]))
+    rels = set(eco.get("validRelations", ["supplier", "vendor", "distributor", "buyer", "integrator"]))
+    return roles, rels
+
+
+class _AutoCloseConnection(sqlite3.Connection):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
+def get_connection() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False, factory=_AutoCloseConnection)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def _load_seed_from_json(meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    m = meta or meta_loader.load_meta_bundle()
+    base: dict[str, Any] = {
+        "schemaVersion": 4,
+        "candidates": [],
+        "ecosystemEntities": [],
+        "buyers": [],
+        "ideaNotes": [],
+        "experiments": [],
+        "ledger": [],
+        "weeklyRetros": [],
+        "beliefUpdates": [],
+        "focusLog": {"knowledgeHrs": 0, "validationHrs": 0, "entries": []},
+        "profile": meta_loader.get_default_profile(m),
+    }
+    if SEED_JSON_PATH.exists():
+        loaded = json.loads(SEED_JSON_PATH.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            base.update(loaded)
+            base["profile"] = meta_loader.merge_profile(loaded.get("profile"), m)
+    return base
+
+
+def _norm_scores(raw: Any) -> dict[str, int]:
+    s = raw if isinstance(raw, dict) else {}
+
+    def _v(k: str) -> int:
+        try:
+            n = int(round(float(s.get(k, 3))))
+        except (TypeError, ValueError):
+            n = 3
+        return max(1, min(5, n))
+
+    return {
+        "priceValue": _v("priceValue"),
+        "reliability": _v("reliability"),
+        "responsiveness": _v("responsiveness"),
+        "moqFlex": _v("moqFlex"),
+        "proximitySafety": _v("proximitySafety"),
+    }
+
+
+def _norm_mom(raw: Any) -> dict[str, bool]:
+    m = raw if isinstance(raw, dict) else {}
+    return {
+        "pastBehavior": bool(m.get("pastBehavior", False)),
+        "spendConfirmed": bool(m.get("spendConfirmed", False)),
+        "concreteCommitment": bool(m.get("concreteCommitment", False)),
+    }
+
+
+def _get_active_profile_from_conn(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    m = meta or meta_loader.load_meta_bundle()
+    row = conn.execute("SELECT value_json FROM meta_kv WHERE key = 'profile'").fetchone()
+    saved_profile = None
+    if row:
+        try:
+            saved_profile = json.loads(row["value_json"])
+        except json.JSONDecodeError:
+            saved_profile = None
+    return meta_loader.merge_profile(saved_profile, m)
+
+
+def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ideas)").fetchall()}
+    added = False
+    for col_def, col_name in (
+        ("idea_kind TEXT DEFAULT 'product'", "idea_kind"),
+        ("limit_status TEXT DEFAULT 'IN_LIMITS'", "limit_status"),
+        ("limit_reasons_json TEXT DEFAULT '[]'", "limit_reasons_json"),
+        ("tags_json TEXT DEFAULT '[]'", "tags_json"),
+        ("semantic_cluster TEXT DEFAULT ''", "semantic_cluster"),
+        ("data_provenance TEXT DEFAULT 'ai_ballpark'", "data_provenance"),
+        ("opp_status TEXT DEFAULT 'exploring'", "opp_status"),
+        ("kill_criteria_json TEXT DEFAULT '[]'", "kill_criteria_json"),
+        ("kill_reason TEXT DEFAULT ''", "kill_reason"),
+        ("required_weekly_hours REAL DEFAULT 15", "required_weekly_hours"),
+        ("payback_days INTEGER DEFAULT 45", "payback_days"),
+        ("leverage_tags_json TEXT DEFAULT '[]'", "leverage_tags_json"),
+        ("derived_scores_json TEXT DEFAULT '{}'", "derived_scores_json"),
+    ):
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE ideas ADD COLUMN {col_def}")
+            added = True
+    sg_cols = {r["name"] for r in conn.execute("PRAGMA table_info(self_graph)").fetchall()}
+    for col_def, col_name in (
+        ("interests_json TEXT NOT NULL DEFAULT '[]'", "interests_json"),
+        ("anti_goals_json TEXT NOT NULL DEFAULT '[]'", "anti_goals_json"),
+        ("ground_realities_note TEXT NOT NULL DEFAULT ''", "ground_realities_note"),
+    ):
+        if col_name not in sg_cols:
+            conn.execute(f"ALTER TABLE self_graph ADD COLUMN {col_def}")
+            added = True
+    return added
+
+
+def _backfill_data_provenance(conn: sqlite3.Connection, force_infer: bool = False) -> bool:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ideas)").fetchall()}
+    if "data_provenance" not in cols:
+        return False
+
+    migrated_row = conn.execute(
+        "SELECT value_json FROM meta_kv WHERE key = 'data_provenance_migrated_v1'"
+    ).fetchone()
+    already_migrated = bool(migrated_row and migrated_row["value_json"] in ("true", "1", '"true"'))
+
+    changed = False
+    if force_infer or not already_migrated:
+        vendor_quote_ids = {
+            r["idea_id"]
+            for r in conn.execute(
+                "SELECT DISTINCT idea_id FROM idea_notes WHERE UPPER(category) = 'VENDOR_QUOTE'"
+            ).fetchall()
+        }
+        rows = conn.execute("SELECT id, sources_json, data_provenance FROM ideas").fetchall()
+        for r in rows:
+            cur_raw = str(r["data_provenance"] or "").strip().lower()
+            if cur_raw == "buyer_confirmed":
+                target = "buyer_confirmed"
+            elif r["id"] in vendor_quote_ids or cur_raw == "vendor_quote":
+                target = "vendor_quote"
+            elif meta_loader.has_source_urls(r["sources_json"]):
+                target = "url_scraped"
+            else:
+                target = "ai_ballpark"
+            if cur_raw != target:
+                conn.execute("UPDATE ideas SET data_provenance = ? WHERE id = ?", (target, r["id"]))
+                changed = True
+        conn.execute(
+            "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('data_provenance_migrated_v1', 'true', ?)",
+            (utc_now_iso(),),
+        )
+        return True
+
+    cur = conn.execute(
+        """UPDATE ideas
+           SET data_provenance = 'ai_ballpark'
+           WHERE data_provenance IS NULL OR TRIM(data_provenance) = ''
+              OR LOWER(data_provenance) NOT IN ('ai_ballpark', 'url_scraped', 'vendor_quote', 'buyer_confirmed')"""
+    )
+    if cur.rowcount and cur.rowcount > 0:
+        changed = True
+    return changed
+
+
+def _get_merged_aliases(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) -> dict[str, str]:
+    m = meta or meta_loader.load_meta_bundle()
+    aliases: dict[str, str] = {}
+    tax_aliases = m.get("taxonomy", {}).get("mergedIdeaAliases")
+    if isinstance(tax_aliases, dict):
+        for dup_id, surv_id in tax_aliases.items():
+            if dup_id and surv_id:
+                aliases[str(dup_id).strip()] = str(surv_id).strip()
+    row = conn.execute("SELECT value_json FROM meta_kv WHERE key = 'merged_idea_aliases'").fetchone()
+    if row:
+        try:
+            kv_aliases = json.loads(row["value_json"])
+            if isinstance(kv_aliases, dict):
+                for dup_id, surv_id in kv_aliases.items():
+                    if dup_id and surv_id:
+                        aliases[str(dup_id).strip()] = str(surv_id).strip()
+        except json.JSONDecodeError:
+            pass
+    return aliases
+
+
+def _resolve_alias_target(idea_id: str, aliases: dict[str, str]) -> str:
+    cur = str(idea_id or "").strip()
+    seen: set[str] = set()
+    while cur in aliases and cur not in seen:
+        seen.add(cur)
+        cur = aliases[cur]
+    return cur
+
+
+def _backfill_idea_classifications(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) -> bool:
+    m = meta or meta_loader.load_meta_bundle()
+    active_profile = _get_active_profile_from_conn(conn, m)
+    rows = conn.execute(
+        """SELECT id, name, track, parametric_cell, time_to_cash, what_it_is, buyer, blackbox, moat,
+                  sources_json, idea_kind, limit_status, limit_reasons_json, knockouts_json, flags_json,
+                  econ_json, dossier_json, tags_json, semantic_cluster
+           FROM ideas"""
+    ).fetchall()
+    changed = False
+    for r in rows:
+        cur_kind = (r["idea_kind"] or "").strip().lower()
+        target_kind = cur_kind if cur_kind in ("product", "meta") else ("meta" if str(r["id"]).startswith("meta-") else "product")
+
+        try:
+            stored_reasons = json.loads(r["limit_reasons_json"] or "[]")
+            if not isinstance(stored_reasons, list):
+                stored_reasons = []
+        except json.JSONDecodeError:
+            stored_reasons = []
+
+        cand_proxy = {
+            "id": r["id"],
+            "name": r["name"],
+            "ideaKind": target_kind,
+            "track": r["track"],
+            "parametricCell": r["parametric_cell"],
+            "timeToCash": r["time_to_cash"],
+            "whatItIs": r["what_it_is"],
+            "buyer": r["buyer"],
+            "blackbox": r["blackbox"],
+            "moat": r["moat"],
+            "sources": json.loads(r["sources_json"] or "[]"),
+            "knockouts": json.loads(r["knockouts_json"] or "{}"),
+            "flags": json.loads(r["flags_json"] or "{}"),
+            "econ": json.loads(r["econ_json"] or "{}"),
+            "dossier": json.loads(r["dossier_json"] or "{}"),
+            "limitReasons": stored_reasons,
+            "outOfLimits": "EXPLICIT_OUT_OF_LIMITS" in stored_reasons,
+        }
+        target_status, target_reasons = meta_loader.classify_limit_status(cand_proxy, profile=active_profile, meta=m)
+        target_reasons_json = json.dumps(target_reasons, ensure_ascii=False)
+        target_tags, target_cluster = meta_loader.derive_tags_and_cluster(
+            cand_proxy,
+            eval_info={"limitStatus": target_status, "limitReasons": target_reasons},
+            meta=m,
+        )
+        target_tags_json = json.dumps(target_tags, ensure_ascii=False)
+
+        if (
+            cur_kind != target_kind
+            or (r["limit_status"] or "") != target_status
+            or (r["limit_reasons_json"] or "[]") != target_reasons_json
+            or (r["tags_json"] or "[]") != target_tags_json
+            or (r["semantic_cluster"] or "") != target_cluster
+        ):
+            conn.execute(
+                """UPDATE ideas
+                   SET idea_kind = ?, limit_status = ?, limit_reasons_json = ?, tags_json = ?, semantic_cluster = ?
+                   WHERE id = ?""",
+                (target_kind, target_status, target_reasons_json, target_tags_json, target_cluster, r["id"]),
+            )
+            changed = True
+    return changed
+
+
+def _upsert_idea_row(
+    conn: sqlite3.Connection,
+    c: dict,
+    sort_order: int = 0,
+    now: str | None = None,
+    profile: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> None:
+    ts = now or utc_now_iso()
+    m = meta or meta_loader.load_meta_bundle()
+    active_profile = profile if profile is not None else _get_active_profile_from_conn(conn, m)
+
+    cid = str(c.get("id") or "")
+    raw_kind = str(c.get("ideaKind") or ("meta" if cid.startswith("meta-") else "product")).strip().lower()
+    idea_kind = raw_kind if raw_kind in ("product", "meta") else "product"
+
+    limit_status, limit_reasons = meta_loader.classify_limit_status(c, profile=active_profile, meta=m)
+    derived_tags, derived_cluster = meta_loader.derive_tags_and_cluster(
+        c,
+        eval_info={"limitStatus": limit_status, "limitReasons": limit_reasons},
+        meta=m,
+    )
+    raw_tags = c.get("tags")
+    if isinstance(raw_tags, list) and raw_tags:
+        tags = sorted({str(t).strip() for t in raw_tags if str(t).strip()} | set(derived_tags))
+    else:
+        tags = derived_tags
+    valid_sc = {sc.get("key") for sc in m.get("taxonomy", {}).get("semanticClusters", []) if sc.get("key")}
+    raw_sc = str(c.get("semanticCluster") or "").strip()
+    sem_cluster = raw_sc if (raw_sc and raw_sc in valid_sc) else derived_cluster
+    data_prov = meta_loader.normalize_data_provenance(
+        c.get("dataProvenance") or c.get("data_provenance"),
+        default="ai_ballpark",
+    )
+    default_track = (m.get("taxonomy", {}).get("tracks") or ["SaaS & Workflow"])[0]
+
+    raw_rev = str(c.get("reviewStatus") or "inbox").strip().lower()
+    raw_opp_status = str(c.get("oppStatus") or c.get("status") or "").strip().lower()
+    if raw_opp_status in ("exploring", "validating", "active", "killed"):
+        opp_status = raw_opp_status
+    elif raw_rev == "dismissed":
+        opp_status = "killed"
+    elif raw_rev == "shortlisted":
+        opp_status = "validating"
+    else:
+        opp_status = "exploring"
+
+    review_status = raw_rev
+    if opp_status == "killed":
+        review_status = "dismissed"
+    elif opp_status in ("validating", "active") and review_status == "inbox":
+        review_status = "shortlisted"
+
+    kill_reason = str(c.get("killReason") or c.get("kill_reason") or "").strip()
+    raw_kc = c.get("killCriteria") if "killCriteria" in c else c.get("kill_criteria")
+    kill_criteria: list[Any] = []
+    if isinstance(raw_kc, list):
+        for idx_k, kc_item in enumerate(raw_kc):
+            if isinstance(kc_item, dict):
+                txt = str(kc_item.get("criterion") or kc_item.get("text") or "").strip()
+                if txt:
+                    kill_criteria.append({
+                        "id": str(kc_item.get("id") or f"kc-{idx_k + 1}"),
+                        "criterion": txt,
+                        "triggered": bool(kc_item.get("triggered", False)),
+                    })
+            elif str(kc_item).strip():
+                kill_criteria.append({
+                    "id": f"kc-{idx_k + 1}",
+                    "criterion": str(kc_item).strip(),
+                    "triggered": False,
+                })
+
+    try:
+        req_hrs = max(0.0, float(c.get("requiredWeeklyHours") if c.get("requiredWeeklyHours") is not None else c.get("required_weekly_hours", 15)))
+    except (TypeError, ValueError):
+        req_hrs = 15.0
+    try:
+        raw_pb = c.get("paybackDays") if c.get("paybackDays") is not None else c.get("payback_days")
+        payback_days = max(1, int(round(float(raw_pb)))) if raw_pb is not None else int(meta_loader.parse_time_to_cash_days(c.get("timeToCash")))
+    except (TypeError, ValueError):
+        payback_days = 45
+
+    raw_lev = c.get("leverageTags") if "leverageTags" in c else c.get("leverage_tags")
+    lev_tags = sorted({str(t).strip().lower() for t in (raw_lev or []) if str(t).strip()}) if isinstance(raw_lev, list) else []
+    derived_scores = c.get("derivedScores") if isinstance(c.get("derivedScores"), dict) else (c.get("derived_scores") if isinstance(c.get("derived_scores"), dict) else {})
+
+    conn.execute(
+        """INSERT INTO ideas (
+            id, name, track, review_status, parametric_cell, time_to_cash,
+            what_it_is, buyer, competitors, demand_supply, blackbox, moat, sra, risk_catch,
+            desk_price_verified, data_provenance, sources_json, knockouts_json, flags_json, scores_json,
+            econ_json, dossier_json, idea_kind, limit_status, limit_reasons_json,
+            tags_json, semantic_cluster, opp_status, kill_criteria_json, kill_reason,
+            required_weekly_hours, payback_days, leverage_tags_json, derived_scores_json,
+            sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            track=excluded.track,
+            review_status=excluded.review_status,
+            parametric_cell=excluded.parametric_cell,
+            time_to_cash=excluded.time_to_cash,
+            what_it_is=excluded.what_it_is,
+            buyer=excluded.buyer,
+            competitors=excluded.competitors,
+            demand_supply=excluded.demand_supply,
+            blackbox=excluded.blackbox,
+            moat=excluded.moat,
+            sra=excluded.sra,
+            risk_catch=excluded.risk_catch,
+            desk_price_verified=excluded.desk_price_verified,
+            data_provenance=excluded.data_provenance,
+            sources_json=excluded.sources_json,
+            knockouts_json=excluded.knockouts_json,
+            flags_json=excluded.flags_json,
+            scores_json=excluded.scores_json,
+            econ_json=excluded.econ_json,
+            dossier_json=excluded.dossier_json,
+            idea_kind=excluded.idea_kind,
+            limit_status=excluded.limit_status,
+            limit_reasons_json=excluded.limit_reasons_json,
+            tags_json=excluded.tags_json,
+            semantic_cluster=excluded.semantic_cluster,
+            opp_status=excluded.opp_status,
+            kill_criteria_json=excluded.kill_criteria_json,
+            kill_reason=excluded.kill_reason,
+            required_weekly_hours=excluded.required_weekly_hours,
+            payback_days=excluded.payback_days,
+            leverage_tags_json=excluded.leverage_tags_json,
+            derived_scores_json=excluded.derived_scores_json,
+            sort_order=excluded.sort_order,
+            updated_at=excluded.updated_at""",
+        (
+            cid,
+            str(c.get("name") or c.get("title") or "Unnamed Idea"),
+            str(c.get("track") or default_track),
+            review_status,
+            str(c.get("parametricCell") or "MANUAL"),
+            str(c.get("timeToCash") or f"{payback_days} days"),
+            str(c.get("whatItIs") or c.get("problem_statement") or ""),
+            str(c.get("buyer") or c.get("target_buyer") or ""),
+            str(c.get("competitors") or ""),
+            str(c.get("demandSupply") or c.get("problem_statement") or ""),
+            str(c.get("blackbox") or ""),
+            str(c.get("moat") or ""),
+            str(c.get("sra") or ""),
+            str(c.get("riskCatch") or ""),
+            1 if c.get("deskPriceVerified") else 0,
+            data_prov,
+            json.dumps(c.get("sources") or [], ensure_ascii=False),
+            json.dumps(c.get("knockouts") or {}, ensure_ascii=False),
+            json.dumps(c.get("flags") or {}, ensure_ascii=False),
+            json.dumps(c.get("scores") or {}, ensure_ascii=False),
+            json.dumps(c.get("econ") or {}, ensure_ascii=False),
+            json.dumps(c.get("dossier") or {}, ensure_ascii=False),
+            idea_kind,
+            limit_status,
+            json.dumps(limit_reasons, ensure_ascii=False),
+            json.dumps(tags, ensure_ascii=False),
+            sem_cluster,
+            opp_status,
+            json.dumps(kill_criteria, ensure_ascii=False),
+            kill_reason,
+            req_hrs,
+            payback_days,
+            json.dumps(lev_tags, ensure_ascii=False),
+            json.dumps(derived_scores, ensure_ascii=False),
+            int(sort_order),
+            str(c.get("ingestedAt") or ts),
+            ts,
+        ),
+    )
+
+
+def _upsert_entity_row(
+    conn: sqlite3.Connection,
+    ent: dict,
+    now: str | None = None,
+    valid_roles: set[str] | None = None,
+) -> None:
+    ts = now or utc_now_iso()
+    roles = valid_roles or _valid_roles_and_relations()[0]
+    role = ent.get("role") if ent.get("role") in roles else "Supplier"
+    price_band = ent.get("priceBand")
+    min_up = ent.get("minUnitPrice")
+    bud_sig = ent.get("budgetSignal")
+
+    conn.execute(
+        """INSERT INTO entities (
+            id, name, role, location, corridor, product_or_req, moq_qty, price_band,
+            min_unit_price, lead_time_days, contact_info, url, channel, status,
+            pain_quote, budget_signal, mom_test_json, scores_json, notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            role=excluded.role,
+            location=excluded.location,
+            corridor=excluded.corridor,
+            product_or_req=excluded.product_or_req,
+            moq_qty=excluded.moq_qty,
+            price_band=excluded.price_band,
+            min_unit_price=excluded.min_unit_price,
+            lead_time_days=excluded.lead_time_days,
+            contact_info=excluded.contact_info,
+            url=excluded.url,
+            channel=excluded.channel,
+            status=excluded.status,
+            pain_quote=excluded.pain_quote,
+            budget_signal=excluded.budget_signal,
+            mom_test_json=excluded.mom_test_json,
+            scores_json=excluded.scores_json,
+            notes=excluded.notes,
+            updated_at=excluded.updated_at""",
+        (
+            str(ent.get("id") or f"ent-{uuid.uuid4().hex[:8]}"),
+            str(ent.get("name") or ent.get("company") or "Unnamed Entity"),
+            role,
+            str(ent.get("location") or "Remote / Global"),
+            str(ent.get("corridor") or ""),
+            str(ent.get("productOrReq") or ent.get("whyFit") or ""),
+            str(ent.get("moqQty") or "1-5 pcs"),
+            str(price_band or "TBD"),
+            float(min_up or 0),
+            float(ent.get("leadTimeDays") or 7),
+            str(ent.get("contactInfo") or ""),
+            str(ent.get("url") or ""),
+            str(ent.get("channel") or ""),
+            str(ent.get("status") or ("Not Sent" if role in ("Buyer", "Integrator") else "Active")),
+            str(ent.get("painQuote") or ""),
+            float(bud_sig or 0),
+            json.dumps(_norm_mom(ent.get("momTest")), ensure_ascii=False),
+            json.dumps(_norm_scores(ent.get("scores")), ensure_ascii=False),
+            str(ent.get("notes") or ""),
+            str(ent.get("updatedAt") or ts[:10]),
+        ),
+    )
+
+
+def _upsert_link_row(
+    conn: sqlite3.Connection,
+    idea_id: str,
+    entity_id: str,
+    relation: str,
+    sequence_step: int = 1,
+    role_note: str = "",
+    overwrite: bool = True,
+) -> None:
+    if overwrite:
+        conn.execute(
+            """INSERT INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(idea_id, entity_id, relation) DO UPDATE SET
+                   sequence_step = excluded.sequence_step,
+                   role_note = CASE WHEN excluded.role_note != '' THEN excluded.role_note ELSE idea_entities.role_note END""",
+            (idea_id, entity_id, relation, int(sequence_step), str(role_note or "").strip()),
+        )
+    else:
+        conn.execute(
+            """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+               VALUES (?, ?, ?, ?, ?)""",
+            (idea_id, entity_id, relation, int(sequence_step), str(role_note or "").strip()),
+        )
+
+
+def _upsert_experiment_row(conn: sqlite3.Connection, e: dict, now: str | None = None) -> None:
+    ts = now or utc_now_iso()
+    cash_cap = e.get("cashCap")
+    conn.execute(
+        """INSERT OR REPLACE INTO experiments (
+            id, candidate_id, status, title, sra, test_plan, time_cap_hrs, cash_cap,
+            deadline, pass_criteria, kill_criteria, outcome_notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            str(e.get("id") or f"exp-{uuid.uuid4().hex[:8]}"),
+            str(e.get("candidateId") or ""),
+            str(e.get("status") or "Queued"),
+            str(e.get("title") or "Untitled Kill-Test"),
+            str(e.get("sra") or ""),
+            str(e.get("testPlan") or ""),
+            float(e.get("timeCapHrs") or 4),
+            float(cash_cap or 0),
+            str(e.get("deadline") or ts[:10]),
+            str(e.get("passCriteria") or ""),
+            str(e.get("killCriteria") or ""),
+            str(e.get("outcomeNotes") or ""),
+            str(e.get("updatedAt") or ts[:10]),
+        ),
+    )
+
+
+def _upsert_ledger_row(conn: sqlite3.Connection, tx: dict) -> None:
+    inflow = tx.get("inflow")
+    outflow = tx.get("outflow")
+    conn.execute(
+        """INSERT OR REPLACE INTO ledger (
+            id, date, gate, item, inflow, outflow, liquidation_pct, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            str(tx.get("id") or f"tx-{uuid.uuid4().hex[:8]}"),
+            str(tx.get("date") or utc_now_iso()[:10]),
+            str(tx.get("gate") or "Gate 0"),
+            str(tx.get("item") or "Transaction"),
+            float(inflow or 0),
+            float(outflow or 0),
+            float(tx.get("liquidationPct") or 0),
+            str(tx.get("notes") or ""),
+        ),
+    )
+
+
+def _existing_tables(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+
+def _has_resources_param(cand: dict[str, Any]) -> bool:
+    if "resources" in cand and isinstance(cand["resources"], dict):
+        return True
+    alias_keys = (
+        "capexItems",
+        "capex_items",
+        "equipment",
+        "bomItems",
+        "bom_items",
+        "materials",
+        "workingCapitalItems",
+        "working_capital_items",
+        "initialInventoryItems",
+    )
+    return any(isinstance(cand.get(k), list) for k in alias_keys)
+
+
+def _upsert_resource_row(
+    conn: sqlite3.Connection,
+    res_obj: dict[str, Any],
+    now: str | None = None,
+) -> str:
+    ts = now or utc_now_iso()
+    name = str(res_obj.get("name") or "Unnamed Resource").strip() or "Unnamed Resource"
+    category = meta_loader.canonicalize_resource_category(res_obj.get("category"), default="component")
+    norm_key = str(res_obj.get("normalizedKey") or "").strip() or meta_loader.normalize_resource_key(name, category)
+
+    existing_by_key = conn.execute(
+        "SELECT id FROM resources WHERE normalized_key = ?",
+        (norm_key,),
+    ).fetchone()
+    if existing_by_key:
+        res_id = str(existing_by_key["id"])
+    else:
+        raw_id = str(res_obj.get("resourceId") or res_obj.get("id") or "").strip()
+        cand_id = raw_id if re.match(r"^res-[a-z0-9-]+$", raw_id) else meta_loader.slugify_resource_id(name, category)
+        coll = conn.execute(
+            "SELECT id, normalized_key FROM resources WHERE id = ?",
+            (cand_id,),
+        ).fetchone()
+        if coll and coll["normalized_key"] != norm_key:
+            res_id = meta_loader.slugify_resource_id(name, category)
+            coll2 = conn.execute("SELECT id, normalized_key FROM resources WHERE id = ?", (res_id,)).fetchone()
+            if coll2 and coll2["normalized_key"] != norm_key:
+                digest = hashlib.sha1(norm_key.encode("utf-8")).hexdigest()[:8]
+                res_id = f"{res_id[:50]}-{digest}"
+        else:
+            res_id = cand_id
+
+    raw_salv_pct = res_obj.get("salvagePct")
+    salv_pct_val = float(raw_salv_pct) if raw_salv_pct is not None else 50.0
+    raw_salvg = res_obj.get("salvageable")
+    salvageable = 1 if (bool(raw_salvg) if raw_salvg is not None else salv_pct_val > 0) else 0
+    raw_uc = res_obj.get("unitCost")
+    unit_cost = max(0.0, float(raw_uc) if raw_uc is not None else 0.0)
+    spec = str(res_obj.get("spec") or "").strip()
+    unit = str(res_obj.get("unit") or "pcs").strip() or "pcs"
+    source_url = str(res_obj.get("sourceUrl") or "").strip()
+    supplier_hint = str(res_obj.get("supplierHint") or "").strip()
+    notes = str(res_obj.get("notes") or "").strip()
+    created_at = str(res_obj.get("createdAt") or ts)
+    updated_at = str(res_obj.get("updatedAt") or ts)
+
+    conn.execute(
+        """INSERT INTO resources (
+            id, name, normalized_key, category, spec, unit, unit_cost,
+            source_url, supplier_hint, salvageable, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = CASE WHEN resources.name = '' THEN excluded.name ELSE resources.name END,
+            category = excluded.category,
+            spec = CASE WHEN excluded.spec != '' THEN excluded.spec ELSE resources.spec END,
+            unit = CASE WHEN excluded.unit != '' THEN excluded.unit ELSE resources.unit END,
+            unit_cost = CASE WHEN excluded.unit_cost > 0 THEN excluded.unit_cost ELSE resources.unit_cost END,
+            source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE resources.source_url END,
+            supplier_hint = CASE WHEN excluded.supplier_hint != '' THEN excluded.supplier_hint ELSE resources.supplier_hint END,
+            salvageable = excluded.salvageable,
+            notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE resources.notes END,
+            updated_at = excluded.updated_at""",
+        (
+            res_id,
+            name,
+            norm_key,
+            category,
+            spec,
+            unit,
+            unit_cost,
+            source_url,
+            supplier_hint,
+            salvageable,
+            notes,
+            created_at,
+            updated_at,
+        ),
+    )
+    return res_id
+
+
+def _sync_candidate_resources_in_conn(
+    conn: sqlite3.Connection,
+    idea_id: str,
+    cand_or_resources: dict[str, Any],
+    now: str | None = None,
+    meta: dict[str, Any] | None = None,
+) -> tuple[set[str], int]:
+    ts = now or utc_now_iso()
+    if "resources" in cand_or_resources or not any(
+        k in cand_or_resources
+        for k in ("capexItems", "capex_items", "equipment", "bomItems", "bom_items", "materials", "workingCapitalItems", "working_capital_items", "initialInventoryItems")
+    ):
+        norm = meta_loader.normalize_idea_resources(cand_or_resources, meta=meta)
+    else:
+        norm = meta_loader.normalize_idea_resources({"resources": cand_or_resources}, meta=meta)
+
+    conn.execute("DELETE FROM idea_resources WHERE idea_id = ?", (idea_id,))
+    upserted_ids: set[str] = set()
+    link_count = 0
+
+    groups = (
+        ("capex", norm["capexItems"]),
+        ("bom", norm["bomItems"]),
+        ("working_capital", norm["workingCapitalItems"]),
+    )
+    for exp_group, items in groups:
+        for sort_order, item in enumerate(items):
+            res_id = _upsert_resource_row(conn, item, now=ts)
+            upserted_ids.add(res_id)
+            conn.execute(
+                """INSERT INTO idea_resources (
+                    idea_id, resource_id, expense_group, resource_type, item_name,
+                    spec, qty, unit, unit_cost, line_total,
+                    is_ots, salvage_pct, source_url, notes, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    idea_id,
+                    res_id,
+                    exp_group,
+                    item["category"],
+                    item["name"],
+                    item["spec"],
+                    float(item["qty"]),
+                    item["unit"],
+                    float(item["unitCost"]),
+                    float(item["lineTotal"]),
+                    1 if item["isOts"] else 0,
+                    float(item["salvagePct"]),
+                    item["sourceUrl"],
+                    item["notes"],
+                    int(sort_order),
+                ),
+            )
+            link_count += 1
+    return upserted_ids, link_count
+
+
+def _prune_orphan_resources(conn: sqlite3.Connection) -> int:
+    tables = _existing_tables(conn)
+    if "resources" not in tables or "idea_resources" not in tables:
+        return 0
+    cur = conn.execute(
+        "DELETE FROM resources WHERE id NOT IN (SELECT DISTINCT resource_id FROM idea_resources)"
+    )
+    return int(cur.rowcount or 0)
+
+
+def _list_resources_from_conn(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "resources" not in tables or "idea_resources" not in tables:
+        return []
+
+    idea_ids_by_res: dict[str, list[str]] = {}
+    for row in conn.execute(
+        "SELECT DISTINCT resource_id, idea_id FROM idea_resources ORDER BY idea_id ASC"
+    ).fetchall():
+        idea_ids_by_res.setdefault(row["resource_id"], []).append(row["idea_id"])
+
+    rows = conn.execute(
+        """SELECT r.*,
+                  COUNT(DISTINCT ir.idea_id) AS dependent_count,
+                  COUNT(DISTINCT CASE WHEN ir.expense_group = 'capex' THEN ir.idea_id END) AS capex_count,
+                  COUNT(DISTINCT CASE WHEN ir.expense_group = 'bom' THEN ir.idea_id END) AS bom_count,
+                  COUNT(DISTINCT CASE WHEN ir.expense_group = 'working_capital' THEN ir.idea_id END) AS wc_count
+           FROM resources r
+           JOIN idea_resources ir ON ir.resource_id = r.id
+           GROUP BY r.id
+           HAVING COUNT(DISTINCT ir.idea_id) > 0
+           ORDER BY dependent_count DESC, LOWER(r.name) ASC, r.id ASC"""
+    ).fetchall()
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        rid = r["id"]
+        dep_ids = idea_ids_by_res.get(rid, [])
+        uc = float(r["unit_cost"]) if r["unit_cost"] is not None else 0.0
+        fam_key, fam_name = meta_loader.canonicalize_resource_family(r["name"], r["category"])
+        out.append({
+            "id": rid,
+            "name": r["name"],
+            "normalizedKey": r["normalized_key"],
+            "familyKey": fam_key,
+            "familyName": fam_name,
+            "category": r["category"],
+            "spec": r["spec"],
+            "unit": r["unit"],
+            "unitCost": int(uc) if uc.is_integer() else uc,
+            "sourceUrl": r["source_url"],
+            "supplierHint": r["supplier_hint"],
+            "salvageable": bool(r["salvageable"]),
+            "notes": r["notes"],
+            "dependentCount": int(r["dependent_count"]),
+            "dependentIdeaIds": dep_ids,
+            "usageBreakdown": {
+                "capexCount": int(r["capex_count"]),
+                "bomCount": int(r["bom_count"]),
+                "workingCapitalCount": int(r["wc_count"]),
+            },
+            "updatedAt": r["updated_at"],
+        })
+    return out
+
+
+def list_resources() -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        _sync_batches_if_needed()
+        with get_connection() as conn:
+            return _list_resources_from_conn(conn)
+
+
+def _insert_seed_into_conn(conn: sqlite3.Connection, seed: dict, meta: dict[str, Any] | None = None) -> None:
+    now = utc_now_iso()
+    m = meta or meta_loader.load_meta_bundle()
+    valid_roles, valid_relations = _valid_roles_and_relations(m)
+
+    for k in PERSISTED_META_KEYS:
+        if k in seed:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES (?, ?, ?)",
+                (k, json.dumps(seed[k], ensure_ascii=False), now),
+            )
+    conn.execute(
+        "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('schemaVersion', '4', ?)",
+        (now,),
+    )
+
+    active_profile = meta_loader.merge_profile(seed.get("profile"), m)
+    for idx, c in enumerate(seed.get("candidates") or []):
+        _upsert_idea_row(conn, c, sort_order=idx, now=now, profile=active_profile, meta=m)
+
+    seen_entity_ids: set[str] = set()
+    for ent in seed.get("ecosystemEntities") or []:
+        eid = str(ent.get("id") or "").strip()
+        if not eid or eid in seen_entity_ids:
+            continue
+        seen_entity_ids.add(eid)
+        _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+
+    for b in seed.get("buyers") or []:
+        bid = str(b.get("id") or "").strip()
+        if not bid:
+            continue
+        ent_payload = {
+            "id": bid,
+            "name": b.get("company") or b.get("name") or "Buyer",
+            "role": b.get("role") if b.get("role") in valid_roles else "Buyer",
+            "location": b.get("location") or "Remote / Global",
+            "corridor": b.get("corridor") or b.get("location") or "",
+            "productOrReq": b.get("productOrReq") or b.get("whyFit") or "",
+            "moqQty": b.get("moqQty") or "1-2 pilots",
+            "priceBand": b.get("priceBand") or "TBD",
+            "minUnitPrice": float(b.get("minUnitPrice") or b.get("budgetSignal") or 0),
+            "leadTimeDays": float(b.get("leadTimeDays") or 14),
+            "contactInfo": b.get("contactInfo") or b.get("channel") or "",
+            "url": b.get("url") or "",
+            "channel": b.get("channel") or "",
+            "status": b.get("status") or "Not Sent",
+            "painQuote": b.get("painQuote") or "",
+            "budgetSignal": float(b.get("budgetSignal") or 0),
+            "momTest": _norm_mom(b.get("momTest")),
+            "scores": _norm_scores(b.get("scores")),
+            "notes": b.get("notes") or "",
+            "updatedAt": b.get("updatedAt") or now[:10],
+        }
+        if bid not in seen_entity_ids:
+            seen_entity_ids.add(bid)
+            _upsert_entity_row(conn, ent_payload, now=now, valid_roles=valid_roles)
+        cid = str(b.get("candidateId") or "").strip()
+        if cid:
+            conn.execute(
+                """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                   SELECT ?, ?, ?, 4, ? WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
+                (cid, bid, "buyer", str(b.get("whyFit") or "")[:180], cid),
+            )
+
+    for c in seed.get("candidates") or []:
+        cid = str(c.get("id") or "").strip()
+        for link in c.get("linkedEntities") or []:
+            eid = str(link.get("entityId") or "").strip()
+            rel = str(link.get("relation") or "supplier").lower()
+            if rel not in valid_relations:
+                rel = "supplier"
+            step = int(link.get("sequenceStep") or 1)
+            note = str(link.get("roleNote") or "")
+            if cid and eid:
+                conn.execute(
+                    """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                       SELECT ?, ?, ?, ?, ?
+                       WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)
+                         AND EXISTS (SELECT 1 FROM entities WHERE id = ?)""",
+                    (cid, eid, rel, step, note, cid, eid),
+                )
+
+    for n in seed.get("ideaNotes") or []:
+        nid = str(n.get("id") or f"note-{uuid.uuid4().hex[:8]}")
+        iid = str(n.get("ideaId") or "").strip()
+        body = str(n.get("body") or "").strip()
+        if iid and body:
+            conn.execute(
+                """INSERT OR IGNORE INTO idea_notes (id, idea_id, category, body, created_at)
+                   SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
+                (nid, iid, str(n.get("category") or "FIELD_NOTE"), body, str(n.get("createdAt") or now), iid),
+            )
+
+    for exp in seed.get("experiments") or []:
+        _upsert_experiment_row(conn, exp, now=now)
+
+    for tx in seed.get("ledger") or []:
+        _upsert_ledger_row(conn, tx)
+
+    if isinstance(seed.get("selfGraph"), dict):
+        _upsert_self_graph_row(conn, seed["selfGraph"], now=now, meta=m)
+    for ev in seed.get("evidenceLedger") or []:
+        if isinstance(ev, dict) and str(ev.get("claim") or "").strip():
+            _upsert_evidence_row(conn, ev, now=now)
+    for bet in seed.get("validationBets") or []:
+        if isinstance(bet, dict) and str(bet.get("hypothesis") or "").strip():
+            _upsert_validation_bet_row(conn, bet, now=now)
+    for th in seed.get("thoughts") or []:
+        if isinstance(th, dict) and str(th.get("title") or th.get("body") or "").strip():
+            _upsert_thought_row(conn, th, now=now)
+    for lk in seed.get("ideaLinks") or []:
+        if isinstance(lk, dict) and lk.get("sourceId") and lk.get("targetId"):
+            _upsert_idea_link_row(conn, lk, now=now)
+
+
+def _resolve_entity_id_for_upsert(
+    ent: dict[str, Any],
+    existing_entity_ids: set[str],
+    existing_by_name_role: dict[tuple[str, str], str],
+) -> str:
+    if ent.get("_idExplicit"):
+        return str(ent["id"])
+    norm_key = meta_loader.normalize_entity_key(ent["name"], ent["role"])
+    if norm_key in existing_by_name_role:
+        return existing_by_name_role[norm_key]
+    base_id = str(ent["id"])
+    if base_id not in existing_entity_ids:
+        return base_id
+    digest = hashlib.sha1(f"{norm_key[0]}|{norm_key[1]}".encode("utf-8")).hexdigest()[:6]
+    return f"{base_id[:56].rstrip('-')}-{digest}"
+
+
+def _sync_batches(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) -> bool:
+    """Automatic ingestion of new research/batches/*.json files."""
+    now = utc_now_iso()
+    m = meta or meta_loader.load_meta_bundle()
+    valid_roles, valid_relations = _valid_roles_and_relations(m)
+    active_profile = _get_active_profile_from_conn(conn, m)
+
+    merged_aliases = _get_merged_aliases(conn, m)
+    deferred_links: list[tuple[str, str, str, int, str, bool]] = []
+    deferred_entity_idea_links: list[tuple[str, str, str, int]] = []
+
+    existing_ids = {r["id"] for r in conn.execute("SELECT id FROM ideas").fetchall()}
+    existing_titles = {
+        meta_loader.normalize_title(r["name"] or "")
+        for r in conn.execute("SELECT name FROM ideas").fetchall()
+    }
+    ent_rows = conn.execute("SELECT id, name, role FROM entities").fetchall()
+    existing_entity_ids = {r["id"] for r in ent_rows}
+    entity_roles = {r["id"]: r["role"] for r in ent_rows}
+    existing_by_name_role = {
+        meta_loader.normalize_entity_key(r["name"], r["role"]): r["id"]
+        for r in ent_rows
+    }
+
+    ing_row = conn.execute("SELECT value_json FROM meta_kv WHERE key = 'ingested_batch_files'").fetchone()
+    ingested_files = set(json.loads(ing_row["value_json"])) if ing_row else set()
+    changed_batches = False
+
+    if BATCHES_DIR.exists():
+        max_ord_row = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM ideas").fetchone()
+        next_ord = int(max_ord_row[0]) + 1
+        for bfile in sorted(BATCHES_DIR.glob("*.json")):
+            if bfile.name in ingested_files:
+                continue
+            try:
+                payload = json.loads(bfile.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+
+            if isinstance(payload, dict):
+                raw_entities = payload.get("entities") if isinstance(payload.get("entities"), list) else []
+                raw_cands = payload.get("candidates") if isinstance(payload.get("candidates"), list) else []
+                raw_links = payload.get("links") if isinstance(payload.get("links"), list) else []
+            elif isinstance(payload, list):
+                raw_entities = []
+                raw_cands = payload
+                raw_links = []
+            else:
+                continue
+
+            for raw_ent in raw_entities:
+                ent, err = meta_loader.sanitize_entity(raw_ent, meta=m)
+                if err or ent is None:
+                    continue
+                eid = _resolve_entity_id_for_upsert(ent, existing_entity_ids, existing_by_name_role)
+                ent["id"] = eid
+                _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+                existing_entity_ids.add(eid)
+                entity_roles[eid] = ent["role"]
+                existing_by_name_role[meta_loader.normalize_entity_key(ent["name"], ent["role"])] = eid
+                rel = ent["role"].lower()
+                if rel not in valid_relations:
+                    rel = "supplier"
+                step = 4 if rel in ("buyer", "integrator") else 1 if rel == "distributor" else 2
+                for iid in ent.get("linkedIdeaIds") or []:
+                    target_iid = _resolve_alias_target(iid, merged_aliases)
+                    deferred_entity_idea_links.append((target_iid, eid, rel, step))
+
+            for raw_c in raw_cands:
+                if not isinstance(raw_c, dict):
+                    continue
+                cid = str(raw_c.get("id") or "").strip()
+                norm_t = meta_loader.normalize_title(str(raw_c.get("name") or ""))
+                if not cid:
+                    continue
+                if cid in merged_aliases:
+                    surv_id = _resolve_alias_target(cid, merged_aliases)
+                    cand_obj = dict(raw_c)
+                    if not isinstance(cand_obj.get("dossier"), dict):
+                        cand_obj["dossier"] = {}
+                    explicit_cand_links = cand_obj.get("linkedEntities")
+                    if isinstance(explicit_cand_links, list) and explicit_cand_links:
+                        for lk in explicit_cand_links:
+                            if not isinstance(lk, dict):
+                                continue
+                            eid = str(lk.get("entityId") or "").strip()
+                            rel = str(lk.get("relation") or "supplier").lower()
+                            if rel not in valid_relations:
+                                rel = "supplier"
+                            if eid:
+                                deferred_links.append((surv_id, eid, rel, int(lk.get("sequenceStep") or 1), str(lk.get("roleNote") or ""), False))
+                    else:
+                        for eid, rel, step, note in meta_loader.infer_links_and_sequence(cand_obj, m):
+                            deferred_links.append((surv_id, eid, rel, step, note, False))
+                    continue
+                if cid in existing_ids or (norm_t and norm_t in existing_titles):
+                    continue
+                cand_obj = dict(raw_c)
+                if not isinstance(cand_obj.get("dossier"), dict):
+                    cand_obj["dossier"] = {}
+                inferred_links = meta_loader.infer_links_and_sequence(cand_obj, m)
+                _upsert_idea_row(conn, cand_obj, sort_order=next_ord, now=now, profile=active_profile, meta=m)
+                if _has_resources_param(cand_obj):
+                    _sync_candidate_resources_in_conn(conn, cid, cand_obj, now=now, meta=m)
+                existing_ids.add(cid)
+                if norm_t:
+                    existing_titles.add(norm_t)
+                next_ord += 1
+
+                explicit_cand_links = cand_obj.get("linkedEntities")
+                if isinstance(explicit_cand_links, list) and explicit_cand_links:
+                    for lk in explicit_cand_links:
+                        if not isinstance(lk, dict):
+                            continue
+                        eid = str(lk.get("entityId") or "").strip()
+                        rel = str(lk.get("relation") or "supplier").lower()
+                        if rel not in valid_relations:
+                            rel = "supplier"
+                        step = int(lk.get("sequenceStep") or 1)
+                        note = str(lk.get("roleNote") or "")
+                        if eid:
+                            deferred_links.append((cid, eid, rel, step, note, True))
+                else:
+                    for eid, rel, step, note in inferred_links:
+                        deferred_links.append((cid, eid, rel, step, note, False))
+
+            for raw_lk in raw_links:
+                lk, err = meta_loader.sanitize_link(raw_lk, meta=m)
+                if err or lk is None:
+                    continue
+                iid = _resolve_alias_target(lk["ideaId"], merged_aliases)
+                eid = lk["entityId"]
+                deferred_links.append((iid, eid, lk["relation"], lk["sequenceStep"], lk["roleNote"], True))
+
+            ingested_files.add(bfile.name)
+            changed_batches = True
+
+    for iid, eid, rel, step, note, overwrite in deferred_links:
+        target_iid = _resolve_alias_target(iid, merged_aliases)
+        if target_iid in existing_ids and eid in existing_entity_ids:
+            eff_rel = rel or entity_roles.get(eid, "Supplier").lower()
+            if eff_rel not in valid_relations:
+                eff_rel = "supplier"
+            _upsert_link_row(conn, target_iid, eid, eff_rel, step, note, overwrite=overwrite)
+
+    for iid, eid, rel, step in deferred_entity_idea_links:
+        target_iid = _resolve_alias_target(iid, merged_aliases)
+        if target_iid in existing_ids and eid in existing_entity_ids:
+            _upsert_link_row(conn, target_iid, eid, rel, step, "", overwrite=False)
+
+    if changed_batches:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('ingested_batch_files', ?, ?)",
+            (json.dumps(sorted(ingested_files)), now),
+        )
+    return changed_batches
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _batches_signature() -> tuple[tuple[str, int, int], ...]:
+    if not BATCHES_DIR.exists():
+        return ()
+    sig: list[tuple[str, int, int]] = []
+    for bfile in sorted(BATCHES_DIR.glob("*.json")):
+        try:
+            st = bfile.stat()
+            sig.append((bfile.name, int(st.st_mtime_ns), int(st.st_size)))
+        except OSError:
+            continue
+    return tuple(sig)
+
+
+def _restore_from_snapshot(conn: sqlite3.Connection, snap: dict, meta: dict[str, Any] | None = None) -> None:
+    now = utc_now_iso()
+    m = meta or meta_loader.load_meta_bundle()
+    valid_roles, valid_relations = _valid_roles_and_relations(m)
+
+    for k in (*PERSISTED_META_KEYS, "ingested_batch_files", "merged_idea_aliases"):
+        if k in snap:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES (?, ?, ?)",
+                (k, json.dumps(snap[k], ensure_ascii=False), now),
+            )
+    merged_aliases = _get_merged_aliases(conn, m)
+    active_profile = meta_loader.merge_profile(snap.get("profile"), m)
+    for res in snap.get("resources") or []:
+        if isinstance(res, dict) and res.get("name"):
+            _upsert_resource_row(conn, res, now=now)
+    for ent in snap.get("entities") or []:
+        _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+    for idx, c in enumerate(snap.get("candidates") or []):
+        cid = str(c.get("id") or "").strip()
+        if cid and cid not in merged_aliases:
+            _upsert_idea_row(conn, c, sort_order=idx, now=now, profile=active_profile, meta=m)
+            if isinstance(c.get("resources"), dict):
+                _sync_candidate_resources_in_conn(conn, cid, c["resources"], now=now, meta=m)
+    _prune_orphan_resources(conn)
+    for c in snap.get("candidates") or []:
+        cid = _resolve_alias_target(str(c.get("id") or "").strip(), merged_aliases)
+        for lk in c.get("linkedEntities") or []:
+            eid = str(lk.get("entityId") or "").strip()
+            rel = str(lk.get("relation") or "supplier").lower()
+            if rel not in valid_relations:
+                rel = "supplier"
+            if cid and eid:
+                conn.execute(
+                    """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                       SELECT ?, ?, ?, ?, ?
+                       WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)
+                         AND EXISTS (SELECT 1 FROM entities WHERE id = ?)""",
+                    (cid, eid, rel, int(lk.get("sequenceStep") or 1), str(lk.get("roleNote") or ""), cid, eid),
+                )
+    for n in snap.get("ideaNotes") or []:
+        nid = str(n.get("id") or f"note-{uuid.uuid4().hex[:8]}")
+        iid = _resolve_alias_target(str(n.get("ideaId") or "").strip(), merged_aliases)
+        body = str(n.get("body") or "").strip()
+        if iid and body:
+            conn.execute(
+                """INSERT OR IGNORE INTO idea_notes (id, idea_id, category, body, created_at)
+                   SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
+                (nid, iid, str(n.get("category") or "FIELD_NOTE"), body, str(n.get("createdAt") or now), iid),
+            )
+    for exp in snap.get("experiments") or []:
+        _upsert_experiment_row(conn, exp, now=now)
+    for tx in snap.get("ledger") or []:
+        _upsert_ledger_row(conn, tx)
+    for b in snap.get("beliefUpdates") or []:
+        if isinstance(b, dict) and str(b.get("rawObservation") or "").strip():
+            bid = str(b.get("id") or f"belief-{uuid.uuid4().hex[:8]}")
+            stype = str(b.get("sourceType") or "field_surprise").strip().lower()
+            if stype not in VALID_BELIEF_SOURCE_TYPES:
+                stype = "field_surprise"
+            conn.execute(
+                """INSERT OR IGNORE INTO belief_updates (
+                    id, date, source_type, raw_observation, challenged_assumption,
+                    rule_change_proposed, linked_idea_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    bid,
+                    str(b.get("date") or now[:10]),
+                    stype,
+                    str(b.get("rawObservation") or "").strip(),
+                    str(b.get("challengedAssumption") or "").strip(),
+                    str(b.get("ruleChangeProposed") or "").strip(),
+                    _resolve_alias_target(str(b.get("linkedIdeaId") or "").strip(), merged_aliases),
+                    str(b.get("createdAt") or now),
+                ),
+            )
+    for run in snap.get("agentRuns") or []:
+        if isinstance(run, dict) and str(run.get("action") or "").strip():
+            rid = str(run.get("id") or f"run-{uuid.uuid4().hex[:10]}")
+            actor = normalize_actor(run.get("actor"), default="founder")
+            details = run.get("details")
+            details_json = json.dumps(details if details is not None else {}, ensure_ascii=False)
+            conn.execute(
+                """INSERT OR IGNORE INTO agent_runs (
+                    id, actor, action, dry_run, affected_count, summary, details_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    rid,
+                    actor,
+                    str(run.get("action") or "").strip(),
+                    1 if run.get("dryRun") else 0,
+                    int(run.get("affectedCount") or 0),
+                    str(run.get("summary") or "").strip(),
+                    details_json,
+                    str(run.get("createdAt") or now),
+                ),
+            )
+    if isinstance(snap.get("selfGraph"), dict):
+        _upsert_self_graph_row(conn, snap["selfGraph"], now=now, meta=m)
+    for ev in snap.get("evidenceLedger") or []:
+        if isinstance(ev, dict) and str(ev.get("claim") or "").strip():
+            _upsert_evidence_row(conn, ev, now=now)
+    for bet in snap.get("validationBets") or []:
+        if isinstance(bet, dict) and str(bet.get("hypothesis") or "").strip():
+            _upsert_validation_bet_row(conn, bet, now=now)
+    for th in snap.get("thoughts") or []:
+        if isinstance(th, dict) and str(th.get("title") or th.get("body") or "").strip():
+            _upsert_thought_row(conn, th, now=now)
+    for lk in snap.get("ideaLinks") or []:
+        if isinstance(lk, dict) and lk.get("sourceId") and lk.get("targetId"):
+            _upsert_idea_link_row(conn, lk, now=now)
+
+
+def init_db() -> None:
+    global _LAST_BATCH_SIG
+    with _DB_LOCK:
+        should_export = False
+        meta = meta_loader.load_meta_bundle()
+        with get_connection() as conn:
+            conn.executescript(SCHEMA_SQL)
+            added_cols = _ensure_additive_columns(conn)
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM ideas").fetchone()
+            kv_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM meta_kv").fetchone()
+            if int(row["cnt"]) == 0 and int(kv_cnt["cnt"]) == 0:
+                restored = False
+                if SNAPSHOT_PATH.exists():
+                    try:
+                        snap = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+                        if isinstance(snap, dict) and snap.get("candidates"):
+                            _restore_from_snapshot(conn, snap, meta=meta)
+                            restored = True
+                    except Exception:
+                        restored = False
+                if not restored:
+                    seed = _load_seed_from_json(meta=meta)
+                    _insert_seed_into_conn(conn, seed, meta=meta)
+                should_export = True
+            changed = _sync_batches(conn, meta=meta)
+            backfilled = _backfill_idea_classifications(conn, meta=meta)
+            prov_backfilled = _backfill_data_provenance(conn, force_infer=False)
+            _LAST_BATCH_SIG = _batches_signature()
+            conn.commit()
+            if added_cols or changed or backfilled or prov_backfilled or should_export or not SNAPSHOT_PATH.exists():
+                export_snapshot(conn)
+
+
+def _sync_batches_if_needed() -> None:
+    global _LAST_BATCH_SIG
+    cur_sig = _batches_signature()
+    if cur_sig == _LAST_BATCH_SIG:
+        return
+    with _DB_LOCK:
+        meta = meta_loader.load_meta_bundle()
+        with get_connection() as conn:
+            changed = _sync_batches(conn, meta=meta)
+            backfilled = _backfill_idea_classifications(conn, meta=meta)
+            _LAST_BATCH_SIG = cur_sig
+            conn.commit()
+            if changed or backfilled:
+                export_snapshot(conn)
+
+
+def export_snapshot(conn: sqlite3.Connection | None = None, path: Path | None = None) -> Path:
+    target_path = path if path is not None else SNAPSHOT_PATH
+    with _DB_LOCK:
+        if conn is None:
+            with get_connection() as own_conn:
+                snap = _read_state_from_conn(own_conn, include_internal_meta=True)
+        else:
+            snap = _read_state_from_conn(conn, include_internal_meta=True)
+        snap["snapshotExportedAt"] = utc_now_iso()
+        _atomic_write_text(target_path, json.dumps(snap, ensure_ascii=False, indent=2) + "\n")
+        return target_path
+
+
+def _row_to_entity(row: sqlite3.Row, linked_ids: list[str] | None = None) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "role": row["role"],
+        "location": row["location"],
+        "corridor": row["corridor"],
+        "productOrReq": row["product_or_req"],
+        "moqQty": row["moq_qty"],
+        "priceBand": row["price_band"],
+        "minUnitPrice": row["min_unit_price"],
+        "leadTimeDays": row["lead_time_days"],
+        "contactInfo": row["contact_info"],
+        "url": row["url"],
+        "channel": row["channel"],
+        "status": row["status"],
+        "painQuote": row["pain_quote"],
+        "budgetSignal": row["budget_signal"],
+        "momTest": json.loads(row["mom_test_json"] or "{}"),
+        "scores": json.loads(row["scores_json"] or "{}"),
+        "notes": row["notes"],
+        "updatedAt": row["updated_at"],
+        "linkedIdeaIds": linked_ids if linked_ids is not None else [],
+    }
+
+
+def get_stats() -> dict:
+    with _DB_LOCK:
+        init_db()
+        _sync_batches_if_needed()
+        with get_connection() as conn:
+            tables = _existing_tables(conn)
+            has_res = "resources" in tables and "idea_resources" in tables
+            has_beliefs = "belief_updates" in tables
+            has_runs = "agent_runs" in tables
+            has_ev = "evidence_ledger" in tables
+            has_bets = "validation_bets" in tables
+            idea_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ideas)").fetchall()}
+            prov_counts = {"ai_ballpark": 0, "url_scraped": 0, "vendor_quote": 0, "buyer_confirmed": 0}
+            if "data_provenance" in idea_cols:
+                for pr in conn.execute("SELECT COALESCE(NULLIF(LOWER(data_provenance), ''), 'ai_ballpark') AS dp, COUNT(*) AS cnt FROM ideas GROUP BY dp").fetchall():
+                    dp = pr["dp"] if pr["dp"] in prov_counts else "ai_ballpark"
+                    prov_counts[dp] += int(pr["cnt"])
+            killed_cnt = 0
+            if "opp_status" in idea_cols:
+                killed_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM ideas WHERE LOWER(COALESCE(opp_status, '')) = 'killed' OR LOWER(COALESCE(review_status, '')) = 'dismissed'"
+                    ).fetchone()[0]
+                )
+            return {
+                "ideasCount": int(conn.execute("SELECT COUNT(*) FROM ideas").fetchone()[0]),
+                "entitiesCount": int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]),
+                "notesCount": int(conn.execute("SELECT COUNT(*) FROM idea_notes").fetchone()[0]),
+                "linksCount": int(conn.execute("SELECT COUNT(*) FROM idea_entities").fetchone()[0]),
+                "resourcesCount": int(conn.execute("SELECT COUNT(*) FROM resources").fetchone()[0]) if has_res else 0,
+                "ideaResourceLinksCount": int(conn.execute("SELECT COUNT(*) FROM idea_resources").fetchone()[0]) if has_res else 0,
+                "itemizedIdeasCount": int(conn.execute("SELECT COUNT(DISTINCT idea_id) FROM idea_resources").fetchone()[0]) if has_res else 0,
+                "beliefUpdatesCount": int(conn.execute("SELECT COUNT(*) FROM belief_updates").fetchone()[0]) if has_beliefs else 0,
+                "agentRunsCount": int(conn.execute("SELECT COUNT(*) FROM agent_runs").fetchone()[0]) if has_runs else 0,
+                "evidenceCount": int(conn.execute("SELECT COUNT(*) FROM evidence_ledger").fetchone()[0]) if has_ev else 0,
+                "contradictionsCount": int(conn.execute("SELECT COUNT(*) FROM evidence_ledger WHERE confidence = 'Contradicted'").fetchone()[0]) if has_ev else 0,
+                "validationBetsCount": int(conn.execute("SELECT COUNT(*) FROM validation_bets").fetchone()[0]) if has_bets else 0,
+                "thoughtsCount": int(conn.execute("SELECT COUNT(*) FROM thoughts").fetchone()[0]) if "thoughts" in tables else 0,
+                "ideaLinksCount": int(conn.execute("SELECT COUNT(*) FROM idea_links").fetchone()[0]) if "idea_links" in tables else 0,
+                "killedOpportunitiesCount": killed_cnt,
+                "provenanceCounts": prov_counts,
+            }
+
+
+def _hydrate_meta_precedence(state: dict[str, Any], meta: dict[str, Any]) -> None:
+    coherence_rules = meta.get("coherenceRules", {})
+    for static_key in STATIC_COHERENCE_KEYS:
+        state[static_key] = list(coherence_rules.get(static_key, []))
+
+    state["profile"] = meta_loader.merge_profile(state.get("profile"), meta)
+
+    persisted_list = state.get("coherenceAudit") if isinstance(state.get("coherenceAudit"), list) else []
+    persisted_by_id = {
+        str(item.get("id")): item
+        for item in persisted_list
+        if isinstance(item, dict) and item.get("id")
+    }
+    merged_audit = []
+    for item in coherence_rules.get("coherenceAudit", []):
+        cid = item["id"]
+        saved = persisted_by_id.get(cid, {})
+        merged_audit.append({
+            "id": cid,
+            "title": item["title"],
+            "category": item["category"],
+            "status": saved.get("status") or item.get("defaultStatus", "OPEN"),
+            "tension": item["tension"],
+            "requiredProof": item["requiredProof"],
+            "resolutionNote": saved.get("resolutionNote", item.get("defaultResolutionNote", "")),
+        })
+    state["coherenceAudit"] = merged_audit
+
+
+def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool = False) -> dict:
+    meta = meta_loader.load_meta_bundle()
+    state: dict[str, Any] = {}
+    for r in conn.execute("SELECT key, value_json FROM meta_kv").fetchall():
+        if not include_internal_meta and r["key"] in ("ingested_batch_files", "merged_idea_aliases", "data_provenance_migrated_v1"):
+            continue
+        if r["key"] in STATIC_COHERENCE_KEYS:
+            continue
+        try:
+            state[r["key"]] = json.loads(r["value_json"])
+        except json.JSONDecodeError:
+            pass
+
+    _hydrate_meta_precedence(state, meta)
+    active_profile = state["profile"]
+
+    links_rows = conn.execute(
+        "SELECT idea_id, entity_id, relation, sequence_step, role_note FROM idea_entities ORDER BY sequence_step ASC, entity_id ASC"
+    ).fetchall()
+    links_by_idea: dict[str, list[dict]] = {}
+    idea_ids_by_entity: dict[str, list[str]] = {}
+    for lr in links_rows:
+        item = {
+            "ideaId": lr["idea_id"],
+            "entityId": lr["entity_id"],
+            "relation": lr["relation"],
+            "sequenceStep": lr["sequence_step"],
+            "roleNote": lr["role_note"],
+        }
+        links_by_idea.setdefault(lr["idea_id"], []).append(item)
+        idea_ids_by_entity.setdefault(lr["entity_id"], [])
+        if lr["idea_id"] not in idea_ids_by_entity[lr["entity_id"]]:
+            idea_ids_by_entity[lr["entity_id"]].append(lr["idea_id"])
+
+    notes_rows = conn.execute(
+        "SELECT id, idea_id, category, body, created_at FROM idea_notes ORDER BY created_at DESC"
+    ).fetchall()
+    idea_notes = [
+        {
+            "id": nr["id"],
+            "ideaId": nr["idea_id"],
+            "category": nr["category"],
+            "body": nr["body"],
+            "createdAt": nr["created_at"],
+        }
+        for nr in notes_rows
+    ]
+
+    tables = _existing_tables(conn)
+    has_res_tables = "resources" in tables and "idea_resources" in tables
+    resources_by_idea: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    if has_res_tables:
+        ir_rows = conn.execute(
+            """SELECT ir.*, r.normalized_key, r.supplier_hint
+               FROM idea_resources ir
+               LEFT JOIN resources r ON r.id = ir.resource_id
+               ORDER BY ir.idea_id ASC, ir.expense_group ASC, ir.sort_order ASC"""
+        ).fetchall()
+        grp_map = {
+            "capex": "capexItems",
+            "bom": "bomItems",
+            "working_capital": "workingCapitalItems",
+        }
+        for ir in ir_rows:
+            iid = ir["idea_id"]
+            bucket = resources_by_idea.setdefault(
+                iid,
+                {"capexItems": [], "bomItems": [], "workingCapitalItems": []},
+            )
+            g_key = grp_map.get(ir["expense_group"], "bomItems")
+            qty_v = float(ir["qty"]) if ir["qty"] is not None else 1.0
+            uc_v = float(ir["unit_cost"]) if ir["unit_cost"] is not None else 0.0
+            lt_v = float(ir["line_total"]) if ir["line_total"] is not None else 0.0
+            salv_v = float(ir["salvage_pct"]) if ir["salvage_pct"] is not None else 50.0
+            bucket[g_key].append({
+                "resourceId": ir["resource_id"],
+                "normalizedKey": ir["normalized_key"] or meta_loader.normalize_resource_key(ir["item_name"], ir["resource_type"]),
+                "name": ir["item_name"],
+                "category": ir["resource_type"],
+                "spec": ir["spec"],
+                "qty": int(qty_v) if qty_v.is_integer() else qty_v,
+                "unit": ir["unit"],
+                "unitCost": int(uc_v) if uc_v.is_integer() else uc_v,
+                "lineTotal": int(round(lt_v)),
+                "isOts": bool(ir["is_ots"]) if ir["is_ots"] is not None else True,
+                "salvagePct": int(salv_v) if salv_v.is_integer() else salv_v,
+                "sourceUrl": ir["source_url"],
+                "supplierHint": ir["supplier_hint"] or "",
+                "notes": ir["notes"],
+            })
+
+    vendor_quote_idea_ids = {
+        r["idea_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT idea_id FROM idea_notes WHERE UPPER(category) = 'VENDOR_QUOTE'"
+        ).fetchall()
+    }
+    candidates = []
+    for r in conn.execute("SELECT * FROM ideas ORDER BY sort_order ASC, created_at DESC").fetchall():
+        r_keys = set(r.keys())
+        raw_kind = r["idea_kind"] if "idea_kind" in r_keys and r["idea_kind"] else ("meta" if str(r["id"]).startswith("meta-") else "product")
+        idea_kind = raw_kind if raw_kind in ("product", "meta") else "product"
+        try:
+            stored_reasons = json.loads(r["limit_reasons_json"] or "[]") if "limit_reasons_json" in r_keys else []
+            if not isinstance(stored_reasons, list):
+                stored_reasons = []
+        except json.JSONDecodeError:
+            stored_reasons = []
+        parsed_sources = json.loads(r["sources_json"] or "[]")
+        if "data_provenance" in r_keys and str(r["data_provenance"] or "").strip():
+            data_prov = meta_loader.normalize_data_provenance(r["data_provenance"], default="ai_ballpark")
+        elif r["id"] in vendor_quote_idea_ids:
+            data_prov = "vendor_quote"
+        elif meta_loader.has_source_urls(parsed_sources):
+            data_prov = "url_scraped"
+        else:
+            data_prov = "ai_ballpark"
+
+        cand: dict[str, Any] = {
+            "id": r["id"],
+            "name": r["name"],
+            "ideaKind": idea_kind,
+            "track": r["track"],
+            "reviewStatus": r["review_status"],
+            "parametricCell": r["parametric_cell"],
+            "timeToCash": r["time_to_cash"],
+            "whatItIs": r["what_it_is"],
+            "buyer": r["buyer"],
+            "competitors": r["competitors"],
+            "demandSupply": r["demand_supply"],
+            "blackbox": r["blackbox"],
+            "moat": r["moat"],
+            "sra": r["sra"],
+            "riskCatch": r["risk_catch"],
+            "deskPriceVerified": bool(r["desk_price_verified"]),
+            "dataProvenance": data_prov,
+            "sources": parsed_sources,
+            "knockouts": json.loads(r["knockouts_json"] or "{}"),
+            "flags": json.loads(r["flags_json"] or "{}"),
+            "scores": json.loads(r["scores_json"] or "{}"),
+            "econ": json.loads(r["econ_json"] or "{}"),
+            "dossier": json.loads(r["dossier_json"] or "{}"),
+            "linkedEntities": links_by_idea.get(r["id"], []),
+            "outOfLimits": "EXPLICIT_OUT_OF_LIMITS" in stored_reasons,
+            "limitReasons": stored_reasons,
+        }
+        limit_status, limit_reasons = meta_loader.classify_limit_status(cand, profile=active_profile, meta=meta)
+        cand["limitStatus"] = limit_status
+        cand["limitReasons"] = limit_reasons
+        cand["outOfLimits"] = "EXPLICIT_OUT_OF_LIMITS" in limit_reasons
+        try:
+            stored_tags = json.loads(r["tags_json"] or "[]") if "tags_json" in r_keys else []
+            if not isinstance(stored_tags, list):
+                stored_tags = []
+        except json.JSONDecodeError:
+            stored_tags = []
+        stored_sc = (r["semantic_cluster"] or "") if "semantic_cluster" in r_keys else ""
+        if not stored_tags or not stored_sc:
+            derived_tags, derived_sc = meta_loader.derive_tags_and_cluster(
+                cand,
+                eval_info={"limitStatus": limit_status, "limitReasons": limit_reasons},
+                meta=meta,
+            )
+            if not stored_tags:
+                stored_tags = derived_tags
+            if not stored_sc:
+                stored_sc = derived_sc
+        cand["tags"] = stored_tags
+        cand["semanticCluster"] = stored_sc
+        rev_st = str(cand.get("reviewStatus") or "inbox").lower()
+        raw_opp_st = str(r["opp_status"] or "").strip().lower() if "opp_status" in r_keys else ""
+        if raw_opp_st in ("exploring", "validating", "active", "killed"):
+            cand["oppStatus"] = raw_opp_st
+        elif rev_st == "dismissed":
+            cand["oppStatus"] = "killed"
+        elif rev_st == "shortlisted":
+            cand["oppStatus"] = "validating"
+        else:
+            cand["oppStatus"] = "exploring"
+        try:
+            cand["killCriteria"] = json.loads(r["kill_criteria_json"] or "[]") if "kill_criteria_json" in r_keys else []
+        except json.JSONDecodeError:
+            cand["killCriteria"] = []
+        cand["killReason"] = str(r["kill_reason"] or "") if "kill_reason" in r_keys else ""
+        try:
+            cand["requiredWeeklyHours"] = float(r["required_weekly_hours"]) if ("required_weekly_hours" in r_keys and r["required_weekly_hours"] is not None) else 15.0
+        except (TypeError, ValueError):
+            cand["requiredWeeklyHours"] = 15.0
+        try:
+            cand["paybackDays"] = int(r["payback_days"]) if ("payback_days" in r_keys and r["payback_days"] is not None) else int(meta_loader.parse_time_to_cash_days(cand.get("timeToCash")))
+        except (TypeError, ValueError):
+            cand["paybackDays"] = 45
+        try:
+            cand["leverageTags"] = json.loads(r["leverage_tags_json"] or "[]") if "leverage_tags_json" in r_keys else []
+        except json.JSONDecodeError:
+            cand["leverageTags"] = []
+        try:
+            cand["derivedScores"] = json.loads(r["derived_scores_json"] or "{}") if "derived_scores_json" in r_keys else {}
+        except json.JSONDecodeError:
+            cand["derivedScores"] = {}
+        if r["id"] in resources_by_idea:
+            cand["resources"] = resources_by_idea[r["id"]]
+        candidates.append(cand)
+
+    entities = [
+        _row_to_entity(r, idea_ids_by_entity.get(r["id"], []))
+        for r in conn.execute("SELECT * FROM entities ORDER BY role ASC, name ASC").fetchall()
+    ]
+
+    buyers: list[dict] = []
+    entity_map = {e["id"]: e for e in entities}
+    seen_buyer_pairs: set[tuple[str, str]] = set()
+    for lr in links_rows:
+        ent = entity_map.get(lr["entity_id"])
+        if not ent or ent["role"] not in ("Buyer", "Integrator"):
+            continue
+        pair = (lr["idea_id"], ent["id"])
+        if pair in seen_buyer_pairs:
+            continue
+        seen_buyer_pairs.add(pair)
+        buyers.append({
+            "id": ent["id"],
+            "candidateId": lr["idea_id"],
+            "company": ent["name"],
+            "location": ent["location"],
+            "channel": ent["channel"] or ent["contactInfo"],
+            "url": ent["url"],
+            "whyFit": ent["productOrReq"],
+            "status": ent["status"],
+            "painQuote": ent["painQuote"],
+            "budgetSignal": ent["budgetSignal"],
+            "momTest": ent["momTest"],
+            "notes": ent["notes"],
+            "updatedAt": ent["updatedAt"],
+        })
+    linked_buyer_ids = {b["id"] for b in buyers}
+    for ent in entities:
+        if ent["role"] == "Buyer" and ent["id"] not in linked_buyer_ids:
+            buyers.append({
+                "id": ent["id"],
+                "candidateId": "",
+                "company": ent["name"],
+                "location": ent["location"],
+                "channel": ent["channel"] or ent["contactInfo"],
+                "url": ent["url"],
+                "whyFit": ent["productOrReq"],
+                "status": ent["status"],
+                "painQuote": ent["painQuote"],
+                "budgetSignal": ent["budgetSignal"],
+                "momTest": ent["momTest"],
+                "notes": ent["notes"],
+                "updatedAt": ent["updatedAt"],
+            })
+
+    experiments = [
+        {
+            "id": r["id"],
+            "candidateId": r["candidate_id"],
+            "status": r["status"],
+            "title": r["title"],
+            "sra": r["sra"],
+            "testPlan": r["test_plan"],
+            "timeCapHrs": r["time_cap_hrs"],
+            "cashCap": r["cash_cap"],
+            "deadline": r["deadline"],
+            "passCriteria": r["pass_criteria"],
+            "killCriteria": r["kill_criteria"],
+            "outcomeNotes": r["outcome_notes"],
+            "updatedAt": r["updated_at"],
+        }
+        for r in conn.execute("SELECT * FROM experiments ORDER BY updated_at DESC, id ASC").fetchall()
+    ]
+
+    ledger = [
+        {
+            "id": r["id"],
+            "date": r["date"],
+            "gate": r["gate"],
+            "item": r["item"],
+            "inflow": r["inflow"],
+            "outflow": r["outflow"],
+            "liquidationPct": r["liquidation_pct"],
+            "notes": r["notes"],
+        }
+        for r in conn.execute("SELECT * FROM ledger ORDER BY date ASC, id ASC").fetchall()
+    ]
+
+    belief_updates = []
+    if "belief_updates" in tables:
+        belief_updates = [
+            {
+                "id": r["id"],
+                "date": r["date"],
+                "sourceType": r["source_type"],
+                "rawObservation": r["raw_observation"],
+                "challengedAssumption": r["challenged_assumption"],
+                "ruleChangeProposed": r["rule_change_proposed"],
+                "linkedIdeaId": r["linked_idea_id"],
+                "createdAt": r["created_at"],
+            }
+            for r in conn.execute(
+                "SELECT * FROM belief_updates ORDER BY date DESC, created_at DESC, id ASC"
+            ).fetchall()
+        ]
+
+    agent_runs = []
+    if "agent_runs" in tables:
+        for r in conn.execute(
+            "SELECT * FROM agent_runs ORDER BY created_at DESC, rowid DESC LIMIT 200"
+        ).fetchall():
+            try:
+                det = json.loads(r["details_json"] or "{}")
+            except json.JSONDecodeError:
+                det = {}
+            agent_runs.append({
+                "id": r["id"],
+                "actor": r["actor"],
+                "action": r["action"],
+                "dryRun": bool(r["dry_run"]),
+                "affectedCount": int(r["affected_count"] or 0),
+                "summary": r["summary"],
+                "details": det,
+                "createdAt": r["created_at"],
+            })
+
+    state.setdefault("schemaVersion", 4)
+    state.setdefault("focusLog", {"knowledgeHrs": 0, "validationHrs": 0, "entries": []})
+    state.setdefault("weeklyRetros", [])
+    state["candidates"] = candidates
+    state["entities"] = entities
+    state["resources"] = _list_resources_from_conn(conn) if has_res_tables else []
+    state["buyers"] = buyers
+    state["ideaNotes"] = idea_notes
+    state["experiments"] = experiments
+    state["ledger"] = ledger
+    state["beliefUpdates"] = belief_updates
+    state["agentRuns"] = agent_runs
+    state["selfGraph"] = _read_self_graph_from_conn(conn, meta=meta)
+    state["evidenceLedger"] = _list_evidence_from_conn(conn) if "evidence_ledger" in tables else []
+    state["validationBets"] = _list_validation_bets_from_conn(conn) if "validation_bets" in tables else []
+    state["thoughts"] = _list_thoughts_from_conn(conn) if "thoughts" in tables else []
+    state["ideaLinks"] = _list_idea_links_from_conn(conn) if "idea_links" in tables else []
+    return state
+
+
+def read_state_readonly() -> dict:
+    meta = meta_loader.load_meta_bundle()
+    if DB_PATH.exists():
+        ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0)
+        ro_conn.row_factory = sqlite3.Row
+        try:
+            return _read_state_from_conn(ro_conn, include_internal_meta=False)
+        finally:
+            ro_conn.close()
+    if SNAPSHOT_PATH.exists():
+        snap = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        if isinstance(snap, dict):
+            _hydrate_meta_precedence(snap, meta)
+            snap.setdefault("resources", [])
+            return snap
+    seed = _load_seed_from_json(meta=meta)
+    _hydrate_meta_precedence(seed, meta)
+    seed.setdefault("resources", [])
+    return seed
+
+
+def get_readonly_ids() -> dict[str, Any]:
+    state = read_state_readonly()
+    cands = state.get("candidates") or []
+    ents = state.get("entities") or state.get("ecosystemEntities") or []
+    return {
+        "ideaIds": {str(c.get("id") or "").strip() for c in cands if c.get("id")},
+        "ideaTitles": {meta_loader.normalize_title(str(c.get("name") or "")) for c in cands if c.get("name")},
+        "entityIds": {str(e.get("id") or "").strip() for e in ents if e.get("id")},
+        "entityRoles": {str(e.get("id") or "").strip(): str(e.get("role") or "Supplier") for e in ents if e.get("id")},
+        "entityByNameRole": {
+            meta_loader.normalize_entity_key(str(e.get("name") or ""), str(e.get("role") or "Supplier")): str(e.get("id") or "").strip()
+            for e in ents
+            if e.get("id") and e.get("name")
+        },
+        "profile": state.get("profile") or meta_loader.get_default_profile(),
+        "totalCandidates": len(cands),
+        "totalEntities": len(ents),
+    }
+
+
+def get_db_file_signature() -> str:
+    parts: list[str] = [str(DB_PATH)]
+    for p in (DB_PATH, DB_PATH.with_name(DB_PATH.name + "-wal")):
+        try:
+            st = p.stat()
+            parts.append(f"{p.name}:{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append(f"{p.name}:0:0")
+    try:
+        b_stat = BATCHES_DIR.stat()
+        b_cnt = sum(1 for _ in BATCHES_DIR.glob("*.json"))
+        parts.append(f"batches:{b_stat.st_mtime_ns}:{b_cnt}")
+    except OSError:
+        parts.append("batches:0:0")
+    return "|".join(parts)
+
+
+def get_full_state() -> dict:
+    with _DB_LOCK:
+        init_db()
+        _sync_batches_if_needed()
+        with get_connection() as conn:
+            return _read_state_from_conn(conn)
+
+
+def save_full_state(state: dict) -> str:
+    with _DB_LOCK:
+        init_db()
+        meta = meta_loader.load_meta_bundle()
+        valid_roles, valid_relations = _valid_roles_and_relations(meta)
+        now = utc_now_iso()
+        state["_lastSavedAt"] = now
+        active_profile = meta_loader.merge_profile(state.get("profile"), meta)
+
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for k in PERSISTED_META_KEYS:
+                if k in state:
+                    val = state[k]
+                    if k == "coherenceAudit" and isinstance(val, list):
+                        val = [
+                            {
+                                "id": item.get("id"),
+                                "status": item.get("status"),
+                                "resolutionNote": item.get("resolutionNote", ""),
+                            }
+                            for item in val
+                            if isinstance(item, dict) and item.get("id")
+                        ]
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES (?, ?, ?)",
+                        (k, json.dumps(val, ensure_ascii=False), now),
+                    )
+            q_static = ",".join("?" for _ in STATIC_COHERENCE_KEYS)
+            conn.execute(f"DELETE FROM meta_kv WHERE key IN ({q_static})", STATIC_COHERENCE_KEYS)
+
+            candidates = state.get("candidates") or []
+            cand_ids = [str(c.get("id") or "") for c in candidates if c.get("id")]
+            existing_ids_db = {r[0] for r in conn.execute("SELECT id FROM ideas").fetchall()}
+            existing_cnt = len(existing_ids_db)
+            drop_cnt = len(existing_ids_db - set(cand_ids))
+            allow_bulk = bool(state.get("_allowBulkDelete"))
+
+            for idx, c in enumerate(candidates):
+                if c.get("id"):
+                    _upsert_idea_row(conn, c, sort_order=idx, now=now, profile=active_profile, meta=meta)
+                    if "resources" in c and isinstance(c["resources"], dict):
+                        _sync_candidate_resources_in_conn(conn, str(c["id"]), c["resources"], now=now, meta=meta)
+            if cand_ids:
+                if allow_bulk or not (existing_cnt >= 20 and drop_cnt > max(5, existing_cnt // 3)):
+                    q_marks = ",".join("?" for _ in cand_ids)
+                    conn.execute(f"DELETE FROM ideas WHERE id NOT IN ({q_marks})", cand_ids)
+            elif allow_bulk:
+                conn.execute("DELETE FROM ideas")
+            _prune_orphan_resources(conn)
+
+            entities = state.get("entities")
+            buyers_by_id: dict[str, dict] = {}
+            for b in state.get("buyers") or []:
+                bid = str(b.get("id") or "").strip()
+                if bid and bid not in buyers_by_id:
+                    buyers_by_id[bid] = b
+
+            if isinstance(entities, list):
+                ent_ids = []
+                for ent in entities:
+                    eid = str(ent.get("id") or "").strip()
+                    if not eid:
+                        continue
+                    ent_ids.append(eid)
+                    b_match = buyers_by_id.get(eid)
+                    if b_match and ent.get("role") in ("Buyer", "Integrator"):
+                        merged = dict(ent)
+                        merged["status"] = b_match.get("status", merged.get("status"))
+                        merged["painQuote"] = b_match.get("painQuote", merged.get("painQuote", ""))
+                        merged["budgetSignal"] = b_match.get("budgetSignal", merged.get("budgetSignal", 0))
+                        merged["momTest"] = b_match.get("momTest", merged.get("momTest"))
+                        merged["notes"] = b_match.get("notes", merged.get("notes", ""))
+                        merged["updatedAt"] = b_match.get("updatedAt", merged.get("updatedAt"))
+                        _upsert_entity_row(conn, merged, now=now, valid_roles=valid_roles)
+                    else:
+                        _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+                existing_set = set(ent_ids)
+                for bid, b in buyers_by_id.items():
+                    if bid not in existing_set:
+                        _upsert_entity_row(conn, {
+                            "id": bid,
+                            "name": b.get("company") or "Buyer",
+                            "role": "Buyer",
+                            "location": b.get("location") or "Remote / Global",
+                            "productOrReq": b.get("whyFit") or "",
+                            "channel": b.get("channel") or "",
+                            "url": b.get("url") or "",
+                            "status": b.get("status") or "Not Sent",
+                            "painQuote": b.get("painQuote") or "",
+                            "budgetSignal": b.get("budgetSignal") or 0,
+                            "momTest": b.get("momTest") or {},
+                            "notes": b.get("notes") or "",
+                            "updatedAt": b.get("updatedAt") or now[:10],
+                        }, now=now, valid_roles=valid_roles)
+                        ent_ids.append(bid)
+                if ent_ids:
+                    existing_ent_ids = {r[0] for r in conn.execute("SELECT id FROM entities").fetchall()}
+                    ent_drop_cnt = len(existing_ent_ids - set(ent_ids))
+                    stale_idea_wipe = (existing_cnt >= 20 and drop_cnt > max(5, existing_cnt // 3))
+                    if allow_bulk or (not stale_idea_wipe and not (len(existing_ent_ids) >= 10 and ent_drop_cnt > max(2, len(existing_ent_ids) // 4))):
+                        q_marks = ",".join("?" for _ in ent_ids)
+                        conn.execute(f"DELETE FROM entities WHERE id NOT IN ({q_marks})", ent_ids)
+
+            for c in candidates:
+                cid = str(c.get("id") or "")
+                if not cid or not isinstance(c.get("linkedEntities"), list):
+                    continue
+                for link in c["linkedEntities"]:
+                    eid = str(link.get("entityId") or "").strip()
+                    rel = str(link.get("relation") or "supplier").lower()
+                    if rel not in valid_relations:
+                        rel = "supplier"
+                    if eid:
+                        conn.execute(
+                            """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                               SELECT ?, ?, ?, ?, ?
+                               WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)
+                                 AND EXISTS (SELECT 1 FROM entities WHERE id = ?)""",
+                            (cid, eid, rel, int(link.get("sequenceStep") or 1), str(link.get("roleNote") or ""), cid, eid),
+                        )
+
+            for b in state.get("buyers") or []:
+                bid = str(b.get("id") or "").strip()
+                cid = str(b.get("candidateId") or "").strip()
+                if bid and cid:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                           SELECT ?, ?, 'buyer', 4, ''
+                           WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)
+                             AND EXISTS (SELECT 1 FROM entities WHERE id = ?)
+                             AND NOT EXISTS (SELECT 1 FROM idea_entities WHERE idea_id = ? AND entity_id = ?)""",
+                        (cid, bid, cid, bid, cid, bid),
+                    )
+
+            exps = state.get("experiments") or []
+            exp_ids = [str(e.get("id") or "") for e in exps if e.get("id")]
+            for e in exps:
+                if e.get("id"):
+                    _upsert_experiment_row(conn, e, now=now)
+            if exp_ids:
+                q_marks = ",".join("?" for _ in exp_ids)
+                conn.execute(f"DELETE FROM experiments WHERE id NOT IN ({q_marks})", exp_ids)
+            else:
+                conn.execute("DELETE FROM experiments")
+
+            txs = state.get("ledger") or []
+            tx_ids = [str(t.get("id") or "") for t in txs if t.get("id")]
+            for t in txs:
+                if t.get("id"):
+                    _upsert_ledger_row(conn, t)
+            if tx_ids:
+                q_marks = ",".join("?" for _ in tx_ids)
+                conn.execute(f"DELETE FROM ledger WHERE id NOT IN ({q_marks})", tx_ids)
+            else:
+                conn.execute("DELETE FROM ledger")
+
+            if isinstance(state.get("beliefUpdates"), list):
+                for b in state["beliefUpdates"]:
+                    if isinstance(b, dict) and str(b.get("rawObservation") or "").strip():
+                        bid = str(b.get("id") or f"belief-{uuid.uuid4().hex[:8]}")
+                        stype = str(b.get("sourceType") or "field_surprise").strip().lower()
+                        if stype not in VALID_BELIEF_SOURCE_TYPES:
+                            stype = "field_surprise"
+                        conn.execute(
+                            """INSERT INTO belief_updates (
+                                id, date, source_type, raw_observation, challenged_assumption,
+                                rule_change_proposed, linked_idea_id, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                date=excluded.date,
+                                source_type=excluded.source_type,
+                                raw_observation=excluded.raw_observation,
+                                challenged_assumption=excluded.challenged_assumption,
+                                rule_change_proposed=excluded.rule_change_proposed,
+                                linked_idea_id=excluded.linked_idea_id""",
+                            (
+                                bid,
+                                str(b.get("date") or now[:10]),
+                                stype,
+                                str(b.get("rawObservation") or "").strip(),
+                                str(b.get("challengedAssumption") or "").strip(),
+                                str(b.get("ruleChangeProposed") or "").strip(),
+                                str(b.get("linkedIdeaId") or "").strip(),
+                                str(b.get("createdAt") or now),
+                            ),
+                        )
+
+            if isinstance(state.get("selfGraph"), dict):
+                _upsert_self_graph_row(conn, state["selfGraph"], now=now, meta=meta)
+
+            if isinstance(state.get("evidenceLedger"), list):
+                ev_ids: list[str] = []
+                for ev in state["evidenceLedger"]:
+                    if isinstance(ev, dict) and str(ev.get("claim") or "").strip():
+                        saved_id = _upsert_evidence_row(conn, ev, now=now)
+                        if saved_id:
+                            ev_ids.append(saved_id)
+                if ev_ids:
+                    q_marks = ",".join("?" for _ in ev_ids)
+                    conn.execute(f"DELETE FROM evidence_ledger WHERE id NOT IN ({q_marks})", ev_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM evidence_ledger")
+
+            if isinstance(state.get("validationBets"), list):
+                bet_ids: list[str] = []
+                for bet in state["validationBets"]:
+                    if isinstance(bet, dict) and str(bet.get("hypothesis") or "").strip():
+                        saved_bet = _upsert_validation_bet_row(conn, bet, now=now)
+                        if saved_bet:
+                            bet_ids.append(saved_bet)
+                if bet_ids:
+                    q_marks = ",".join("?" for _ in bet_ids)
+                    conn.execute(f"DELETE FROM validation_bets WHERE id NOT IN ({q_marks})", bet_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM validation_bets")
+
+            if isinstance(state.get("thoughts"), list):
+                th_ids: list[str] = []
+                for th in state["thoughts"]:
+                    if isinstance(th, dict) and str(th.get("title") or th.get("body") or "").strip():
+                        saved_th = _upsert_thought_row(conn, th, now=now)
+                        if saved_th:
+                            th_ids.append(saved_th)
+                if th_ids:
+                    q_marks = ",".join("?" for _ in th_ids)
+                    conn.execute(f"DELETE FROM thoughts WHERE id NOT IN ({q_marks})", th_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM thoughts")
+
+            if isinstance(state.get("ideaLinks"), list):
+                lk_ids: list[str] = []
+                for lk in state["ideaLinks"]:
+                    if isinstance(lk, dict) and lk.get("sourceId") and lk.get("targetId"):
+                        saved_lk = _upsert_idea_link_row(conn, lk, now=now)
+                        if saved_lk:
+                            lk_ids.append(saved_lk)
+                if lk_ids:
+                    q_marks = ",".join("?" for _ in lk_ids)
+                    conn.execute(f"DELETE FROM idea_links WHERE id NOT IN ({q_marks})", lk_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM idea_links")
+
+            conn.commit()
+            export_snapshot(conn)
+        return now
+
+
+def upsert_idea(cand: dict, prepend: bool = False) -> dict:
+    with _DB_LOCK:
+        init_db()
+        meta = meta_loader.load_meta_bundle()
+        _, valid_relations = _valid_roles_and_relations(meta)
+        now = utc_now_iso()
+        with get_connection() as conn:
+            active_profile = _get_active_profile_from_conn(conn, meta)
+            if prepend:
+                min_ord = conn.execute("SELECT COALESCE(MIN(sort_order), 0) FROM ideas").fetchone()[0]
+                order = int(min_ord) - 1
+            else:
+                row = conn.execute("SELECT sort_order FROM ideas WHERE id = ?", (str(cand.get("id") or ""),)).fetchone()
+                order = int(row["sort_order"]) if row else int(conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM ideas").fetchone()[0])
+            inferred_links = meta_loader.infer_links_and_sequence(cand, meta)
+            _upsert_idea_row(conn, cand, sort_order=order, now=now, profile=active_profile, meta=meta)
+            cid = str(cand.get("id") or "")
+            if cid and "resources" in cand and isinstance(cand["resources"], dict):
+                _sync_candidate_resources_in_conn(conn, cid, cand["resources"], now=now, meta=meta)
+                _prune_orphan_resources(conn)
+            raw_links = cand.get("linkedEntities")
+            if isinstance(raw_links, list) and raw_links:
+                for lk in raw_links:
+                    eid = str(lk.get("entityId") or "").strip()
+                    rel = str(lk.get("relation") or "supplier").lower()
+                    if rel not in valid_relations:
+                        rel = "supplier"
+                    if cid and eid:
+                        conn.execute(
+                            """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                               SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM entities WHERE id = ?)""",
+                            (cid, eid, rel, int(lk.get("sequenceStep") or 1), str(lk.get("roleNote") or ""), eid),
+                        )
+            else:
+                for eid, rel, step, note in inferred_links:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                           SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM entities WHERE id = ?)""",
+                        (cid, eid, rel, step, note, eid),
+                    )
+            conn.commit()
+            export_snapshot(conn)
+        return cand
+
+
+def upsert_entities_batch(entities: list[dict] | None = None, links: list[dict] | None = None) -> dict:
+    meta = meta_loader.load_meta_bundle()
+    validated = meta_loader.validate_entity_payload(
+        {"entities": entities or [], "links": links or []},
+        meta=meta,
+    )
+    if not validated["ok"]:
+        raise ValueError("; ".join(validated["errors"]))
+
+    valid_roles, valid_relations = _valid_roles_and_relations(meta)
+    clean_entities = validated["entities"]
+    clean_links = validated["links"]
+
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing_idea_ids = {r["id"] for r in conn.execute("SELECT id FROM ideas").fetchall()}
+            ent_rows = conn.execute("SELECT id, name, role FROM entities").fetchall()
+            existing_entity_ids = {r["id"] for r in ent_rows}
+            entity_roles = {r["id"]: r["role"] for r in ent_rows}
+            existing_by_name_role = {
+                meta_loader.normalize_entity_key(r["name"], r["role"]): r["id"]
+                for r in ent_rows
+            }
+
+            upserted_entities: list[dict] = []
+            pending_shorthand_links: list[tuple[str, str, str, int]] = []
+            for ent in clean_entities:
+                eid = _resolve_entity_id_for_upsert(ent, existing_entity_ids, existing_by_name_role)
+                ent["id"] = eid
+                _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+                existing_entity_ids.add(eid)
+                entity_roles[eid] = ent["role"]
+                existing_by_name_role[meta_loader.normalize_entity_key(ent["name"], ent["role"])] = eid
+                upserted_entities.append({"id": eid, "name": ent["name"], "role": ent["role"]})
+
+                if isinstance(ent.get("linkedIdeaIds"), list):
+                    rel = ent["role"].lower()
+                    if rel not in valid_relations:
+                        rel = "supplier"
+                    step = 4 if rel in ("buyer", "integrator") else 1 if rel == "distributor" else 2
+                    for iid in ent["linkedIdeaIds"]:
+                        if iid not in existing_idea_ids:
+                            raise ValueError(f"Entity '{eid}' linkedIdeaIds references unknown ideaId '{iid}'")
+                        pending_shorthand_links.append((iid, eid, rel, step))
+
+            for iid, eid, rel, step in pending_shorthand_links:
+                _upsert_link_row(conn, iid, eid, rel, step, "", overwrite=False)
+
+            upserted_links: list[dict] = []
+            for lk in clean_links:
+                iid = lk["ideaId"]
+                eid = lk["entityId"]
+                if iid not in existing_idea_ids:
+                    raise ValueError(f"Link references unknown ideaId '{iid}'")
+                if eid not in existing_entity_ids:
+                    raise ValueError(f"Link references unknown entityId '{eid}'")
+                rel = lk["relation"] or entity_roles.get(eid, "Supplier").lower()
+                if rel not in valid_relations:
+                    rel = "supplier"
+                _upsert_link_row(conn, iid, eid, rel, lk["sequenceStep"], lk["roleNote"], overwrite=True)
+                upserted_links.append({
+                    "ideaId": iid,
+                    "entityId": eid,
+                    "relation": rel,
+                    "sequenceStep": lk["sequenceStep"],
+                    "roleNote": lk["roleNote"],
+                })
+
+            conn.commit()
+            export_snapshot(conn)
+            return {
+                "entitiesCount": len(upserted_entities),
+                "linksCount": len(upserted_links) + len(pending_shorthand_links),
+                "entities": upserted_entities,
+                "links": upserted_links,
+            }
+
+
+def onboard_bundle(
+    entities: list[dict] | None = None,
+    candidates: list[dict] | None = None,
+    links: list[dict] | None = None,
+    prepend_ideas: bool = True,
+) -> dict[str, Any]:
+    meta = meta_loader.load_meta_bundle()
+    valid_roles, valid_relations = _valid_roles_and_relations(meta)
+    clean_entities = entities or []
+    clean_candidates = candidates or []
+    clean_links = links or []
+
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active_profile = _get_active_profile_from_conn(conn, meta)
+            merged_aliases = _get_merged_aliases(conn, meta)
+
+            idea_rows = conn.execute("SELECT id, name FROM ideas").fetchall()
+            existing_idea_ids = {r["id"] for r in idea_rows}
+            existing_titles = {meta_loader.normalize_title(r["name"]) for r in idea_rows}
+
+            ent_rows = conn.execute("SELECT id, name, role FROM entities").fetchall()
+            existing_entity_ids = {r["id"] for r in ent_rows}
+            entity_roles = {r["id"]: r["role"] for r in ent_rows}
+            existing_by_name_role = {
+                meta_loader.normalize_entity_key(r["name"], r["role"]): r["id"]
+                for r in ent_rows
+            }
+
+            upserted_entities: list[dict] = []
+            pending_shorthand_links: list[tuple[str, str, str, int]] = []
+            for ent in clean_entities:
+                eid = _resolve_entity_id_for_upsert(ent, existing_entity_ids, existing_by_name_role)
+                ent["id"] = eid
+                _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+                existing_entity_ids.add(eid)
+                entity_roles[eid] = ent["role"]
+                existing_by_name_role[meta_loader.normalize_entity_key(ent["name"], ent["role"])] = eid
+                upserted_entities.append({"id": eid, "name": ent["name"], "role": ent["role"]})
+                if isinstance(ent.get("linkedIdeaIds"), list):
+                    rel = ent["role"].lower()
+                    if rel not in valid_relations:
+                        rel = "supplier"
+                    step = 4 if rel in ("buyer", "integrator") else 1 if rel == "distributor" else 2
+                    for iid in ent["linkedIdeaIds"]:
+                        pending_shorthand_links.append((iid, eid, rel, step))
+
+            added_candidates: list[dict] = []
+            skipped_dups: list[dict] = []
+            if prepend_ideas:
+                next_ord = int(conn.execute("SELECT COALESCE(MIN(sort_order), 0) FROM ideas").fetchone()[0]) - 1
+                ord_step = -1
+            else:
+                next_ord = int(conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM ideas").fetchone()[0])
+                ord_step = 1
+
+            pending_cand_links: list[tuple[str, str, str, int, str, bool]] = []
+            upserted_resource_ids: set[str] = set()
+            resource_links_count = 0
+            for cand in clean_candidates:
+                cid = str(cand["id"])
+                norm_t = meta_loader.normalize_title(cand["name"])
+                if cid in merged_aliases:
+                    surv_id = _resolve_alias_target(cid, merged_aliases)
+                    skipped_dups.append({"id": cid, "name": cand["name"], "aliasTarget": surv_id})
+                    for lk in cand.get("linkedEntities") or []:
+                        if isinstance(lk, dict):
+                            eid = str(lk.get("entityId") or "").strip()
+                            rel = str(lk.get("relation") or "supplier").lower()
+                            if rel not in valid_relations:
+                                rel = "supplier"
+                            if surv_id in existing_idea_ids and eid:
+                                pending_cand_links.append((surv_id, eid, rel, int(lk.get("sequenceStep") or 1), str(lk.get("roleNote") or ""), False))
+                    continue
+                if cid in existing_idea_ids or (norm_t and norm_t in existing_titles):
+                    skipped_dups.append({"id": cid, "name": cand["name"]})
+                    continue
+
+                inferred_links = meta_loader.infer_links_and_sequence(cand, meta)
+                _upsert_idea_row(conn, cand, sort_order=next_ord, now=now, profile=active_profile, meta=meta)
+                if _has_resources_param(cand):
+                    r_ids, r_links = _sync_candidate_resources_in_conn(conn, cid, cand, now=now, meta=meta)
+                    upserted_resource_ids.update(r_ids)
+                    resource_links_count += r_links
+                next_ord += ord_step
+                existing_idea_ids.add(cid)
+                if norm_t:
+                    existing_titles.add(norm_t)
+                added_candidates.append(cand)
+
+                raw_links = cand.get("linkedEntities")
+                if isinstance(raw_links, list) and raw_links:
+                    for lk in raw_links:
+                        eid = str(lk.get("entityId") or "").strip()
+                        rel = str(lk.get("relation") or "supplier").lower()
+                        if rel not in valid_relations:
+                            rel = "supplier"
+                        pending_cand_links.append((cid, eid, rel, int(lk.get("sequenceStep") or 1), str(lk.get("roleNote") or ""), True))
+                else:
+                    for eid, rel, step, note in inferred_links:
+                        if eid in existing_entity_ids:
+                            pending_cand_links.append((cid, eid, rel, step, note, False))
+
+            links_added = 0
+            for iid, eid, rel, step in pending_shorthand_links:
+                target_iid = _resolve_alias_target(iid, merged_aliases)
+                if target_iid not in existing_idea_ids:
+                    raise ValueError(f"Entity '{eid}' linkedIdeaIds references unknown ideaId '{iid}'")
+                if eid not in existing_entity_ids:
+                    raise ValueError(f"Entity '{eid}' missing during link")
+                _upsert_link_row(conn, target_iid, eid, rel, step, "", overwrite=False)
+                links_added += 1
+
+            for cid, eid, rel, step, note, is_explicit in pending_cand_links:
+                target_cid = _resolve_alias_target(cid, merged_aliases)
+                if eid not in existing_entity_ids:
+                    if is_explicit:
+                        raise ValueError(f"Candidate '{cid}' linkedEntities references unknown entityId '{eid}'")
+                    continue
+                _upsert_link_row(conn, target_cid, eid, rel, step, note, overwrite=is_explicit)
+                links_added += 1
+
+            for lk in clean_links:
+                iid = _resolve_alias_target(lk["ideaId"], merged_aliases)
+                eid = lk["entityId"]
+                if iid not in existing_idea_ids:
+                    raise ValueError(f"Link references unknown ideaId '{lk['ideaId']}'")
+                if eid not in existing_entity_ids:
+                    raise ValueError(f"Link references unknown entityId '{eid}'")
+                rel = lk["relation"] or entity_roles.get(eid, "Supplier").lower()
+                if rel not in valid_relations:
+                    rel = "supplier"
+                _upsert_link_row(conn, iid, eid, rel, lk["sequenceStep"], lk["roleNote"], overwrite=True)
+                links_added += 1
+
+            _prune_orphan_resources(conn)
+            conn.commit()
+            export_snapshot(conn)
+            total_ideas = int(conn.execute("SELECT COUNT(*) FROM ideas").fetchone()[0])
+            total_entities = int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+
+        return {
+            "entitiesUpserted": upserted_entities,
+            "addedCandidates": added_candidates,
+            "skippedDuplicates": skipped_dups,
+            "linksUpsertedCount": links_added,
+            "resourcesUpsertedCount": len(upserted_resource_ids),
+            "resourceLinksCount": resource_links_count,
+            "totalCandidates": total_ideas,
+            "totalEntities": total_entities,
+        }
+
+
+def list_entities() -> list[dict]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            links_rows = conn.execute("SELECT idea_id, entity_id FROM idea_entities").fetchall()
+            idea_ids_by_entity: dict[str, list[str]] = {}
+            for lr in links_rows:
+                idea_ids_by_entity.setdefault(lr["entity_id"], [])
+                if lr["idea_id"] not in idea_ids_by_entity[lr["entity_id"]]:
+                    idea_ids_by_entity[lr["entity_id"]].append(lr["idea_id"])
+            return [
+                _row_to_entity(r, idea_ids_by_entity.get(r["id"], []))
+                for r in conn.execute("SELECT * FROM entities ORDER BY role ASC, name ASC").fetchall()
+            ]
+
+
+def upsert_entity(payload: dict) -> dict:
+    with _DB_LOCK:
+        init_db()
+        meta = meta_loader.load_meta_bundle()
+        valid_roles, valid_relations = _valid_roles_and_relations(meta)
+        now = utc_now_iso()
+        eid = str(payload.get("id") or "").strip() or f"ent-{uuid.uuid4().hex[:8]}"
+        ent_data = dict(payload)
+        ent_data["id"] = eid
+        role = ent_data.get("role") if ent_data.get("role") in valid_roles else "Supplier"
+        ent_data["role"] = role
+        rel = role.lower()
+        if rel not in valid_relations:
+            rel = "supplier"
+
+        with get_connection() as conn:
+            _upsert_entity_row(conn, ent_data, now=now, valid_roles=valid_roles)
+            if isinstance(payload.get("linkedIdeaIds"), list):
+                conn.execute("DELETE FROM idea_entities WHERE entity_id = ?", (eid,))
+                for iid in payload["linkedIdeaIds"]:
+                    clean_iid = str(iid).strip()
+                    if clean_iid:
+                        step = 4 if rel in ("buyer", "integrator") else 1 if rel == "distributor" else 2
+                        conn.execute(
+                            """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                               SELECT ?, ?, ?, ?, '' WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
+                            (clean_iid, eid, rel, step, clean_iid),
+                        )
+            conn.commit()
+            export_snapshot(conn)
+            row = conn.execute("SELECT * FROM entities WHERE id = ?", (eid,)).fetchone()
+            linked = [r["idea_id"] for r in conn.execute("SELECT idea_id FROM idea_entities WHERE entity_id = ?", (eid,)).fetchall()]
+            return _row_to_entity(row, linked)
+
+
+def delete_entity(entity_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM entities WHERE id = ?", (entity_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def list_notes(idea_id: str) -> list[dict]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, idea_id, category, body, created_at FROM idea_notes WHERE idea_id = ? ORDER BY created_at DESC",
+                (idea_id,),
+            ).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "ideaId": r["idea_id"],
+                    "category": r["category"],
+                    "body": r["body"],
+                    "createdAt": r["created_at"],
+                }
+                for r in rows
+            ]
+
+
+def add_note(idea_id: str, body: str, category: str = "FIELD_NOTE") -> dict:
+    with _DB_LOCK:
+        init_db()
+        clean_body = str(body or "").strip()
+        if not clean_body:
+            raise ValueError("Note body cannot be empty")
+        now = utc_now_iso()
+        nid = f"note-{uuid.uuid4().hex[:8]}"
+        cat = str(category or "FIELD_NOTE").strip().upper()[:32]
+        with get_connection() as conn:
+            exists = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone()
+            if not exists:
+                raise KeyError(f"Unknown idea id: {idea_id}")
+            conn.execute(
+                "INSERT INTO idea_notes (id, idea_id, category, body, created_at) VALUES (?, ?, ?, ?, ?)",
+                (nid, idea_id, cat, clean_body, now),
+            )
+            if cat == "VENDOR_QUOTE":
+                conn.execute(
+                    """UPDATE ideas
+                       SET data_provenance = 'vendor_quote', updated_at = ?
+                       WHERE id = ? AND COALESCE(LOWER(data_provenance), 'ai_ballpark') IN ('ai_ballpark', 'url_scraped', '')""",
+                    (now, idea_id),
+                )
+            conn.commit()
+            export_snapshot(conn)
+        return {"id": nid, "ideaId": idea_id, "category": cat, "body": clean_body, "createdAt": now}
+
+
+def list_belief_updates(
+    source_type: str | None = None,
+    idea_id: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if source_type:
+                st = str(source_type).strip().lower()
+                if st not in VALID_BELIEF_SOURCE_TYPES:
+                    raise ValueError(f"Invalid source_type '{source_type}' (expected one of {VALID_BELIEF_SOURCE_TYPES})")
+                clauses.append("source_type = ?")
+                params.append(st)
+            if idea_id:
+                clauses.append("linked_idea_id = ?")
+                params.append(str(idea_id).strip())
+            sql = "SELECT * FROM belief_updates"
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY date DESC, created_at DESC, id ASC"
+            if limit is not None and int(limit) > 0:
+                sql += " LIMIT ?"
+                params.append(int(limit))
+            rows = conn.execute(sql, params).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "date": r["date"],
+                    "sourceType": r["source_type"],
+                    "rawObservation": r["raw_observation"],
+                    "challengedAssumption": r["challenged_assumption"],
+                    "ruleChangeProposed": r["rule_change_proposed"],
+                    "linkedIdeaId": r["linked_idea_id"],
+                    "createdAt": r["created_at"],
+                }
+                for r in rows
+            ]
+
+
+def add_belief_update(payload: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        if not isinstance(payload, dict):
+            raise ValueError("Belief update payload must be a JSON object")
+        raw_obs = str(payload.get("rawObservation") or payload.get("raw_observation") or "").strip()
+        if not raw_obs:
+            raise ValueError("raw_observation cannot be empty")
+        raw_src = str(payload.get("sourceType") or payload.get("source_type") or "field_surprise").strip().lower()
+        if raw_src not in VALID_BELIEF_SOURCE_TYPES:
+            raise ValueError(f"Invalid source_type '{raw_src}' (expected one of {VALID_BELIEF_SOURCE_TYPES})")
+        now = utc_now_iso()
+        date_val = str(payload.get("date") or now[:10]).strip()[:10] or now[:10]
+        challenged = str(payload.get("challengedAssumption") or payload.get("challenged_assumption") or "").strip()
+        rule_change = str(payload.get("ruleChangeProposed") or payload.get("rule_change_proposed") or "").strip()
+        linked_idea = str(payload.get("linkedIdeaId") or payload.get("linked_idea_id") or "").strip()
+        bid = str(payload.get("id") or f"belief-{uuid.uuid4().hex[:8]}").strip()
+
+        with get_connection() as conn:
+            conn.execute(
+                """INSERT INTO belief_updates (
+                    id, date, source_type, raw_observation, challenged_assumption,
+                    rule_change_proposed, linked_idea_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (bid, date_val, raw_src, raw_obs, challenged, rule_change, linked_idea, now),
+            )
+            conn.commit()
+            export_snapshot(conn)
+        return {
+            "id": bid,
+            "date": date_val,
+            "sourceType": raw_src,
+            "rawObservation": raw_obs,
+            "challengedAssumption": challenged,
+            "ruleChangeProposed": rule_change,
+            "linkedIdeaId": linked_idea,
+            "createdAt": now,
+        }
+
+
+def delete_belief_update(belief_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM belief_updates WHERE id = ?", (belief_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def _record_agent_run_in_conn(
+    conn: sqlite3.Connection,
+    actor: str = "founder",
+    action: str = "unknown",
+    dry_run: bool = False,
+    affected_count: int = 0,
+    summary: str = "",
+    details: Any = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    ts = now or utc_now_iso()
+    norm_actor = normalize_actor(actor, default="founder", strict=True)
+    clean_action = str(action or "").strip()
+    if not clean_action:
+        raise ValueError("action cannot be empty")
+    rid = f"run-{uuid.uuid4().hex[:10]}"
+    clean_summary = str(summary or "").strip()
+    det_obj = details if details is not None else {}
+    conn.execute(
+        """INSERT INTO agent_runs (
+            id, actor, action, dry_run, affected_count, summary, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            rid,
+            norm_actor,
+            clean_action,
+            1 if dry_run else 0,
+            max(0, int(affected_count or 0)),
+            clean_summary,
+            json.dumps(det_obj, ensure_ascii=False),
+            ts,
+        ),
+    )
+    return {
+        "id": rid,
+        "actor": norm_actor,
+        "action": clean_action,
+        "dryRun": bool(dry_run),
+        "affectedCount": max(0, int(affected_count or 0)),
+        "summary": clean_summary,
+        "details": det_obj,
+        "createdAt": ts,
+    }
+
+
+def record_agent_run(
+    actor: str = "founder",
+    action: str = "unknown",
+    dry_run: bool = False,
+    affected_count: int = 0,
+    summary: str = "",
+    details: Any = None,
+    export_snap: bool = False,
+) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            rec = _record_agent_run_in_conn(
+                conn,
+                actor=actor,
+                action=action,
+                dry_run=dry_run,
+                affected_count=affected_count,
+                summary=summary,
+                details=details,
+            )
+            conn.commit()
+            if export_snap:
+                export_snapshot(conn)
+            return rec
+
+
+def list_agent_runs(
+    limit: int = 50,
+    actor: str | None = None,
+    action: str | None = None,
+) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        eff_limit = max(1, min(500, int(limit or 50)))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if actor:
+            norm_actor = normalize_actor(actor, strict=True)
+            clauses.append("actor = ?")
+            params.append(norm_actor)
+        if action:
+            clauses.append("action = ?")
+            params.append(str(action).strip())
+        sql = "SELECT * FROM agent_runs"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        params.append(eff_limit)
+        with get_connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                try:
+                    det = json.loads(r["details_json"] or "{}")
+                except json.JSONDecodeError:
+                    det = {}
+                out.append({
+                    "id": r["id"],
+                    "actor": r["actor"],
+                    "action": r["action"],
+                    "dryRun": bool(r["dry_run"]),
+                    "affectedCount": int(r["affected_count"] or 0),
+                    "summary": r["summary"],
+                    "details": det,
+                    "createdAt": r["created_at"],
+                })
+            return out
+
+
+def apply_hygiene_report(
+    report: dict[str, Any],
+    *,
+    actor: str = "local_gemma",
+    dry_run: bool = True,
+    suspect_ids: list[str] | None = None,
+    apply_duplicates: bool = True,
+    apply_correlations: bool = False,
+) -> dict[str, Any]:
+    """
+    Preview (dry_run=True) or apply a reviewed local Gemma correlation/hygiene report.
+    Attaches idempotent DECISION audit notes without ever deleting ideas.
+    """
+    if not isinstance(report, dict):
+        raise ValueError("Hygiene report must be a JSON object")
+
+    norm_actor = normalize_actor(actor, default="local_gemma", strict=True)
+    raw_suspects = (
+        report.get("knockoutSuspects")
+        or (report.get("leakPreScreen") or {}).get("suspects")
+        or []
+    )
+    raw_dups = (
+        report.get("nearDuplicates")
+        or (report.get("wedgeDiscovery") or {}).get("nearDuplicates")
+        or []
+    )
+    raw_corrs = (
+        report.get("correlatedPairs")
+        or (report.get("wedgeDiscovery") or {}).get("correlatedPairs")
+        or []
+    )
+    wedges = (report.get("wedgeDiscovery") or {}).get("wedges") or report.get("wedges") or []
+    res_families = (
+        (report.get("resourceCanonicalization") or {}).get("proposedFamilies")
+        or report.get("proposedResourceFamilies")
+        or []
+    )
+
+    allow_ids = {str(x).strip() for x in suspect_ids if str(x).strip()} if suspect_ids else None
+
+    planned_notes: list[dict[str, Any]] = []
+    seen_note_ids: set[str] = set()
+
+    for item in raw_suspects:
+        if not isinstance(item, dict):
+            continue
+        iid = str(item.get("ideaId") or item.get("id") or "").strip()
+        if not iid:
+            continue
+        if allow_ids is not None and iid not in allow_ids:
+            continue
+        failed = item.get("failedKnockouts") or item.get("suspectKnockouts") or []
+        if isinstance(failed, str):
+            failed = [failed]
+        ko_tag = ", ".join(str(k).strip().upper() for k in failed if str(k).strip()) or "K1-K5"
+        reason = str(item.get("reason") or "Flagged by local Gemma knockout pre-screener.").strip()
+        body = f"[LOCAL_HYGIENE_PRE_SCREEN] Suspect ({ko_tag}): {reason}"
+        nid = "note-hyg-" + hashlib.sha1(f"suspect|{iid}|{ko_tag}|{reason[:80]}".encode("utf-8")).hexdigest()[:10]
+        if nid not in seen_note_ids:
+            seen_note_ids.add(nid)
+            planned_notes.append({"id": nid, "ideaId": iid, "category": "DECISION", "body": body, "kind": "knockout_suspect"})
+
+    if apply_duplicates:
+        for dup in raw_dups:
+            if not isinstance(dup, dict):
+                continue
+            a_id = str(dup.get("ideaA") or dup.get("idA") or "").strip()
+            b_id = str(dup.get("ideaB") or dup.get("idB") or "").strip()
+            if not a_id or not b_id:
+                continue
+            sim = dup.get("cosine") or dup.get("similarity") or 0
+            try:
+                sim_str = f"{float(sim):.3f}"
+            except (TypeError, ValueError):
+                sim_str = str(sim)
+            body = f"[LOCAL_HYGIENE_NEAR_DUP] Near-duplicate candidate (cosine={sim_str}) with {a_id} — review before manual merge."
+            nid = "note-hyg-" + hashlib.sha1(f"dup|{a_id}|{b_id}".encode("utf-8")).hexdigest()[:10]
+            if nid not in seen_note_ids:
+                seen_note_ids.add(nid)
+                planned_notes.append({"id": nid, "ideaId": b_id, "category": "DECISION", "body": body, "kind": "near_duplicate"})
+
+    if apply_correlations:
+        for corr in raw_corrs:
+            if not isinstance(corr, dict):
+                continue
+            a_id = str(corr.get("ideaA") or corr.get("idA") or "").strip()
+            b_id = str(corr.get("ideaB") or corr.get("idB") or "").strip()
+            if not a_id or not b_id:
+                continue
+            sim = corr.get("cosine") or corr.get("similarity") or 0
+            try:
+                sim_str = f"{float(sim):.3f}"
+            except (TypeError, ValueError):
+                sim_str = str(sim)
+            body = f"[LOCAL_GEMMA_CORRELATION] Strong thematic/buyer synergy (cosine={sim_str}) with {b_id}."
+            nid = "note-cor-" + hashlib.sha1(f"corr|{a_id}|{b_id}".encode("utf-8")).hexdigest()[:10]
+            if nid not in seen_note_ids:
+                seen_note_ids.add(nid)
+                planned_notes.append({"id": nid, "ideaId": a_id, "category": "DECISION", "body": body, "kind": "correlated_pair"})
+
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            existing_ideas = {r["id"] for r in conn.execute("SELECT id FROM ideas").fetchall()}
+            existing_notes = {r["id"] for r in conn.execute("SELECT id FROM idea_notes").fetchall()}
+
+            valid_notes = [n for n in planned_notes if n["ideaId"] in existing_ideas]
+            missing_ideas = [n["ideaId"] for n in planned_notes if n["ideaId"] not in existing_ideas]
+            new_notes = [n for n in valid_notes if n["id"] not in existing_notes]
+            skipped_existing = len(valid_notes) - len(new_notes)
+
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dryRun": True,
+                    "actor": norm_actor,
+                    "plannedNotesCount": len(new_notes),
+                    "skippedExistingCount": skipped_existing,
+                    "missingIdeasCount": len(missing_ideas),
+                    "wedgesCount": len(wedges),
+                    "correlatedPairsCount": len(raw_corrs),
+                    "proposedResourceFamiliesCount": len(res_families),
+                    "plannedNotes": new_notes[:50],
+                }
+
+            now = utc_now_iso()
+            for n in new_notes:
+                conn.execute(
+                    "INSERT OR IGNORE INTO idea_notes (id, idea_id, category, body, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (n["id"], n["ideaId"], n["category"], n["body"], now),
+                )
+
+            meta_summary = {
+                "appliedAt": now,
+                "actor": norm_actor,
+                "notesAdded": len(new_notes),
+                "wedgesCount": len(wedges),
+                "correlatedPairsCount": len(raw_corrs),
+                "nearDuplicatesCount": len(raw_dups),
+                "proposedResourceFamiliesCount": len(res_families),
+                "suspectsCount": len(raw_suspects),
+                "models": report.get("models") or {},
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('last_hygiene_applied', ?, ?)",
+                (json.dumps(meta_summary, ensure_ascii=False), now),
+            )
+            run_rec = _record_agent_run_in_conn(
+                conn,
+                actor=norm_actor,
+                action="hygiene_apply",
+                dry_run=False,
+                affected_count=len(new_notes),
+                summary=(
+                    f"Applied local Gemma correlation report: added {len(new_notes)} DECISION audit notes "
+                    f"({skipped_existing} already present; {len(wedges)} wedges, {len(raw_corrs)} correlated pairs, {len(res_families)} resource families)."
+                ),
+                details=meta_summary,
+                now=now,
+            )
+            conn.commit()
+            export_snapshot(conn)
+
+        backup_info = backup_db(BACKUPS_DIR)
+        return {
+            "ok": True,
+            "dryRun": False,
+            "actor": norm_actor,
+            "appliedNotesCount": len(new_notes),
+            "skippedExistingCount": skipped_existing,
+            "missingIdeasCount": len(missing_ideas),
+            "wedgesCount": len(wedges),
+            "correlatedPairsCount": len(raw_corrs),
+            "proposedResourceFamiliesCount": len(res_families),
+            "agentRun": run_rec,
+            "backup": backup_info,
+        }
+
+
+def delete_note(note_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM idea_notes WHERE id = ?", (note_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def link_entity(idea_id: str, entity_id: str, relation: str = "supplier", sequence_step: int = 1, role_note: str = "") -> dict:
+    with _DB_LOCK:
+        init_db()
+        _, valid_relations = _valid_roles_and_relations()
+        rel = str(relation or "supplier").lower()
+        if rel not in valid_relations:
+            rel = "supplier"
+        step = max(1, min(20, int(sequence_step or 1)))
+        with get_connection() as conn:
+            if not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone():
+                raise ValueError(f"Unknown ideaId: {idea_id}")
+            if not conn.execute("SELECT 1 FROM entities WHERE id = ?", (entity_id,)).fetchone():
+                raise ValueError(f"Unknown entityId: {entity_id}")
+            _upsert_link_row(conn, idea_id, entity_id, rel, step, role_note, overwrite=True)
+            conn.commit()
+            export_snapshot(conn)
+        return {"ideaId": idea_id, "entityId": entity_id, "relation": rel, "sequenceStep": step, "roleNote": str(role_note or "").strip()}
+
+
+def unlink_entity(idea_id: str, entity_id: str, relation: str | None = None) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            if relation:
+                cur = conn.execute(
+                    "DELETE FROM idea_entities WHERE idea_id = ? AND entity_id = ? AND relation = ?",
+                    (idea_id, entity_id, relation.lower()),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM idea_entities WHERE idea_id = ? AND entity_id = ?",
+                    (idea_id, entity_id),
+                )
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def get_merged_aliases_readonly(meta: dict[str, Any] | None = None) -> dict[str, str]:
+    m = meta or meta_loader.load_meta_bundle()
+    aliases: dict[str, str] = {}
+    tax_aliases = m.get("taxonomy", {}).get("mergedIdeaAliases")
+    if isinstance(tax_aliases, dict):
+        for k, v in tax_aliases.items():
+            if k and v:
+                aliases[str(k).strip()] = str(v).strip()
+    if DB_PATH.exists():
+        ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0)
+        ro_conn.row_factory = sqlite3.Row
+        try:
+            row = ro_conn.execute("SELECT value_json FROM meta_kv WHERE key = 'merged_idea_aliases'").fetchone()
+            if row:
+                kv_aliases = json.loads(row["value_json"])
+                if isinstance(kv_aliases, dict):
+                    for k, v in kv_aliases.items():
+                        if k and v:
+                            aliases[str(k).strip()] = str(v).strip()
+        except Exception:
+            pass
+        finally:
+            ro_conn.close()
+    return aliases
+
+
+def get_cluster_summary() -> dict[str, Any]:
+    meta = meta_loader.load_meta_bundle()
+    state = read_state_readonly()
+    cands = state.get("candidates") or []
+    buyers = state.get("buyers") or []
+    exps = state.get("experiments") or []
+    profile = state.get("profile")
+
+    tax = meta.get("taxonomy", {})
+    sem_defs = {sc["key"]: sc for sc in tax.get("semanticClusters", []) if sc.get("key")}
+    verdict_defs = tax.get("verdictClusters", [])
+    default_sem = next((sc["key"] for sc in tax.get("semanticClusters", []) if sc.get("isDefault")), "sem-saas-workflow")
+    default_track = (tax.get("tracks") or ["SaaS & Workflow"])[0]
+
+    sem_counts: dict[str, dict[str, Any]] = {
+        k: {"key": k, "label": v.get("label", k), "description": v.get("description", ""), "count": 0, "inLimitsCount": 0}
+        for k, v in sem_defs.items()
+    }
+    track_counts: dict[str, int] = {}
+    verdict_tier_counts: dict[str, int] = {}
+    tag_counts: dict[str, int] = {}
+
+    for c in cands:
+        ev = meta_loader.evaluate_candidate(c, profile=profile, meta=meta, buyers=buyers, experiments=exps)
+        sc_key = c.get("semanticCluster") or default_sem
+        if sc_key not in sem_counts:
+            sem_counts[sc_key] = {"key": sc_key, "label": sc_key, "description": "", "count": 0, "inLimitsCount": 0}
+        sem_counts[sc_key]["count"] += 1
+        if ev["limitStatus"] == "IN_LIMITS":
+            sem_counts[sc_key]["inLimitsCount"] += 1
+
+        tr = str(c.get("track") or default_track)
+        track_counts[tr] = track_counts.get(tr, 0) + 1
+
+        tier = str((ev.get("verdict") or {}).get("tier") or "MARGIN_OR_VOLUME_WATCH")
+        verdict_tier_counts[tier] = verdict_tier_counts.get(tier, 0) + 1
+
+        for t in c.get("tags") or []:
+            tag_counts[t] = tag_counts.get(t, 0) + 1
+
+    verdict_clusters: list[dict[str, Any]] = []
+    for vc in verdict_defs:
+        tiers = set(vc.get("tiers") or [])
+        cnt = sum(verdict_tier_counts.get(t, 0) for t in tiers)
+        verdict_clusters.append({
+            "key": vc["key"],
+            "label": vc["label"],
+            "tiers": sorted(tiers),
+            "count": cnt,
+        })
+
+    return {
+        "ok": True,
+        "totalIdeas": len(cands),
+        "semantic": list(sem_counts.values()),
+        "track": [{"track": k, "count": v} for k, v in sorted(track_counts.items(), key=lambda x: (-x[1], x[0]))],
+        "verdict": verdict_clusters,
+        "verdictTierCounts": verdict_tier_counts,
+        "tagCounts": dict(sorted(tag_counts.items(), key=lambda x: (-x[1], x[0]))),
+    }
+
+
+def _default_self_graph(meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    m = meta or meta_loader.load_meta_bundle()
+    pd = meta_loader.get_default_profile(m)
+    return {
+        "id": "default",
+        "capitalCeiling": float(pd.get("hardCap", 25000)),
+        "runwayMonths": 12.0,
+        "weeklyHoursAvailable": 20.0,
+        "paybackHorizonDays": 60,
+        "riskTolerance": "balanced",
+        "verifiableSkills": [],
+        "ownedAssets": [],
+        "socialAgency": [],
+        "interests": [],
+        "antiGoals": [],
+        "groundRealitiesNote": "",
+        "updatedAt": "",
+    }
+
+
+def _read_self_graph_from_conn(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    tables = _existing_tables(conn)
+    base = _default_self_graph(meta)
+    if "self_graph" not in tables:
+        return base
+    row = conn.execute("SELECT * FROM self_graph WHERE id = 'default'").fetchone()
+    if row is None:
+        return base
+    row_keys = set(row.keys())
+    def _jload(raw_txt: Any, fallback: list[Any]) -> list[Any]:
+        try:
+            val = json.loads(raw_txt or "[]")
+            return val if isinstance(val, list) else fallback
+        except (TypeError, json.JSONDecodeError):
+            return fallback
+    return {
+        "id": "default",
+        "capitalCeiling": float(row["capital_ceiling"]),
+        "runwayMonths": float(row["runway_months"]),
+        "weeklyHoursAvailable": float(row["weekly_hours_available"]),
+        "paybackHorizonDays": int(row["payback_horizon_days"]),
+        "riskTolerance": str(row["risk_tolerance"] or "balanced"),
+        "verifiableSkills": _jload(row["verifiable_skills_json"], []),
+        "ownedAssets": _jload(row["owned_assets_json"], []),
+        "socialAgency": _jload(row["social_agency_json"], []),
+        "interests": _jload(row["interests_json"], []) if "interests_json" in row_keys else [],
+        "antiGoals": _jload(row["anti_goals_json"], []) if "anti_goals_json" in row_keys else [],
+        "groundRealitiesNote": str(row["ground_realities_note"] or "") if "ground_realities_note" in row_keys else "",
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+
+
+def _upsert_self_graph_row(
+    conn: sqlite3.Connection,
+    sg: dict[str, Any],
+    now: str | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ts = now or utc_now_iso()
+    base = _default_self_graph(meta)
+    cap = max(0.0, float(sg.get("capitalCeiling", sg.get("capital_ceiling", base["capitalCeiling"]))))
+    runway = max(0.5, float(sg.get("runwayMonths", sg.get("runway_months", base["runwayMonths"]))))
+    hrs = max(1.0, float(sg.get("weeklyHoursAvailable", sg.get("weekly_hours_available", base["weeklyHoursAvailable"]))))
+    payback = max(1, int(round(float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", base["paybackHorizonDays"]))))))
+    risk = str(sg.get("riskTolerance") or sg.get("risk_tolerance") or base["riskTolerance"]).strip().lower()
+    if risk not in ("conservative", "balanced", "aggressive"):
+        risk = "balanced"
+    skills = sg.get("verifiableSkills") if isinstance(sg.get("verifiableSkills"), list) else (sg.get("verifiable_skills") if isinstance(sg.get("verifiable_skills"), list) else [])
+    assets = sg.get("ownedAssets") if isinstance(sg.get("ownedAssets"), list) else (sg.get("owned_assets") if isinstance(sg.get("owned_assets"), list) else [])
+    agency = sg.get("socialAgency") if isinstance(sg.get("socialAgency"), list) else (sg.get("social_agency") if isinstance(sg.get("social_agency"), list) else [])
+    interests = sg.get("interests") if isinstance(sg.get("interests"), list) else []
+    anti_goals = sg.get("antiGoals") if isinstance(sg.get("antiGoals"), list) else (sg.get("anti_goals") if isinstance(sg.get("anti_goals"), list) else [])
+    ground_note = str(sg.get("groundRealitiesNote") if sg.get("groundRealitiesNote") is not None else sg.get("ground_realities_note", "")).strip()
+
+    conn.execute(
+        """INSERT INTO self_graph (
+            id, capital_ceiling, runway_months, weekly_hours_available, payback_horizon_days,
+            risk_tolerance, verifiable_skills_json, owned_assets_json, social_agency_json,
+            interests_json, anti_goals_json, ground_realities_note, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            capital_ceiling=excluded.capital_ceiling,
+            runway_months=excluded.runway_months,
+            weekly_hours_available=excluded.weekly_hours_available,
+            payback_horizon_days=excluded.payback_horizon_days,
+            risk_tolerance=excluded.risk_tolerance,
+            verifiable_skills_json=excluded.verifiable_skills_json,
+            owned_assets_json=excluded.owned_assets_json,
+            social_agency_json=excluded.social_agency_json,
+            interests_json=excluded.interests_json,
+            anti_goals_json=excluded.anti_goals_json,
+            ground_realities_note=excluded.ground_realities_note,
+            updated_at=excluded.updated_at""",
+        (
+            cap,
+            runway,
+            hrs,
+            payback,
+            risk,
+            json.dumps(skills, ensure_ascii=False),
+            json.dumps(assets, ensure_ascii=False),
+            json.dumps(agency, ensure_ascii=False),
+            json.dumps(interests, ensure_ascii=False),
+            json.dumps(anti_goals, ensure_ascii=False),
+            ground_note,
+            ts,
+        ),
+    )
+    return _read_self_graph_from_conn(conn, meta=meta)
+
+
+def _list_evidence_from_conn(conn: sqlite3.Connection, opportunity_id: str | None = None) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "evidence_ledger" not in tables:
+        return []
+    link_map: dict[str, list[str]] = {}
+    if "evidence_opportunity_links" in tables:
+        for lr in conn.execute("SELECT evidence_id, opportunity_id FROM evidence_opportunity_links ORDER BY opportunity_id ASC").fetchall():
+            link_map.setdefault(lr["evidence_id"], []).append(lr["opportunity_id"])
+
+    rows = conn.execute(
+        "SELECT * FROM evidence_ledger ORDER BY risk_weight DESC, created_at DESC, id ASC"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        opp_id = str(r["opportunity_id"] or "").strip()
+        opp_ids = list(link_map.get(r["id"], []))
+        if opp_id and opp_id not in opp_ids:
+            opp_ids.insert(0, opp_id)
+        if opportunity_id and opportunity_id not in opp_ids and opp_id != opportunity_id:
+            continue
+        out.append({
+            "id": r["id"],
+            "opportunityId": opp_id,
+            "opportunityIds": opp_ids,
+            "claim": r["claim"],
+            "category": r["category"],
+            "confidence": r["confidence"],
+            "riskWeight": int(r["risk_weight"]),
+            "evidenceMode": r["evidence_mode"],
+            "killCriterionIndex": int(r["kill_criterion_index"]),
+            "sourceUrl": r["source_url"],
+            "contradictsId": r["contradicts_id"],
+            "actor": r["actor"],
+            "createdAt": r["created_at"],
+            "updatedAt": r["updated_at"],
+        })
+    return out
+
+
+def _upsert_evidence_row(
+    conn: sqlite3.Connection,
+    ev: dict[str, Any],
+    now: str | None = None,
+) -> str:
+    ts = now or utc_now_iso()
+    ev_id = str(ev.get("id") or f"ev-{uuid.uuid4().hex[:10]}").strip()
+    opp_id = str(ev.get("opportunityId") or ev.get("opportunity_id") or "").strip()
+    raw_opp_ids = ev.get("opportunityIds") if isinstance(ev.get("opportunityIds"), list) else (ev.get("opportunity_ids") if isinstance(ev.get("opportunity_ids"), list) else [])
+    opp_ids = [str(x).strip() for x in raw_opp_ids if str(x).strip()]
+    if opp_id and opp_id not in opp_ids:
+        opp_ids.insert(0, opp_id)
+    elif not opp_id and opp_ids:
+        opp_id = opp_ids[0]
+    if not opp_id:
+        raise ValueError("Evidence atom requires opportunity_id.")
+
+    claim = str(ev.get("claim") or "").strip()
+    if not claim:
+        raise ValueError("Evidence atom requires non-empty claim.")
+
+    cat = str(ev.get("category") or "demand").strip().lower()
+    valid_cats = {"demand", "pricing", "buyer_access", "feasibility", "unit_economics", "competition", "regulatory"}
+    if cat not in valid_cats:
+        cat = "demand"
+
+    conf_raw = str(ev.get("confidence") or "Unknown").strip().title()
+    if conf_raw not in ("Verified", "Assumed", "Contradicted", "Unknown"):
+        raise ValueError(f"Invalid confidence '{ev.get('confidence')}' (expected Verified|Assumed|Contradicted|Unknown).")
+
+    rw = int(round(float(ev.get("riskWeight") if ev.get("riskWeight") is not None else ev.get("risk_weight", 3))))
+    rw = max(1, min(5, rw))
+    mode = str(ev.get("evidenceMode") or ev.get("evidence_mode") or "desk").strip().lower()
+    if mode not in ("desk", "market"):
+        mode = "desk"
+    kc_idx = int(ev.get("killCriterionIndex") if ev.get("killCriterionIndex") is not None else ev.get("kill_criterion_index", -1))
+    src_url = str(ev.get("sourceUrl") or ev.get("source_url") or "").strip()
+    c_id_raw = ev.get("contradictsId") if "contradictsId" in ev else ev.get("contradicts_id")
+    c_id = str(c_id_raw).strip() if c_id_raw else None
+    actor = normalize_actor(ev.get("actor"), default="founder")
+    created = str(ev.get("createdAt") or ev.get("created_at") or ts)
+
+    conn.execute(
+        """INSERT INTO evidence_ledger (
+            id, opportunity_id, claim, category, confidence, risk_weight,
+            evidence_mode, kill_criterion_index, source_url, contradicts_id,
+            actor, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            opportunity_id=excluded.opportunity_id,
+            claim=excluded.claim,
+            category=excluded.category,
+            confidence=excluded.confidence,
+            risk_weight=excluded.risk_weight,
+            evidence_mode=excluded.evidence_mode,
+            kill_criterion_index=excluded.kill_criterion_index,
+            source_url=excluded.source_url,
+            contradicts_id=excluded.contradicts_id,
+            actor=excluded.actor,
+            updated_at=excluded.updated_at""",
+        (ev_id, opp_id, claim, cat, conf_raw, rw, mode, kc_idx, src_url, c_id, actor, created, ts),
+    )
+
+    conn.execute("DELETE FROM evidence_opportunity_links WHERE evidence_id = ?", (ev_id,))
+    for oid in opp_ids:
+        conn.execute(
+            """INSERT OR IGNORE INTO evidence_opportunity_links (evidence_id, opportunity_id)
+               SELECT ?, ? WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
+            (ev_id, oid, oid),
+        )
+    return ev_id
+
+
+def _list_validation_bets_from_conn(conn: sqlite3.Connection, opportunity_id: str | None = None) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "validation_bets" not in tables:
+        return []
+    if opportunity_id:
+        rows = conn.execute(
+            "SELECT * FROM validation_bets WHERE opportunity_id = ? ORDER BY updated_at DESC, id ASC",
+            (opportunity_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM validation_bets ORDER BY updated_at DESC, id ASC").fetchall()
+    return [
+        {
+            "id": r["id"],
+            "opportunityId": r["opportunity_id"],
+            "evidenceId": r["evidence_id"],
+            "title": r["title"],
+            "hypothesis": r["hypothesis"],
+            "successMetric": r["success_metric"],
+            "deadline": r["deadline"],
+            "timeBoxHours": float(r["time_box_hours"]),
+            "budgetUsd": float(r["budget_usd"]),
+            "status": r["status"],
+            "outcome": r["outcome"],
+            "createdAt": r["created_at"],
+            "updatedAt": r["updated_at"],
+        }
+        for r in rows
+    ]
+
+
+def _upsert_validation_bet_row(
+    conn: sqlite3.Connection,
+    bet: dict[str, Any],
+    now: str | None = None,
+) -> str:
+    ts = now or utc_now_iso()
+    bid = str(bet.get("id") or f"bet-{uuid.uuid4().hex[:10]}").strip()
+    opp_id = str(bet.get("opportunityId") or bet.get("opportunity_id") or "").strip()
+    ev_id = str(bet.get("evidenceId") or bet.get("evidence_id") or "").strip()
+    hyp = str(bet.get("hypothesis") or "").strip()
+    metric = str(bet.get("successMetric") or bet.get("success_metric") or "").strip()
+    if not opp_id or not hyp or not metric:
+        raise ValueError("Validation Bet requires opportunity_id, hypothesis, and success_metric.")
+    title = str(bet.get("title") or hyp[:64]).strip()
+    deadline = str(bet.get("deadline") or "").strip()
+    tb_hrs = max(0.5, float(bet.get("timeBoxHours") if bet.get("timeBoxHours") is not None else bet.get("time_box_hours", 4)))
+    budget = max(0.0, float(bet.get("budgetUsd") if bet.get("budgetUsd") is not None else bet.get("budget_usd", 0)))
+    st = str(bet.get("status") or "planned").strip().lower()
+    if st not in ("planned", "running", "passed", "failed"):
+        st = "planned"
+    outcome = str(bet.get("outcome") or "").strip()
+    created = str(bet.get("createdAt") or bet.get("created_at") or ts)
+
+    conn.execute(
+        """INSERT INTO validation_bets (
+            id, opportunity_id, evidence_id, title, hypothesis, success_metric,
+            deadline, time_box_hours, budget_usd, status, outcome, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            opportunity_id=excluded.opportunity_id,
+            evidence_id=excluded.evidence_id,
+            title=excluded.title,
+            hypothesis=excluded.hypothesis,
+            success_metric=excluded.success_metric,
+            deadline=excluded.deadline,
+            time_box_hours=excluded.time_box_hours,
+            budget_usd=excluded.budget_usd,
+            status=excluded.status,
+            outcome=excluded.outcome,
+            updated_at=excluded.updated_at""",
+        (bid, opp_id, ev_id, title, hyp, metric, deadline, tb_hrs, budget, st, outcome, created, ts),
+    )
+    return bid
+
+
+def get_self_graph() -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _read_self_graph_from_conn(conn)
+
+
+def save_self_graph(sg: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            saved = _upsert_self_graph_row(conn, sg, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            return saved
+
+
+def list_evidence(opportunity_id: str | None = None) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_evidence_from_conn(conn, opportunity_id=opportunity_id)
+
+
+def upsert_evidence(ev: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            ev_id = _upsert_evidence_row(conn, ev, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            items = _list_evidence_from_conn(conn)
+            return next((x for x in items if x["id"] == ev_id), {})
+
+
+def delete_evidence(ev_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM evidence_ledger WHERE id = ?", (ev_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+                return True
+            return False
+
+
+def list_validation_bets(opportunity_id: str | None = None) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_validation_bets_from_conn(conn, opportunity_id=opportunity_id)
+
+
+def upsert_validation_bet(bet: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            bid = _upsert_validation_bet_row(conn, bet, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            items = _list_validation_bets_from_conn(conn)
+            return next((x for x in items if x["id"] == bid), {})
+
+
+def delete_validation_bet(bet_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM validation_bets WHERE id = ?", (bet_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+                return True
+            return False
+
+
+def _row_to_thought(row: sqlite3.Row) -> dict[str, Any]:
+    def _jlist(raw: Any) -> list[str]:
+        try:
+            v = json.loads(raw or "[]")
+            return [str(x) for x in v if str(x).strip()] if isinstance(v, list) else []
+        except (TypeError, json.JSONDecodeError):
+            return []
+    return {
+        "id": row["id"],
+        "title": str(row["title"] or ""),
+        "body": str(row["body"] or ""),
+        "kind": str(row["kind"] or "spark"),
+        "tags": _jlist(row["tags_json"]),
+        "energyScore": int(row["energy_score"] or 3),
+        "status": str(row["status"] or "raw"),
+        "linkedIdeaIds": _jlist(row["linked_idea_ids_json"]),
+        "promotedIdeaId": str(row["promoted_idea_id"] or ""),
+        "sourceUrl": str(row["source_url"] or ""),
+        "createdAt": str(row["created_at"] or ""),
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+
+
+def _upsert_thought_row(conn: sqlite3.Connection, th: dict[str, Any], now: str | None = None) -> str:
+    ts = now or utc_now_iso()
+    tid = str(th.get("id") or f"th-{uuid.uuid4().hex[:8]}").strip()
+    title = str(th.get("title") or "").strip()
+    body = str(th.get("body") or "").strip()
+    if not title and body:
+        title = body.splitlines()[0][:80]
+    if not title:
+        raise ValueError("Thought title or body is required.")
+    kind = str(th.get("kind") or "spark").strip().lower()
+    if kind not in ("spark", "observation", "market_note", "interest", "question", "gemini_snippet"):
+        kind = "spark"
+    status = str(th.get("status") or "raw").strip().lower()
+    if status not in ("raw", "incubating", "promoted", "archived"):
+        status = "raw"
+    try:
+        energy = max(1, min(5, int(th.get("energyScore", th.get("energy_score", 3)))))
+    except (TypeError, ValueError):
+        energy = 3
+    tags_raw = th.get("tags") if isinstance(th.get("tags"), list) else []
+    tags = [str(t).strip().lower() for t in tags_raw if str(t).strip()]
+    linked_raw = th.get("linkedIdeaIds") if isinstance(th.get("linkedIdeaIds"), list) else (th.get("linked_idea_ids") if isinstance(th.get("linked_idea_ids"), list) else [])
+    linked = list(dict.fromkeys(str(x).strip() for x in linked_raw if str(x).strip()))
+    promoted_id = str(th.get("promotedIdeaId") if th.get("promotedIdeaId") is not None else th.get("promoted_idea_id", "")).strip()
+    if promoted_id and status == "raw":
+        status = "promoted"
+    src_url = str(th.get("sourceUrl") if th.get("sourceUrl") is not None else th.get("source_url", "")).strip()
+    created_at = str(th.get("createdAt") or th.get("created_at") or ts)
+
+    conn.execute(
+        """INSERT INTO thoughts (
+            id, title, body, kind, tags_json, energy_score, status,
+            linked_idea_ids_json, promoted_idea_id, source_url, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            title=excluded.title,
+            body=excluded.body,
+            kind=excluded.kind,
+            tags_json=excluded.tags_json,
+            energy_score=excluded.energy_score,
+            status=excluded.status,
+            linked_idea_ids_json=excluded.linked_idea_ids_json,
+            promoted_idea_id=excluded.promoted_idea_id,
+            source_url=excluded.source_url,
+            updated_at=excluded.updated_at""",
+        (tid, title, body, kind, json.dumps(tags, ensure_ascii=False), energy, status, json.dumps(linked, ensure_ascii=False), promoted_id, src_url, created_at, ts),
+    )
+    return tid
+
+
+def _list_thoughts_from_conn(conn: sqlite3.Connection, status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "thoughts" not in tables:
+        return []
+    rows = conn.execute("SELECT * FROM thoughts ORDER BY updated_at DESC, energy_score DESC, id ASC").fetchall()
+    out = [_row_to_thought(r) for r in rows]
+    if status:
+        st = status.strip().lower()
+        out = [x for x in out if x["status"] == st]
+    if kind:
+        kd = kind.strip().lower()
+        out = [x for x in out if x["kind"] == kd]
+    return out
+
+
+def list_thoughts(status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_thoughts_from_conn(conn, status=status, kind=kind)
+
+
+def upsert_thought(th: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            tid = _upsert_thought_row(conn, th, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            row = conn.execute("SELECT * FROM thoughts WHERE id = ?", (tid,)).fetchone()
+            return _row_to_thought(row)
+
+
+def delete_thought(thought_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM thoughts WHERE id = ?", (thought_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+                return True
+            return False
+
+
+def _row_to_idea_link(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "sourceType": str(row["source_type"] or "idea"),
+        "sourceId": str(row["source_id"] or ""),
+        "targetType": str(row["target_type"] or "idea"),
+        "targetId": str(row["target_id"] or ""),
+        "relation": str(row["relation"] or "synergy"),
+        "note": str(row["note"] or ""),
+        "strength": int(row["strength"] or 3),
+        "origin": str(row["origin"] or "manual"),
+        "createdAt": str(row["created_at"] or ""),
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+
+
+def _upsert_idea_link_row(conn: sqlite3.Connection, lk: dict[str, Any], now: str | None = None) -> str:
+    ts = now or utc_now_iso()
+    src_type = str(lk.get("sourceType") or lk.get("source_type") or "idea").strip().lower()
+    tgt_type = str(lk.get("targetType") or lk.get("target_type") or "idea").strip().lower()
+    if src_type not in ("idea", "thought"):
+        src_type = "idea"
+    if tgt_type not in ("idea", "thought"):
+        tgt_type = "idea"
+    src_id = str(lk.get("sourceId") or lk.get("source_id") or "").strip()
+    tgt_id = str(lk.get("targetId") or lk.get("target_id") or "").strip()
+    if not src_id or not tgt_id:
+        raise ValueError("Both sourceId and targetId are required.")
+    if src_type == tgt_type and src_id == tgt_id:
+        raise ValueError("Cannot link an item to itself.")
+    relation = str(lk.get("relation") or "synergy").strip().lower()
+    valid_rels = ("synergy", "builds_on", "variant_of", "prerequisite", "shared_buyer", "shared_tech", "conflicts_with", "inspired_by")
+    if relation not in valid_rels:
+        relation = "synergy"
+    try:
+        strength = max(1, min(5, int(lk.get("strength", 3))))
+    except (TypeError, ValueError):
+        strength = 3
+    note = str(lk.get("note") or "").strip()
+    origin = str(lk.get("origin") or "manual").strip().lower()
+    if origin not in ("manual", "gemini", "local_gemma"):
+        origin = "manual"
+    lid = str(lk.get("id") or f"lk-{hashlib.sha1(f'{src_type}:{src_id}|{tgt_type}:{tgt_id}|{relation}'.encode('utf-8')).hexdigest()[:10]}").strip()
+    created_at = str(lk.get("createdAt") or lk.get("created_at") or ts)
+
+    conn.execute(
+        """INSERT INTO idea_links (
+            id, source_type, source_id, target_type, target_id,
+            relation, note, strength, origin, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_type, source_id, target_type, target_id, relation) DO UPDATE SET
+            note=CASE WHEN excluded.note != '' THEN excluded.note ELSE idea_links.note END,
+            strength=excluded.strength,
+            origin=excluded.origin,
+            updated_at=excluded.updated_at""",
+        (lid, src_type, src_id, tgt_type, tgt_id, relation, note, strength, origin, created_at, ts),
+    )
+    row = conn.execute(
+        "SELECT id FROM idea_links WHERE source_type = ? AND source_id = ? AND target_type = ? AND target_id = ? AND relation = ?",
+        (src_type, src_id, tgt_type, tgt_id, relation),
+    ).fetchone()
+    return str(row["id"]) if row else lid
+
+
+def _list_idea_links_from_conn(conn: sqlite3.Connection, item_id: str | None = None) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "idea_links" not in tables:
+        return []
+    if item_id:
+        rows = conn.execute(
+            "SELECT * FROM idea_links WHERE source_id = ? OR target_id = ? ORDER BY strength DESC, updated_at DESC, id ASC",
+            (item_id, item_id),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM idea_links ORDER BY strength DESC, updated_at DESC, id ASC").fetchall()
+    return [_row_to_idea_link(r) for r in rows]
+
+
+def list_idea_links(item_id: str | None = None) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_idea_links_from_conn(conn, item_id=item_id)
+
+
+def upsert_idea_link(lk: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            lid = _upsert_idea_link_row(conn, lk, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            row = conn.execute("SELECT * FROM idea_links WHERE id = ?", (lid,)).fetchone()
+            return _row_to_idea_link(row)
+
+
+def delete_idea_link(link_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM idea_links WHERE id = ?", (link_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+                return True
+            return False
+
+
+def reset_to_seed() -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        meta = meta_loader.load_meta_bundle()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for tbl in (
+                "idea_links",
+                "thoughts",
+                "evidence_opportunity_links",
+                "validation_bets",
+                "evidence_ledger",
+                "self_graph",
+                "idea_resources",
+                "resources",
+                "idea_entities",
+                "idea_notes",
+                "experiments",
+                "ledger",
+                "belief_updates",
+                "entities",
+                "ideas",
+                "meta_kv",
+            ):
+                conn.execute(f"DELETE FROM {tbl}")
+            seed = _load_seed_from_json(meta=meta)
+            _insert_seed_into_conn(conn, seed, meta=meta)
+            conn.commit()
+            export_snapshot(conn)
+            return _read_state_from_conn(conn)
+
+
+def backup_db(backups_dir: Path | None = None) -> dict:
+    target_dir = backups_dir if backups_dir is not None else BACKUPS_DIR
+    with _DB_LOCK:
+        init_db()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        db_name = f"aibo_{stamp}.db"
+        db_dest = target_dir / db_name
+        with get_connection() as src_conn:
+            with sqlite3.connect(str(db_dest), factory=_AutoCloseConnection) as dst_conn:
+                src_conn.backup(dst_conn)
+        old_dbs = sorted(target_dir.glob("aibo_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in old_dbs[MAX_BACKUPS:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        export_snapshot()
+        return {"filename": db_name, "path": f"data/backups/{db_name}", "snapshotPath": "data/aibo_snapshot.json"}
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Aibo SQLite database verification & snapshot tool")
+    parser.add_argument("--verify", action="store_true", help="Initialize DB, run integrity check, and export snapshot")
+    args = parser.parse_args()
+    if args.verify:
+        init_db()
+        with get_connection() as _c:
+            integrity = _c.execute("PRAGMA integrity_check;").fetchone()[0]
+            if integrity != "ok":
+                raise SystemExit(f"SQLite integrity check failed: {integrity}")
+        snap_path = export_snapshot()
+        print(json.dumps({"ok": True, "integrity": integrity, "stats": get_stats(), "snapshot": str(snap_path)}, indent=2))

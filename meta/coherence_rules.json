@@ -1,0 +1,129 @@
+{
+  "version": "1.0.0",
+  "description": "Generic venture validation coherence audit tensions, cognitive safeguards, pre-build circuit-breaker checklist, and outreach templates.",
+  "coherenceAudit": [
+    {
+      "id": "ca-1",
+      "title": "1. Desk Confidence vs. Empirical Customer Reality",
+      "category": "EPISTEMOLOGY",
+      "defaultStatus": "OPEN",
+      "tension": "High theoretical scores can create false certainty before real customers confirm pain, budget, and willingness to switch.",
+      "requiredProof": "Log >= 3 Mom-Test customer conversations or paid pilot commitments before committing major build time.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-2",
+      "title": "2. Operating Break-Even vs. Personal Income Floors",
+      "category": "CAPITAL",
+      "defaultStatus": "OPEN",
+      "tension": "Modeling zero founder compensation makes low-volume ideas look viable on paper while hiding real household cashflow requirements.",
+      "requiredProof": "Shortlisted candidates must clear Living Floor and Target Income break-even thresholds at realistic monthly volume.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-3",
+      "title": "3. Build Leverage vs. Over-Engineering",
+      "category": "CAPABILITY",
+      "defaultStatus": "OPEN",
+      "tension": "Polishing infrastructure, tooling, or custom architecture can substitute for testing the core value proposition with buyers.",
+      "requiredProof": "Deliver a minimal falsifiable proof or prototype inside the Gate-0 budget and timeline.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-4",
+      "title": "4. Trust Deficit vs. Low-Friction Wedge Entry",
+      "category": "DISTRIBUTION",
+      "defaultStatus": "OPEN",
+      "tension": "Buyers rarely trust an unknown newcomer with mission-critical core systems on Day 1.",
+      "requiredProof": "Define a low-risk wedge (shadow mode, audit tool, modular add-on, or trial kit) with easy buyer adoption.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-5",
+      "title": "5. Premature Capital Commitment",
+      "category": "CAPITAL",
+      "defaultStatus": "OPEN",
+      "tension": "Committing inventory or CapEx beyond stage-gate caps based on polite verbal interest creates unrecoverable sunk costs.",
+      "requiredProof": "Keep L4 Revenue Gate active before exceeding the baseline capital ceiling.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-6",
+      "title": "6. AI / Self-Validation Echo Chamber",
+      "category": "EPISTEMOLOGY",
+      "defaultStatus": "OPEN",
+      "tension": "Validating LLM-generated market numbers with more LLM text creates circular confidence instead of falsifiable external evidence.",
+      "requiredProof": "Verify pricing and demand with primary vendor quotes, public willingness-to-pay evidence, or customer interviews.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-7",
+      "title": "7. Downside & Salvage Haircut Realism",
+      "category": "CAPITAL",
+      "defaultStatus": "OPEN",
+      "tension": "Assuming 100% resale or reuse of equipment/inventory masks true downside risk if a pivot is needed.",
+      "requiredProof": "Model realistic 40-50% liquidation recovery on active CapEx and initial inventory.",
+      "defaultResolutionNote": ""
+    },
+    {
+      "id": "ca-8",
+      "title": "8. Regulatory, Compliance & Liability Exposure",
+      "category": "SAFETY",
+      "defaultStatus": "OPEN",
+      "tension": "Entering regulated or high-liability workflows without clear boundaries can stall launch for months.",
+      "requiredProof": "Confirm pilot scope stays clear of blocking statutory approvals or excessive Day-1 operational liability.",
+      "defaultResolutionNote": ""
+    }
+  ],
+  "safeguards": [
+    {
+      "title": "1. Evidence Clarity (Raw Fit vs. Proven Readiness)",
+      "body": "Keep theoretical scoring (Raw Score) visually distinct from real-world proof (Evidence Tiers L0-L4) so desk hypotheses are never confused with validated demand.",
+      "trigger": "Rule: Never spend beyond Gate 0 while an idea remains at L0/L1 without verified quotes or customer signal."
+    },
+    {
+      "title": "2. Proof-First Customer Conversations",
+      "body": "Lead outreach with a concrete problem hypothesis, benchmark artifact, or vendor/supplier RFQ rather than vague pitches. Ask about past behavior and current spend.",
+      "trigger": "Rule: Apply the Mom-Test >=2/3 gate (past behavior, current spend, concrete commitment) before promoting buyers to L2+."
+    },
+    {
+      "title": "3. Wedge Before Platform",
+      "body": "Start with a narrow, high-urgency wedge where buyers can say yes quickly, then expand into adjacent workflows or recurring offerings.",
+      "trigger": "Rule: Use local Gemma correlation to identify shared buyer pains and reusable components across candidates."
+    },
+    {
+      "title": "4. Constraint Alignment Honesty",
+      "body": "Check every idea against your active founder constraints (sales motion, domain scope, cash bridge, and build style) so trade-offs stay transparent.",
+      "trigger": "Rule: Resolve or reframe profile mismatches explicitly rather than rationalizing them away."
+    },
+    {
+      "title": "5. Honest AI & Local Model Boundaries",
+      "body": "LLM estimates are starting hypotheses (±25-35% variance), and local Gemma embeddings only correlate data already stored in your workspace.",
+      "trigger": "Rule: Treat AI-generated unit economics as ballparks until grounded by real quotes and logged in Belief Updates."
+    }
+  ],
+  "circuitBreakerQuestions": [
+    "Is this candidate's Single Riskiest Assumption (SRA) written down with a clear numeric Kill Threshold?",
+    "Does the build approach fit your active technical stack and constraint boundaries?",
+    "Is upfront CapEx within Gate 0/1 limits with an acceptable downside loss floor?",
+    "Is the entry wedge free of blocking regulatory gates or unmanageable Day-1 liability?",
+    "Have unit costs and customer pain been checked against real market/vendor data before committing capital?"
+  ],
+  "outreachScripts": [
+    {
+      "id": "script-vendor-rfq",
+      "title": "1. Supplier / Vendor Technical Quote Request",
+      "body": "Hi [Vendor / Sales Team] — requesting a formal quote for delivery to [Location]:\n\n• Item / Spec: [exact component, service, or kit specification]\n• Evaluation Qty: [2-5 units] + Pilot Qty: [25-50 units]\n• Please confirm: (1) Unit pricing & tax/shipping, (2) Stock availability & lead time, (3) MOQ & volume pricing tiers, (4) Warranty / SLA terms.\n\nThanks,\n[Your Name]"
+    },
+    {
+      "id": "script-proof-async",
+      "title": "2. Proof-First Customer Async Message",
+      "body": "Hi [Name] — I put together a working [short demo / sample workflow / prototype spec] addressing [specific problem] for [target role].\n\nLink to overview & demo: [URL]\n\nIf your team currently spends [time / cost] dealing with this, I would love to learn how your current setup breaks or share a sample evaluation. No pressure either way.\n\nBest,\n[Your Name]"
+    },
+    {
+      "id": "script-partner-wedge",
+      "title": "3. Channel / Integration Partner Inquiry",
+      "body": "Hi [Partner Team] — I am building a focused solution for [target customer segment] that complements [their existing product/service].\n\nI would love to understand where your customers hit bottlenecks around [problem area] and explore whether a lightweight pilot or referral bundle makes sense.\n\nCould you share the best contact or technical requirements to review?\n\nBest,\n[Your Name]"
+    }
+  ]
+}
