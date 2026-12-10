@@ -1,6 +1,6 @@
 # Agent & API Technical Reference — Aibo v2
 
-> Authoritative backend, REST API, SQLite schema, MCP toolset, and algorithmic contract for **Aibo (Partner #1)**. For the complete 14-chapter universal reference manual, see [../WIKI.md](../WIKI.md). For scenario walkthroughs, see [USE_CASES_AND_RECIPES.md](USE_CASES_AND_RECIPES.md). For system motivation and overview, see [../SPEC.md](../SPEC.md).
+> Authoritative backend, REST API, SQLite schema, MCP toolset, and algorithmic contract for **Aibo (Partner #1)**. For the complete 15-chapter universal reference manual, see [../WIKI.md](../WIKI.md). For scenario walkthroughs, see [USE_CASES_AND_RECIPES.md](USE_CASES_AND_RECIPES.md). For system motivation and overview, see [../SPEC.md](../SPEC.md).
 
 ---
 
@@ -9,15 +9,15 @@
 | Layer | File(s) | Responsibility |
 | :--- | :--- | :--- |
 | **Declarative Meta** | `meta/*.json`, `meta/schemas/*.json` | Single source of truth for currency (`USD` `$`), Self-Graph defaults, knockouts (`K1–K5`), 9-criterion rubric, narrative minimums, taxonomy, unified 9 stages (`validation->pilot`, `sales->distribution`), coherence gates, and capability manifest. |
-| **Evaluation Parity Engine** | `meta_loader.py`, `engine.js` | Identical deterministic scoring, 3-tier break-even (`OP`, `LIVING`, `SAFE`), `CONSERVATIVE_STRESS`, MCDA, constraint evaluation, VoI queue, **Circuit Continuity Verdicts**, **Shared CapEx Amortization**, **Sequential Fallback Flows**, **DAG Cycle Detection**, and **Swap Simulation** (`maxDiff: 0` enforced by `tests/test_engine_parity.mjs`). |
-| **SQLite Persistence** | `db.py` (`data/aibo.db`) | SQLite WAL store, atomic snapshot export (`data/aibo_snapshot.json`), timestamped backups (`data/backups/`), `circuit_flows`, `canvas_layouts`, DAG cycle guard (`detect_idea_dag_cycle`), and `agent_runs` append-only audit log. |
-| **Domain Services** | `domain_service.py` | Composable circuit & 6-entity coordination, Thought promotion, Cross-Link graph, Resource & Ecosystem Hub, full-text `search_workspace()`, `derive_idea_from_resources()`, and deterministic `analyze_patterns()`. |
+| **Evaluation Parity Engine** | `meta_loader.py`, `engine.js` | Identical deterministic scoring, 3-tier break-even (`OP`, `LIVING`, `SAFE`), `CONSERVATIVE_STRESS`, MCDA, constraint evaluation, VoI queue, **Circuit Continuity Verdicts**, **Shared CapEx Amortization**, **Sequential Fallback Flows**, **DAG Cycle Detection**, **Swap Simulation**, **Reverse-Circuit Synthesis (`synthesize_reverse_circuits_pure` / `score_reverse_circuit_match`)**, and **90-Day Cash-Conversion Cycle (`simulate_cash_conversion_cycle`)** (`maxDiff: 0` enforced by `tests/test_engine_parity.mjs`). |
+| **SQLite Persistence** | `db.py` (`data/aibo.db`) | SQLite WAL store, atomic snapshot export (`data/aibo_snapshot.json`), timestamped backups (`data/backups/`), `circuit_flows` & `idea_stage_assignments` (with 7 additive Phase 3 payment-term & `pre_salvage_status` columns), `canvas_layouts`, `update_record_tags()` empty-tag clearing, DAG cycle guard (`detect_idea_dag_cycle`), and `agent_runs` append-only audit log. |
+| **Domain Services** | `domain_service.py` | Composable circuit & 6-entity coordination, Thought promotion, Cross-Link graph, Resource & Ecosystem Hub, `synthesize_reverse_circuits()` / `materialize_reverse_circuit()`, `get_idea_cash_cycle()` / `simulate_idea_cash_cycle()`, `compute_portfolio_agency_leverage()`, lossless Kill-to-Salvage & Restore (`kill_opportunity`, `recycle_opportunity`, `get_opportunity_salvage_manifest`, `restore_opportunity`), full-text `search_workspace()`, `derive_idea_from_resources()`, and deterministic `analyze_patterns()`. |
 | **Gemini Research Bridge** | `gemini_bridge.py` | Prompt compilation (Gap, Spark Synthesis, Portfolio Patterns), fenced JSON extraction, v1.0–v1.5 schema validation, contradiction detection, preview diffing, and atomic commit. |
 | **Local Offline Gemma** | `scripts/local_hygiene.py`, `scripts/gemma_correlate.py` | RAM-aware Ollama host integration (`compact_16gb`, `balanced_24gb`, `full_32gb_plus`), semantic embeddings, Buyer-Problem Wedge clustering, near-duplicate & synergy detection, and resource canonicalization. |
 | **HTTP Server** | `server.py` (`http://127.0.0.1:8790`) | Zero-dependency stdlib `ThreadingHTTPServer` serving static console UI, JSON REST endpoints, SSE `/api/events`, background `research_bridge/inbox/` watcher, and Streamable HTTP `POST /mcp`. |
-| **MCP Server** | `scripts/aibo_mcp.py` | **26-tool** dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) using live HTTP API with transparent SQLite fallback. |
-| **Research Queue & Worker** | `research_queue.py`, `scripts/research_worker.py`, `scripts/setup_automation.py` | Dual-lane SQLite queue (`gemini_app` outbox/inbox + `antigravity` MCP), lease fencing, Auto-Pilot planner, headless `agy -p` runner, and automation installer. |
-| **Zero-Build Browser UI** | `index.html`, `style.css`, `styles/*.css` (12 `@layer` files), `icons.js` (50-icon UMD SVG kit), `circuit_graph.js`, `assets/vendor/` (`cytoscape.min.js`, `dagre.min.js`, `cytoscape-dagre.js`), `app.js`, `decision_ui.js`, `knowledge_ui.js`, `queue_ui.js`, `wiki_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js`, `spline.js` | Modern-only browser workbench (zero legacy fallbacks, native `light-dark()`, `color-mix(in oklab, ...)`, `document.startViewTransition()`, `@starting-style` dialogs, `>= 11px` `--text-2xs` floor, 4-mode Cytoscape.js interactive circuit canvas with Floating Action Pill Bar, `#kgNodeDrawer`, direct edge wiring, and live `#/wiki` reader). |
+| **MCP Server** | `scripts/aibo_mcp.py` | **29-tool** dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) using live HTTP API with transparent SQLite fallback. |
+| **Research Queue & Worker** | `research_queue.py`, `scripts/research_worker.py`, `scripts/setup_automation.py` | Dual-lane SQLite queue (`gemini_app` outbox/inbox + `antigravity` MCP), lease fencing, Auto-Pilot planner (Rules 1–4 including `autoEnqueueCircuitDefects`), headless `agy -p` runner, and automation installer. |
+| **Zero-Build Browser UI** | `index.html`, `style.css`, `styles/*.css` (12 `@layer` files), `icons.js` (59-icon UMD SVG kit), `circuit_graph.js`, `assets/vendor/` (`cytoscape.min.js`, `dagre.min.js`, `cytoscape-dagre.js`), `app.js`, `decision_ui.js`, `knowledge_ui.js`, `queue_ui.js`, `wiki_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js`, `spline.js` | Modern-only browser workbench (zero legacy fallbacks, native `light-dark()`, `color-mix(in oklab, ...)`, `document.startViewTransition()`, `@starting-style` dialogs, `>= 11px` `--text-2xs` floor, 4-mode Cytoscape.js interactive circuit canvas, Reverse-Circuit Blueprints, CCC Day 0..90 What-If Simulator, Portfolio Leverage & Dual-Sided Bridges, Graveyard Salvage & Restore, Auto-Pilot Rule 4 controls, and live `#/wiki` reader). |
 
 ---
 
@@ -40,7 +40,7 @@ All state lives inside `data/aibo.db`:
 6. **Knowledge Graph Cross-Links (`idea_links`)**
    - Typed directional graph edges across `idea | thought | entity | resource | equivalence_class`: `id`, `source_type`, `source_id`, `target_type`, `target_id`, `relation` (`synergy | builds_on | variant_of | prerequisite | shared_buyer | shared_tech | conflicts_with | inspired_by | provides | needs | supplies_stage | buys_from | equivalent_to | substitutes_for | funds | manages_supply_for | reusable_for | about_resource | composes_idea | flows_into`), `note`, `strength` (`1–5`), `origin` (`manual | gemini | local_gemma`), `created_at`.
 
-Circuit & Resource tables: `entities` (ecosystem buyers/vendors scored on `P·R·S·M·L`), `entity_capabilities` (`provides` & `needs`), `resources` & `idea_resources` (normalized reusable equipment/BoM/working capital items), `equivalence_classes` & `equivalence_members` (`member_type` `entity | resource | idea`), `idea_stage_assignments` (9 unified canonical stages, `assignee_type` `entity | resource | equivalence_class | idea`), `circuit_flows` (directed `agency | material | data | capital | revenue` edges with `unit_value_usd` & `latency_days`), `canvas_layouts` (persisted `(view_key, node_key, x, y, pinned)` coordinates), `idea_entity_links` (legacy ecosystem links), `idea_notes` (append-only `DECISION`/`FIELD_NOTE` logs), `belief_updates` (assumption change journal), and `agent_runs` (append-only audit log for `founder | gemini | antigravity | local_gemma`).
+Circuit & Resource tables: `entities` (ecosystem buyers/vendors scored on `P·R·S·M·L`), `entity_capabilities` (`provides` & `needs`), `resources` & `idea_resources` (normalized reusable equipment/BoM/working capital items), `equivalence_classes` & `equivalence_members` (`member_type` `entity | resource | idea`), `idea_stage_assignments` (9 unified canonical stages, `assignee_type` `entity | resource | equivalence_class | idea`, `status` `planned | active | verified | backup | replaced | salvaged`, plus additive `payment_terms_days`, `upfront_deposit_pct`, `billing_cadence`, and `pre_salvage_status`), `circuit_flows` (directed `agency | material | data | capital | revenue` edges with `unit_value_usd`, `latency_days`, `payment_terms_days`, `upfront_deposit_pct`, and `billing_cadence`), `canvas_layouts` (persisted `(view_key, node_key, x, y, pinned)` coordinates), `idea_entity_links` (legacy ecosystem links), `idea_notes` (append-only `DECISION`/`FIELD_NOTE` logs), `belief_updates` (assumption change journal), and `agent_runs` (append-only audit log for `founder | gemini | antigravity | local_gemma`). `db.update_record_tags()` and `_backfill_idea_classifications()` preserve non-derived `salvaged_from:<opp_id>` and `reverse_circuit` tags while allowing empty `[]` tag clearing on restore.
 
 ---
 
@@ -81,7 +81,10 @@ Pass optional header `X-Aibo-Actor: <founder|gemini|antigravity|local_gemma>` (o
 | `GET /api/decision/state` | Live projected state (`opportunities[]`, `graveyard[]`, `evidenceLedger[]`, `validationBets[]`, `nextBestActions[]`, `thoughts[]`, `ideaLinks[]`, `selfGraph`). Supports temporary constraint overrides: `?capitalCeiling=...&weeklyHoursAvailable=...&paybackHorizonDays=...&riskTolerance=...&runwayMonths=...`. |
 | `PUT /POST /api/decision/self-graph` | Update Self-Graph constraints, `groundRealitiesNote`, `interests`, `antiGoals`, skills, assets, and social agency. |
 | `POST /api/decision/opportunities` | Create or update an `OpportunityNode` (`status` / `oppStatus`, `kill_criteria`, `leverage_tags`, `scores`, `econ`, etc.). |
-| `POST /api/decision/opportunities/<id>/kill` | **Kill Gate**: requires non-empty `kill_reason` (else HTTP `400`). Sets `oppStatus="killed"` and moves to Graveyard. Optional `triggered_criteria[]`. |
+| `POST /api/decision/opportunities/<id>/kill` | **Kill Gate & Salvage**: requires non-empty `kill_reason` (else HTTP `400`). Sets `oppStatus="killed"`, moves to Graveyard, and automatically runs Kill-to-Salvage (`salvageManifest`: transitions stage assignments to `'salvaged'`, tags owned/verified units with `salvaged_from:<opp_id>`, recalculates Bench tiers + fresh reuse matches). Optional `triggered_criteria[]`. |
+| `POST /api/decision/opportunities/<id>/recycle` | **Idempotent Kill-to-Salvage**: runs `_salvage_opportunity_assets` on a killed Graveyard idea (or kills + salvages if `kill_reason` is supplied for an active idea) without duplicating tags or audit rows. |
+| `GET /api/decision/opportunities/<id>/salvage` | Retrieve the Graveyard `salvageManifest` (`salvagedAssignmentCount`, `recycledUnits[]`, `newReuseMatches[]`, `freedCapitalUsd`) and salvage `agent_runs` history. |
+| `POST /api/decision/opportunities/<id>/restore` | **Lossless Restore**: transitions a killed Graveyard idea back to `target_status` (`exploring \| validating \| active`), clears `kill_reason`, restores `salvaged` stage assignments back to `pre_salvage_status`, strips `salvaged_from:<opp_id>` tags cleanly, and recalculates Bench reuse tiers. |
 | `POST /api/decision/evidence` | Upsert evidence atom(s); runs automatic contradiction detection unless `autoDetectContradictions: false`. |
 | `PUT /api/decision/evidence/<id>` | Update specific evidence atom by ID. |
 | `DELETE /api/decision/evidence/<id>` | Delete evidence atom by ID. |
@@ -133,14 +136,14 @@ Pass optional header `X-Aibo-Actor: <founder|gemini|antigravity|local_gemma>` (o
 | `POST /api/research/queue/<id>/ack-alerts` | Acknowledge unread high-severity alerts on a completed job. |
 | `POST /api/research/alerts/ack-all` | Acknowledge all unread research alerts. |
 | `POST /api/research/queue/run-now` | Launch a non-blocking on-demand `research_worker.py --once` pass (HTTP `202 Accepted`). |
-| `GET /PUT /POST /api/research/autopilot` | Read or update Auto-Pilot config (`enabled`, `defaultTargetRunner`, `maxJobsPerDay`, `maxAntigravityJobsPerDay`, `maxChainDepth`). |
-| `POST /api/research/autopilot/plan` | Preview (`dryRun: true`) or materialize (`dryRun: false`) Auto-Pilot candidate jobs. |
+| `GET /PUT /POST /api/research/autopilot` | Read or update Auto-Pilot config (`enabled`, `defaultTargetRunner`, `maxJobsPerDay`, `maxAntigravityJobsPerDay`, `maxChainDepth`, plus Rule 4 `autoEnqueueCircuitDefects` default `true` and `circuitDefectLimit` `0..20` default `3`). |
+| `POST /api/research/autopilot/plan` | Preview (`dryRun: true`) or materialize (`dryRun: false`) Auto-Pilot candidate jobs across Rules 1–4 (`spofFuses`, `OPEN_NO_DEMAND`, `CASH_STALLED` with `focusNodeKey` / `focusSubgraphKeys`, zero auto-kills). |
 | `GET /api/research/workers` | List active/recent worker heartbeats (`antigravity`, `gemini_app_inbox`, etc.). |
 | `POST /mcp` | Streamable HTTP JSON-RPC 2.0 MCP endpoint (optional `Authorization: Bearer $AIBO_MCP_TOKEN`). |
 
 ---
 
-## 4. MCP Server (`scripts/aibo_mcp.py` — 26 Tools)
+## 4. MCP Server (`scripts/aibo_mcp.py` — 29 Tools)
 
 Run headless via stdio JSON-RPC (`2024-11-05` / `2025-03-26`) or Streamable HTTP `POST /mcp`:
 ```bash
@@ -157,8 +160,11 @@ python3 scripts/aibo_mcp.py --self-test
 ### Direct Structured Writes (2 Tools)
 - `aibo_upsert_evidence_or_bet`, `aibo_ingest_research`
 
-### Resources, Ecosystem & Composable Revenue Circuits (6 Tools)
+### Resources, Ecosystem & Composable Revenue Circuits (9 Tools)
 - `aibo_query_resources_and_entities`, `aibo_upsert_resource_or_entity`, `aibo_swap_or_reuse_resource`, `aibo_get_idea_circuit`, `aibo_wire_circuit_flow`, `aibo_derive_idea_from_resources`
+- `aibo_synthesize_reverse_circuits` — Synthesize ranked Pre-Wired Opportunity Blueprints (`limit?`, `include_bench_only?`, `min_score?`, `domain?`, `category?`, `job_id?`).
+- `aibo_simulate_cash_cycle` — Run deterministic 90-day Cash-Conversion Cycle (CCC) & What-If buffer simulation (`opportunity_id`, `overrides?`, `job_id?`).
+- `aibo_get_portfolio_leverage_and_salvage` — Compute cross-idea agency spend, concentration %, MOQ pooling, Dual-Sided Entity bridges, and optional Graveyard salvage manifest (`opportunity_id?`, `job_id?`).
 
 ### Legacy `vos_*` Tools (6 Preserved Tools)
 | Tool Name | Required Inputs | Description |
@@ -206,12 +212,26 @@ python3 scripts/aibo_mcp.py --self-test
      4. `CLOSED_FRAGILE` (`spofFuses` from 1-member equivalence pools, `highResistanceHops` with `latencyDays > 14`, `leadTimeDays > 14`, `unitValueUsd > 0.7 * sellPrice`, or high-switching-cost SPOF, or sub-idea `CLOSED_FRAGILE`).
      5. `CLOSED_PROFITABLE` (closed loop passing all margin, capital, lead-time, redundancy, and hop checks).
    - **DAG Acyclicity & Zero-Mutation Swap Preview:** `find_idea_cycle_path` / `detect_idea_dag_cycle` enforces strict DAG order across `idea_stage_assignments`, `equivalence_members`, and `circuit_flows`; `simulate_circuit_swap` previews Before/After metrics and `verdictChanged` across `single | idea | workspace` scopes.
+8. **Reverse-Circuit Opportunity Synthesizer (`synthesize_reverse_circuits_pure` / `synthesizeReverseCircuitsPure`):**
+   - Intersects 5 pools (unused `provides` capabilities, standalone/salvaged bench assets, non-killed sub-idea `outputCapability` contracts, documented buyer `needs[]`, and finance/channel agencies), excluding `(supplyKey, buyerKey)` pairs already co-assigned in active ideas.
+   - Pair score (`0–100`): `compatibilityScore = tokenOverlapScore (0..40) + domainCategoryFit (0..25) + economicHeadroomFit (0..20) + benchAndReadinessBonus (0..15)`.
+   - `preWiredPct` (`0–100%`): `+35` (supply/bench/sub-idea covers `sourcing`/`build`) `+ 30` (buyer covers `distribution`/`pilot`) `+ 20` (sub-idea/bench covers core `prototype`/`build`) `+ 15` (finance/channel agency covers `finance`/`distribution`), plus deterministic `blueprintId` (`bp-<sha1[:12]>`), `missingHops[]`, and `projectedEconomics`.
+9. **90-Day Cash-Conversion Cycle & Negative Working-Capital Engine (`simulate_cash_conversion_cycle` / `simulateCashConversionCycle`):**
+   - Weighted payment terms on active `circuit_flows` and `idea_stage_assignments` (plus optional What-If overrides `buyerDepositPct`, `buyerPaymentTermsDays`, `supplierTermsDays`, `creditLineUsd`, `creditAprPct`, `billingCadenceOverride`, `monthlyUnitsOverride`):
+     - $\text{DSO} = \text{round}(\text{buyerPaymentTermsDays} \cdot (1 - \text{buyerDepositPct} / 100),\, 2)$
+     - $\text{DPO} = \text{round}(\text{supplierTermsDays} \cdot (1 - \text{supplierDepositPct} / 100),\, 2)$
+     - $\text{DIO} = \text{round}(\sum \max\text{latency per stage} \in \{\text{sourcing, prototype, build, fulfillment}\},\, 2)$
+     - $\text{CCC} = \text{round}(\text{DIO} + \text{DSO} - \text{DPO},\, 2)$
+   - Simulates Day `0..90` (`91`-point `dailyCashCurve[]`) cumulative cash with CapEx outflows, multi-stage staggered supplier COGS cohorts (`0, 30, 60`), customer revenue cohorts (`one_time | monthly | annual` where `annual` collects `12x` monthly revenue), and revolving credit line interest (`creditAprPct` default `0.0`). Emits `peakWorkingCapitalDrawUsd`, `peakDrawDay`, `endingCashDay90Usd`, `isNegativeWorkingCapital` (`monthlyRevenue > 0 and CCC < 0`), `passesCapitalCeiling` (`peakWorkingCapitalDrawUsd <= capitalCeiling + creditLineUsd`), `cashStalled`, and `bufferDelta`.
+10. **Cross-Idea Portfolio Leverage & Dual-Sided Entity Intelligence (`compute_portfolio_agency_leverage`):**
+    - Aggregates active (non-killed, non-salvaged) stage assignments, flows, and links per entity: `activeIdeaCount`, `totalStageSlots`, `projectedMonthlySpendUsd`, `projectedAnnualSpendUsd`, `portfolioConcentrationPct`, `moqPoolingEligible` (`activeIdeaCount >= 2`), `negotiationPlaybook`, and `sharedIdeaBreakdown[]`.
+    - Flags **Dual-Sided Entities** (`dualSidedEntities[]`) that hold both `needs[]` and `provides[]` OR span both demand and supply/channel roles across ideas.
 
 ---
 
 ## 6. Hard Invariants (Never Violate)
 
-1. **Kill Gate Invariant:** Transitioning an opportunity to `killed` requires a non-empty `kill_reason`.
+1. **Kill Gate & Lossless Salvage Invariant:** Transitioning an opportunity to `killed` requires a non-empty `kill_reason`. Kill-to-Salvage marks stage assignments `status='salvaged'` (saving `pre_salvage_status`) and tags linked units with `salvaged_from:<opp_id>` without deleting rows; `restore_opportunity()` (and un-killing via `upsert_opportunity()`) reverses salvage losslessly and clears `salvaged_from:<opp_id>` cleanly even when it is the final tag. Auto-Pilot NEVER auto-kills any opportunity.
 2. **Evidence Citation Discipline:** Gemini prompts and ingestion audit flag `Verified` claims lacking a valid `source_url`.
 3. **Schema Versioning:** Accept `schema_version` `"1.0"` through `"1.5"`; always provide `new_opportunities[]` when `target_opportunity_id` is `null` in Spark Synthesis. Optional `commitment_tier` (`desk|opinion|time|cash`), `bayesian_prior_pct`, `bayesian_posterior_pct`, `triggered_kill_criteria[]` (alias `recommended_kill_criteria_triggered[]`), `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `idea_as_resource_assignments[]`, and `output_capability` / `output_domain` / `output_unit_cost` persist atomically across preview/commit and SQLite snapshots.
 4. **DAG Acyclicity Invariant:** Circular idea-as-a-resource composition across `idea_stage_assignments`, `equivalence_members`, and `circuit_flows` is always rejected (`ValueError` / HTTP `400`).
@@ -222,33 +242,41 @@ python3 scripts/aibo_mcp.py --self-test
 
 ---
 
-## 7. Resources, Ecosystem Graph & Composable Revenue Circuits (Schema v1.4–v1.5 · 26 MCP Tools)
+## 7. Resources, Ecosystem Graph & Composable Revenue Circuits (Schema v1.4–v1.5 · 29 MCP Tools)
 
-### SQLite Tables
+### SQLite Tables (Including 7 Additive Phase 3 Columns)
 - `equivalence_classes` & `equivalence_members` — Interchangeable swap pools across providers, procurers, supply chain managers, financial facilities, physical/digital assets, and **composed sub-ideas** (`member_type='idea'`).
 - `entity_capabilities` — Exhaustive `provides` capabilities and `needs` requirements per participant.
-- `idea_stage_assignments` — Per-stage assignments across 9 unified canonical stages (`discovery`, `sourcing`, `prototype`, `build`, `pilot`, `fulfillment`, `distribution`, `finance`, `support`; aliases `validation -> pilot`, `sales -> distribution`), supporting `assignee_type='idea'` and atomic equivalence swaps.
-- `circuit_flows` — Explicit typed value-transfer edges (`agency | material | data | capital | revenue`) connecting `entity | resource | equivalence_class | idea | thought` nodes with `unit_value_usd` and `latency_days`.
+- `idea_stage_assignments` — Per-stage assignments across 9 unified canonical stages (`discovery`, `sourcing`, `prototype`, `build`, `pilot`, `fulfillment`, `distribution`, `finance`, `support`; aliases `validation -> pilot`, `sales -> distribution`), supporting `assignee_type='idea'`, `status='salvaged'`, atomic equivalence swaps, and **4 additive columns**: `payment_terms_days` (`INTEGER DEFAULT 0`), `upfront_deposit_pct` (`REAL DEFAULT 0`), `billing_cadence` (`TEXT DEFAULT 'one_time'`), `pre_salvage_status` (`TEXT DEFAULT ''`).
+- `circuit_flows` — Explicit typed value-transfer edges (`agency | material | data | capital | revenue`) connecting `entity | resource | equivalence_class | idea | thought` nodes with `unit_value_usd`, `latency_days`, and **3 additive columns**: `payment_terms_days` (`INTEGER DEFAULT 0`), `upfront_deposit_pct` (`REAL DEFAULT 0`), `billing_cadence` (`TEXT DEFAULT 'one_time'`).
 - `canvas_layouts` — Persisted pinned node coordinates `(view_key, node_key, x, y, pinned)` across all 4 Cytoscape canvas modes (`circuit`, `constellation`, `quadrants`, `focus:<ideaId>`).
 
-### REST Endpoints (Resources, Circuits & Canvas)
-- `GET /api/resources/graph` — Full units, 6 correlation families, SPOF alerts, and 6-category `clustersByCategory`.
-- `GET /api/resources/units/<unitType>/<unitId>` — Standalone unit dossier (`entity` or `resource`).
+### REST Endpoints (Resources, Circuits, Synthesis, CCC, Leverage & Salvage)
+- `GET /api/resources/graph` — Full units, 6 correlation families, SPOF alerts, `portfolioLeverageSummary`, and 6-category `clustersByCategory`.
+- `GET /api/resources/units/<unitType>/<unitId>` — Standalone unit dossier (`entity` or `resource`), enriched with `portfolioLeverage`, `dualSidedBridge`, and `salvagedFromIdeaIds`.
 - `POST /api/resources`, `PUT/DELETE /api/resources/<id>` — Standalone physical/financial/digital resource CRUD.
 - `POST /api/resources/reuse` — 1-click Pick Up & Reuse into a target idea & stage.
+- `GET /api/resources/reverse-circuits` (`?limit=&includeBenchOnly=&minScore=&domain=&category=`) — Synthesize ranked Pre-Wired Opportunity Blueprints.
+- `POST /api/resources/reverse-circuits/materialize` — Materialize a synthesized blueprint into a pre-wired `OpportunityNode` (optionally enqueueing a Gemini research job to close `missingHops[]`).
+- `GET /api/resources/portfolio-leverage` — Cross-idea agency spend, concentration %, MOQ pooling eligibility, and Dual-Sided Entity bridges.
 - `GET/POST /api/equivalence-classes`, `PUT/DELETE /api/equivalence-classes/<id>`, `POST/DELETE /api/equivalence-classes/<id>/members`.
 - `GET/POST /api/stage-assignments`, `PUT/DELETE /api/stage-assignments/<id>`, `POST /api/stage-assignments/<id>/swap`, `POST /api/stage-assignments/<id>/swap/preview` (zero-mutation `simulate_circuit_swap` preview).
 - `POST /api/entities/<id>/capabilities`, `PUT/DELETE /api/entities/<id>/capabilities/<capId>`.
-- `GET /api/circuits` & `GET /api/ideas/<id>/circuit` — Portfolio and per-idea circuit continuity verdicts, defects, amortized CapEx, lead times, flows, and sub-ideas.
+- `GET /api/circuits` & `GET /api/ideas/<id>/circuit` — Portfolio and per-idea circuit continuity verdicts, defects, amortized CapEx, lead times, `cashCycleSummary`, flows, and sub-ideas.
+- `GET /api/ideas/<id>/cash-cycle` & `POST /api/ideas/<id>/cash-cycle/simulate` — Deterministic 90-day Cash-Conversion Cycle (`DIO + DSO - DPO`, Day `0..90` curve) and read-only What-If working-capital simulation.
 - `POST /api/ideas/<id>/sync-circuit-econ` — Sync computed circuit CapEx, variable cost, and lead time into the idea's baseline economics.
-- `GET/POST /api/circuit-flows` & `DELETE /api/circuit-flows/<id>` — Directed `circuit_flows` CRUD with strict DAG cycle guard.
+- `GET/POST /api/circuit-flows`, `PUT/DELETE /api/circuit-flows/<id>` — Directed `circuit_flows` CRUD with payment-term fields (`paymentTermsDays`, `upfrontDepositPct`, `billingCadence`) and strict DAG cycle guard.
 - `POST /api/ideas/derive-from-nodes` — Compose selected resources, entities, sub-ideas, and thoughts into a new `OpportunityNode` with initial stage assignments and flows.
+- `POST /api/decision/opportunities/<id>/recycle`, `GET /api/decision/opportunities/<id>/salvage`, `POST /api/decision/opportunities/<id>/restore` — Idempotent Graveyard salvage, manifest inspection, and lossless restore.
 - `GET /api/canvas-layout` & `PUT /api/canvas-layout` — Persist or reset (`reset: true`) pinned node positions per canvas view.
 
-### Resource & Circuit MCP Tools (20 → 26)
+### Resource, Circuit & Compounding MCP Tools (20 → 29)
 - `aibo_query_resources_and_entities` — Query unified resource graph, dossiers, correlations, and 6-category clusters.
 - `aibo_upsert_resource_or_entity` — Upsert `entity`, `resource`, `capability`, `equivalence_class`, or `stage_assignment`.
 - `aibo_swap_or_reuse_resource` — Execute `action="reuse"` or atomic `action="swap"` (`single` | `idea` | `workspace`).
 - `aibo_get_idea_circuit` — Retrieve full circuit continuity verdict, defects (`missingHops`, `spofFuses`, `highResistanceHops`), amortized CapEx, lead time, flows, and composed sub-ideas for an opportunity.
 - `aibo_wire_circuit_flow` — Wire a directed `circuit_flows` edge (`agency|material|data|capital|revenue`) with automatic DAG cycle protection.
 - `aibo_derive_idea_from_resources` — Derive and persist a new `OpportunityNode` composed from selected resources, entities, sub-ideas, and thoughts.
+- `aibo_synthesize_reverse_circuits` — Synthesize ranked Pre-Wired Opportunity Blueprints from unused capabilities, bench assets, sub-ideas, buyer needs, and finance/channel agencies.
+- `aibo_simulate_cash_cycle` — Run deterministic 90-day Cash-Conversion Cycle (CCC) and What-If working-capital buffer simulation for an idea.
+- `aibo_get_portfolio_leverage_and_salvage` — Aggregate cross-idea agency spend, concentration %, MOQ pooling, dual-sided entities, and optional Graveyard salvage manifest.

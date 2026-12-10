@@ -501,30 +501,6 @@
       "outcome": "Falsified: minimum industrial bay quote was $3,400/mo with 12-month lock-in; net margin compressed to 14%."
     }
   ],
-  "entities": [
-    {
-      "id": "ent-seed-cto-1",
-      "name": "Northstar Cloud Infrastructure",
-      "role": "Buyer",
-      "location": "Remote / US",
-      "productOrReq": "Continuous SOC2 Type II drift evidence collection",
-      "status": "Replied",
-      "painQuote": "We spend two developer weeks before every SOC2 audit re-capturing IAM screenshots.",
-      "budgetSignal": 650,
-      "momTest": { "pastBehavior": true, "spendConfirmed": true, "concreteCommitment": false }
-    },
-    {
-      "id": "ent-dental-1",
-      "name": "Harbor Dental Group (4 Clinics)",
-      "role": "Buyer",
-      "location": "Regional US",
-      "productOrReq": "EDI 835 dental insurance claim denial appeal packet drafting",
-      "status": "Contacted",
-      "painQuote": "Our billing coordinator loses Friday afternoons rewriting rejected crown appeal letters.",
-      "budgetSignal": 450,
-      "momTest": { "pastBehavior": true, "spendConfirmed": false, "concreteCommitment": false }
-    }
-  ],
   "buyers": [
     {
       "id": "ent-seed-cto-1",
@@ -714,6 +690,40 @@
   ],
   "entities": [
     {
+      "id": "ent-seed-cto-1",
+      "name": "Northstar Cloud Infrastructure",
+      "role": "Buyer",
+      "entityKind": "organization",
+      "location": "Remote / US",
+      "corridor": "B2B SaaS Direct",
+      "productOrReq": "Continuous SOC2 Type II drift evidence collection",
+      "status": "Replied",
+      "painQuote": "We spend two developer weeks before every SOC2 audit re-capturing IAM screenshots.",
+      "budgetSignal": 650,
+      "momTest": { "pastBehavior": true, "spendConfirmed": true, "concreteCommitment": false },
+      "tags": ["compliance", "soc2", "saas"],
+      "linkedIdeaIds": ["opp-soc2-drift"],
+      "capabilities": [],
+      "needs": []
+    },
+    {
+      "id": "ent-dental-1",
+      "name": "Harbor Dental Group (4 Clinics)",
+      "role": "Buyer",
+      "entityKind": "organization",
+      "location": "Regional US",
+      "corridor": "Healthcare Clinics",
+      "productOrReq": "EDI 835 dental insurance claim denial appeal packet drafting",
+      "status": "Contacted",
+      "painQuote": "Our billing coordinator loses Friday afternoons rewriting rejected crown appeal letters.",
+      "budgetSignal": 450,
+      "momTest": { "pastBehavior": true, "spendConfirmed": false, "concreteCommitment": false },
+      "tags": ["dental", "edi", "billing"],
+      "linkedIdeaIds": ["opp-dental-denials"],
+      "capabilities": [],
+      "needs": []
+    },
+    {
       "id": "ent-cnc-precision",
       "name": "Apex 5-Axis CNC Works",
       "role": "Vendor",
@@ -847,7 +857,9 @@
       "capabilities": [
         { "id": "cap-cpa-audit", "direction": "provides", "category": "compliance", "resourceDomain": "operational", "name": "SOC2 Type II Attestation & Referral Channel", "specs": "Co-branded readiness checklist for Seed startups", "unitPrice": 0, "leadTimeDays": 14 }
       ],
-      "needs": []
+      "needs": [
+        { "id": "need-cpa-drift-portal", "direction": "needs", "category": "compliance", "resourceDomain": "digital", "name": "White-Label Continuous SOC2 & Cloud IAM Drift Portal", "specs": "Client-facing continuous audit posture workspace under $600/mo", "budgetSignal": 600 }
+      ]
     },
     {
       "id": "ent-clearinghouse-edi",
@@ -869,6 +881,26 @@
         { "id": "cap-edi-835", "direction": "provides", "category": "software_api", "resourceDomain": "digital", "name": "EDI 835 Remittance & Appeal Gateway", "specs": "HIPAA BAA included, batch 835 remittance export", "unitPrice": 25, "leadTimeDays": 7 }
       ],
       "needs": []
+    },
+    {
+      "id": "ent-buyer-servo-oem",
+      "name": "Vanguard Servo & Spindle OEM",
+      "role": "Buyer",
+      "entityKind": "organization",
+      "location": "Great Lakes",
+      "corridor": "Precision Industrial QA",
+      "productOrReq": "Needs portable high-frequency vibration calibration test bench and 5-axis CNC aluminum test fixtures for spindle QA.",
+      "priceBand": "$3,500 - $4,800 / rig",
+      "budgetSignal": 4200,
+      "status": "Pain Confirmed",
+      "painQuote": "Sending spindle cartridges out for vibration qualification stalls final QA sign-off by two weeks.",
+      "momTest": { "pastBehavior": true, "spendConfirmed": true, "concreteCommitment": false },
+      "tags": ["hardware", "calibration", "cnc", "machining"],
+      "linkedIdeaIds": [],
+      "capabilities": [],
+      "needs": [
+        { "id": "need-servo-cal-bench", "direction": "needs", "category": "equipment", "resourceDomain": "physical", "name": "High-Frequency Vibration Calibration & 5-Axis CNC Test Rig", "specs": "Portable electrodynamic shaker calibration bench + precision 6061 aluminum test fixtures", "budgetSignal": 4200 }
+      ]
     }
   ],
   "resources": [
@@ -943,7 +975,10 @@
       "isSwappable": true,
       "costEstimate": 600,
       "status": "active",
-      "notes": "First 5 prototype pucks"
+      "paymentTermsDays": 0,
+      "upfrontDepositPct": 50,
+      "billingCadence": "one_time",
+      "notes": "First 5 prototype pucks (50% deposit)"
     },
     {
       "id": "sa-cnc-build",
@@ -958,7 +993,10 @@
       "isSwappable": true,
       "costEstimate": 3200,
       "status": "planned",
-      "notes": "Repeats same vendor from prototype into build stage"
+      "paymentTermsDays": 60,
+      "upfrontDepositPct": 25,
+      "billingCadence": "one_time",
+      "notes": "Repeats same vendor from prototype into build stage (Net-60 balance)"
     },
     {
       "id": "sa-cnc-3pl",
@@ -973,7 +1011,10 @@
       "isSwappable": true,
       "costEstimate": 480,
       "status": "planned",
-      "notes": "SPOF slot until 2nd 3PL is qualified"
+      "paymentTermsDays": 30,
+      "upfrontDepositPct": 0,
+      "billingCadence": "monthly",
+      "notes": "SPOF slot until 2nd 3PL is qualified (Net-30)"
     },
     {
       "id": "sa-cnc-fin",
@@ -988,7 +1029,10 @@
       "isSwappable": true,
       "costEstimate": 0,
       "status": "planned",
-      "notes": "Buffers $6k working capital draw"
+      "paymentTermsDays": 90,
+      "upfrontDepositPct": 0,
+      "billingCadence": "one_time",
+      "notes": "Buffers $6k working capital draw (Net-90 PO facility)"
     },
     {
       "id": "sa-soc2-buyer",
@@ -1002,7 +1046,10 @@
       "isSwappable": false,
       "costEstimate": 0,
       "status": "verified",
-      "notes": "Confirmed pain & $650/mo budget ceiling"
+      "paymentTermsDays": 0,
+      "upfrontDepositPct": 100,
+      "billingCadence": "annual",
+      "notes": "Confirmed pain & $650/mo annual prepay commitment"
     },
     {
       "id": "sa-soc2-cpa",
@@ -1017,7 +1064,10 @@
       "isSwappable": true,
       "costEstimate": 0,
       "status": "planned",
-      "notes": "15% rev-share channel test"
+      "paymentTermsDays": 30,
+      "upfrontDepositPct": 0,
+      "billingCadence": "monthly",
+      "notes": "15% rev-share channel test (Net-30 payout)"
     },
     {
       "id": "sa-dental-clearinghouse",
@@ -1032,7 +1082,10 @@
       "isSwappable": true,
       "costEstimate": 25,
       "status": "active",
-      "notes": "SPOF clearinghouse dependency until 2nd EDI gateway is qualified"
+      "paymentTermsDays": 30,
+      "upfrontDepositPct": 0,
+      "billingCadence": "monthly",
+      "notes": "SPOF clearinghouse dependency until 2nd EDI gateway is qualified (Net-30)"
     },
     {
       "id": "sa-dental-soc2-sub",
@@ -1046,6 +1099,9 @@
       "isSwappable": false,
       "costEstimate": 35,
       "status": "planned",
+      "paymentTermsDays": 0,
+      "upfrontDepositPct": 100,
+      "billingCadence": "monthly",
       "notes": "Composes opp-soc2-drift continuous drift bundle to satisfy clinic vendor security review"
     },
     {
@@ -1060,7 +1116,10 @@
       "isSwappable": false,
       "costEstimate": 0,
       "status": "active",
-      "notes": "Needs EDI 835 denial automation + SOC2 vendor attestation"
+      "paymentTermsDays": 60,
+      "upfrontDepositPct": 20,
+      "billingCadence": "monthly",
+      "notes": "Needs EDI 835 denial automation + SOC2 vendor attestation (20% deposit, Net-60 clinic billing)"
     }
   ],
   "circuitFlows": [
@@ -1076,7 +1135,10 @@
       "label": "CPA Audit Channel Referrals",
       "unitValueUsd": 0,
       "latencyDays": 7,
-      "notes": "Warm audit-partner referral channel feeding Seed SaaS CTOs"
+      "paymentTermsDays": 30,
+      "upfrontDepositPct": 0,
+      "billingCadence": "monthly",
+      "notes": "Warm audit-partner referral channel feeding Seed SaaS CTOs (Net-30 commission)"
     },
     {
       "id": "cf-soc2-cto-deliver",
@@ -1090,6 +1152,9 @@
       "label": "Signed Drift Evidence Bundle",
       "unitValueUsd": 0,
       "latencyDays": 2,
+      "paymentTermsDays": 0,
+      "upfrontDepositPct": 100,
+      "billingCadence": "annual",
       "notes": "Continuous read-only IAM/CI evidence packets delivered in customer VPC"
     },
     {
@@ -1101,10 +1166,13 @@
       "toNodeId": "opp-soc2-drift",
       "flowType": "revenue",
       "stage": "distribution",
-      "label": "Monthly Subscription ($650/mo)",
+      "label": "Annual Prepay Subscription ($650/mo)",
       "unitValueUsd": 650,
       "latencyDays": 1,
-      "notes": "Recurring $650/mo SaaS subscription closing the revenue loop"
+      "paymentTermsDays": 0,
+      "upfrontDepositPct": 100,
+      "billingCadence": "annual",
+      "notes": "Upfront annual SaaS subscription closing the revenue loop with negative working capital"
     },
     {
       "id": "cf-dental-edi-data",
@@ -1118,7 +1186,10 @@
       "label": "EDI 835 Remittance Batch",
       "unitValueUsd": 25,
       "latencyDays": 5,
-      "notes": "Single-source EDI 835 feed from eq-clearinghouse-api"
+      "paymentTermsDays": 30,
+      "upfrontDepositPct": 0,
+      "billingCadence": "monthly",
+      "notes": "Single-source EDI 835 feed from eq-clearinghouse-api (Net-30)"
     },
     {
       "id": "cf-dental-soc2-sub",
@@ -1132,6 +1203,9 @@
       "label": "SOC2 Attestation Module",
       "unitValueUsd": 0,
       "latencyDays": 2,
+      "paymentTermsDays": 0,
+      "upfrontDepositPct": 100,
+      "billingCadence": "monthly",
       "notes": "Reuses opp-soc2-drift output capability for clinic security review"
     },
     {
@@ -1146,6 +1220,9 @@
       "label": "CDT Appeal Packets",
       "unitValueUsd": 0,
       "latencyDays": 2,
+      "paymentTermsDays": 60,
+      "upfrontDepositPct": 20,
+      "billingCadence": "monthly",
       "notes": "De-identified payer-specific appeal letters"
     },
     {
@@ -1157,10 +1234,13 @@
       "toNodeId": "opp-dental-denials",
       "flowType": "revenue",
       "stage": "distribution",
-      "label": "Clinic Subscription ($480/mo)",
+      "label": "Clinic Subscription ($480/mo, Net-60)",
       "unitValueUsd": 480,
       "latencyDays": 1,
-      "notes": "Monthly clinic SaaS subscription"
+      "paymentTermsDays": 60,
+      "upfrontDepositPct": 20,
+      "billingCadence": "monthly",
+      "notes": "Monthly clinic SaaS subscription with 20% deposit and Net-60 clinic billing"
     }
   ]
 }
