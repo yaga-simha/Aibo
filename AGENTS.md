@@ -3,6 +3,7 @@
 This workspace is a local-first **Aibo (Partner #1 · Entrepreneur Brain-to-Business OS)** governed declaratively by `meta/*.json` and persisted in SQLite (`data/aibo.db`).
 
 Deep specifications & contracts:
+- [WIKI.md](WIKI.md) — Complete 12-chapter universal reference manual (architecture, math, UI, Dual-Lane Gemini, Local Gemma, REST API, 20 MCP tools, creative playbooks, known gaps, and troubleshooting).
 - [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) — Complete REST endpoints, SQLite tables, 20 MCP tools (stdio + Streamable HTTP `/mcp`), Dual-Lane Research Queue, exact MCDA/VoI/break-even formulas, and invariants.
 - [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md) — 10 end-to-end recipes for founders and autonomous agents.
 - [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) — Batch JSON onboarding schema & local Gemma CLI workflows.
@@ -25,10 +26,16 @@ Deep specifications & contracts:
    # Or POST /api/gemma/correlate on http://127.0.0.1:8790
    ```
 6. **Dual-Lane Autonomous Research Queue:**
-   - Primary lane (`target_runner="gemini_app"`): jobs are persisted in SQLite (`research_jobs`) and mirrored to `outbox/pending/<job_id>__<slug>.md` + `outbox/QUEUE_INDEX.md`. Results dropped in `inbox/` with matching `job_id` are auto-ingested via `scripts/ingest_research.py`.
+   - Primary lane (`target_runner="gemini_app"`): jobs are persisted in SQLite (`research_jobs`) and mirrored to `research_bridge/outbox/pending/<job_id>__<slug>.md` + `research_bridge/outbox/QUEUE_INDEX.md`. Mount only `research_bridge/` in Gemini Mac App; results dropped in `research_bridge/inbox/` with matching `job_id` are auto-ingested via `scripts/ingest_research.py`.
    - Secondary lane (`target_runner="antigravity"` / `"any"`): Antigravity Scheduled Automation or `python3 scripts/research_worker.py --once` claims jobs via MCP (`aibo_claim_next_research_job`), consults mid-research via `aibo_*` tools, and commits via `aibo_submit_research_result` (Full Auto-Commit with alert badges; NEVER auto-kills an opportunity).
    - Setup & status: `python3 scripts/setup_automation.py --status`
 7. **Preserve Existing Data:** Never delete user thoughts, ideas, notes, buyers, or ledger rows autonomously; hygiene audits attach append-only `DECISION` notes.
+
+## Browser & Display Support Policy
+- **Modern / latest browsers only — zero legacy fallbacks or polyfills** (`@layer`, native `light-dark()`, `color-mix(in oklab, ...)`, `interpolate-size: allow-keywords`, `@starting-style` + `overlay`, `document.startViewTransition()`, `@container`). Do not introduce `@supports not` blocks, JS dialog-exit shims, or vendor-prefixed legacy workarounds.
+- **Primary displays:** 14–17" Retina/2K laptops at 125% scaling (`~1210px`), 21–32" 2K/4K external monitors & 65–70" 4K TVs (`>=1920px`), and 8.3–13" iPads (`744–1024px` portrait). Phone screens (`<=540px`) are optional zero-overflow fallbacks.
+- **Modular Zero-Build CSS (`style.css` + `styles/*.css`):** `style.css` is a 14-line `@layer` + `@import` manifest (`tokens, base, layout, components, charts, views, overlays, responsive, motion`) loading 12 stylesheets under `styles/` (`tokens.css`, `base.css`, `shell.css`, `components.css`, `charts.css`, `view-overview.css`, `view-atlas.css`, `view-tasks-eco.css`, `view-knowledge.css`, `view-telemetry-wiki.css`, `overlays-motion.css`, `responsive.css`). Keep **all** color literals inside `styles/tokens.css` (0 hardcoded hex/rgba in the other 11 files), preserve the `>= 11px` `--text-2xs` floor (zero inline `<11px` text), preserve `::details-content` smooth disclosure drawers (`.dossier-drawer`, `.telemetry-drawer`, `.limits-leverage-drawer`, `.graveyard-details`, `.atlas-insp-more`, `.thought-composer-more`), and enforce WCAG 2.1 AA contrast (`>=4.5:1` text/accents, `>=3.0:1` `--border-control`).
+- **Vector Icon Kit (`icons.js`):** Zero-dependency UMD 50-icon Lucide-style 24×24 stroke SVG kit (`window.AiboIcons` & `module.exports`, Node `vm`-safe). Use `AiboIcons?.svg(name, { size, className })` instead of raw OS emojis across `index.html` and all UI JS modules (verified by `tests/test_ui_contracts.mjs`).
 
 ## Quick Verification
 ```bash

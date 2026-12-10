@@ -123,7 +123,7 @@ def get_automation_status() -> dict[str, Any]:
     sidecar_cron = str((sidecar_obj.get("args") or [""])[0]) if isinstance(sidecar_obj.get("args"), list) else ""
 
     plist_installed = _launchd_plist_path().is_file()
-    outbox_dir = APP_DIR / "outbox" / "pending"
+    outbox_dir = APP_DIR / "research_bridge" / "outbox" / "pending"
     outbox_pending = len(list(outbox_dir.glob("*.md"))) if outbox_dir.is_dir() else 0
 
     return {
@@ -145,6 +145,7 @@ def get_automation_status() -> dict[str, Any]:
             "label": LAUNCHD_LABEL,
             "installed": plist_installed,
         },
+        "bridgeDir": "research_bridge",
         "outboxPendingFiles": outbox_pending,
     }
 

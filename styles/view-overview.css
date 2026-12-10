@@ -1,0 +1,668 @@
+/* ==================== EXECUTIVE COCKPIT LEFT STACK ==================== */
+.overview-left-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ==================== KPI STRIP + C2 SPARKLINES ==================== */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.kpi-tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  transition: border-color var(--dur-fast) var(--ease-g2);
+}
+
+.kpi-tile:hover {
+  border-color: var(--border-strong);
+}
+
+.kpi-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.kpi-label {
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  letter-spacing: 0.06em;
+}
+
+.kpi-tag {
+  font-size: var(--text-2xs);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  color: var(--cyan);
+}
+
+.kpi-val {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.kpi-meta {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+/* ==================== PHASE STEPPER ==================== */
+.phase-stepper {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.phase-node {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 11px;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color var(--dur-fast) var(--ease-g2), transform var(--dur-fast) var(--ease-g2);
+}
+
+.phase-node:hover {
+  border-color: var(--cyan);
+  transform: translateY(-1px);
+}
+
+.phase-node.phase-done {
+  border-top: 2px solid var(--emerald);
+}
+
+.phase-node.phase-active {
+  border-top: 2px solid var(--cyan);
+  border-color: var(--cyan-border);
+}
+
+.phase-node-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.phase-node-name {
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.phase-node-metric {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+/* VECTOR ACTION LIST */
+.vector-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vector-list li {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--cyan);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  font-size: var(--text-sm);
+}
+
+.vector-list strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  margin-bottom: 2px;
+}
+
+.vector-list span {
+  color: var(--muted);
+}
+
+/* ==================== V3.4 HARNESS, RISKS, MOM-TEST & COHERENCE AUDIT ==================== */
+.harness-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.harness-cell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--text-xs);
+}
+
+.harness-cell.warn {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+
+.harness-k { color: var(--muted); }
+.harness-v { color: var(--ink); font-weight: 600; }
+
+.exec-brief-panel {
+  border-top: 2px solid var(--cyan);
+}
+
+.exec-brief-prose {
+  font-size: var(--text-md);
+  line-height: 1.65;
+  color: var(--ink);
+  margin: 0;
+}
+
+.exec-brief-subblock + .exec-brief-subblock {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.exec-brief-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+/* INTERACTIVE MATRIX & 6D CLUSTER POLISH */
+.ov-matrix-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.zoom-group {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+
+.ov-hover-bar {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  min-height: 32px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+
+/* === CO-PILOT OPERATING CONTRACT & HONEST LIMITS PANEL === */
+.copilot-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.copilot-wedge-strip {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--cyan);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.copilot-wedge-strip strong {
+  color: var(--cyan);
+}
+
+.copilot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.copilot-card {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copilot-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+
+.copilot-card-title {
+  font-size: var(--text-md);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.copilot-card-role {
+  font-size: var(--text-2xs);
+  color: var(--cyan);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.copilot-subhead {
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-top: 2px;
+}
+
+.copilot-subhead.can {
+  color: var(--emerald);
+}
+
+.copilot-subhead.limits {
+  color: var(--amber);
+}
+
+.copilot-list,
+.copilot-limit-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.copilot-list li,
+.copilot-limit-list li {
+  margin-bottom: 4px;
+}
+
+.copilot-limit-list {
+  color: var(--ink);
+}
+
+/* ==================== NEXT-BEST ACTION CATEGORY BAR & CARDS ==================== */
+.nba-cat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.nba-cat-bar:empty {
+  display: none;
+}
+
+.nba-cat-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-g2), border-color var(--dur-fast) var(--ease-g2), color var(--dur-fast) var(--ease-g2);
+}
+
+.nba-cat-filter-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+
+.nba-cat-filter-btn.is-active {
+  background: var(--cyan-soft);
+  border-color: var(--cyan-border);
+  color: var(--cyan);
+}
+
+.nba-cat-filter-btn.nba-cat-research.is-active {
+  background: var(--ai-soft);
+  border-color: var(--ai-border);
+  color: var(--ai-accent);
+}
+
+.nba-cat-filter-btn.nba-cat-reachout.is-active {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+}
+
+.nba-cat-filter-btn.nba-cat-decide.is-active {
+  background: var(--crimson-soft);
+  border-color: var(--crimson-border);
+  color: var(--crimson);
+}
+
+.nba-cat-count {
+  font-size: var(--text-2xs);
+  opacity: 0.78;
+}
+
+.nba-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nba-cat-pill.nba-cat-research {
+  background: var(--ai-soft);
+  border-color: var(--ai-border);
+  color: var(--ai-accent);
+}
+
+.nba-cat-pill.nba-cat-reachout {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+}
+
+.nba-cat-pill.nba-cat-decide {
+  background: var(--crimson-soft);
+  border-color: var(--crimson-border);
+  color: var(--crimson);
+}
+
+.nba-rank-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nba-status-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.nba-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.nba-status-dot.is-crimson {
+  background: var(--crimson);
+}
+
+.nba-status-dot.is-amber {
+  background: var(--amber);
+}
+
+.nba-status-dot.is-emerald {
+  background: var(--emerald);
+}
+
+.vector-list li.nba-card,
+.nba-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: 0 1px 2px var(--shadow-color-sm);
+  transition: border-color var(--dur-fast) var(--ease-g2), box-shadow var(--dur-fast) var(--ease-g2);
+}
+
+.vector-list li.nba-card:hover,
+.nba-card:hover {
+  border-color: var(--border-strong);
+}
+
+.nba-card.is-dimmed {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.nba-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nba-idea-link {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  padding: 0;
+}
+
+.nba-idea-link:hover {
+  color: var(--cyan);
+}
+
+.nba-claim {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.48;
+}
+
+.nba-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.nba-card-actions .btn-sm {
+  padding: 4px 8px;
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
+.nba-card-actions .btn-danger {
+  background: transparent;
+  color: var(--crimson);
+  border-color: var(--crimson-border);
+}
+
+.nba-card-actions .btn-danger:hover {
+  background: var(--crimson-soft);
+  border-color: var(--crimson);
+  filter: none;
+}
+
+.kpi-strip-sleek .kpi-tile {
+  padding: 11px 14px 8px;
+}
+
+.kpi-strip-sleek .kpi-val {
+  font-size: clamp(1.1rem, 1rem + 0.35vw, 1.3rem);
+}
+
+.kpi-strip-sleek .sparkline-svg {
+  height: 26px;
+  opacity: 0.78;
+}
+
+.more-telemetry-drawer {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+}
+
+.more-telemetry-drawer > summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--muted);
+  list-style: none;
+}
+
+.more-telemetry-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+
+.more-telemetry-drawer > summary > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.more-telemetry-drawer > summary > span:first-child::before {
+  content: "▸";
+  display: inline-block;
+  color: var(--cyan);
+  transition: transform var(--dur-fast) var(--ease-g2);
+}
+
+.more-telemetry-drawer[open] > summary > span:first-child::before {
+  transform: rotate(90deg);
+}
+
+.more-telemetry-drawer[open] > summary {
+  color: var(--ink);
+  margin-bottom: 10px;
+}
+
+@media (min-width: 1120px) {
+  #tab-dashboard .ov-parallel-bar {
+    flex-wrap: nowrap;
+  }
+
+  #tab-dashboard .ov-parallel-bar:has(.ov-range-mini:not(.hidden)) {
+    flex-wrap: wrap;
+  }
+}
+
+/* ==================== OVERVIEW DASHBOARD LAYOUT ==================== */
+#tab-dashboard .section-head-compact {
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+}
+
+#tab-dashboard .grid-main-side {
+  margin-top: 8px;
+  gap: 14px;
+  align-items: start;
+}
+
+#tab-dashboard .grid-main-side > .panel,
+#tab-dashboard .overview-left-stack > .panel {
+  padding: 12px 14px;
+}
+
+#tab-dashboard .grid-main-side .panel-head {
+  margin-bottom: 8px;
+}
+
+#tab-dashboard .ov-hover-bar {
+  margin-top: 6px;
+  padding: 5px 10px;
+  min-height: 28px;
+}
+
+#tab-dashboard .overview-left-stack .kpi-strip-sleek {
+  margin-top: 0;
+  gap: 10px;
+}
+
+#tab-dashboard .kpi-strip-sleek {
+  margin-top: 10px;
+  gap: 10px;
+}
+
+#tab-dashboard .kpi-strip-sleek .kpi-tile {
+  padding: 9px 12px 7px;
+}
+
+#tab-dashboard .kpi-strip-sleek .sparkline-svg {
+  height: 22px;
+  margin-top: 4px;
+}
+
+/* Balanced 2x2 KPI strip inside the left stack on 14" laptops @ 125% (1120px-1359px); 4-up at >=1360px */
+@media (min-width: 1120px) and (max-width: 1359px) {
+  #tab-dashboard .overview-left-stack #dashKpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

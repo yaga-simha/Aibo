@@ -37,10 +37,10 @@
 
   function categoryLabel(cat) {
     const c = String(cat || "component").toLowerCase();
-    if (c === "equipment") return "EQUIPMENT";
-    if (c === "raw_material") return "RAW_MATERIAL";
-    if (c === "working_capital") return "WORKING_CAPITAL";
-    return "COMPONENT";
+    if (c === "equipment") return "Equipment";
+    if (c === "raw_material") return "Raw Material";
+    if (c === "working_capital") return "Working Capital";
+    return "Component";
   }
 
   function categoryTone(cat) {
@@ -220,9 +220,9 @@
         ? engine.normalizeIdeaResources(c)
         : { capexItems: [], bomItems: [], workingCapitalItems: [] };
       const groups = [
-        ["CAPEX", norm.capexItems],
-        ["BOM", norm.bomItems],
-        ["WORKING_CAPITAL", norm.workingCapitalItems]
+        ["CapEx", norm.capexItems],
+        ["BoM", norm.bomItems],
+        ["Working Capital", norm.workingCapitalItems]
       ];
       let matchedAny = false;
       for (const [grpLabel, items] of groups) {
@@ -245,7 +245,7 @@
         rows.push({
           candidate: c,
           variantName: resource.name,
-          expenseGroup: "LINKED",
+          expenseGroup: "Linked",
           qty: 1,
           unit: resource.unit || "pcs",
           unitCost: resource.unitCost || 0,
@@ -382,7 +382,7 @@
           const variantsHtml = hasMultiVariants
             ? `
               <details class="res-variants-box mt-8" open>
-                <summary class="mono">COLLAPSED VARIANTS (${selectedResource.variantCount} SKUs · ${formatPriceRange(selectedResource, ctx.formatCurrency)})</summary>
+                <summary class="mono">Grouped Variants (${selectedResource.variantCount} SKUs · ${formatPriceRange(selectedResource, ctx.formatCurrency)})</summary>
                 <div class="res-variants-list mt-8">
                   ${selectedResource.variants
                     .map(
@@ -398,34 +398,34 @@
                 <div>
                   <div class="chip-grid">
                     <span class="mono-tag ${categoryTone(selectedResource.category)}">${categoryLabel(selectedResource.category)}</span>
-                    ${hasMultiVariants ? `<span class="mono-tag tag-cyan">${selectedResource.variantCount} VARIANTS</span>` : ""}
-                    <span class="mono-tag ${depBadgeTone(selectedResource.dependentCount)} dep-count-badge">${selectedResource.dependentCount} ${selectedResource.dependentCount === 1 ? "PROJECT" : "PROJECTS"}</span>
-                    <span class="mono-tag">${selectedResource.salvageable ? "SALVAGEABLE" : "CONSUMABLE"}</span>
+                    ${hasMultiVariants ? `<span class="mono-tag tag-cyan">${selectedResource.variantCount} Variants</span>` : ""}
+                    <span class="mono-tag ${depBadgeTone(selectedResource.dependentCount)} dep-count-badge">${selectedResource.dependentCount} ${selectedResource.dependentCount === 1 ? "Project" : "Projects"}</span>
+                    <span class="mono-tag">${selectedResource.salvageable ? "Salvageable" : "Consumable"}</span>
                     <span class="mono-dim">${ctx.escapeHtml(selectedResource.id)}</span>
                   </div>
                   <h2 class="mt-8">${ctx.escapeHtml(selectedResource.name)}</h2>
                   <p class="panel-sub">${ctx.escapeHtml(selectedResource.spec || "No spec recorded")} · Price ${formatPriceRange(selectedResource, ctx.formatCurrency)} / ${ctx.escapeHtml(selectedResource.unit || "pcs")}${selectedResource.supplierHint ? ` · Supplier: ${ctx.escapeHtml(selectedResource.supplierHint)}` : ""}</p>
                 </div>
                 <div class="head-actions">
-                  ${safeSrc ? `<a class="btn btn-sm btn-ghost mono" href="${ctx.escapeHtml(safeSrc)}" target="_blank" rel="noopener noreferrer">SOURCE_URL ↗</a>` : ""}
-                  <button type="button" class="btn btn-sm btn-ghost mono" id="resCloseDrilldownBtn">CLOSE_DRILLDOWN</button>
+                  ${safeSrc ? `<a class="btn btn-sm btn-ghost mono" href="${ctx.escapeHtml(safeSrc)}" target="_blank" rel="noopener noreferrer">Source Link ↗</a>` : ""}
+                  <button type="button" class="btn btn-sm btn-ghost mono" id="resCloseDrilldownBtn">Close Drill-Down</button>
                 </div>
               </div>
               ${variantsHtml}
-              ${selectedResource.notes ? `<div class="kv-box mt-8"><span class="kv-k">PROCUREMENT / ENGINEERING NOTES</span>${ctx.escapeHtml(selectedResource.notes)}</div>` : ""}
+              ${selectedResource.notes ? `<div class="kv-box mt-8"><span class="kv-k">Procurement &amp; Engineering Notes</span>${ctx.escapeHtml(selectedResource.notes)}</div>` : ""}
               <div tabindex="0" role="region" aria-label="Dependent Projects for ${ctx.escapeHtml(selectedResource.name)}" class="table-wrapper mt-12">
                 <table class="data-table expense-table">
                   <thead>
                     <tr>
-                      <th scope="col">DEPENDENT IDEA</th>
-                      <th scope="col">TRACK</th>
-                      <th scope="col">STATUS</th>
-                      <th scope="col">LIMITS</th>
-                      <th scope="col">USAGE GROUP</th>
-                      <th scope="col">QTY</th>
-                      <th scope="col">UNIT COST (${ctx.escapeHtml(ctx.currencySymbol || "$")})</th>
-                      <th scope="col">LINE TOTAL (${ctx.escapeHtml(ctx.currencySymbol || "$")})</th>
-                      <th scope="col">ACT</th>
+                      <th scope="col">Dependent Idea</th>
+                      <th scope="col">Track</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Limits</th>
+                      <th scope="col">Usage Group</th>
+                      <th scope="col">Qty</th>
+                      <th scope="col">Unit Cost (${ctx.escapeHtml(ctx.currencySymbol || "$")})</th>
+                      <th scope="col">Line Total (${ctx.escapeHtml(ctx.currencySymbol || "$")})</th>
+                      <th scope="col">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -433,26 +433,28 @@
                       .map((dr) => {
                         const c = dr.candidate;
                         const ev = evalMap.get(c.id);
-                        const rSt = (c.reviewStatus || "inbox").toUpperCase();
+                        const rStRaw = String(c.reviewStatus || "inbox").toLowerCase();
+                        const rSt = rStRaw.charAt(0).toUpperCase() + rStRaw.slice(1);
                         const lim = ev?.limitStatus || c.limitStatus || "IN_LIMITS";
+                        const limLabel = lim === "OUT_OF_LIMITS" ? "Out of Limits" : "In Limits";
                         return `
                           <tr>
-                            <td data-label="IDEA"><strong>${ctx.escapeHtml(c.name)}</strong>${hasMultiVariants && dr.variantName ? `<div class="task-sub">Variant: ${ctx.escapeHtml(dr.variantName)}</div>` : ""}</td>
-                            <td data-label="TRACK"><span class="mono-tag">${ctx.escapeHtml((c.track || "General").toUpperCase())}</span></td>
-                            <td data-label="STATUS"><span class="mono-tag ${rSt === "SHORTLISTED" ? "tag-emerald" : rSt === "DISMISSED" ? "tag-crimson" : "tag-cyan"}">${ctx.escapeHtml(rSt)}</span></td>
-                            <td data-label="LIMITS"><span class="mono-tag ${lim === "OUT_OF_LIMITS" ? "tag-crimson" : "tag-emerald"}">${ctx.escapeHtml(lim)}</span></td>
-                            <td data-label="GROUP"><span class="mono-tag">${ctx.escapeHtml(dr.expenseGroup)}</span></td>
-                            <td data-label="QTY" class="mono">${dr.qty} ${ctx.escapeHtml(dr.unit || "pcs")}</td>
-                            <td data-label="UNIT_COST" class="mono">${ctx.formatCurrency(dr.unitCost)}</td>
-                            <td data-label="LINE_TOTAL" class="mono"><strong>${ctx.formatCurrency(dr.lineTotal)}</strong></td>
-                            <td data-label="ACT"><a class="btn btn-sm btn-primary mono" href="#/ideas/${encodeURIComponent(c.id)}">OPEN WORKSPACE →</a></td>
+                            <td data-label="Idea"><strong>${ctx.escapeHtml(c.name)}</strong>${hasMultiVariants && dr.variantName ? `<div class="task-sub">Variant: ${ctx.escapeHtml(dr.variantName)}</div>` : ""}</td>
+                            <td data-label="Track"><span class="mono-tag">${ctx.escapeHtml(c.track || "General")}</span></td>
+                            <td data-label="Status"><span class="mono-tag ${rStRaw === "shortlisted" ? "tag-emerald" : rStRaw === "dismissed" ? "tag-crimson" : "tag-cyan"}">${ctx.escapeHtml(rSt)}</span></td>
+                            <td data-label="Limits"><span class="mono-tag ${lim === "OUT_OF_LIMITS" ? "tag-crimson" : "tag-emerald"}">${ctx.escapeHtml(limLabel)}</span></td>
+                            <td data-label="Group"><span class="mono-tag">${ctx.escapeHtml(dr.expenseGroup)}</span></td>
+                            <td data-label="Qty" class="mono">${dr.qty} ${ctx.escapeHtml(dr.unit || "pcs")}</td>
+                            <td data-label="Unit Cost" class="mono">${ctx.formatCurrency(dr.unitCost)}</td>
+                            <td data-label="Line Total" class="mono"><strong>${ctx.formatCurrency(dr.lineTotal)}</strong></td>
+                            <td data-label="Actions"><a class="btn btn-sm btn-primary mono res-drilldown-btn" href="#/ideas/${encodeURIComponent(c.id)}">Open Workspace →</a></td>
                           </tr>`;
                       })
                       .join("")}
                   </tbody>
                 </table>
               </div>
-              ${hiddenDepCount > 0 ? `<div class="mt-8"><button type="button" class="btn btn-sm btn-ghost mono" id="resDrillShowMoreBtn">SHOW MORE (+${Math.min(50, hiddenDepCount)} OF ${hiddenDepCount} PROJECTS)</button></div>` : ""}
+              ${hiddenDepCount > 0 ? `<div class="mt-8"><button type="button" class="btn btn-sm btn-ghost mono" id="resDrillShowMoreBtn">Show More (+${Math.min(50, hiddenDepCount)} of ${hiddenDepCount} projects)</button></div>` : ""}
             </section>`;
         })()
       : `<section class="panel res-drilldown-panel hidden mt-12" id="resDrilldownPanel"></section>`;
@@ -461,11 +463,11 @@
       ? `
         <div class="legacy-fallback-banner mt-12" role="status">
           <div>
-            <span class="mono-tag tag-cyan">LEGACY_CORPUS_BACKFILL_PENDING</span>
-            <strong class="ml-8">0 NORMALIZED RESOURCES ITEMIZED YET</strong>
+            <span class="mono-tag tag-cyan">Legacy Backfill Pending</span>
+            <strong class="ml-8">0 Normalized Resources Itemized Yet</strong>
             <p class="panel-sub mt-8">All ${candidates.length} existing ideas currently use aggregate <code>econ</code> values (<code>${legacyBackfillCount}</code> ideas queued for future backfill). New Gemini research batches and backfills will automatically populate normalized equipment, raw materials, and components here with cross-project dependency counts.</p>
           </div>
-          <a class="btn btn-sm btn-ghost mono" href="#/ideas">BROWSE IDEA ATLAS →</a>
+          <a class="btn btn-sm btn-ghost mono" href="#/ideas">Browse Idea Atlas →</a>
         </div>`
       : "";
 
@@ -476,103 +478,111 @@
           .map((res) => {
             const ub = res.usageBreakdown || {};
             const usagePills = [
-              ub.capexCount > 0 ? `<span class="mono-tag tag-amber">CAPEX (${ub.capexCount})</span>` : "",
-              ub.bomCount > 0 ? `<span class="mono-tag tag-cyan">BOM (${ub.bomCount})</span>` : "",
+              ub.capexCount > 0 ? `<span class="mono-tag tag-amber">CapEx (${ub.capexCount})</span>` : "",
+              ub.bomCount > 0 ? `<span class="mono-tag tag-cyan">BoM (${ub.bomCount})</span>` : "",
               ub.workingCapitalCount > 0 ? `<span class="mono-tag tag-meta">WC (${ub.workingCapitalCount})</span>` : ""
             ]
               .filter(Boolean)
               .join(" ");
             const depIds = res.dependentIdeaIds || [];
+            const depCands = depIds.map((iid) => candMap.get(iid)).filter(Boolean);
+            const Eng = root.VentureEngine;
+            const allNonHw = depCands.length > 0 && Eng && typeof Eng.classifyIdeaTrack === "function" && depCands.every((c) => Eng.classifyIdeaTrack(c) !== "hardware");
+            const allService = allNonHw && depCands.every((c) => Eng.classifyIdeaTrack(c) === "service");
+            const rawUnit = String(res.unit || "pcs").trim();
+            const displayUnit = (allNonHw && rawUnit.toLowerCase() === "pcs")
+              ? (res.category === "equipment" ? "setup" : res.category === "working_capital" ? "reserve" : (allService ? "cli/mo" : "acct/mo"))
+              : rawUnit;
             const inlineChips = depIds
               .slice(0, 6)
               .map((iid) => {
                 const c = candMap.get(iid);
-                const shortCode = c ? c.name.split("·")[0].trim().slice(0, 24) : iid;
-                return `<a class="mono-tag tag-cyan" href="#/ideas/${encodeURIComponent(iid)}" title="${ctx.escapeHtml(c?.name || iid)}">${ctx.escapeHtml(shortCode)}</a>`;
+                const fullShort = c ? c.name.split("·")[0].trim() : iid;
+                return `<a class="mono-tag tag-cyan res-idea-chip" href="#/ideas/${encodeURIComponent(iid)}" title="${ctx.escapeHtml(c?.name || iid)}">${ctx.escapeHtml(fullShort)}</a>`;
               })
               .join(" ");
             const moreCount = Math.max(0, depIds.length - 6);
             const isSel = selectedResource && selectedResource.id === res.id;
             const variantBadge = res.isFamilyGroup && (res.variantCount || 1) > 1
-              ? ` <span class="mono-tag tag-cyan res-family-badge">${res.variantCount} VARIANTS</span>`
+              ? ` <span class="mono-tag tag-cyan res-family-badge">${res.variantCount} Variants</span>`
               : "";
             const priceText = formatPriceRange(res, ctx.formatCurrency);
 
             return `
               <tr class="${isSel ? "res-row-selected" : ""}" data-res-row="${ctx.escapeHtml(res.id)}">
-                <td data-label="RESOURCE">
+                <td data-label="Resource">
                   <strong>${ctx.escapeHtml(res.name)}</strong>${variantBadge}
                   <div class="task-sub">${ctx.escapeHtml(res.spec || "—")}${res.supplierHint ? ` · ${ctx.escapeHtml(res.supplierHint)}` : ""}</div>
                 </td>
-                <td data-label="CATEGORY">
+                <td data-label="Category">
                   <span class="mono-tag ${categoryTone(res.category)}">${categoryLabel(res.category)}</span>
                 </td>
-                <td data-label="USAGE">
+                <td data-label="Usage">
                   <div class="chip-grid">${usagePills || `<span class="mono-dim">—</span>`}</div>
                 </td>
-                <td data-label="UNIT_COST" class="mono">
+                <td data-label="Unit Cost" class="mono">
                   ${priceText}
-                  <div class="task-sub">/ ${ctx.escapeHtml(res.unit || "pcs")}</div>
+                  <div class="task-sub">/ ${ctx.escapeHtml(displayUnit)}</div>
                 </td>
-                <td data-label="DEPENDENT_PROJECTS" class="mono">
-                  <span class="mono-tag dep-count-badge ${depBadgeTone(res.dependentCount)}">${res.dependentCount} ${res.dependentCount === 1 ? "PROJECT" : "PROJECTS"}</span>
+                <td data-label="Dependent Projects" class="mono">
+                  <span class="mono-tag dep-count-badge ${depBadgeTone(res.dependentCount)}">${res.dependentCount} ${res.dependentCount === 1 ? "Project" : "Projects"}</span>
                 </td>
-                <td data-label="LINKED_IDEAS">
+                <td data-label="Linked Ideas">
                   <div class="chip-grid">
                     ${inlineChips || `<span class="mono-dim">—</span>`}
                     ${moreCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost mono" data-res-drill="${ctx.escapeHtml(res.id)}">+${moreCount} more</button>` : ""}
                   </div>
                 </td>
-                <td data-label="ACTIONS">
-                  <button type="button" class="btn btn-sm ${isSel ? "btn-primary" : "btn-ghost"} mono" data-res-drill="${ctx.escapeHtml(res.id)}">${isSel ? "SELECTED" : "DRILL_DOWN"}</button>
+                <td data-label="Actions">
+                  <button type="button" class="btn btn-sm ${isSel ? "btn-primary" : "btn-ghost"} mono res-drilldown-btn" style="white-space:nowrap" data-res-drill="${ctx.escapeHtml(res.id)}">${isSel ? "Selected" : "Drill Down"}</button>
                 </td>
               </tr>`;
           })
           .join("")
-      : `<tr><td colspan="7" class="mono-dim">${allResources.length === 0 ? "0 NORMALIZED RESOURCES POPULATED YET — LEGACY IDEAS USE AGGREGATE ECON FALLBACKS." : "NO_MATCHING_RESOURCES // ADJUST CATEGORY, USAGE, OR SEARCH FILTERS"}</td></tr>`;
+      : `<tr><td colspan="7" class="mono-dim">${allResources.length === 0 ? "0 normalized resources populated yet — legacy ideas use aggregate econ fallbacks." : "No matching resources — adjust category, usage, or search filters"}</td></tr>`;
 
     host.innerHTML = `
       <div class="section-head">
         <div>
-          <div class="eyebrow mono">SYS.03R // CROSS-PROJECT RESOURCE REPOSITORY · COMPONENTS, RAW MATERIALS &amp; EQUIPMENT</div>
+          <div class="eyebrow mono">Resources // Cross-Project Dependency Map</div>
           <h1 id="resourcesHeading" tabindex="-1">Resource Repository &amp; Dependency Map</h1>
         </div>
         <div class="head-actions">
-          <a class="btn btn-ghost mono" href="#/ideas">← IDEA_ATLAS</a>
-          <a class="btn btn-ghost mono" href="#/ecosystem">ECOSYSTEM →</a>
+          <a class="btn btn-ghost mono" href="#/ideas">← Idea Atlas</a>
+          <a class="btn btn-ghost mono" href="#/ecosystem">Ecosystem →</a>
         </div>
       </div>
 
       <div class="harness-strip res-kpi-strip" id="resKpiStrip">
         <div class="harness-cell">
-          <span class="harness-k mono">${localState.groupByFamily ? "RESOURCE_FAMILIES" : "NORMALIZED_RESOURCES"}</span>
-          <span class="harness-v mono">${displayResources.length}${localState.groupByFamily ? ` FAMILIES (FROM ${allResources.length} SKUs · ${multiVariantFamCount} MERGED)` : ` · Eq ${eqCount} / Mat ${matCount} / Comp ${compCount} / WC ${wcCount}`}</span>
+          <span class="harness-k mono">${localState.groupByFamily ? "Resource Families" : "Normalized Resources"}</span>
+          <span class="harness-v mono">${displayResources.length}${localState.groupByFamily ? ` families (from ${allResources.length} SKUs · ${multiVariantFamCount} merged)` : ` · Eq ${eqCount} / Mat ${matCount} / Comp ${compCount} / WC ${wcCount}`}</span>
         </div>
         <div class="harness-cell ${sharedCount > 0 ? "" : "warn"}">
-          <span class="harness-k mono">SHARED_LEVERAGE (&gt;=2 PROJECTS)</span>
-          <span class="harness-v mono">${sharedCount} SHARED (${displayResources.length ? Math.round((sharedCount / displayResources.length) * 100) : 0}%${localState.groupByFamily ? " OF FAMILIES" : ""})</span>
+          <span class="harness-k mono">Shared Leverage (&ge;2 Projects)</span>
+          <span class="harness-v mono">${sharedCount} shared (${displayResources.length ? Math.round((sharedCount / displayResources.length) * 100) : 0}%${localState.groupByFamily ? " of families" : ""})</span>
         </div>
         <div class="harness-cell">
-          <span class="harness-k mono">ITEMIZED_IDEAS_COVERAGE</span>
-          <span class="harness-v mono">${itemizedIdeasCount} / ${candidates.length} IDEAS · ${legacyBackfillCount} BACKFILL</span>
+          <span class="harness-k mono">Itemized Ideas Coverage</span>
+          <span class="harness-v mono">${itemizedIdeasCount} / ${candidates.length} ideas · ${legacyBackfillCount} backfill</span>
         </div>
         <div class="harness-cell">
-          <span class="harness-k mono">${localState.groupByFamily ? "TOP_SHARED_FAMILY" : "TOP_SHARED_RESOURCE"}</span>
-          <span class="harness-v mono">${topResource ? `${ctx.escapeHtml(topResource.name.slice(0, 24))} (${topResource.dependentCount} proj${topResource.variantCount > 1 ? ` · ${topResource.variantCount}v` : ""})` : "NONE YET"}</span>
+          <span class="harness-k mono">${localState.groupByFamily ? "Top Shared Family" : "Top Shared Resource"}</span>
+          <span class="harness-v mono eco-kpi-ellipsis" title="${sharedCount > 0 && topResource ? ctx.escapeHtml(topResource.name) : "None yet (0 shared)"}">${sharedCount > 0 && topResource ? `${ctx.escapeHtml(topResource.name)} (${topResource.dependentCount} proj${topResource.variantCount > 1 ? ` · ${topResource.variantCount}v` : ""})` : "None yet (0 shared)"}</span>
         </div>
       </div>
 
       <details class="view-guide mt-12">
         <summary>
-          <span class="view-guide-title">RESOURCES_GUIDE // Cross-Project Deduplication, Taxonomies &amp; Dependency Leverage</span>
-          <span class="mono-dim">HOW TO USE</span>
+          <span class="view-guide-title">Resources Guide — Cross-Project Deduplication, Taxonomies &amp; Dependency Leverage</span>
+          <span class="mono-dim">How to Use</span>
         </summary>
         <div class="view-guide-body">
           <div class="guide-grid">
-            <div class="guide-item"><strong>1. NORMALIZED CROSS-PROJECT KEYS</strong>Each line item is deterministically normalized to a canonical <code>res-&lt;slug&gt;</code> key (<code>category::clean_name</code>) so identically named PSUs, sensors, enclosures, or bench tools across ideas merge into one record.</div>
-            <div class="guide-item"><strong>2. CATEGORY &amp; EXPENSE TAXONOMY</strong><code>EQUIPMENT</code> tracks reusable one-time CapEx assets; <code>RAW_MATERIAL</code> and <code>COMPONENT</code> track recurring per-unit BoM inputs; <code>WORKING_CAPITAL</code> tracks initial pilot inventory buffers.</div>
-            <div class="guide-item"><strong>3. DEPENDENT_PROJECTS LEVERAGE</strong>Resources used by <code>&gt;=2 PROJECTS</code> highlight bulk-procurement, shared tooling, and common OTS building blocks that de-risk multiple ideas at once.</div>
-            <div class="guide-item"><strong>4. DRILL-DOWN &amp; BACKFILL</strong>Click <code>DRILL_DOWN</code> on any row to inspect all dependent ideas, quantities, and unit costs, or jump directly to any Idea Workbench.</div>
+            <div class="guide-item"><strong>1. Normalized Cross-Project Keys</strong>Each line item is deterministically normalized to a canonical <code>res-&lt;slug&gt;</code> key (<code>category::clean_name</code>) so identically named PSUs, sensors, enclosures, or bench tools across ideas merge into one record.</div>
+            <div class="guide-item"><strong>2. Category &amp; Expense Taxonomy</strong><code>Equipment</code> tracks reusable one-time CapEx assets; <code>Raw Material</code> and <code>Component</code> track recurring per-unit BoM inputs; <code>Working Capital</code> tracks initial pilot inventory buffers.</div>
+            <div class="guide-item"><strong>3. Dependent Projects Leverage</strong>Resources used by <code>&gt;=2 Projects</code> highlight bulk-procurement, shared tooling, and common OTS building blocks that de-risk multiple ideas at once.</div>
+            <div class="guide-item"><strong>4. Drill-Down &amp; Backfill</strong>Click <code>Drill Down</code> on any row to inspect all dependent ideas, quantities, and unit costs, or jump directly to any Idea Workbench.</div>
           </div>
         </div>
       </details>
@@ -580,30 +590,38 @@
       ${emptyBannerHtml}
 
       <div class="toolbar mt-12">
-        <div class="filter-group" id="resCatPills" role="group" aria-label="Filter by resource category">
-          <button type="button" class="filter-btn ${localState.categoryFilter === "all" ? "active" : ""} mono" data-res-cat="all">ALL</button>
-          <button type="button" class="filter-btn ${localState.categoryFilter === "equipment" ? "active" : ""} mono" data-res-cat="equipment">EQUIPMENT</button>
-          <button type="button" class="filter-btn ${localState.categoryFilter === "raw_material" ? "active" : ""} mono" data-res-cat="raw_material">RAW_MATERIAL</button>
-          <button type="button" class="filter-btn ${localState.categoryFilter === "component" ? "active" : ""} mono" data-res-cat="component">COMPONENT</button>
-          <button type="button" class="filter-btn ${localState.categoryFilter === "working_capital" ? "active" : ""} mono" data-res-cat="working_capital">WORKING_CAPITAL</button>
+        <div class="filter-group" role="group" aria-label="Filter resources">
+          <label class="select-field mono">
+            <span>Category</span>
+            <select id="resCatSelect" aria-label="Filter by resource category">
+              <option value="all"${localState.categoryFilter === "all" ? " selected" : ""}>All Categories</option>
+              <option value="equipment"${localState.categoryFilter === "equipment" ? " selected" : ""}>Equipment</option>
+              <option value="raw_material"${localState.categoryFilter === "raw_material" ? " selected" : ""}>Raw Material</option>
+              <option value="component"${localState.categoryFilter === "component" ? " selected" : ""}>Component</option>
+              <option value="working_capital"${localState.categoryFilter === "working_capital" ? " selected" : ""}>Working Capital</option>
+            </select>
+          </label>
+          <label class="select-field mono">
+            <span>Usage</span>
+            <select id="resUsageSelect" aria-label="Filter by expense usage">
+              <option value="all"${localState.usageFilter === "all" ? " selected" : ""}>All Usage</option>
+              <option value="capex"${localState.usageFilter === "capex" ? " selected" : ""}>CapEx</option>
+              <option value="bom"${localState.usageFilter === "bom" ? " selected" : ""}>BoM</option>
+              <option value="working_capital"${localState.usageFilter === "working_capital" ? " selected" : ""}>Working Capital</option>
+            </select>
+          </label>
+          <button type="button" class="filter-btn ${localState.sharedOnly ? "active" : ""} mono" id="resSharedToggle" aria-pressed="${String(localState.sharedOnly)}">Shared &ge; 2</button>
+          <button type="button" class="filter-btn ${localState.groupByFamily ? "active" : ""} mono" id="resGroupFamilyToggle" aria-pressed="${String(localState.groupByFamily)}" title="Collapse noisy screen-size, IP-rating, and word-order variants into canonical hardware families">Group by Family</button>
         </div>
         <div class="head-actions">
-          <div class="filter-group" id="resUsagePills" role="group" aria-label="Filter by expense usage">
-            <button type="button" class="filter-btn ${localState.usageFilter === "all" ? "active" : ""} mono" data-res-usage="all">ALL_USAGE</button>
-            <button type="button" class="filter-btn ${localState.usageFilter === "capex" ? "active" : ""} mono" data-res-usage="capex">CAPEX</button>
-            <button type="button" class="filter-btn ${localState.usageFilter === "bom" ? "active" : ""} mono" data-res-usage="bom">BOM</button>
-            <button type="button" class="filter-btn ${localState.usageFilter === "working_capital" ? "active" : ""} mono" data-res-usage="working_capital">WORKING_CAPITAL</button>
-          </div>
-          <button type="button" class="filter-btn ${localState.groupByFamily ? "active" : ""} mono" id="resGroupFamilyToggle" aria-pressed="${String(localState.groupByFamily)}" title="Collapse noisy screen-size, IP-rating, and word-order variants into canonical hardware families">GROUP BY FAMILY</button>
-          <button type="button" class="filter-btn ${localState.sharedOnly ? "active" : ""} mono" id="resSharedToggle" aria-pressed="${String(localState.sharedOnly)}">SHARED &gt;= 2 PROJECTS</button>
-          <input type="search" id="resSearchInput" class="search-input mono" value="${ctx.escapeHtml(localState.searchQuery)}" placeholder="Search resource name, spec, supplier, or dependent idea…" aria-label="Search resources" />
+          <input type="search" id="resSearchInput" class="search-input mono" value="${ctx.escapeHtml(localState.searchQuery)}" placeholder="Search resource, spec, supplier, or idea…" aria-label="Search resources" />
           <label class="select-field mono">
-            <span>SORT</span>
+            <span>Sort</span>
             <select id="resSortSelect">
-              <option value="dependent_desc" ${localState.sortBy === "dependent_desc" ? "selected" : ""}>DEPENDENT_COUNT</option>
-              <option value="unit_cost_desc" ${localState.sortBy === "unit_cost_desc" ? "selected" : ""}>UNIT_COST_DESC</option>
-              <option value="unit_cost_asc" ${localState.sortBy === "unit_cost_asc" ? "selected" : ""}>UNIT_COST_ASC</option>
-              <option value="name_asc" ${localState.sortBy === "name_asc" ? "selected" : ""}>NAME_ASC</option>
+              <option value="dependent_desc" ${localState.sortBy === "dependent_desc" ? "selected" : ""}>Most Dependent</option>
+              <option value="unit_cost_desc" ${localState.sortBy === "unit_cost_desc" ? "selected" : ""}>Unit Cost (High → Low)</option>
+              <option value="unit_cost_asc" ${localState.sortBy === "unit_cost_asc" ? "selected" : ""}>Unit Cost (Low → High)</option>
+              <option value="name_asc" ${localState.sortBy === "name_asc" ? "selected" : ""}>Name (A → Z)</option>
             </select>
           </label>
         </div>
@@ -617,13 +635,13 @@
             <caption id="resourcesTableCaption" class="visually-hidden">Cross-Project Normalized Resource Repository and Dependency Counts</caption>
             <thead>
               <tr>
-                <th scope="col">RESOURCE &amp; SPEC</th>
-                <th scope="col">CATEGORY</th>
-                <th scope="col">USAGE</th>
-                <th scope="col">UNIT COST (${ctx.escapeHtml(ctx.currencySymbol || "$")})</th>
-                <th scope="col">DEPENDENT PROJECTS</th>
-                <th scope="col">LINKED IDEAS (CLICK TO OPEN)</th>
-                <th scope="col">ACTIONS</th>
+                <th scope="col">Resource &amp; Spec</th>
+                <th scope="col">Category</th>
+                <th scope="col">Usage</th>
+                <th scope="col">Unit Cost (${ctx.escapeHtml(ctx.currencySymbol || "$")})</th>
+                <th scope="col">Dependent Projects</th>
+                <th scope="col">Linked Ideas</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -631,11 +649,11 @@
         </div>
         ${
           hiddenResCount > 0 || (localState.pageLimit > 100 && filtered.length > 100)
-            ? `<div class="panel-pad mono" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);font-size:11px">
-                <span class="mono-dim">SHOWING ${visibleResources.length} OF ${filtered.length} MATCHED RESOURCES</span>
+            ? `<div class="panel-pad micro-meta" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border)">
+                <span>Showing ${visibleResources.length} of ${filtered.length} matched resources</span>
                 <div class="zoom-group">
-                  ${hiddenResCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost mono" id="resShowMoreBtn">SHOW MORE (+${Math.min(100, hiddenResCount)} OF ${hiddenResCount})</button>` : ""}
-                  ${localState.pageLimit > 100 ? `<button type="button" class="btn btn-sm btn-ghost mono" id="resCollapsePageBtn">COLLAPSE TO 100</button>` : ""}
+                  ${hiddenResCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost mono" id="resShowMoreBtn">Show More (+${Math.min(100, hiddenResCount)} of ${hiddenResCount})</button>` : ""}
+                  ${localState.pageLimit > 100 ? `<button type="button" class="btn btn-sm btn-ghost mono" id="resCollapsePageBtn">Collapse to 100</button>` : ""}
                 </div>
               </div>`
             : ""
@@ -643,20 +661,16 @@
       </section>
     `;
 
-    host.querySelectorAll("[data-res-cat]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        localState.categoryFilter = btn.dataset.resCat;
-        localState.pageLimit = 100;
-        renderResources(latestCtx);
-      });
+    document.getElementById("resCatSelect")?.addEventListener("change", (e) => {
+      localState.categoryFilter = e.target.value || "all";
+      localState.pageLimit = 100;
+      renderResources(latestCtx);
     });
 
-    host.querySelectorAll("[data-res-usage]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        localState.usageFilter = btn.dataset.resUsage;
-        localState.pageLimit = 100;
-        renderResources(latestCtx);
-      });
+    document.getElementById("resUsageSelect")?.addEventListener("change", (e) => {
+      localState.usageFilter = e.target.value || "all";
+      localState.pageLimit = 100;
+      renderResources(latestCtx);
     });
 
     document.getElementById("resGroupFamilyToggle")?.addEventListener("click", () => {

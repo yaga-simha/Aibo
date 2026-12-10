@@ -31,6 +31,18 @@ function readAppFile(rel) {
   return fs.readFileSync(path.join(APP_DIR, rel), "utf8");
 }
 
+function readCssBundle() {
+  const manifest = readAppFile("style.css");
+  const imports = [];
+  const rx = /@import\s+url\(\s*["']([^"']+)["']\s*\)/g;
+  let m;
+  while ((m = rx.exec(manifest))) {
+    imports.push(m[1]);
+  }
+  const css = imports.map((rel) => readAppFile(rel.replace(/^\.\//, ""))).join("\n\n");
+  return { manifest, imports, css };
+}
+
 function loadMetaFromDisk() {
   const readJson = (f) => JSON.parse(fs.readFileSync(path.join(APP_DIR, "meta", f), "utf8"));
   return {
@@ -198,6 +210,22 @@ class MockElement {
 
   get firstElementChild() {
     return this.children[0] || null;
+  }
+
+  get tBodies() {
+    return this.children.filter((c) => c.tagName === "TBODY");
+  }
+
+  get tHead() {
+    return this.children.find((c) => c.tagName === "THEAD") || null;
+  }
+
+  get rows() {
+    return this.querySelectorAll("tr");
+  }
+
+  get cells() {
+    return this.children.filter((c) => c.tagName === "TH" || c.tagName === "TD");
   }
 
   get id() {
@@ -859,6 +887,7 @@ function createSandbox({ fetchHandler, htmlText, deferRaf = false } = {}) {
       },
     },
     HTMLDialogElement: { prototype: { closedBy: "any" } },
+    HTMLButtonElement: MockElement,
     CSS: { escape: (s) => String(s ?? ""), supports: () => false },
     FileReader: class {
       readAsText() {}
@@ -932,7 +961,8 @@ function createSandbox({ fetchHandler, htmlText, deferRaf = false } = {}) {
 }
 
 function runScripts(sandbox, files) {
-  for (const rel of files) {
+  const withIcons = files.includes("icons.js") ? files : ["icons.js", ...files];
+  for (const rel of withIcons) {
     vm.runInContext(readAppFile(rel), sandbox, { filename: rel });
   }
 }
@@ -1093,7 +1123,7 @@ async function runTest(name, fn) {
 
 async function main() {
   const html = readAppFile("index.html");
-  const css = readAppFile("style.css");
+  const { manifest: styleManifest, imports: cssImports, css } = readCssBundle();
   const meta = loadMetaFromDisk();
 
   // --------------------------------------------------------------------------
@@ -1169,9 +1199,22 @@ async function main() {
     assert.ok(cfbToggle, "#cfbMobileToggleBtn must exist");
     assert.equal(cfbToggle.getAttribute("aria-controls"), "constraintFilterBar");
 
-    // CSS contracts
-    assert.match(css, /\.alert-banner\s*\{[^}]*border-left:/s, "style.css must define .alert-banner");
-    assert.match(css, /\.alert-banner\.alert-amber\s*\{[^}]*background:\s*var\(--amber-soft\)/s, "style.css must define .alert-banner.alert-amber");
+    // #headerDemoBtn & #headerWikiBtn moved inside #headerMoreMenu (Wave 0)
+    const moreMenu = doc.getElementById("headerMoreMenu");
+    const demoBtn = doc.getElementById("headerDemoBtn");
+    const wikiBtn = doc.getElementById("headerWikiBtn");
+    assert.ok(moreMenu && demoBtn && wikiBtn, "#headerMoreMenu, #headerDemoBtn, and #headerWikiBtn must exist");
+    assert.ok(moreMenu.contains(demoBtn), "#headerDemoBtn must live inside #headerMoreMenu");
+    assert.ok(moreMenu.contains(wikiBtn), "#headerWikiBtn must live inside #headerMoreMenu");
+
+    // style.css @layer + @import manifest contracts
+    assert.match(styleManifest, /^@layer\s+tokens,\s*base,\s*layout,\s*components,\s*charts,\s*views,\s*overlays,\s*responsive,\s*motion;/m, "style.css must declare canonical @layer order");
+    assert.equal(cssImports.length, 12, `style.css manifest must import all 12 modular stylesheets, got ${cssImports.length}`);
+
+    // CSS contracts (evaluated across concatenated modular bundle)
+    assert.match(css, /\.alert-banner\s*\{[^}]*border-left:/s, "CSS bundle must define .alert-banner");
+    assert.match(css, /\.alert-banner\.alert-amber\s*\{[^}]*background:\s*var\(--amber-soft\)/s, "CSS bundle must define .alert-banner.alert-amber");
+    assert.match(css, /\.cfb-context-hidden\s*\{\s*display:\s*none\s*!important;\s*\}/s, "CSS bundle must define .cfb-context-hidden");
     assert.match(css, /\.atlas-insp-head\s+\.radar-svg\s*\{[^}]*width:\s*148px;[^}]*height:\s*126px;/s, "Mini radar must be scoped to .atlas-insp-head .radar-svg");
     assert.match(css, /\.ov-radar-svg[\s\S]*?\{[^}]*width:\s*100%;[^}]*min-height:\s*360px;/s, ".ov-radar-svg must enforce width: 100% and min-height: 360px");
     assert.match(css, /#taskMatrixTable\s*\{[^}]*table-layout:\s*fixed;/s, "#taskMatrixTable must use table-layout: fixed");
@@ -1182,8 +1225,11 @@ async function main() {
     assert.ok(priW >= 50, `#taskMatrixTable PRI col width must be >= 50px, got ${priW}`);
     assert.ok(typeW >= 88, `#taskMatrixTable TYPE col width must be >= 88px, got ${typeW}`);
     assert.ok(actW >= 132, `#taskMatrixTable ACT col width must be >= 132px, got ${actW}`);
+    // 4 canonical breakpoints (Wave 1 responsive consolidation)
+    assert.match(css, /@media\s*\(min-width:\s*1920px\)\s*\{/s, "Responsive stylesheet must define >=1920px breakpoint");
+    assert.match(css, /@media\s*\(max-width:\s*1120px\)\s*\{[\s\S]*?\.cfb-inner\s*\{[^}]*flex-wrap:\s*wrap;/s, "<=1120px breakpoint must wrap .cfb-inner cleanly");
     assert.match(css, /@media\s*\(max-width:\s*860px\)\s*\{[\s\S]*?\.cfb-mobile-toggle[\s\S]*?\.constraint-filter-bar\s*\{\s*display:\s*none;/s, "<=860px media query must reveal .cfb-mobile-toggle and collapse .constraint-filter-bar");
-    assert.match(css, /@media\s*\(max-width:\s*1180px\)\s*and\s*\(min-width:\s*861px\)\s*\{[\s\S]*?\.cfb-inner\s*\{[^}]*flex-wrap:\s*wrap;/s, "861px-1180px media query must wrap .cfb-inner cleanly into 2 rows");
+    assert.match(css, /@media\s*\(max-width:\s*540px\)\s*\{/s, "Responsive stylesheet must define <=540px phone fallback breakpoint");
     assert.match(css, /#geminiIngestTextarea\s*\{[^}]*flex:\s*0\s+0\s+auto;[^}]*min-height:\s*96px;/s, "BUG-04: #geminiIngestTextarea must keep flex: 0 0 auto and min-height: 96px");
     assert.match(css, /#geminiPreviewHost\s*\{[^}]*max-height:\s*38vh;[^}]*overflow-y:\s*auto;/s, "BUG-04: #geminiPreviewHost must use max-height: 38vh and overflow-y: auto");
     assert.match(css, /\.graveyard-card\s+\.mono-tag\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s, "BUG-11.1: .graveyard-card .mono-tag must wrap text cleanly");
@@ -1218,7 +1264,10 @@ async function main() {
     const radarSvg = container.querySelector("svg.ov-radar-svg");
     assert.ok(radarSvg, "2D Cluster mode must render svg.ov-radar-svg");
     assert.match(sb.document.getElementById("ovMatrixSubtitle").textContent, /Market Pull \(X\) vs Personal Edge \(Y\)/i);
-    assert.equal(sb.document.getElementById("nbaMatchChartBtn").disabled, true, "#nbaMatchChartBtn must be disabled in cluster2d mode");
+    assert.equal(sb.document.getElementById("nbaMatchChartBtn").disabled, false, "#nbaMatchChartBtn must stay enabled in cluster2d mode");
+    assert.ok(sb.document.getElementById("ovRadarXSel"), "2D Cluster mode must render #ovRadarXSel");
+    assert.ok(sb.document.getElementById("ovRadarYSel"), "2D Cluster mode must render #ovRadarYSel");
+    assert.ok(sb.document.getElementById("ovRadarColorSel"), "2D Cluster mode must render #ovRadarColorSel");
   });
 
   // --------------------------------------------------------------------------
@@ -2184,7 +2233,7 @@ async function main() {
     // BUG-11.4: Switching to 2D Cluster resets #ovMatrixHoverBar text
     DecisionUI.filterState.overviewPlotMode = "cluster2d";
     DecisionUI.renderOpportunityRadar(ctx, {});
-    assert.match(sb.document.getElementById("ovMatrixHoverBar").textContent, /HOVER ANY BUBBLE TO INSPECT PULL/i);
+    assert.match(sb.document.getElementById("ovMatrixHoverBar").textContent, /HOVER ANY BUBBLE TO INSPECT (MARKET )?PULL/i);
   });
 
   // --------------------------------------------------------------------------
@@ -2596,17 +2645,18 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
-  // 17. BUG-07 & P2-1: knowledge_ui.js Client Fallback blindSpotPatterns Excludes
-  //     Killed Ideas & Bipartite Constellation Graph With Hover-Only Edge Labels
+  // 17. BUG-07 & Constellation Force-Directed Graph:
+  //     blindSpotPatterns Excludes Killed Ideas & Weighted Closeness Clustering
   // --------------------------------------------------------------------------
-  await runTest("17. knowledge_ui.js BUG-07 blindSpotPatterns excludes killed & P2-1 bipartite Constellation SVG", () => {
+  await runTest("17. knowledge_ui.js BUG-07 blindSpotPatterns excludes killed & weighted Constellation cluster SVG", () => {
     const sb = createSandbox();
     runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
     sb.VentureEngine.configureMeta(meta);
 
     const ctx = makeSampleDecisionContext(sb, {
       candidates: [
-        { id: "opp-live-1", name: "Live Active Idea", track: "SaaS & Workflow", oppStatus: "exploring", whatItIs: "Live", buyer: "CTOs", econ: { sellPrice: 500, landedBom: 20, capex: 500, targetMonthlyUnits: 10 } },
+        { id: "opp-live-1", name: "Live Active Idea", track: "SaaS & Workflow", oppStatus: "exploring", whatItIs: "Live", buyer: "CTOs", leverageTags: ["compliance"], econ: { sellPrice: 500, landedBom: 20, capex: 500, targetMonthlyUnits: 10 } },
+        { id: "opp-live-2", name: "Distant Linked Idea", track: "SaaS & Workflow", oppStatus: "exploring", whatItIs: "Weakly linked", buyer: "Ops", econ: { sellPrice: 450, landedBom: 20, capex: 500, targetMonthlyUnits: 10 } },
         { id: "opp-dead-1", name: "Dead Graveyard Idea", track: "AI & Automation", oppStatus: "killed", reviewStatus: "dismissed", killReason: "Blocked", whatItIs: "Dead", buyer: "Clinics", econ: { sellPrice: 400, landedBom: 20, capex: 500, targetMonthlyUnits: 10 } },
       ],
       evidenceLedger: [
@@ -2614,10 +2664,11 @@ async function main() {
         { id: "ev-dead-gap", opportunityId: "opp-dead-1", opportunityIds: ["opp-dead-1"], claim: "Dead gap", category: "regulatory", confidence: "Contradicted", riskWeight: 5 },
       ],
       thoughts: [
-        { id: "th-kg-1", title: "Spark A", status: "promoted", linkedIdeaIds: ["opp-live-1"] },
+        { id: "th-kg-1", title: "Spark A", status: "promoted", tags: ["compliance"], linkedIdeaIds: ["opp-live-1"] },
       ],
       ideaLinks: [
-        { id: "lk-kg-1", sourceType: "thought", sourceId: "th-kg-1", targetType: "idea", targetId: "opp-live-1", relation: "inspired_by", strength: 4 },
+        { id: "lk-kg-strong", sourceType: "thought", sourceId: "th-kg-1", targetType: "idea", targetId: "opp-live-1", relation: "inspired_by", strength: 5 },
+        { id: "lk-kg-weak", sourceType: "idea", sourceId: "opp-live-1", targetType: "idea", targetId: "opp-live-2", relation: "synergizes_with", strength: 1 },
       ],
     });
 
@@ -2628,14 +2679,70 @@ async function main() {
     assert.ok(!patText.includes("regulatory"), "BUG-07: Client fallback blindSpotPatterns must exclude killed idea's regulatory gap");
 
     const kgSvg = patEl.querySelector("svg.kg-svg");
-    assert.ok(kgSvg, "P2-1: Constellation SVG must render");
-    assert.match(kgSvg.textContent, /THOUGHTS \(1\)/);
-    assert.match(kgSvg.textContent, /IDEAS \(2\)/);
-    assert.ok(kgSvg.querySelector("text.kg-edge-lbl"), "P2-1: Edge labels must use .kg-edge-lbl hover-only class");
-    const thNode = kgSvg.querySelector('[data-kg-type="thought"] polygon');
-    const idNode = kgSvg.querySelector('[data-kg-type="idea"] circle');
-    assert.ok(thNode && idNode);
-    assert.ok(Number(idNode.getAttribute("cx")) > 430, "Ideas column must sit on the right half of bipartite graph");
+    assert.ok(kgSvg, "Constellation SVG must render");
+    assert.ok(kgSvg.querySelector("g.kg-cluster-halo"), "Connected nodes must render inside a constellation cluster halo");
+    assert.ok(kgSvg.querySelector("text.kg-edge-lbl"), "Edge labels must use .kg-edge-lbl hover-only class");
+    const thGroup = kgSvg.querySelector('[data-kg-key="thought:th-kg-1"]');
+    const strongIdeaGroup = kgSvg.querySelector('[data-kg-key="idea:opp-live-1"]');
+    const weakIdeaGroup = kgSvg.querySelector('[data-kg-key="idea:opp-live-2"]');
+    const themeGroup = kgSvg.querySelector('[data-kg-type="theme"]');
+    assert.ok(thGroup && strongIdeaGroup && weakIdeaGroup && themeGroup, "Thought, Idea, and shared Theme star nodes must render");
+    const dist = (a, b) => Math.hypot(
+      Number(a.getAttribute("data-kg-x")) - Number(b.getAttribute("data-kg-x")),
+      Number(a.getAttribute("data-kg-y")) - Number(b.getAttribute("data-kg-y"))
+    );
+    const strongDist = dist(thGroup, strongIdeaGroup);
+    const weakDist = dist(strongIdeaGroup, weakIdeaGroup);
+    assert.ok(
+      strongDist < weakDist,
+      `Stronger edge (5/5, ${strongDist.toFixed(1)}px) must be shorter than weaker edge (1/5, ${weakDist.toFixed(1)}px)`
+    );
+
+    // Zoom & Reset controls
+    const zoomInBtn = patEl.querySelector("#kgZoomInBtn");
+    const zoomResetBtn = patEl.querySelector("#kgZoomResetBtn");
+    const zoomLbl = patEl.querySelector("#kgZoomLabel");
+    assert.ok(zoomInBtn && zoomResetBtn && zoomLbl, "Zoom controls must render");
+    zoomInBtn.click();
+    assert.notEqual(zoomLbl.textContent, "100%", "Clicking zoom in must increase zoom readout");
+    const vpAfterZoom = patEl.querySelector("g.kg-viewport").getAttribute("transform");
+    assert.match(vpAfterZoom, /scale\(1\./, "Viewport transform must update scale on zoom");
+    zoomResetBtn.click();
+    assert.equal(zoomLbl.textContent, "100%", "Clicking reset must return zoom to 100%");
+
+    // Multi-dimensional controls + Semantic Clustering (SHOW x CLUSTER)
+    assert.ok(patEl.querySelector("#kgColorBySelect") && patEl.querySelector("#kgSizeBySelect") && patEl.querySelector("#kgMinStrengthSelect") && patEl.querySelector("#kgInspectorBar"));
+    const nodeFilterSel = patEl.querySelector("#kgNodeFilterSelect");
+    const clusterBySel = patEl.querySelector("#kgClusterBySelect");
+    assert.ok(nodeFilterSel && clusterBySel, "SHOW and CLUSTER selectors must render inside HUD");
+
+    // Cluster Ideas by Theme (#compliance)
+    clusterBySel.value = "theme";
+    clusterBySel.dispatchEvent(new sb.Event("change"));
+    const nf2 = patEl.querySelector("#kgNodeFilterSelect");
+    nf2.value = "ideas";
+    nf2.dispatchEvent(new sb.Event("change"));
+    assert.equal(patEl.querySelectorAll('[data-kg-type="thought"]').length, 0, "SHOW: ideas must hide thoughts");
+    assert.match(patEl.querySelector("svg.kg-svg").textContent, /#compliance/, "CLUSTER: theme must label #compliance halo");
+
+    // Cluster Thoughts by Theme
+    const nf3 = patEl.querySelector("#kgNodeFilterSelect");
+    nf3.value = "thoughts";
+    nf3.dispatchEvent(new sb.Event("change"));
+    assert.equal(patEl.querySelectorAll('[data-kg-type="idea"]').length, 0, "SHOW: thoughts must hide ideas");
+    assert.equal(patEl.querySelectorAll('[data-kg-type="thought"]').length, 1, "SHOW: thoughts must keep thought nodes");
+
+    // Reset SHOW to All and switch to Feasibility Quadrants mode
+    const nf4 = patEl.querySelector("#kgNodeFilterSelect");
+    nf4.value = "all";
+    nf4.dispatchEvent(new sb.Event("change"));
+    const quadBtn = patEl.querySelector("#kgModeQuadBtn");
+    assert.ok(quadBtn, "Feasibility Quadrants toggle must render");
+    quadBtn.click();
+    const quadSvg = patEl.querySelector("svg.kg-svg");
+    assert.ok(quadSvg.querySelector("g.kg-quadrants"), "Feasibility Quadrants backdrop must render in quadrants mode");
+    assert.match(quadSvg.textContent, /FEASIBLE SWEET SPOT/);
+    assert.ok(patEl.querySelector("#kgXAxisSelect") && patEl.querySelector("#kgYAxisSelect"), "X and Y axis selectors must appear in quadrants mode");
   });
 
   // --------------------------------------------------------------------------
@@ -2881,6 +2988,1349 @@ async function main() {
     assert.equal(enqueuedPayloads.length, 1, "Clicking NBA research button must POST /api/research/queue");
     assert.equal(enqueuedPayloads[0].opportunityId, "opp-1");
     assert.equal(enqueuedPayloads[0].evidenceId, "ev-1");
+  });
+
+  // 20. Constellation Zoom, Feasibility Quadrants & Multi-Dimensional Controls
+  await runTest("20. Constellation Graph zoom, feasibility quadrants & multi-dimensional controls", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        { id: "opp-q-1", name: "High-Fit SaaS Wedge", track: "SaaS & Workflow", oppStatus: "validating", whatItIs: "Fast wedge", buyer: "CTOs", leverageTags: ["ai"], econ: { sellPrice: 600, landedBom: 30, capex: 500, targetMonthlyUnits: 12 } },
+        { id: "opp-q-2", name: "Heavy CapEx Hardware", track: "Connected Hardware & IoT", oppStatus: "exploring", whatItIs: "Capital heavy", buyer: "Plants", leverageTags: ["ai"], econ: { sellPrice: 1500, landedBom: 900, capex: 80000, targetMonthlyUnits: 2 } },
+      ],
+      evidenceLedger: [
+        { id: "ev-q-1", opportunityId: "opp-q-1", opportunityIds: ["opp-q-1"], claim: "CTOs signed LOIs", category: "demand", confidence: "Verified", riskWeight: 5, evidenceMode: "market" },
+      ],
+      thoughts: [
+        { id: "th-q-1", title: "AI compliance spark", status: "incubating", tags: ["ai"], linkedIdeaIds: ["opp-q-1"] },
+      ],
+      ideaLinks: [
+        { id: "lk-q-strong", sourceType: "thought", sourceId: "th-q-1", targetType: "idea", targetId: "opp-q-1", relation: "inspired_by", strength: 5 },
+        { id: "lk-q-weak", sourceType: "idea", sourceId: "opp-q-1", targetType: "idea", targetId: "opp-q-2", relation: "synergy", strength: 2 },
+      ],
+      selfGraph: { capitalCeiling: 25000, weeklyHoursAvailable: 20, paybackHorizonDays: 60 },
+    });
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patEl = sb.document.getElementById("patternsViewHost");
+    const zoomInBtn = patEl.querySelector("#kgZoomInBtn");
+    const zoomResetBtn = patEl.querySelector("#kgZoomResetBtn");
+    const zoomLabel = patEl.querySelector("#kgZoomLabel");
+    assert.ok(zoomInBtn && zoomResetBtn && zoomLabel, "Zoom controls must render");
+    assert.equal(zoomLabel.textContent, "100%");
+
+    zoomInBtn.click();
+    assert.notEqual(zoomLabel.textContent, "100%", "Zoom In must increase zoom readout");
+    const vp = patEl.querySelector("g.kg-viewport");
+    assert.ok(vp && vp.getAttribute("transform").includes("scale("), "Viewport group must apply zoom transform");
+
+    zoomResetBtn.click();
+    assert.equal(zoomLabel.textContent, "100%", "Reset/Fit must restore 100% zoom");
+
+    // Switch to Feasibility Quadrants mode
+    const quadBtn = patEl.querySelector("#kgModeQuadBtn");
+    assert.ok(quadBtn, "Feasibility Quadrants mode button must exist");
+    quadBtn.click();
+    assert.ok(patEl.querySelectorAll(".kg-quad-lbl").length >= 4, "Quadrants mode must render 4 quadrant labels");
+    assert.ok(patEl.querySelector("#kgXAxisSelect") && patEl.querySelector("#kgYAxisSelect"), "Quadrants mode must expose X/Y axis pickers");
+
+    // Multi-dimensional encoders & link strength filter
+    const colorSel = patEl.querySelector("#kgColorBySelect");
+    const sizeSel = patEl.querySelector("#kgSizeBySelect");
+    const linkSel = patEl.querySelector("#kgMinStrengthSelect");
+    assert.ok(colorSel && sizeSel && linkSel, "Color, Size, and Min Link selectors must exist");
+    colorSel.value = "feasibility";
+    colorSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: colorSel }));
+    sizeSel.value = "confidence";
+    sizeSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: sizeSel }));
+    linkSel.value = "4";
+    linkSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: linkSel }));
+    assert.ok(patEl.querySelector("#kgInspectorBar"), "Live inspector bar must render");
+  });
+
+  // 21. In-App Documentation Wiki Page (#/wiki) & Markdown Renderer
+  await runTest("21. In-app Documentation Wiki page (#/wiki), TOC, Markdown tables/code & search", async () => {
+    const sampleMd = [
+      "# Aibo Master Wiki",
+      "> Local-first Entrepreneur OS",
+      "## 1. Architecture",
+      "| Layer | File |",
+      "| :--- | :--- |",
+      "| Server | `server.py` |",
+      "```bash",
+      "python3 server.py --port 8790",
+      "```",
+      "See [Data Safety](DATA_SAFETY_CONTRACT.md) for invariants.",
+    ].join("\n");
+
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/docs") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              docs: [
+                { slug: "wiki", title: "Complete Reference Manual & Wiki", path: "WIKI.md", badge: "MASTER WIKI", exists: true, sizeBytes: 42000 },
+                { slug: "data-safety", title: "Data Safety Contract", path: "DATA_SAFETY_CONTRACT.md", badge: "SAFETY", exists: true, sizeBytes: 1200 },
+              ],
+            }),
+          };
+        }
+        if (url === "/api/docs/wiki") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              doc: { slug: "wiki", title: "Complete Reference Manual & Wiki", path: "WIKI.md", badge: "MASTER WIKI", markdown: sampleMd, sizeBytes: sampleMd.length },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+
+    runScripts(sb, ["wiki_ui.js"]);
+    assert.ok(sb.VentureWikiUI, "VentureWikiUI must register on global");
+    assert.ok(sb.document.getElementById("headerWikiBtn"), "Top bar Wiki button must exist");
+    assert.ok(sb.document.getElementById("tab-wiki"), "In-app Wiki tab panel must exist");
+
+    await sb.VentureWikiUI.renderWikiView({}, {}, "wiki");
+    const hostHtml = sb.document.getElementById("wikiViewHost").innerHTML;
+    assert.ok(hostHtml.includes("Aibo Master Wiki"), "Wiki must render H1 title");
+    assert.ok(hostHtml.includes("wiki-toc-item"), "Wiki sidebar TOC must render");
+    assert.ok(hostHtml.includes("wiki-table"), "Wiki must render GFM Markdown tables");
+    assert.ok(hostHtml.includes("data-wiki-copy-code"), "Wiki code blocks must include Copy button");
+    assert.ok(hostHtml.includes('data-wiki-doc="data-safety"'), "Internal .md links must resolve to in-app Wiki doc buttons");
+
+    const searchInp = sb.document.getElementById("wikiSearchInput");
+    assert.ok(searchInp, "In-page Wiki search input must exist");
+    searchInp.value = "server.py";
+    searchInp.dispatchEvent(new MockEvent("input", { bubbles: true, target: searchInp }));
+    assert.match(sb.document.getElementById("wikiSearchStatus").textContent, /matching block/);
+  });
+
+  // 21b. Wiki Markdown Image Rendering, docPath Resolution, XSS/Traversal Guards & CSS Tokens
+  await runTest("21b. Wiki Markdown image rendering, docPath resolution, XSS/traversal guards & CSS figure tokens", async () => {
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/docs") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              docs: [
+                { slug: "recipes", title: "Use Cases & Recipes", path: "docs/USE_CASES_AND_RECIPES.md", badge: "RECIPES", exists: true, sizeBytes: 2048 },
+              ],
+            }),
+          };
+        }
+        if (url === "/api/docs/recipes") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              doc: {
+                slug: "recipes",
+                title: "Use Cases & Recipes",
+                path: "docs/USE_CASES_AND_RECIPES.md",
+                badge: "RECIPES",
+                markdown: "# Recipes\n\n![Patterns](screenshots/patterns-dark.png \"Patterns Studio\")",
+                sizeBytes: 128,
+              },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["wiki_ui.js"]);
+    const { renderMarkdown, renderWikiView } = sb.VentureWikiUI;
+
+    const parseFragment = (fragmentHtml) => {
+      const box = sb.document.createElement("div");
+      box.innerHTML = fragmentHtml;
+      return box;
+    };
+
+    // 1) Standalone image line with title renders semantic <figure class="wiki-figure"> + loading="eager" + <figcaption>
+    const standaloneMd = [
+      "Intro paragraph before image.",
+      '![Overview Dark](docs/screenshots/overview-dark.png "Obsidian Studio")',
+      "Follow-up paragraph after image.",
+      "![Patterns Graph](docs/screenshots/patterns-dark.png)",
+    ].join("\n");
+    const standaloneOut = renderMarkdown(standaloneMd);
+    const standaloneDom = parseFragment(standaloneOut.html);
+    const figures = standaloneDom.querySelectorAll("figure.wiki-figure");
+    assert.equal(figures.length, 2, "Standalone image lines must render two <figure class=\"wiki-figure\"> elements");
+
+    const fig1Img = figures[0].querySelector("img.wiki-img");
+    const fig1Cap = figures[0].querySelector("figcaption.wiki-figcaption");
+    assert.ok(fig1Img, "First figure must contain <img class=\"wiki-img\">");
+    assert.equal(fig1Img.getAttribute("src"), "/docs/screenshots/overview-dark.png");
+    assert.equal(fig1Img.getAttribute("alt"), "Overview Dark");
+    assert.equal(fig1Img.getAttribute("title"), "Obsidian Studio");
+    assert.equal(fig1Img.getAttribute("loading"), "eager");
+    assert.equal(fig1Img.getAttribute("decoding"), "async");
+    assert.equal(fig1Cap?.textContent, "Obsidian Studio");
+
+    const fig2Img = figures[1].querySelector("img.wiki-img");
+    const fig2Cap = figures[1].querySelector("figcaption.wiki-figcaption");
+    assert.equal(fig2Img?.getAttribute("src"), "/docs/screenshots/patterns-dark.png");
+    assert.equal(fig2Cap?.textContent, "Patterns Graph", "Figure without explicit title must fall back figcaption to alt text");
+
+    const paras = standaloneDom.querySelectorAll("p.wiki-p");
+    assert.equal(paras.length, 2, "Standalone image must break surrounding paragraphs instead of being swallowed into <p>");
+    assert.equal(paras[0].querySelectorAll("img").length, 0);
+    assert.equal(paras[1].querySelectorAll("img").length, 0);
+
+    // 2) docPath relative resolution (nested docs/ markdown -> /docs/... and ../assets/... -> /assets/...)
+    const relOut = renderMarkdown(
+      "![Patterns](screenshots/patterns-dark.png)\n\n![Logo](../assets/aibo-logo.svg)",
+      { docPath: "docs/USE_CASES_AND_RECIPES.md" }
+    );
+    const relImgs = parseFragment(relOut.html).querySelectorAll("img");
+    assert.equal(relImgs.length, 2, "Expected 2 resolved images from docPath test");
+    assert.equal(relImgs[0].getAttribute("src"), "/docs/screenshots/patterns-dark.png");
+    assert.equal(relImgs[1].getAttribute("src"), "/assets/aibo-logo.svg");
+
+    // Also verify renderWikiView automatically propagates doc.path to renderMarkdown
+    await renderWikiView({}, {}, "recipes");
+    const liveWikiImg = sb.document.querySelector("#wikiArticleBody figure.wiki-figure img.wiki-img");
+    assert.equal(liveWikiImg?.getAttribute("src"), "/docs/screenshots/patterns-dark.png");
+
+    // 3) Inline images with titles inside GFM table cells (no <em> corruption, no double-escaping)
+    const tableMd = [
+      "| Dark | Light |",
+      "| :--- | :--- |",
+      '| ![Dark](docs/screenshots/overview-dark.png "Dark *Studio*") | ![Light & Clear](docs/screenshots/overview-light.png "Light & \'Alabaster\'") |',
+      "",
+      "Compare [Rel Note](docs/notes.md) inline.",
+    ].join("\n");
+    const tableOut = renderMarkdown(tableMd);
+    assert.doesNotMatch(tableOut.html, /<em>Studio<\/em>/, "Asterisks inside image title must NOT become <em> tags");
+    assert.doesNotMatch(tableOut.html, /&amp;amp;|&amp;#39;|&amp;quot;/, "Image attributes must not be double-escaped");
+    const tableDom = parseFragment(tableOut.html);
+    const inlineImgs = tableDom.querySelectorAll("table.wiki-table img.wiki-inline-img");
+    assert.equal(inlineImgs.length, 2, "GFM table cells must render <img class=\"wiki-inline-img\">");
+    assert.equal(inlineImgs[0].getAttribute("src"), "/docs/screenshots/overview-dark.png");
+    assert.equal(inlineImgs[0].getAttribute("title"), "Dark *Studio*");
+    assert.equal(inlineImgs[0].getAttribute("loading"), "eager");
+    assert.equal(inlineImgs[1].getAttribute("src"), "/docs/screenshots/overview-light.png");
+    assert.equal(inlineImgs[1].getAttribute("alt"), "Light & Clear");
+    assert.equal(inlineImgs[1].getAttribute("title"), "Light & 'Alabaster'");
+    assert.ok(tableDom.querySelector("span.wiki-inline-code"), "Non-catalog relative Markdown links must keep wiki-inline-code fallback");
+
+    // 4) Inline code protection: `![alt](path)` must stay .wiki-inline-code and NOT convert to <img>
+    const codeMd = "Syntax example: `![alt](docs/screenshots/overview-dark.png)` in Markdown.";
+    const codeOut = renderMarkdown(codeMd);
+    assert.doesNotMatch(codeOut.html, /<img\b/i, "Inline code Markdown image example must NOT render <img>");
+    const codeDom = parseFragment(codeOut.html);
+    const codeEl = codeDom.querySelector(".wiki-inline-code");
+    assert.ok(codeEl, "Inline code span must render with .wiki-inline-code");
+    assert.equal(codeEl.textContent, "![alt](docs/screenshots/overview-dark.png)");
+
+    // 4b) Regression: backticks inside inline image alt/title must NOT inject <code ...> HTML inside attributes
+    const altCodeOut = renderMarkdown('Inline ![Click `here`](docs/screenshots/overview-dark.png "Title `v2`") text.');
+    assert.doesNotMatch(altCodeOut.html, /<code\b/i, "Backticks inside inline image alt/title must NOT inject <code> HTML into attributes");
+    const altCodeImgs = parseFragment(altCodeOut.html).querySelectorAll("img.wiki-inline-img");
+    assert.equal(altCodeImgs.length, 1, "Inline image with backticks in alt/title must render exactly 1 <img>");
+    assert.equal(altCodeImgs[0].getAttribute("loading"), "eager", "<img> attributes after alt/title must not be broken by injected quotes");
+    assert.ok(altCodeImgs[0].getAttribute("alt")?.includes("here"), "Inline image alt text must remain intact");
+    assert.ok(altCodeImgs[0].getAttribute("title")?.includes("v2"), "Inline image title text must remain intact");
+
+    // 5) Security / XSS / path traversal guards (standalone and inline)
+    const maliciousMd = [
+      "![xss1](javascript:alert(1))",
+      "![xss2](data:image/png;base64,AAA)",
+      "![xss3](//evil.example/x.png)",
+      "![trav1](../../etc/passwd)",
+      "![trav2](%2e%2e/%2e%2e/etc/passwd)",
+      "Inline ![bad1](javascript:alert(1)) and ![bad2](data:image/png;base64,AAA) and ![bad3](//evil.example/x.png) and ![bad4](../../etc/passwd).",
+      '<img src="javascript:alert(1)" onerror="alert(1)">',
+    ].join("\n\n");
+    const maliciousOut = renderMarkdown(maliciousMd, { docPath: "docs/USE_CASES_AND_RECIPES.md" });
+    assert.doesNotMatch(maliciousOut.html, /<img\b/i, "Malicious schemes, protocol-relative URLs, root-escaping traversal, and raw HTML <img> must NEVER emit <img src=...>");
+    assert.equal(parseFragment(maliciousOut.html).querySelectorAll("img").length, 0, "Parsed DOM must contain 0 <img> elements for malicious inputs");
+    assert.doesNotMatch(maliciousOut.html, /\bsrc\s*=\s*["']?(?:javascript:|data:|\/\/|\.\.)/i, "Unsafe src attributes must never appear");
+    assert.match(maliciousOut.html, /&lt;img\b/, "Raw HTML <img> tag in Markdown must remain escaped text");
+
+    // 6) styles/view-telemetry-wiki.css defines .wiki-figure, .wiki-img, .wiki-inline-img, .wiki-figcaption with CSS tokens
+    const wikiCss = readAppFile("styles/view-telemetry-wiki.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const selector of [".wiki-figure", ".wiki-img", ".wiki-inline-img", ".wiki-figcaption"]) {
+      assert.ok(wikiCss.includes(selector), `styles/view-telemetry-wiki.css must define ${selector}`);
+    }
+    const figureBlock = wikiCss.slice(wikiCss.indexOf(".wiki-figure"), wikiCss.indexOf(".wiki-doc-link"));
+    assert.match(figureBlock, /var\(--surface\)/, ".wiki-figure must use var(--surface)");
+    assert.match(figureBlock, /var\(--border-strong\)/, ".wiki-figure must use var(--border-strong)");
+    assert.match(figureBlock, /var\(--muted\)/, ".wiki-figcaption must use var(--muted)");
+    assert.equal(figureBlock.match(/#[0-9a-fA-F]{3,8}\b/g)?.length || 0, 0, "Wiki image styles must have 0 hardcoded hex colors");
+    assert.equal(figureBlock.match(/\brgba?\s*\(/gi)?.length || 0, 0, "Wiki image styles must have 0 hardcoded rgb()/rgba() colors");
+    for (const m of figureBlock.matchAll(/font-size\s*:\s*([^;]+);/gi)) {
+      const val = m[1].trim();
+      if (!/\bvar\(/i.test(val)) {
+        for (const r of val.matchAll(/([\d.]+)rem\b/gi)) assert.ok(Number(r[1]) >= 0.72, `Wiki figure font-size must be >= 0.72rem, got ${val}`);
+        for (const p of val.matchAll(/([\d.]+)px\b/gi)) assert.ok(Number(p[1]) >= 11, `Wiki figure font-size must be >= 11px, got ${val}`);
+      }
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 22. WCAG 2.1 AA Contrast Gate (Dark & Light Themes)
+  // --------------------------------------------------------------------------
+  await runTest("22. WCAG 2.1 AA contrast gate across Dark & Light tokens", () => {
+    const tokensCss = readAppFile("styles/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rawTokens = new Map();
+    for (const m of tokensCss.matchAll(/(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);/g)) {
+      rawTokens.set(m[1], m[2].trim());
+    }
+
+    const parseColor = (expr, theme, depth = 0) => {
+      assert.ok(depth < 10, `Circular token reference in ${expr}`);
+      const s = expr.trim();
+      if (s.startsWith("light-dark(") && s.endsWith(")")) {
+        const inner = s.slice(11, -1);
+        let parens = 0;
+        let splitIdx = -1;
+        for (let i = 0; i < inner.length; i += 1) {
+          if (inner[i] === "(") parens += 1;
+          else if (inner[i] === ")") parens -= 1;
+          else if (inner[i] === "," && parens === 0) {
+            splitIdx = i;
+            break;
+          }
+        }
+        assert.ok(splitIdx > 0, `Could not parse light-dark(): ${s}`);
+        const lightPart = inner.slice(0, splitIdx).trim();
+        const darkPart = inner.slice(splitIdx + 1).trim();
+        return parseColor(theme === "light" ? lightPart : darkPart, theme, depth + 1);
+      }
+      if (s.startsWith("var(") && s.endsWith(")")) {
+        const ref = s.slice(4, -1).split(",")[0].trim();
+        assert.ok(rawTokens.has(ref), `Missing CSS token: ${ref}`);
+        return parseColor(rawTokens.get(ref), theme, depth + 1);
+      }
+      const hexM = s.match(/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/);
+      if (hexM) {
+        const h = hexM[1].length === 3
+          ? hexM[1].split("").map((c) => c + c).join("")
+          : hexM[1];
+        return [
+          parseInt(h.slice(0, 2), 16),
+          parseInt(h.slice(2, 4), 16),
+          parseInt(h.slice(4, 6), 16),
+          1,
+        ];
+      }
+      const rgbaM = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+      if (rgbaM) {
+        return [
+          Number(rgbaM[1]),
+          Number(rgbaM[2]),
+          Number(rgbaM[3]),
+          rgbaM[4] !== undefined ? Number(rgbaM[4]) : 1,
+        ];
+      }
+      const mixM = s.match(/^color-mix\(\s*in\s+\w+\s*,\s*(#[0-9a-fA-F]{3,6})\s+([\d.]+)%\s*,\s*transparent\s*\)$/i);
+      if (mixM) {
+        const [r, g, b] = parseColor(mixM[1], theme, depth + 1);
+        return [r, g, b, Number(mixM[2]) / 100];
+      }
+      throw new Error(`Unsupported color expression: ${s}`);
+    };
+
+    const composite = (fg, bg) => {
+      const a = fg[3] ?? 1;
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+        1,
+      ];
+    };
+    const lin = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const relLum = (rgb) => 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+    const contrastRatio = (c1, c2) => {
+      const l1 = relLum(c1);
+      const l2 = relLum(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const resolve = (name, theme) => parseColor(rawTokens.get(name), theme);
+
+    for (const theme of ["dark", "light"]) {
+      const bg = resolve("--bg", theme);
+      const surface = resolve("--surface", theme);
+      const elevated = resolve("--elevated", theme);
+
+      const checkPair = (label, fgColor, bgColor, minRatio = 4.5) => {
+        const fgSolid = (fgColor[3] ?? 1) < 1 ? composite(fgColor, bgColor) : fgColor;
+        const ratio = contrastRatio(fgSolid, bgColor);
+        assert.ok(
+          ratio >= minRatio,
+          `WCAG AA fail [${theme}] ${label}: ${ratio.toFixed(2)}:1 < ${minRatio}:1`
+        );
+      };
+
+      // Primary & muted text on bg, surface, elevated
+      for (const tok of ["--ink", "--muted", "--chart-text", "--chart-text-muted"]) {
+        const c = resolve(tok, theme);
+        checkPair(`${tok} on --bg`, c, bg, 4.5);
+        checkPair(`${tok} on --surface`, c, surface, 4.5);
+        checkPair(`${tok} on --elevated`, c, elevated, 4.5);
+      }
+
+      // Accents on surface & elevated, plus soft-fill pills on surface & elevated
+      const accentPairs = [
+        ["--cyan", "--cyan-soft"],
+        ["--emerald", "--emerald-soft"],
+        ["--amber", "--amber-soft"],
+        ["--crimson", "--crimson-soft"],
+        ["--violet", "--violet-soft"],
+        ["--ai-accent", "--ai-soft"],
+      ];
+      for (const [accentTok, softTok] of accentPairs) {
+        const fg = resolve(accentTok, theme);
+        const soft = resolve(softTok, theme);
+        checkPair(`${accentTok} on --surface`, fg, surface, 4.5);
+        checkPair(`${accentTok} on --elevated`, fg, elevated, 4.5);
+        checkPair(`${accentTok} on ${softTok}@surface`, fg, composite(soft, surface), 4.5);
+        checkPair(`${accentTok} on ${softTok}@elevated`, fg, composite(soft, elevated), 4.5);
+      }
+
+      // Button ink/background pairs
+      checkPair("--cyan-ink on --cyan", resolve("--cyan-ink", theme), resolve("--cyan", theme), 4.5);
+      checkPair("--danger-ink on --danger-bg", resolve("--danger-ink", theme), resolve("--danger-bg", theme), 4.5);
+      checkPair("--ai-ink on --ai-accent", resolve("--ai-ink", theme), resolve("--ai-accent", theme), 4.5);
+
+      // Cluster ink palette on surface and soft cluster fill
+      for (let i = 0; i < 10; i += 1) {
+        const ink = resolve(`--cl-${i}-ink`, theme);
+        const fill = resolve(`--cl-${i}-fill`, theme);
+        checkPair(`--cl-${i}-ink on --surface`, ink, surface, 4.5);
+        checkPair(`--cl-${i}-ink on --cl-${i}-fill@surface`, ink, composite(fill, surface), 4.5);
+      }
+
+      // WCAG 2.1 Non-Text UI Control Boundary (>= 3.0:1)
+      const borderCtrl = resolve("--border-control", theme);
+      checkPair("--border-control on --surface", borderCtrl, surface, 3.0);
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 23. Modern-Only Zero-Fallback & Zero-Hardcoded-Color Hygiene
+  // --------------------------------------------------------------------------
+  await runTest("23. Modern-only zero-fallback CSS & zero-hardcoded-color hygiene", () => {
+    const stylesDir = path.join(APP_DIR, "styles");
+    const cssFiles = fs.readdirSync(stylesDir).filter((f) => f.endsWith(".css")).sort();
+    assert.equal(cssFiles.length, 12, `Expected 12 modular CSS files in styles/, got ${cssFiles.length}`);
+
+    const nonTokenFiles = cssFiles.filter((f) => f !== "tokens.css");
+    assert.equal(nonTokenFiles.length, 11, "Expected 11 non-token CSS files");
+
+    for (const file of cssFiles) {
+      const stripped = readAppFile(path.join("styles", file)).replace(/\/\*[\s\S]*?\*\//g, "");
+
+      if (file !== "tokens.css") {
+        const hexHits = stripped.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+        const rgbaHits = stripped.match(/\brgba?\s*\(/gi) || [];
+        assert.equal(hexHits.length, 0, `styles/${file} must have 0 hardcoded hex colors, found: ${hexHits.join(", ")}`);
+        assert.equal(rgbaHits.length, 0, `styles/${file} must have 0 hardcoded rgb()/rgba() colors, found ${rgbaHits.length}`);
+      }
+
+      assert.doesNotMatch(
+        stripped,
+        /@supports\s+not\s*\(\s*color:\s*light-dark/i,
+        `styles/${file} must not contain legacy @supports not (color: light-dark) fallback blocks`
+      );
+      assert.doesNotMatch(
+        stripped,
+        /0\.001ms\s*!important/i,
+        `styles/${file} must not contain global 0.001ms !important reduced-motion kill-switches`
+      );
+      assert.doesNotMatch(
+        stripped,
+        /\btransition\s*:[^;]*allow-discrete/i,
+        `styles/${file} must not put allow-discrete inside transition: shorthands (use transition-behavior: allow-discrete)`
+      );
+    }
+
+    const appJs = readAppFile("app.js");
+    assert.doesNotMatch(appJs, /\bdata-closing\b/, "app.js must contain 0 legacy data-closing dialog shims");
+  });
+
+  // --------------------------------------------------------------------------
+  // 24. Zero Raw OS Emojis Across index.html & All 10 UI JS Modules
+  // --------------------------------------------------------------------------
+  await runTest("24. Zero raw OS emojis across index.html and all 10 UI JS modules", () => {
+    const emojiRx = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu;
+    const uiFiles = [
+      "index.html",
+      "app.js",
+      "atlas.js",
+      "decision_ui.js",
+      "demo_tour.js",
+      "ecosystem.js",
+      "idea_detail.js",
+      "knowledge_ui.js",
+      "queue_ui.js",
+      "resources.js",
+      "wiki_ui.js",
+    ];
+    const violations = [];
+    for (const rel of uiFiles) {
+      const src = readAppFile(rel);
+      const hits = [...src.matchAll(emojiRx)].map((m) => m[0]).filter((ch) => ch !== "⌘");
+      if (hits.length > 0) {
+        violations.push(`${rel} (${hits.length}: ${[...new Set(hits)].join(" ")})`);
+      }
+    }
+    assert.equal(
+      violations.length,
+      0,
+      `Found raw OS emojis in UI modules (use AiboIcons.svg instead): ${violations.join("; ")}`
+    );
+  });
+
+  // --------------------------------------------------------------------------
+  // 25. Constellation Graph Bounds & Non-Overlapping Visible Labels
+  // --------------------------------------------------------------------------
+  await runTest("25. Constellation Graph bounds [8%..92%]x[10%..88%] & zero overlapping visible labels", () => {
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        { id: "opp-c-1", name: "SOC2 Continuous Drift Monitor", track: "SaaS & Workflow", oppStatus: "validating", whatItIs: "Cloud audit", buyer: "CTOs", leverageTags: ["compliance", "cloud"], econ: { sellPrice: 650, landedBom: 30, capex: 500, targetMonthlyUnits: 10 } },
+        { id: "opp-c-2", name: "HIPAA Vendor Questionnaire Bot", track: "AI & Automation", oppStatus: "exploring", whatItIs: "Security review", buyer: "CISOs", leverageTags: ["compliance", "ai"], econ: { sellPrice: 500, landedBom: 25, capex: 400, targetMonthlyUnits: 10 } },
+        { id: "opp-c-3", name: "IAM Least-Privilege Diff CLI", track: "Developer & Data Tools", oppStatus: "exploring", whatItIs: "IAM audit CLI", buyer: "Infra leads", leverageTags: ["cloud", "ai"], econ: { sellPrice: 400, landedBom: 20, capex: 300, targetMonthlyUnits: 12 } },
+        { id: "opp-c-4", name: "Audit Evidence Vault Sync", track: "SaaS & Workflow", oppStatus: "exploring", whatItIs: "Evidence vault", buyer: "Compliance", leverageTags: ["compliance"], econ: { sellPrice: 550, landedBom: 25, capex: 600, targetMonthlyUnits: 10 } },
+        // Isolated singleton node with no links and no shared tags
+        { id: "opp-solo-1", name: "Isolated Marine Sonar Calibrator", track: "Connected Hardware & IoT", oppStatus: "exploring", whatItIs: "Marine sensor", buyer: "Boatyards", leverageTags: ["marine"], econ: { sellPrice: 1200, landedBom: 350, capex: 3000, targetMonthlyUnits: 4 } },
+      ],
+      thoughts: [
+        { id: "th-c-1", title: "Zero-Egress Audit Spark", status: "promoted", tags: ["compliance", "cloud"], linkedIdeaIds: ["opp-c-1"] },
+        { id: "th-c-2", title: "Automated Security Questionnaire Note", status: "incubating", tags: ["compliance", "ai"], linkedIdeaIds: ["opp-c-2"] },
+        { id: "th-solo-1", title: "Unlinked Ceramics Kiln Controller", status: "raw", tags: ["ceramics"], linkedIdeaIds: [] },
+      ],
+      ideaLinks: [
+        { id: "lk-c-1", sourceType: "thought", sourceId: "th-c-1", targetType: "idea", targetId: "opp-c-1", relation: "inspired_by", strength: 5 },
+        { id: "lk-c-2", sourceType: "idea", sourceId: "opp-c-1", targetType: "idea", targetId: "opp-c-2", relation: "shared_buyer", strength: 4 },
+        { id: "lk-c-3", sourceType: "idea", sourceId: "opp-c-2", targetType: "idea", targetId: "opp-c-3", relation: "shared_tech", strength: 3 },
+        { id: "lk-c-4", sourceType: "idea", sourceId: "opp-c-1", targetType: "idea", targetId: "opp-c-4", relation: "synergizes_with", strength: 4 },
+        { id: "lk-c-5", sourceType: "thought", sourceId: "th-c-2", targetType: "idea", targetId: "opp-c-2", relation: "inspired_by", strength: 5 },
+      ],
+    });
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patEl = sb.document.getElementById("patternsViewHost");
+    const svg = patEl.querySelector("svg.kg-svg");
+    assert.ok(svg, "Constellation SVG must render");
+
+    const vb = String(svg.getAttribute("viewBox") || "").trim().split(/\s+/).map(Number);
+    assert.equal(vb.length, 4, "Constellation SVG must define 4-part viewBox");
+    const W = vb[2];
+    const H = vb[3];
+    assert.ok(W > 0 && H > 0, "Constellation viewBox must have positive dimensions");
+
+    const nodes = svg.querySelectorAll("[data-kg-key]");
+    assert.ok(nodes.length >= 8, `Expected >= 8 constellation nodes (cluster + isolated), got ${nodes.length}`);
+
+    for (const n of nodes) {
+      const x = Number(n.getAttribute("data-kg-x"));
+      const y = Number(n.getAttribute("data-kg-y"));
+      const key = n.getAttribute("data-kg-key");
+      assert.ok(Number.isFinite(x) && Number.isFinite(y), `Node ${key} must have finite coordinates`);
+      assert.ok(
+        x >= W * 0.08 && x <= W * 0.92,
+        `Node ${key} x=${x} out of [8%..92%] W (${(W * 0.08).toFixed(1)}..${(W * 0.92).toFixed(1)})`
+      );
+      assert.ok(
+        y >= H * 0.10 && y <= H * 0.88,
+        `Node ${key} y=${y} out of [10%..88%] H (${(H * 0.10).toFixed(1)}..${(H * 0.88).toFixed(1)})`
+      );
+    }
+
+    // Check 0 overlapping bounding boxes among visible (non-deferred) node labels
+    const visibleLabels = svg.querySelectorAll("text.kg-node-lbl")
+      .filter((el) => !el.classList.contains("kg-lbl-deferred"));
+    assert.ok(visibleLabels.length >= 6, `Expected >= 6 visible constellation labels, got ${visibleLabels.length}`);
+
+    const boxes = visibleLabels.map((lbl) => {
+      const lx = Number(lbl.getAttribute("x"));
+      const ly = Number(lbl.getAttribute("y"));
+      const anchor = lbl.getAttribute("text-anchor") || "middle";
+      const txt = String(lbl.textContent || "");
+      const w = Math.max(48, txt.length * 6.4 + 12);
+      const h = 16;
+      const x1 = anchor === "end" ? lx - w : anchor === "start" ? lx : lx - w / 2;
+      return { x1, x2: x1 + w, y1: ly - h + 3, y2: ly + 3, txt };
+    });
+
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const overlap = a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+        assert.ok(
+          !overlap,
+          `Constellation visible label overlap between "${a.txt}" and "${b.txt}"`
+        );
+      }
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 26. Guided Demo Tour DOM Target Integrity & Contextual Constraint Ribbon
+  // --------------------------------------------------------------------------
+  await runTest("26. Guided Demo Tour DOM target integrity & contextual Constraint Ribbon visibility", async () => {
+    const doc = new MockDocument(html);
+    const demoTourSrc = readAppFile("demo_tour.js");
+
+    // 1) Verify every dialog ID in TOUR_DIALOG_IDS exists in index.html
+    const dlgBlock = demoTourSrc.match(/TOUR_DIALOG_IDS\s*=\s*\[([\s\S]*?)\]/);
+    assert.ok(dlgBlock, "demo_tour.js must define TOUR_DIALOG_IDS");
+    const dlgIds = [...dlgBlock[1].matchAll(/["']([a-zA-Z0-9_-]+)["']/g)].map((m) => m[1]);
+    assert.ok(dlgIds.length >= 5, "TOUR_DIALOG_IDS must list tour dialogs");
+    for (const id of dlgIds) {
+      assert.ok(doc.getElementById(id), `demo_tour.js dialog ID #${id} must exist in index.html`);
+    }
+
+    // 2) Verify every #id spotlight target referenced in demo_tour.js exists in index.html (or dynamically rendered by UI modules)
+    const knowledgeUiSrc = readAppFile("knowledge_ui.js");
+    const spotlightIds = new Set();
+    for (const m of demoTourSrc.matchAll(/_spotlight\(\s*["']#([a-zA-Z0-9_-]+)/g)) {
+      spotlightIds.add(m[1]);
+    }
+    assert.ok(spotlightIds.size >= 4, "demo_tour.js must define spotlight #id targets");
+    for (const id of spotlightIds) {
+      const existsInHtml = Boolean(doc.getElementById(id));
+      const existsInDynamicHost = knowledgeUiSrc.includes(`id="${id}"`);
+      assert.ok(
+        existsInHtml || existsInDynamicHost,
+        `demo_tour.js spotlight target #${id} must exist in index.html or dynamically rendered view hosts`
+      );
+    }
+
+    // 3) Verify contextual Constraint Ribbon hides #constraintBarShell on #/wiki & #/queue, shows on #/overview & #/ideas
+    const mockDiskState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 15000 },
+      selfGraph: {
+        id: "default",
+        capitalCeiling: 15000,
+        runwayMonths: 9,
+        weeklyHoursAvailable: 18,
+        paybackHorizonDays: 45,
+        riskTolerance: "balanced",
+        verifiableSkills: [],
+        ownedAssets: [],
+        socialAgency: [],
+        interests: [],
+        antiGoals: [],
+      },
+      candidates: [],
+      evidenceLedger: [],
+      validationBets: [],
+      thoughts: [],
+      ideaLinks: [],
+      buyers: [],
+      experiments: [],
+      entities: [],
+      resources: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-t26"' }, json: async () => ({ ok: true, exists: true, state: mockDiskState }) };
+        if (url.startsWith("/api/research/queue")) return { ok: true, status: 200, json: async () => ({ ok: true, jobs: [], summary: {}, autopilotConfig: {}, unreadAlerts: [] }) };
+        if (url.startsWith("/api/research/workers")) return { ok: true, status: 200, json: async () => ({ ok: true, workers: [] }) };
+        if (url === "/api/docs") return { ok: true, status: 200, json: async () => ({ ok: true, docs: [] }) };
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+
+    runScripts(sb, [
+      "icons.js",
+      "spline.js",
+      "engine.js",
+      "seed_data.js",
+      "atlas.js",
+      "idea_detail.js",
+      "resources.js",
+      "ecosystem.js",
+      "decision_ui.js",
+      "knowledge_ui.js",
+      "queue_ui.js",
+      "wiki_ui.js",
+      "demo_tour.js",
+      "app.js",
+    ]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.VentureAppHooks) break;
+    }
+
+    const shell = sb.document.getElementById("constraintBarShell");
+    assert.ok(shell, "#constraintBarShell must exist");
+
+    sb.VentureAppHooks().switchTab("wiki");
+    assert.ok(shell.classList.contains("cfb-context-hidden"), "#constraintBarShell must be hidden (.cfb-context-hidden) on #/wiki");
+
+    sb.VentureAppHooks().switchTab("queue");
+    assert.ok(shell.classList.contains("cfb-context-hidden"), "#constraintBarShell must be hidden (.cfb-context-hidden) on #/queue");
+
+    sb.VentureAppHooks().switchTab("overview");
+    assert.ok(!shell.classList.contains("cfb-context-hidden"), "#constraintBarShell must be visible on #/overview");
+
+    sb.VentureAppHooks().switchTab("ideas");
+    assert.ok(!shell.classList.contains("cfb-context-hidden"), "#constraintBarShell must be visible on #/ideas");
+  });
+
+  // --------------------------------------------------------------------------
+  // 27. Studio Shell UX: Clickable Home Logo, Top-Right Modal X, NBA Categories & Filter Bar
+  // --------------------------------------------------------------------------
+  await runTest("27. Studio shell UX: clickable Aibo home logo, top-right modal X close, and Next-Best Action categories & filter bar", () => {
+    const doc = new MockDocument(html);
+
+    // 1) Clickable Aibo home logo (#brandHomeLink)
+    const brandLink = doc.getElementById("brandHomeLink");
+    assert.ok(brandLink, "#brandHomeLink must exist in index.html");
+    assert.equal(brandLink.tagName, "A", "#brandHomeLink must be an <a> anchor element");
+    assert.equal(brandLink.getAttribute("href"), "#/overview", '#brandHomeLink must have href="#/overview"');
+
+    // 2) Universal top-right X close on #helpGlossaryDialog and all .help-dialog-head dialogs
+    const helpDlg = doc.getElementById("helpGlossaryDialog");
+    assert.ok(helpDlg, "#helpGlossaryDialog must exist in index.html");
+    const helpCloseX = helpDlg.querySelector(".help-dialog-head .dialog-close-x[data-close-dialog]");
+    assert.ok(helpCloseX, "#helpGlossaryDialog header must contain a .dialog-close-x[data-close-dialog] button");
+
+    const helpHeads = doc.querySelectorAll(".help-dialog-head");
+    assert.ok(helpHeads.length >= 6, `Expected >= 6 .help-dialog-head headers, got ${helpHeads.length}`);
+    for (const head of helpHeads) {
+      const closeBtn = head.querySelector(".dialog-close-x[data-close-dialog]");
+      assert.ok(closeBtn, "Every .help-dialog-head must have a .dialog-close-x[data-close-dialog] button");
+      assert.ok(
+        closeBtn.querySelector("svg.aibo-ico") || closeBtn.textContent.trim() === "×",
+        "Top-right modal close button must render an X SVG icon or '×'"
+      );
+      assert.equal(closeBtn.getAttribute("title"), "Close (Esc)", 'Top-right modal close button must have title="Close (Esc)"');
+    }
+
+    const legacyEscBtns = doc.querySelectorAll("button").filter((btn) => /ESC\s*\/\s*CLOSE/i.test(btn.textContent || ""));
+    assert.equal(
+      legacyEscBtns.length,
+      0,
+      `Expected 0 legacy 'ESC / CLOSE' buttons remaining, found ${legacyEscBtns.length}`
+    );
+
+    // 3) Next-Best Action categories (Research / Reach Out / Decide) & interactive #nbaCategoryFilterBar
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "decision_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      evidenceLedger: [
+        {
+          id: "ev-nba-desk-1",
+          opportunityId: "opp-soc2-drift",
+          opportunityIds: ["opp-soc2-drift"],
+          claim: "Verify SOC2 Type II auditor API pricing across top 3 compliance platforms.",
+          category: "pricing",
+          confidence: "Unknown",
+          riskWeight: 4,
+          evidenceMode: "desk",
+        },
+        {
+          id: "ev-nba-market-1",
+          opportunityId: "opp-soc2-drift",
+          opportunityIds: ["opp-soc2-drift"],
+          claim: "Confirm 5 Seed/Series A CTOs will pay $650/mo for continuous drift alerts.",
+          category: "demand",
+          confidence: "Assumed",
+          riskWeight: 4,
+          evidenceMode: "market",
+        },
+        {
+          id: "ev-nba-decide-1",
+          opportunityId: "opp-dental-denials",
+          opportunityIds: ["opp-dental-denials"],
+          claim: "Independent dental billing offices already receive automated appeal drafting free from clearinghouses.",
+          category: "competition",
+          confidence: "Contradicted",
+          riskWeight: 5,
+          evidenceMode: "desk",
+        },
+      ],
+    });
+
+    sb.VentureDecisionUI.renderNextBestActionQueue(ctx, {});
+
+    const filterBar = sb.document.getElementById("nbaCategoryFilterBar");
+    const listEl = sb.document.getElementById("actionQueueList");
+    assert.ok(filterBar, "#nbaCategoryFilterBar must exist");
+    assert.ok(listEl, "#actionQueueList must exist");
+
+    // Category pills rendered on cards
+    const allCards = listEl.querySelectorAll("li.nba-card");
+    assert.equal(allCards.length, 3, `Expected 3 NBA cards initially, got ${allCards.length}`);
+    const researchPills = listEl.querySelectorAll(".nba-cat-pill.nba-cat-research");
+    const reachOutPills = listEl.querySelectorAll(".nba-cat-pill.nba-cat-reachout");
+    const decidePills = listEl.querySelectorAll(".nba-cat-pill.nba-cat-decide");
+    assert.equal(researchPills.length, 2, "Expected 2 Research category pills on desk actions");
+    assert.equal(reachOutPills.length, 1, "Expected 1 Reach Out category pill on market action");
+    assert.equal(decidePills.length, 1, "Expected 1 Decide badge on high-risk contradicted action");
+    assert.match(researchPills[0].textContent, /Research/);
+    assert.match(reachOutPills[0].textContent, /Reach Out/);
+    assert.match(decidePills[0].textContent, /Decide/);
+
+    // Filter bar buttons present
+    assert.ok(filterBar.querySelector('[data-nba-cat="all"]'), "Filter bar must render All button");
+    assert.ok(filterBar.querySelector('[data-nba-cat="research"]'), "Filter bar must render Research button");
+    assert.ok(filterBar.querySelector('[data-nba-cat="reach_out"]'), "Filter bar must render Reach Out button");
+    assert.ok(filterBar.querySelector('[data-nba-cat="decide"]'), "Filter bar must render Decide button");
+
+    // Click Research -> only 2 desk items shown
+    filterBar.querySelector('[data-nba-cat="research"]').click();
+    const researchCards = listEl.querySelectorAll("li.nba-card");
+    assert.equal(researchCards.length, 2, `Expected 2 cards after clicking Research, got ${researchCards.length}`);
+    assert.equal(listEl.querySelectorAll(".nba-cat-pill.nba-cat-reachout").length, 0, "Research filter must hide Reach Out cards");
+
+    // Click Reach Out -> only 1 market item shown
+    filterBar.querySelector('[data-nba-cat="reach_out"]').click();
+    const reachOutCards = listEl.querySelectorAll("li.nba-card");
+    assert.equal(reachOutCards.length, 1, `Expected 1 card after clicking Reach Out, got ${reachOutCards.length}`);
+    assert.equal(listEl.querySelectorAll(".nba-cat-pill.nba-cat-research").length, 0, "Reach Out filter must hide Research cards");
+    assert.equal(listEl.querySelectorAll(".nba-cat-pill.nba-cat-reachout").length, 1, "Reach Out filter must show Reach Out card");
+
+    // Click Decide -> only 1 high-risk contradicted item shown
+    filterBar.querySelector('[data-nba-cat="decide"]').click();
+    const decideCards = listEl.querySelectorAll("li.nba-card");
+    assert.equal(decideCards.length, 1, `Expected 1 card after clicking Decide, got ${decideCards.length}`);
+    assert.equal(listEl.querySelectorAll(".nba-cat-pill.nba-cat-decide").length, 1, "Decide filter must show high-risk contradicted card");
+
+    // Click All -> restores all 3 items
+    filterBar.querySelector('[data-nba-cat="all"]').click();
+    const restoredCards = listEl.querySelectorAll("li.nba-card");
+    assert.equal(restoredCards.length, 3, `Expected all 3 cards restored after clicking All, got ${restoredCards.length}`);
+  });
+
+  // --------------------------------------------------------------------------
+  // 28. Typography Floor (>= 11px / 0.72rem) & Inline-Style Hygiene
+  // --------------------------------------------------------------------------
+  await runTest("28. Typography floor (--text-2xs >= 11px) & zero sub-0.72rem CSS / inline JS font-size", () => {
+    const tokensCss = readAppFile("styles/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const text2xsMatch = tokensCss.match(/--text-2xs\s*:\s*([^;]+);/);
+    assert.ok(text2xsMatch, "styles/tokens.css must define --text-2xs");
+    const text2xsVal = text2xsMatch[1].trim();
+    const remFloor = Number(text2xsVal.match(/([\d.]+)rem/)?.[1] || 0);
+    const pxFloor = Number(text2xsVal.match(/([\d.]+)px/)?.[1] || 0);
+    assert.ok(
+      remFloor >= 0.72 && (pxFloor === 0 || pxFloor >= 11),
+      `--text-2xs must enforce >= 11px / >= 0.72rem floor, got: ${text2xsVal}`
+    );
+
+    const stylesDir = path.join(APP_DIR, "styles");
+    const cssFiles = fs.readdirSync(stylesDir).filter((f) => f.endsWith(".css")).sort();
+    const cssViolations = [];
+    for (const file of cssFiles) {
+      const stripped = readAppFile(path.join("styles", file)).replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const m of stripped.matchAll(/font-size\s*:\s*([^;]+);/gi)) {
+        const val = m[1].trim();
+        if (/\b(?:clamp|max|min|var)\s*\(/i.test(val)) continue;
+        for (const r of val.matchAll(/([\d.]+)rem\b/gi)) {
+          if (Number(r[1]) < 0.72) cssViolations.push(`styles/${file}: ${val}`);
+        }
+        for (const p of val.matchAll(/([\d.]+)px\b/gi)) {
+          if (Number(p[1]) < 11) cssViolations.push(`styles/${file}: ${val}`);
+        }
+      }
+    }
+    assert.equal(cssViolations.length, 0, `Found sub-0.72rem / sub-11px CSS font-size declarations: ${cssViolations.join("; ")}`);
+
+    const jsModules = [
+      "decision_ui.js",
+      "atlas.js",
+      "idea_detail.js",
+      "knowledge_ui.js",
+      "ecosystem.js",
+      "resources.js",
+      "queue_ui.js",
+      "wiki_ui.js",
+      "demo_tour.js",
+      "app.js",
+    ];
+    const jsViolations = [];
+    for (const rel of jsModules) {
+      const src = readAppFile(rel);
+      for (const m of src.matchAll(/style\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/gi)) {
+        const styleAttr = m[1] ?? m[2] ?? m[3] ?? "";
+        if (!/font-size\s*:/i.test(styleAttr)) continue;
+        const fsMatch = styleAttr.match(/font-size\s*:\s*([^;]+)/i);
+        const fsVal = (fsMatch?.[1] || "").trim();
+        if (/^var\(--text-/i.test(fsVal)) continue;
+        const remM = fsVal.match(/([\d.]+)rem\b/i);
+        const pxM = fsVal.match(/([\d.]+)px\b/i);
+        if ((remM && Number(remM[1]) < 0.72) || (pxM && Number(pxM[1]) < 11) || (!remM && !pxM)) {
+          jsViolations.push(`${rel}: style="...font-size:${fsVal}..."`);
+        }
+      }
+    }
+    assert.equal(jsViolations.length, 0, `Found sub-11px inline style font-size in JS modules: ${jsViolations.join("; ")}`);
+  });
+
+  // --------------------------------------------------------------------------
+  // 29. Shell, Responsive & Non-Overlapping Patterns Bar Contracts
+  // --------------------------------------------------------------------------
+  await runTest("29. Shell @media 1280px #syncPill clamp, #taskMatrixTable responsive hide & .kg-bar-top above SVG", () => {
+    const shellCss = readAppFile("styles/shell.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(
+      shellCss,
+      /@media\s*\(max-width:\s*1280px\)\s*\{[\s\S]*?#syncPill\s*\{[^}]*max-width:\s*\d+px;[^}]*overflow:\s*hidden;/s,
+      "styles/shell.css must clamp #syncPill max-width inside @media (max-width: 1280px)"
+    );
+
+    const componentsCss = readAppFile("styles/components.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(componentsCss, /\.filter-btn\s*\{[^}]*gap:\s*[\d.]+px;/s, "styles/components.css .filter-btn must define gap");
+    assert.match(componentsCss, /\.filter-count-pill\s*\{/s, "styles/components.css must define .filter-count-pill");
+
+    const tasksCss = readAppFile("styles/view-tasks-eco.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(tasksCss, /#taskMatrixTable\s*\{[^}]*min-width:\s*0;/s, "#taskMatrixTable must set min-width: 0");
+    assert.match(
+      tasksCss,
+      /@container\s*\(width\s*<\s*760px\)\s*\{[\s\S]*?#taskMatrixTable\s+th:nth-child\(6\)[\s\S]*?#taskMatrixTable\s+td:nth-child\(6\)\s*\{\s*display:\s*none;\s*\}/s,
+      "#taskMatrixTable must hide col 6 (UPDATED) inside @container (width < 760px)"
+    );
+
+    const knowledgeCss = readAppFile("styles/view-knowledge.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.doesNotMatch(knowledgeCss, /\.kg-hud-top\b/, "styles/view-knowledge.css must migrate .kg-hud-top to .kg-bar-top");
+    assert.match(knowledgeCss, /\.kg-bar-top\s*\{/s, "styles/view-knowledge.css must define .kg-bar-top");
+
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb, {
+      thoughts: [{ id: "th-kg-1", title: "Compliance spark", status: "incubating", tags: ["soc2"], linkedIdeaIds: ["opp-soc2-drift"] }],
+      ideaLinks: [{ id: "lk-kg-1", sourceType: "thought", sourceId: "th-kg-1", targetType: "idea", targetId: "opp-soc2-drift", relation: "inspired_by", strength: 4 }],
+    });
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+
+    const patEl = sb.document.getElementById("patternsViewHost");
+    const barTop = patEl.querySelector(".kg-bar-top");
+    const svgEl = patEl.querySelector("svg.kg-svg");
+    assert.ok(barTop, "#patternsViewHost must render .kg-bar-top");
+    assert.equal(patEl.querySelectorAll(".kg-hud-top").length, 0, "#patternsViewHost must NOT render legacy .kg-hud-top");
+    assert.ok(svgEl, "#patternsViewHost must render svg.kg-svg");
+    assert.ok(
+      patEl.innerHTML.indexOf("kg-bar-top") < patEl.innerHTML.indexOf("kg-svg"),
+      ".kg-bar-top must precede <svg class=\"kg-svg\"> in DOM order"
+    );
+    for (const id of ["kgColorBySelect", "kgSizeBySelect", "kgMinStrengthSelect", "kgToggleThemesBtn", "kgToggleKilledBtn", "kgInspectorBar"]) {
+      assert.ok(patEl.querySelector(`#${id}`), `#${id} must remain mounted in #patternsViewHost DOM`);
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 30. Progressive Disclosure Drawers & State Persistence Across Re-Renders
+  // --------------------------------------------------------------------------
+  await runTest("30. Progressive disclosure drawers, ::details-content CSS, state persistence & Ecosystem/Atlas/Overview filters", async () => {
+    // 1) CSS ::details-content transitions & static HTML drawers
+    const motionCss = readAppFile("styles/overlays-motion.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const cls of [
+      "dossier-drawer",
+      "telemetry-drawer",
+      "limits-leverage-drawer",
+      "graveyard-details",
+      "atlas-insp-more",
+      "thought-composer-more",
+    ]) {
+      assert.match(
+        motionCss,
+        new RegExp(`\\.${cls}::details-content`),
+        `styles/overlays-motion.css must include .${cls}::details-content transition`
+      );
+    }
+
+    const staticDoc = new MockDocument(html);
+    for (const id of ["telemetryCalibrationDrawer", "telemetryControlsDrawer", "telemetryAuditDrawer"]) {
+      const det = staticDoc.getElementById(id);
+      assert.ok(det && det.tagName === "DETAILS" && det.classList.contains("telemetry-drawer"), `#${id} must be <details class="telemetry-drawer"> in index.html`);
+    }
+    const sgDlg = staticDoc.getElementById("selfGraphDialog");
+    assert.ok(sgDlg?.querySelector("details.limits-leverage-drawer"), "#selfGraphDialog must contain <details class=\"limits-leverage-drawer\">");
+    const ecoFilter = staticDoc.getElementById("ecoOutreachFilter");
+    assert.ok(ecoFilter && ecoFilter.tagName === "SELECT", "index.html must contain <select id=\"ecoOutreachFilter\">");
+
+    // 2) Idea Detail: <details class="dossier-drawer"> open state persists across re-renders
+    const sb = createSandbox();
+    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "idea_detail.js", "atlas.js", "knowledge_ui.js", "ecosystem.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb, {
+      thoughts: [
+        { id: "th-prom-1", title: "SOC2 Drift Monitor", status: "promoted", kind: "spark", energyScore: 5, tags: ["soc2"], promotedIdeaId: "opp-soc2-drift", linkedIdeaIds: ["opp-soc2-drift"] },
+      ],
+      candidates: [
+        ...makeSampleDecisionContext(sb).state.candidates,
+        {
+          id: "opp-killed-grv",
+          name: "Killed Legacy Hardware",
+          track: "Connected Hardware & IoT",
+          oppStatus: "killed",
+          reviewStatus: "dismissed",
+          killReason: "Heavy CapEx failure",
+          whatItIs: "Old bench rig",
+          buyer: "Labs",
+          econ: { sellPrice: 1200, landedBom: 400, capex: 50000, targetMonthlyUnits: 3 },
+        },
+      ],
+      entities: [
+        { id: "ent-buyer-ns", name: "Acme SaaS CTO", role: "Buyer", status: "Not Sent", priceScore: 70, reliabilityScore: 70, responsivenessScore: 70, moqFlexScore: 70, proximitySafetyScore: 70, linkedIdeaIds: ["opp-soc2-drift"] },
+        { id: "ent-buyer-ver", name: "Beta Pilot CTO", role: "Buyer", status: "Pilot / LOI", priceScore: 90, reliabilityScore: 90, responsivenessScore: 90, moqFlexScore: 90, proximitySafetyScore: 90, linkedIdeaIds: ["opp-soc2-drift"] },
+      ],
+    });
+
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, "opp-soc2-drift");
+    const detHost = sb.document.getElementById("ideaDetailRoot");
+    const costDrawer = detHost.querySelector('details.dossier-drawer[data-dossier-drawer="opp-soc2-drift:cost"]');
+    assert.ok(costDrawer, "renderIdeaDetail must render Cost Breakdown dossier-drawer");
+    assert.equal(costDrawer.open, false, "Cost Breakdown drawer defaults closed");
+    costDrawer.open = true;
+    costDrawer.dispatchEvent(new MockEvent("toggle", { bubbles: false, target: costDrawer }));
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, "opp-soc2-drift");
+    const costDrawerAfter = detHost.querySelector('details.dossier-drawer[data-dossier-drawer="opp-soc2-drift:cost"]');
+    assert.equal(costDrawerAfter.open, true, "dossier-drawer open state must persist across re-renders");
+
+    // 3) Atlas Inspector: <details class="atlas-insp-more"> persists across re-renders
+    sb.VentureAtlas.renderAtlas(ctx);
+    const inspMore = sb.document.getElementById("atlasInspMoreDetails");
+    assert.ok(inspMore && inspMore.classList.contains("atlas-insp-more"), "Atlas Inspector must render <details class=\"atlas-insp-more\">");
+    assert.equal(inspMore.open, false, "atlas-insp-more defaults closed");
+    inspMore.open = true;
+    inspMore.dispatchEvent(new MockEvent("toggle", { bubbles: false, target: inspMore }));
+    sb.VentureAtlas.renderAtlas(ctx);
+    assert.equal(sb.document.getElementById("atlasInspMoreDetails")?.open, true, "atlas-insp-more open state must persist across re-renders");
+
+    // 4) Thoughts: single .thought-promoted-pill + persisted <details class="thought-composer-more">
+    sb.VentureKnowledgeUI.renderThoughtsView(ctx, {});
+    const thHost = sb.document.getElementById("thoughtsViewHost");
+    const promCard = thHost.querySelector(".thought-card");
+    assert.ok(promCard, "Promoted thought card must render");
+    assert.equal(promCard.querySelectorAll(".thought-promoted-pill").length, 1, "Promoted thought must render exactly 1 .thought-promoted-pill");
+    const cardTopTags = promCard.querySelector(".thought-card-top")?.textContent || "";
+    assert.doesNotMatch(cardTopTags, /\bPromoted\b/i, "Promoted thought top bar must not render duplicate PROMOTED pill");
+
+    const compMore = sb.document.getElementById("thoughtComposerMore");
+    assert.ok(compMore && compMore.classList.contains("thought-composer-more"), "Thoughts view must render <details class=\"thought-composer-more\">");
+    compMore.open = true;
+    compMore.dispatchEvent(new MockEvent("toggle", { bubbles: false, target: compMore }));
+    sb.VentureKnowledgeUI.renderThoughtsView(ctx, {});
+    assert.equal(sb.document.getElementById("thoughtComposerMore")?.open, true, "thought-composer-more open state must persist across re-renders");
+
+    // 5) Graveyard: <details class="graveyard-details"> persists across re-renders
+    sb.VentureDecisionUI.renderGraveyardView(ctx, {});
+    const grvDet = sb.document.querySelector('details.graveyard-details[data-grv-details="opp-killed-grv"]');
+    assert.ok(grvDet, "renderGraveyardView must render <details class=\"graveyard-details\">");
+    grvDet.open = true;
+    grvDet.dispatchEvent(new MockEvent("toggle", { bubbles: false, target: grvDet }));
+    sb.VentureDecisionUI.renderGraveyardView(ctx, {});
+    assert.equal(
+      sb.document.querySelector('details.graveyard-details[data-grv-details="opp-killed-grv"]')?.open,
+      true,
+      "graveyard-details open state must persist across re-renders"
+    );
+
+    // 6) Overview: #ovRangeToggleBtn toggles .ov-range-mini visibility
+    sb.VentureDecisionUI.renderOverviewParallelAxes(ctx, {});
+    assert.ok(sb.document.getElementById("ovRangeMiniRow")?.classList.contains("hidden"), ".ov-range-mini must default hidden");
+    sb.document.getElementById("ovRangeToggleBtn")?.click();
+    assert.ok(!sb.document.getElementById("ovRangeMiniRow")?.classList.contains("hidden"), "Clicking #ovRangeToggleBtn must reveal .ov-range-mini");
+    sb.document.getElementById("ovRangeToggleBtn")?.click();
+    assert.ok(sb.document.getElementById("ovRangeMiniRow")?.classList.contains("hidden"), "Clicking #ovRangeToggleBtn again must hide .ov-range-mini");
+
+    // 7) Ecosystem: <select id="ecoOutreachFilter"> filters rows via change
+    sb.VentureEcosystem.renderEcosystem(ctx);
+    const ecoSel = sb.document.getElementById("ecoOutreachFilter");
+    const ecoBody = sb.document.getElementById("ecosystemTableBody");
+    assert.equal(ecoBody.querySelectorAll("tr").length, 2, "Ecosystem initially shows 2 buyer rows");
+    ecoSel.value = "verified";
+    ecoSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: ecoSel }));
+    assert.equal(ecoBody.querySelectorAll("tr").length, 1, "Filtering ecoOutreachFilter=verified must show 1 row");
+    assert.match(ecoBody.textContent, /Beta Pilot CTO/);
+    ecoSel.value = "not_sent";
+    ecoSel.dispatchEvent(new MockEvent("change", { bubbles: true, target: ecoSel }));
+    assert.equal(ecoBody.querySelectorAll("tr").length, 1, "Filtering ecoOutreachFilter=not_sent must show 1 row");
+    assert.match(ecoBody.textContent, /Acme SaaS CTO/);
+
+    // 8) Full app.js delegation across #candFilterPills + #atlasFilterDrawer updates #atlasActiveFilterBadge
+    const mockState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 25000 },
+      selfGraph: ctx.state.selfGraph,
+      candidates: [
+        {
+          id: "opp-auto-1",
+          name: "Hybrid Sensor Node",
+          track: "Connected Hardware & IoT",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          timeToCash: "25 days",
+          paybackDays: 25,
+          requiredWeeklyHours: 10,
+          whatItIs: "Hybrid software appliance.",
+          buyer: "Plants",
+          flags: { isHybridSoftwareAppliance: true },
+          scores: { bleedingBudget: 16, speedToCash: 12, channelReach: 11, unitEcon: 8, blackBoxPurity: 8, gate0SpeedCost: 8, ipPilotFit: 4, softwareAiMoat: 8, volumeSafety: 4 },
+          econ: { sellPrice: 600, landedBom: 50, capex: 800, targetMonthlyUnits: 10 },
+          killCriteria: [],
+        },
+        {
+          id: "opp-plain-2",
+          name: "Plain Compliance SaaS",
+          track: "SaaS & Workflow",
+          oppStatus: "exploring",
+          reviewStatus: "inbox",
+          timeToCash: "20 days",
+          paybackDays: 20,
+          requiredWeeklyHours: 10,
+          whatItIs: "SaaS workflow.",
+          buyer: "CTOs",
+          scores: { bleedingBudget: 17, speedToCash: 13, channelReach: 12, unitEcon: 9, blackBoxPurity: 9, gate0SpeedCost: 9, ipPilotFit: 4, softwareAiMoat: 9, volumeSafety: 4 },
+          econ: { sellPrice: 650, landedBom: 30, capex: 500, targetMonthlyUnits: 12 },
+          killCriteria: [],
+        },
+      ],
+      evidenceLedger: [],
+      validationBets: [],
+      thoughts: [],
+      ideaLinks: [],
+      buyers: [],
+      experiments: [],
+      entities: [],
+      resources: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+    const sbApp = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-t30"' }, json: async () => ({ ok: true, exists: true, state: mockState }) };
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sbApp, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js", "wiki_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sbApp.VentureAppHooks) break;
+    }
+    sbApp.VentureAppHooks().switchTab("ideas");
+    const autoBtn = sbApp.document.querySelector('#atlasFilterDrawer [data-filter="automation"]');
+    assert.ok(autoBtn, "#atlasFilterDrawer must hold [data-filter='automation']");
+    autoBtn.click();
+    assert.equal(sbApp.document.getElementById("atlasActiveFilterBadge")?.textContent, "(1)", "#atlasActiveFilterBadge must show (1) when drawer track filter is active");
+    assert.ok(autoBtn.classList.contains("active"), "Drawer track filter must get .active on click");
+    assert.match(sbApp.document.getElementById("atlasInspector")?.textContent || "", /Hybrid Sensor Node/);
+    assert.doesNotMatch(sbApp.document.getElementById("atlasInspector")?.textContent || "", /Plain Compliance SaaS/);
+
+    sbApp.document.querySelector('#candFilterPills [data-filter="all"]')?.click();
+    assert.equal(sbApp.document.getElementById("atlasActiveFilterBadge")?.textContent, "", "#atlasActiveFilterBadge must clear when returning to All");
+  });
+
+  // --------------------------------------------------------------------------
+  // 31. Humanized Copy (Zero Raw SNAKE_CASE Leaks) & Core UX Flows
+  // --------------------------------------------------------------------------
+  await runTest("31. Humanized copy (zero raw SNAKE_CASE leaks on key surfaces) & preserved core UX flows", async () => {
+    const doc = new MockDocument(html);
+
+    // 1) Zero raw SNAKE_CASE / legacy prefix leaks in index.html & resources.js & idea_detail.js
+    const sortOptionsText = doc.getElementById("candSortSelect")?.textContent || "";
+    assert.doesNotMatch(sortOptionsText, /FIT_TIER|CONSERVATIVE_SURPLUS|CAPITAL_SAFETY|RAW_FEASIBILITY|TIME_TO_CASH|EVIDENCE_TIER/);
+    assert.match(sortOptionsText, /Best Decision Fit/);
+
+    for (const rel of ["index.html", "resources.js", "idea_detail.js", "app.js", "decision_ui.js", "atlas.js", "knowledge_ui.js"]) {
+      const src = readAppFile(rel);
+      assert.doesNotMatch(src, /MOM_TEST_EVIDENCE_GATE/, `${rel} must not contain raw MOM_TEST_EVIDENCE_GATE`);
+      assert.doesNotMatch(src, /SYS\.03R\s*\/\//, `${rel} must not contain raw SYS.03R //`);
+      assert.doesNotMatch(src, /00\s*\/\/\s*EXECUTIVE BRIEF/, `${rel} must not contain raw 00 // EXECUTIVE BRIEF`);
+    }
+
+    // 2) Break-Even Simulator #simAsymBadge & #simOutputGrid show "Living Floor" (never raw LIVING_FLOOR)
+    //    and WIP banner / humanizeLabel maps WIP_CAP_LOCKED -> "Shortlist Full"
+    const sb = createSandbox({
+      fetchHandler: async (url) => {
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => '"etag-t31"' },
+            json: async () => ({
+              ok: true,
+              exists: true,
+              state: {
+                schemaVersion: 4,
+                profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 25000, targetIncomeMonthly: 6000 },
+                selfGraph: { id: "default", capitalCeiling: 25000, runwayMonths: 9, weeklyHoursAvailable: 20, paybackHorizonDays: 60, riskTolerance: "balanced", verifiableSkills: [], ownedAssets: [], socialAgency: [], interests: [], antiGoals: [] },
+                candidates: [],
+                evidenceLedger: [],
+                validationBets: [],
+                thoughts: [],
+                ideaLinks: [],
+                buyers: [],
+                experiments: [],
+                entities: [],
+                resources: [],
+                ledger: [],
+                ideaNotes: [],
+                beliefUpdates: [],
+                safeguards: [],
+                circuitBreakerQuestions: [],
+                coherenceAudit: [],
+                outreachScripts: [],
+                weeklyRetros: [],
+                focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+              },
+            }),
+          };
+        }
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js", "wiki_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.VentureAppHooks) break;
+    }
+
+    sb.document.getElementById("simDraw").value = "0";
+    sb.document.getElementById("simLifeline").value = "2000";
+    sb.document.getElementById("simOverhead").value = "200";
+    sb.document.getElementById("simSell").value = "500";
+    sb.document.getElementById("simBom").value = "20";
+    sb.document.getElementById("simMfg").value = "0";
+    sb.document.getElementById("simPkg").value = "0";
+    sb.document.getElementById("simScrap").value = "0";
+    sb.document.getElementById("simUnits").value = "6";
+    sb.document.getElementById("simSell").dispatchEvent(new MockEvent("input", { bubbles: true, target: sb.document.getElementById("simSell") }));
+
+    const asymText = sb.document.getElementById("simAsymBadge")?.textContent || "";
+    const outText = sb.document.getElementById("simOutputGrid")?.textContent || "";
+    assert.match(asymText, /Living Floor/, `#simAsymBadge must display humanized "Living Floor", got "${asymText}"`);
+    assert.doesNotMatch(asymText, /LIVING_FLOOR/, `#simAsymBadge must not leak raw LIVING_FLOOR, got "${asymText}"`);
+    assert.match(outText, /Living Floor/, `#simOutputGrid must display humanized "Living Floor", got "${outText}"`);
+    assert.doesNotMatch(outText, /LIVING_FLOOR/, `#simOutputGrid must not leak raw LIVING_FLOOR, got "${outText}"`);
+
+    const appJsSrc = readAppFile("app.js");
+    assert.match(appJsSrc, /WIP_CAP_LOCKED:\s*"Shortlist Full"/, "app.js must map WIP_CAP_LOCKED to 'Shortlist Full'");
+    assert.doesNotMatch(sb.document.body.textContent, /WIP_CAP_LOCKED|MOM_TEST_EVIDENCE_GATE|SYS\.03R\s*\/\/|00\s*\/\/\s*EXECUTIVE BRIEF/);
+
+    // 3) Preserved Core UX Flows: #brandHomeLink, .dialog-close-x, #nbaCategoryFilterBar, Demo/Wiki outside top-level .view-tabs
+    assert.equal(doc.getElementById("brandHomeLink")?.getAttribute("href"), "#/overview");
+    const navList = doc.getElementById("navList");
+    assert.ok(navList, "#navList (.view-tabs) must exist");
+    assert.equal(navList.contains(doc.getElementById("headerDemoBtn")), false, "#headerDemoBtn must stay outside top-level #navList");
+    assert.equal(navList.contains(doc.getElementById("headerWikiBtn")), false, "#headerWikiBtn must stay outside top-level #navList");
+    assert.ok(doc.getElementById("headerMoreMenu")?.contains(doc.getElementById("headerDemoBtn")), "#headerDemoBtn must stay inside #headerMoreMenu");
+    assert.ok(doc.getElementById("headerMoreMenu")?.contains(doc.getElementById("headerWikiBtn")), "#headerWikiBtn must stay inside #headerMoreMenu");
+    assert.ok(doc.querySelectorAll("dialog .dialog-close-x[data-close-dialog]").length >= 6, "All modal headers must preserve .dialog-close-x[data-close-dialog]");
+    assert.ok(doc.getElementById("nbaCategoryFilterBar"), "#nbaCategoryFilterBar must exist");
+  });
+
+  await runTest("32. Savant retirement overhaul contracts (P0 queue, SSoT, charts, provenance, safe deletes, CSS hygiene)", async () => {
+    const serverPy = readAppFile("server.py");
+    const postIdx = serverPy.indexOf("def do_POST(self)");
+    assert.ok(postIdx > 0, "server.py must define do_POST");
+    const postBody = serverPy.slice(postIdx);
+    assert.doesNotMatch(postBody, /db\.list_research_jobs\(/, "do_POST must not contain shadowed GET list_research_jobs handler");
+    assert.match(serverPy, /Cache-Control.*no-cache/, "server.py must send Cache-Control: no-cache on static assets");
+
+    const queueJs = readAppFile("queue_ui.js");
+    assert.match(queueJs, /!out\.job\s*\|\|\s*!out\.job\.id/, "queue_ui.js must validate out.job.id before success toast");
+    assert.match(queueJs, /oppMap\.get\(j\.opportunityId\)/, "queue_ui.js must resolve human opportunity titles");
+
+    const splineSb = createSandbox();
+    runScripts(splineSb, ["spline.js"]);
+    const boundedPath = splineSb.VentureSpline.monotoneCubicSplineToSvgPath(
+      [{ x: 0, y: 10 }, { x: 100, y: 10 }, { x: 200, y: 200 }, { x: 300, y: 10 }],
+      { bounds: { minY: 10, maxY: 200 } }
+    );
+    const nums = boundedPath.match(/-?\d+(\.\d+)?/g).map(Number);
+    for (let i = 1; i < nums.length; i += 2) {
+      assert.ok(nums[i] >= 10 && nums[i] <= 200, `Bounded spline Y=${nums[i]} must stay within [10, 200]`);
+    }
+
+    const atlasJs = readAppFile("atlas.js");
+    assert.match(atlasJs, /cleanClusterLabel\(grp\.label\)/, "atlas.js must strip CLUSTER // prefix in legend & hulls");
+
+    const decJs = readAppFile("decision_ui.js");
+    assert.doesNotMatch(decJs, /matchBtn\.disabled\s*=\s*isCluster2d/, "Match Chart must stay enabled in 2D Cluster mode");
+    assert.match(decJs, /ovRadarXSel/, "2D Cluster mode must provide X/Y/Color axis switcher");
+    assert.match(decJs, /const initialLimit = 3;/, "Overview NBA list must default to top 3 cards above the fold");
+    assert.doesNotMatch(decJs, /Contradicts \[\$\{_esc\(ctx, conflictingAtom\.id\)\}\]/, "Kill Tree must format provenance chips instead of raw [ev-...]");
+
+    const kgJs = readAppFile("knowledge_ui.js");
+    assert.match(kgJs, /kg-lbl-pill/, "Constellation Graph must render frosted .kg-lbl-pill backdrops");
+    assert.match(kgJs, /ownedByHalo/, "Constellation Graph must deduplicate cluster halo vs inner theme label");
+
+    const appJs = readAppFile("app.js");
+    const ecoJs = readAppFile("ecosystem.js");
+    const detJs = readAppFile("idea_detail.js");
+    assert.match(appJs, /btn-row-danger/, "app.js must use calm .btn-row-danger on inline row deletes");
+    assert.match(ecoJs, /btn-row-danger/, "ecosystem.js must use calm .btn-row-danger on entity delete");
+    assert.match(detJs, /btn-row-danger/, "idea_detail.js must use calm .btn-row-danger on unlink/note delete");
+    assert.match(appJs, /num-nowrap/, "app.js Telemetry must wrap currency values in .num-nowrap");
+
+    const cssShell = readAppFile("styles/shell.css");
+    const cssComp = readAppFile("styles/components.css");
+    const cssKnow = readAppFile("styles/view-knowledge.css");
+    const cssTasks = readAppFile("styles/view-tasks-eco.css");
+    const cssWiki = readAppFile("styles/view-telemetry-wiki.css");
+    assert.match(cssShell, /min-width:\s*278px/, ".header-more-dropdown must be widened to 278px");
+    assert.match(cssComp, /\.btn-row-danger\.is-armed/, "components.css must style armed .btn-row-danger state");
+    assert.match(cssComp, /\.num-nowrap/, "components.css must define .num-nowrap");
+    assert.match(cssKnow, /\.kg-lbl-pill/, "view-knowledge.css must define .kg-lbl-pill");
+    assert.match(cssTasks, /\.graveyard-grid[\s\S]*align-items:\s*start/, ".graveyard-grid must align items to start");
+    assert.match(cssWiki, /\.wiki-layout[\s\S]*margin-inline:\s*auto/, ".wiki-layout must center on wide screens");
   });
 
   console.log(JSON.stringify({

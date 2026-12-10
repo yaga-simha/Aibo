@@ -8,6 +8,7 @@ offline Ollama Gemma local correlation endpoints.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import http.server
 import json
@@ -17,6 +18,7 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -49,6 +51,7 @@ import setup_automation  # noqa: E402
 
 _WORKER_RUN_LOCK = threading.Lock()
 _ACTIVE_WORKER_THREAD: threading.Thread | None = None
+_LAST_WORKER_ERROR: str | None = None
 
 
 def _trigger_background_worker(
@@ -58,10 +61,11 @@ def _trigger_background_worker(
     run_autopilot: bool = False,
     max_jobs: int | None = None,
 ) -> dict[str, Any]:
-    global _ACTIVE_WORKER_THREAD
+    global _ACTIVE_WORKER_THREAD, _LAST_WORKER_ERROR
     with _WORKER_RUN_LOCK:
         if _ACTIVE_WORKER_THREAD is not None and _ACTIVE_WORKER_THREAD.is_alive():
             return {"ok": True, "started": False, "alreadyRunning": True, "message": "Research worker is already running."}
+        _LAST_WORKER_ERROR = None
         cfg = db.get_autopilot_config()
         chosen_runner = str(runner or cfg.get("cliRunner") or "agy").strip().lower()
         if chosen_runner not in ("agy", "gemini", "mock"):
@@ -70,6 +74,7 @@ def _trigger_background_worker(
         model_str = str(cfg.get("model") or "")
 
         def _run() -> None:
+            global _LAST_WORKER_ERROR
             try:
                 research_worker.drain_queue_once(
                     runner=chosen_runner,
@@ -80,8 +85,10 @@ def _trigger_background_worker(
                     model=model_str,
                     run_autopilot=run_autopilot,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                _LAST_WORKER_ERROR = f"{type(exc).__name__}: {exc}"
+                sys.stderr.write(f"[aibo-worker] background worker failed: {_LAST_WORKER_ERROR}\n")
+                traceback.print_exc(file=sys.stderr)
 
         th = threading.Thread(target=_run, name="aibo-research-worker-bg", daemon=True)
         _ACTIVE_WORKER_THREAD = th
@@ -140,6 +147,37 @@ def _compute_state_etag(state: dict[str, Any]) -> str:
     return _sha1_etag(raw)
 
 
+_DOC_CATALOG: list[dict[str, str]] = [
+    {"slug": "wiki", "title": "Complete Reference Manual & Wiki", "path": "WIKI.md", "badge": "MASTER WIKI"},
+    {"slug": "how-to-use", "title": "60-Second Founder Quickstart", "path": "HOW_TO_USE.md", "badge": "START HERE"},
+    {"slug": "spec", "title": "Product Architecture & Spec", "path": "SPEC.md", "badge": "SPEC"},
+    {"slug": "api", "title": "REST API, SQLite & 20-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
+    {"slug": "recipes", "title": "10 End-to-End Use Cases & Recipes", "path": "docs/USE_CASES_AND_RECIPES.md", "badge": "PLAYBOOKS"},
+    {"slug": "gemini-gem", "title": "Companion Gemini Gem Prompt", "path": "GEMINI_GEM_PROMPT.md", "badge": "GEMINI"},
+    {"slug": "agents", "title": "AI Agent Operating Guide", "path": "AGENTS.md", "badge": "AGENTS"},
+    {"slug": "data-safety", "title": "Data Safety & Sanitization Contract", "path": "DATA_SAFETY_CONTRACT.md", "badge": "SAFETY"},
+]
+_DOC_BY_SLUG: dict[str, dict[str, str]] = {d["slug"]: d for d in _DOC_CATALOG}
+
+
+def _list_docs_catalog() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _DOC_CATALOG:
+        p = APP_DIR / item["path"]
+        exists = p.is_file()
+        st = p.stat() if exists else None
+        out.append({
+            "slug": item["slug"],
+            "title": item["title"],
+            "path": item["path"],
+            "badge": item["badge"],
+            "exists": exists,
+            "sizeBytes": int(st.st_size) if st else 0,
+            "updatedAt": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).isoformat(timespec="seconds") if st else "",
+        })
+    return out
+
+
 class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(APP_DIR), **kwargs)
@@ -151,6 +189,9 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self) -> None:
         self.send_header("X-Workspace-Id", WORKSPACE_ID)
+        if getattr(self, "_static_no_cache", False):
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self._static_no_cache = False
         super().end_headers()
 
     def _send_json(
@@ -228,6 +269,39 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 caps = meta_loader.load_capabilities()
                 stats = db.get_stats()
                 self._send_json({"ok": True, "capabilities": caps, "stats": stats, "workspaceId": WORKSPACE_ID})
+                return
+
+            if path == "/api/docs":
+                self._send_json({"ok": True, "docs": _list_docs_catalog()}, cache_control="no-cache")
+                return
+
+            if path.startswith("/api/docs/") and path.count("/") == 3:
+                slug = urllib.parse.unquote(path[len("/api/docs/") :]).strip().lower()
+                item = _DOC_BY_SLUG.get(slug)
+                if not item:
+                    self._send_json({"ok": False, "error": f"Unknown documentation slug '{slug}'."}, status=404)
+                    return
+                doc_path = APP_DIR / item["path"]
+                if not doc_path.is_file():
+                    self._send_json({"ok": False, "error": f"Documentation file '{item['path']}' not found."}, status=404)
+                    return
+                st = doc_path.stat()
+                md_text = doc_path.read_text(encoding="utf-8")
+                self._send_json(
+                    {
+                        "ok": True,
+                        "doc": {
+                            "slug": item["slug"],
+                            "title": item["title"],
+                            "path": item["path"],
+                            "badge": item["badge"],
+                            "markdown": md_text,
+                            "sizeBytes": int(st.st_size),
+                            "updatedAt": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).isoformat(timespec="seconds"),
+                        },
+                    },
+                    cache_control="no-cache",
+                )
                 return
 
             if path == "/api/state":
@@ -423,7 +497,9 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         "workers": db.list_worker_heartbeats(),
                         "autopilotConfig": db.get_autopilot_config(),
                         "geminiAppBatchPrompt": research_queue.build_gemini_app_batch_prompt(max_jobs=3),
-                        "outboxDirName": "outbox",
+                        "bridgeDirName": "research_bridge",
+                        "outboxDirName": "research_bridge/outbox",
+                        "inboxDirName": "research_bridge/inbox",
                     },
                     cache_control="no-cache",
                 )
@@ -456,6 +532,7 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         "workers": db.list_worker_heartbeats(),
                         "automation": setup_automation.get_automation_status(),
                         "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
+                        "lastError": _LAST_WORKER_ERROR,
                     },
                     cache_control="no-cache",
                 )
@@ -483,6 +560,8 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self.path = "/index.html"
             else:
                 self.path = path
+            clean_static = self.path.split("?", 1)[0].lower()
+            self._static_no_cache = clean_static.endswith((".html", ".js", ".css"))
             super().do_GET()
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=500)
@@ -586,75 +665,6 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         role_note=str(body.get("roleNote") or ""),
                     )
                     self._send_json({"ok": True, "link": lk})
-                return
-
-            if path == "/api/research/queue":
-                st_f = str((qs.get("status") or [""])[0] or "").strip() or None
-                jt_f = str((qs.get("jobType") or qs.get("job_type") or [""])[0] or "").strip() or None
-                tr_f = str((qs.get("targetRunner") or qs.get("target_runner") or [""])[0] or "").strip() or None
-                opp_f = str((qs.get("opportunityId") or qs.get("opportunity_id") or [""])[0] or "").strip() or None
-                lim_f = int((qs.get("limit") or ["100"])[0] or 100)
-                inc_p = str((qs.get("includePrompt") or [""])[0]).lower() in ("1", "true", "yes")
-                jobs = db.list_research_jobs(
-                    status=st_f,
-                    job_type=jt_f,
-                    target_runner=tr_f,
-                    opportunity_id=opp_f,
-                    limit=lim_f,
-                    include_prompt=inc_p,
-                )
-                self._send_json(
-                    {
-                        "ok": True,
-                        "jobs": jobs,
-                        "summary": db.get_research_queue_summary(),
-                        "unreadAlerts": db.list_unread_research_alerts(limit=50),
-                        "workers": db.list_worker_heartbeats(),
-                        "autopilotConfig": db.get_autopilot_config(),
-                        "geminiAppBatchPrompt": research_queue.build_gemini_app_batch_prompt(max_jobs=3),
-                        "outboxDirName": "outbox",
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path.startswith("/api/research/queue/") and path.count("/") == 4:
-                jid = urllib.parse.unquote(path[len("/api/research/queue/") :]).strip("/")
-                job = db.get_research_job(jid, include_events=True, include_prompt=True)
-                if job is None:
-                    self._send_json({"ok": False, "error": f"Research job '{jid}' not found."}, status=404)
-                    return
-                self._send_json({"ok": True, "job": job}, cache_control="no-cache")
-                return
-
-            if path == "/api/research/autopilot":
-                self._send_json(
-                    {
-                        "ok": True,
-                        "autopilotConfig": db.get_autopilot_config(),
-                        "summary": db.get_research_queue_summary(),
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path == "/api/research/workers":
-                self._send_json(
-                    {
-                        "ok": True,
-                        "workers": db.list_worker_heartbeats(),
-                        "automation": setup_automation.get_automation_status(),
-                        "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/links"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
-                state = db.read_state_readonly()
-                cand = next((c for c in (state.get("candidates") or []) if c.get("id") == idea_id), None)
-                self._send_json({"ok": True, "ideaId": idea_id, "links": (cand.get("linkedEntities") or []) if cand else []})
                 return
 
             if path.startswith("/api/ideas/") and path.endswith("/notes"):
@@ -1020,11 +1030,6 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(research_queue.acknowledge_alerts(actor=actor))
                 return
 
-            if path == "/api/research/autopilot":
-                saved = db.save_autopilot_config(body)
-                self._send_json({"ok": True, "autopilotConfig": saved})
-                return
-
             if path == "/api/research/autopilot/plan":
                 res = research_queue.plan_autopilot_jobs(dry_run=bool(body.get("dryRun", True)), actor=actor)
                 self._send_json(res)
@@ -1258,7 +1263,7 @@ def start_inbox_watcher(
     poll_sec: float = 2.0,
     actor: str = "gemini",
 ) -> threading.Thread:
-    target_dir = Path(inbox_dir) if inbox_dir else (APP_DIR / "inbox")
+    target_dir = Path(inbox_dir) if inbox_dir else ingest_research.DEFAULT_INBOX_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
 
     def _loop() -> None:
@@ -1282,7 +1287,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Aibo Entrepreneur Copilot HTTP Server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("VOS_PORT", DEFAULT_PORT)), help=f"Bind port (default: {DEFAULT_PORT})")
-    parser.add_argument("--no-inbox-watcher", action="store_true", help="Disable background ./inbox/ file watcher")
+    parser.add_argument("--no-inbox-watcher", action="store_true", help="Disable background ./research_bridge/inbox/ file watcher")
     args = parser.parse_args()
 
     srv = create_server(host=args.host, port=args.port)

@@ -11,6 +11,7 @@
   const DecisionUI = window.VentureDecisionUI;
   const KnowledgeUI = window.VentureKnowledgeUI;
   const QueueUI = window.VentureQueueUI;
+  const WikiUI = window.VentureWikiUI;
   const DemoTour = window.VentureDemoTour;
   const SEED = window.VENTURE_SEED;
   const LOCAL_STORAGE_KEY = "aibo_v1_state";
@@ -167,6 +168,52 @@
     label.textContent = text;
   }
 
+  const HUMANIZE_LABEL_MAP = {
+    LIVING_FLOOR: "Living Floor",
+    SAFE_TARGET: "Target Surplus",
+    OP_ALIVE_ONLY: "Ops Break-Even",
+    BELOW_OP: "Below Break-Even",
+    DEFICIT: "Deficit",
+    STRONG_CONTENDER: "Strong Contender",
+    SOLID_DESK_VERIFIED: "Solid Desk Verified",
+    NEEDS_PRICE_PROOF: "Needs Price Proof",
+    MARGIN_OR_VOLUME_WATCH: "Margin / Volume Watch",
+    KILL_STAGE2_OOL: "Stage-2 Out of Limits",
+    KILL_HARD: "Hard Knockout",
+    LOCK_READY: "L4 Lock Ready",
+    SPEC_CONFIRMED: "L3 Spec Confirmed",
+    VALIDATING: "L2 Validating",
+    MISMATCH: "Profile Mismatch",
+    WIP_CAP_LOCKED: "Shortlist Full",
+    DISCOVERY_AND_CALIBRATION: "Discovery & Calibration",
+    DISCOVERY_MODE: "Discovery Mode",
+    FIELD_VALIDATION: "Field Validation",
+    OUT_OF_LIMITS: "Out of Limits",
+    META_IDEA: "Meta Idea"
+  };
+
+  function humanizeLabel(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (HUMANIZE_LABEL_MAP[s]) return HUMANIZE_LABEL_MAP[s];
+    if (/^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+$/.test(s) || /^[A-Z0-9_]+$/.test(s)) {
+      return s
+        .toLowerCase()
+        .split("_")
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ");
+    }
+    return s;
+  }
+
+  const ico = (name, size = 14) =>
+    typeof window !== "undefined" && window.AiboIcons && typeof window.AiboIcons.svg === "function"
+      ? window.AiboIcons.svg(name, { size })
+      : "";
+
+  const CFB_HIDDEN_TABS = new Set(["thoughts", "graveyard", "queue", "wiki", "resources", "ecosystem"]);
+
   function showVentureToast(msg, tone = "info") {
     if (typeof document === "undefined") return;
     const host = document.getElementById("aiboToastHost");
@@ -184,7 +231,7 @@
     closeBtn.type = "button";
     closeBtn.className = "icon-close mono";
     closeBtn.setAttribute("aria-label", "Dismiss notification");
-    closeBtn.textContent = "✕";
+    closeBtn.innerHTML = ico("x", 12) || "×";
     let timer = null;
     const dismiss = () => {
       if (timer) clearTimeout(timer);
@@ -443,13 +490,7 @@
 
     const txGateSel = document.getElementById("txGate");
     if (txGateSel && Array.isArray(fc.budgetTranches) && fc.budgetTranches.length) {
-      const trancheOpts = fc.budgetTranches.map(
-        (t) => `<option value="${escapeHtml(t.gate)}">${escapeHtml(t.selectLabel || t.label)}</option>`
-      );
-      const nonTrancheOpts = (fc.nonTrancheLedgerGates || [])
-        .filter((g) => g.gate !== "Init")
-        .map((g) => `<option value="${escapeHtml(g.gate)}">${escapeHtml(g.selectLabel || g.gate)}</option>`);
-      txGateSel.innerHTML = trancheOpts.concat(nonTrancheOpts).join("");
+      syncScaledTrancheUi();
     }
 
     const candTrackSel = document.getElementById("candTrack");
@@ -495,6 +536,7 @@
     dirtyTabs.add("tasks");
     dirtyTabs.add("telemetry");
     dirtyTabs.add("queue");
+    dirtyTabs.add("wiki");
     dirtyTabs.add("idea-detail");
   }
 
@@ -564,7 +606,7 @@
         bumpStateRevision();
         if (cachedRes?.data) applyCachedResourcesPayload(cachedRes.data);
         const ageLabel = CacheStore.formatAge(cachedState.savedAtMs);
-        setSyncPill("ok", `CACHE_HIT · ${ageLabel} · ${state.candidates.length} IDEAS`);
+        setSyncPill("ok", `Cached · ${state.candidates.length} Ideas (${ageLabel})`);
 
         const serverEtag = cacheStatus?.stateEtag || health?.cache?.stateEtag || null;
         const etagMatches = Boolean(serverEtag && cachedState.etag && serverEtag === cachedState.etag);
@@ -600,8 +642,7 @@
                 if (CacheStore) CacheStore.set("resources_snapshot", rPayload, { etag: rsRes.headers.get("ETag"), source: "local-disk" });
               }
             }
-            const cHdr = stRes.headers.get("X-Venture-Cache") || "SQLITE";
-            setSyncPill("ok", `${cHdr} · ${state.candidates.length} IDEAS · ${timeHHMMSS(state._lastSavedAt)}`);
+            setSyncPill("ok", `Live · SQLite (${state.candidates.length})`);
             return { hydratedEarly: false, needsBgRevalidate: false };
           }
         }
@@ -614,7 +655,7 @@
       } else {
         state = mergeWithSeed(activeSeed);
         bumpStateRevision();
-        setSyncPill("warn", "DISK_READ_RETRY");
+        setSyncPill("warn", "Disk Read Retry");
       }
       return { hydratedEarly: false, needsBgRevalidate: false };
     }
@@ -624,7 +665,7 @@
       state = mergeWithSeed(cachedState.data);
       bumpStateRevision();
       if (cachedRes?.data) applyCachedResourcesPayload(cachedRes.data);
-      setSyncPill("warn", `INDEXEDDB_CACHE · ${state.candidates.length} IDEAS`);
+      setSyncPill("warn", `Offline Cache · ${state.candidates.length} Ideas`);
       return { hydratedEarly: false, needsBgRevalidate: false };
     }
 
@@ -640,7 +681,7 @@
     } catch (_) {}
     state = mergeWithSeed(loadedParsed || activeSeed);
     bumpStateRevision();
-    setSyncPill("warn", "BROWSER_CACHE");
+    setSyncPill("warn", "Browser Cache");
     return { hydratedEarly: false, needsBgRevalidate: false };
   }
 
@@ -796,11 +837,11 @@
         if (res.ok) {
           const out = await res.json();
           state._lastSavedAt = out.savedAt;
-          setSyncPill("ok", `SQLITE_SYNC · ${timeHHMMSS(out.savedAt)}`);
+          setSyncPill("ok", `Synced · ${timeHHMMSS(out.savedAt)}`);
           return true;
         }
       } catch (_) {}
-      setSyncPill("warn", "DISK_ERR · CACHED");
+      setSyncPill("warn", "Disk Error · Cached");
     }
     // Skip synchronous localStorage above 300 ideas to avoid 5 MB quota errors and main-thread hangs
     if (storageMode !== "local-disk" && (state.candidates || []).length <= 300) {
@@ -809,14 +850,14 @@
       } catch (_) {}
     }
     if (storageMode !== "local-disk") {
-      setSyncPill("warn", `BROWSER_CACHE · ${timeHHMMSS()}`);
+      setSyncPill("warn", `Browser Cache · ${timeHHMMSS()}`);
     }
     return false;
   }
 
   function scheduleSave() {
     if (storageMode === "local-disk") {
-      setSyncPill("warn", "WRITING_DISK…");
+      setSyncPill("warn", "Saving…");
     }
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -874,25 +915,34 @@
     });
     const headerBtn = document.getElementById("headerThemeBtn");
     if (headerBtn) {
-      headerBtn.textContent = effectiveDark ? "☀ Light Mode" : "☾ Dark Mode";
+      headerBtn.innerHTML = `${ico(effectiveDark ? "sun" : "moon", 14)} ${effectiveDark ? "Light Mode" : "Dark Mode"}`;
       headerBtn.title = effectiveDark ? "Switch to Light theme" : "Switch to Dark theme";
       headerBtn.setAttribute("aria-pressed", String(!effectiveDark));
+    }
+    const quickBtn = document.getElementById("headerThemeQuickBtn");
+    if (quickBtn) {
+      quickBtn.innerHTML = ico(effectiveDark ? "sun" : "moon", 14);
+      quickBtn.title = effectiveDark ? "Switch to Light theme" : "Switch to Dark theme";
+      quickBtn.setAttribute("aria-label", effectiveDark ? "Switch to Light theme" : "Switch to Dark theme");
+      quickBtn.setAttribute("aria-pressed", String(!effectiveDark));
     }
   }
 
   function setupColorScheme() {
-    document.getElementById("themeControl").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-scheme]");
-      if (!btn) return;
-      applyColorScheme(btn.dataset.scheme);
-    });
-    document.getElementById("headerThemeBtn")?.addEventListener("click", () => {
+    const toggleLightDark = () => {
       const stored = getStoredScheme();
       const effectiveDark =
         stored === "dark" ||
         (stored === "light dark" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
       applyColorScheme(effectiveDark ? "light" : "dark");
+    };
+    document.getElementById("themeControl").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-scheme]");
+      if (!btn) return;
+      applyColorScheme(btn.dataset.scheme);
     });
+    document.getElementById("headerThemeBtn")?.addEventListener("click", toggleLightDark);
+    document.getElementById("headerThemeQuickBtn")?.addEventListener("click", toggleLightDark);
     window.addEventListener("storage", (e) => {
       if (e.key === SCHEME_KEY) {
         const val = e.newValue === "light dark" ? "system" : e.newValue || "dark";
@@ -908,7 +958,7 @@
     syncThemeButtons();
   }
 
-  // ---------- DIALOG FALLBACKS & ACCESSIBLE VALIDATION ----------
+  // ---------- NATIVE DIALOG HANDLERS & ACCESSIBLE VALIDATION ----------
   function setupDialogFallbacks() {
     document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -923,7 +973,7 @@
       });
     });
 
-    if (!("closedBy" in HTMLDialogElement.prototype)) {
+    if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
       const outside = (e, dialog) => {
         const r = dialog.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
@@ -1024,11 +1074,13 @@
     if (root === "tasks") return { panelId: "tasks", navTab: "tasks", ideaId: null, resourceId: null };
     if (root === "telemetry") return { panelId: "telemetry", navTab: "telemetry", ideaId: null, resourceId: null };
     if (root === "queue") return { panelId: "queue", navTab: "queue", ideaId: null, resourceId: null };
+    if (root === "wiki") return { panelId: "wiki", navTab: "wiki", ideaId: null, resourceId: null, wikiSlug: parts[1] ? decodeURIComponent(parts[1]) : "wiki" };
     if (root === "graveyard") return { panelId: "graveyard", navTab: "graveyard", ideaId: null, resourceId: null };
     return { panelId: "dashboard", navTab: "dashboard", ideaId: null, resourceId: null };
   }
 
   function applyRoute(shouldFocusHeading = false) {
+    const prevPanelId = activeTabKey;
     const route = parseHashRoute();
     activeTabKey = route.panelId;
     activeIdeaDetailId = route.ideaId;
@@ -1044,10 +1096,29 @@
       document.querySelectorAll(".tab-panel").forEach((panel) => {
         panel.classList.toggle("active", panel.id === "tab-" + route.panelId);
       });
+      const cfbShell = document.getElementById("constraintBarShell");
+      if (cfbShell) {
+        cfbShell.classList.toggle("cfb-context-hidden", CFB_HIDDEN_TABS.has(route.panelId));
+      }
       renderActiveView(route);
     };
 
-    applyDom();
+    const reducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    const canViewTransition =
+      Boolean(prevPanelId && prevPanelId !== route.panelId) &&
+      typeof document.startViewTransition === "function" &&
+      !reducedMotion;
+
+    if (canViewTransition) {
+      document.startViewTransition(() => {
+        applyDom();
+      });
+    } else {
+      applyDom();
+    }
+    if ((shouldFocusHeading || prevPanelId !== route.panelId) && typeof window.scrollTo === "function") {
+      window.scrollTo(0, 0);
+    }
     if (shouldFocusHeading) {
       const activePanel = document.querySelector(".tab-panel.active");
       const h1 = activePanel?.querySelector("h1");
@@ -1067,6 +1138,7 @@
       tasks: "#/tasks",
       telemetry: "#/telemetry",
       queue: "#/queue",
+      wiki: "#/wiki",
       graveyard: "#/graveyard"
     };
     const nextHash = hashMap[clean] || "#/overview";
@@ -1103,7 +1175,7 @@
     const tags = Array.isArray(c.tags) ? c.tags : [];
     const sem = c.semanticCluster || "sem-smb-packaging";
     const tier = !allKo ? (lim === "OUT_OF_LIMITS" ? "KILL_STAGE2_OOL" : "KILL_HARD") : ev.level >= 1 && raw >= 76 ? "STRONG_CONTENDER" : ev.level >= 1 ? "SOLID_DESK_VERIFIED" : "NEEDS_PRICE_PROOF";
-    const verdict = { code: tier, tier, label: tier, shopAction: "REVIEW", fitScore: raw, tone: allKo ? (ev.level >= 1 ? "success" : "warn") : "danger" };
+    const verdict = { code: tier, tier, label: humanizeLabel(tier), shopAction: "REVIEW", fitScore: raw, tone: allKo ? (ev.level >= 1 ? "success" : "warn") : "danger" };
     return {
       allKnockoutsPass: allKo,
       failedKnockouts: [],
@@ -1116,7 +1188,7 @@
       evidence: ev,
       effectiveReadiness: allKo ? Math.min(raw, ev.cap) : 0,
       evidenceGap: 0,
-      capitalCeiling: Engine.computeCapitalCeiling(raw, ev.level),
+      capitalCeiling: Engine.computeCapitalCeiling(raw, ev.level, getEffectiveCapitalCeiling()),
       timeToCashDays: 45,
       unitEcon: ue,
       conservative: cons,
@@ -1250,14 +1322,14 @@
     document.getElementById("overviewClockPill").textContent = runway.pillLabel;
 
     const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
-    document.getElementById("headerPhaseLabel").textContent = `GATE_0 · ${focus.confirmedSignals}/3 L2`;
+    document.getElementById("headerPhaseLabel").textContent = `Gate 0 · ${focus.confirmedSignals}/3 Verified`;
     document.getElementById("headerPhasePct").textContent = `${gate0Pct}%`;
     document.getElementById("headerPhaseBar").style.width = `${gate0Pct}%`;
 
     // Telemetry Notice Banner
     const alertEl = document.getElementById("focusAlertBanner");
     const toneClass = focus.statusTone === "success" ? "tone-success" : focus.statusTone === "info" ? "tone-info" : focus.statusTone === "warn" ? "tone-warn" : "tone-danger";
-    const bannerTag = focus.operatingMode === "DISCOVERY_AND_CALIBRATION" ? "DISCOVERY MODE" : `${focus.feasibilityRatioPct}% FOCUS`;
+    const bannerTag = focus.operatingMode === "DISCOVERY_AND_CALIBRATION" ? "Discovery Mode" : `${focus.feasibilityRatioPct}% Focus`;
     alertEl.className = `telemetry-notice ${toneClass}`;
     alertEl.innerHTML = `
       <span class="mono-tag ${toneClass}">${bannerTag}</span>
@@ -1270,7 +1342,7 @@
       .sort((a, b) => b.eval.effectiveReadiness - a.eval.effectiveReadiness || b.eval.rawScore - a.eval.rawScore);
     const topCand = cleanSorted[0];
 
-    document.getElementById("kpiFocusTag").textContent = focus.operatingMode === "DISCOVERY_AND_CALIBRATION" ? "DISCOVERY_MODE" : focus.feasibilityRatioPct >= 65 ? "NOMINAL" : focus.feasibilityRatioPct >= 35 ? "CALIBRATING" : "FIELD_CHECK";
+    document.getElementById("kpiFocusTag").textContent = focus.operatingMode === "DISCOVERY_AND_CALIBRATION" ? "Discovery Mode" : focus.feasibilityRatioPct >= 65 ? "Nominal" : focus.feasibilityRatioPct >= 35 ? "Calibrating" : "Field Check";
     document.getElementById("kpiFocusVal").textContent = `${focus.feasibilityRatioPct}%`;
     document.getElementById("kpiFocusMeta").textContent = `${focus.beliefUpdatesCount || 0} beliefs · ${focus.contacted} touches · ${focus.knowledgeHrs}h study`;
 
@@ -1311,27 +1383,33 @@
       harnessEl.style.gridTemplateColumns = "repeat(4, minmax(0, 1fr))";
       harnessEl.innerHTML = `
         <div class="harness-cell">
-          <span class="harness-k mono">CORPUS_STATUS</span>
-          <span class="harness-v mono">${state.candidates.length} SANDBOX</span>
+          <span class="harness-k mono">Portfolio Status</span>
+          <span class="harness-v mono">${state.candidates.length} Ideas</span>
         </div>
         <button type="button" class="harness-cell" id="overviewJumpBeliefsBtn" style="text-align:left;cursor:pointer;">
-          <span class="harness-k mono">BELIEF_UPDATES</span>
-          <span class="harness-v mono">${beliefCount} LOGGED ↗</span>
+          <span class="harness-k mono">Belief Updates</span>
+          <span class="harness-v mono">${beliefCount} Logged ↗</span>
         </button>
         <div class="harness-cell ${wip.overLimit ? "warn" : ""}">
-          <span class="harness-k mono">SHORTLIST_WIP</span>
-          <span class="harness-v mono">${wip.shortlistedCount} / ${wip.maxWip} ${wip.overLimit ? "· OVER_CAP" : "· CAPPED"}</span>
+          <span class="harness-k mono">Shortlist WIP</span>
+          <span class="harness-v mono">${wip.shortlistedCount} / ${wip.maxWip} ${wip.overLimit ? "· Over Cap" : "· Capped"}</span>
         </div>
         <button type="button" class="harness-cell ${auditResolved === 0 ? "warn" : ""}" id="overviewJumpAuditBtn" style="text-align:left;cursor:pointer;">
-          <span class="harness-k mono">COHERENCE_AUDIT</span>
-          <span class="harness-v mono">${auditResolved}/${auditList.length} RES · ${auditConfronted} CONF ↗</span>
+          <span class="harness-k mono">Coherence Audit</span>
+          <span class="harness-v mono">${auditResolved}/${auditList.length} Resolved · ${auditConfronted} Confronted ↗</span>
         </button>
       `;
       const jumpBtn = document.getElementById("overviewJumpAuditBtn");
-      if (jumpBtn) jumpBtn.addEventListener("click", () => switchTab("telemetry"));
+      if (jumpBtn) jumpBtn.addEventListener("click", () => {
+        switchTab("telemetry");
+        const audDrawer = document.getElementById("telemetryAuditDrawer");
+        if (audDrawer) audDrawer.open = true;
+      });
       const beliefBtn = document.getElementById("overviewJumpBeliefsBtn");
       if (beliefBtn) beliefBtn.addEventListener("click", () => {
         switchTab("telemetry");
+        const calDrawer = document.getElementById("telemetryCalibrationDrawer");
+        if (calDrawer) calDrawer.open = true;
         const det = document.getElementById("beliefUpdatesDetails");
         if (det) det.open = true;
       });
@@ -1343,15 +1421,15 @@
     const l3Count = evaluated.filter((x) => x.eval.evidence.level >= 3).length;
     const l4Count = evaluated.filter((x) => x.eval.evidence.level >= 4).length;
 
-    document.getElementById("funnelSummaryPill").textContent = l4Count > 0 ? `UNLOCKED: ${l4Count} PILOT` : "LOCK: NONE · CONVERGING";
+    document.getElementById("funnelSummaryPill").textContent = l4Count > 0 ? `Unlocked: ${l4Count} Pilot` : "Lock: None · Converging";
 
     const phases = [
-      { code: "01", name: "CALIBRATE", state: "done", metric: "4/4 LOCKED", tab: "telemetry" },
-      { code: "02", name: "GATE_0 KILL-TESTS", state: focus.completedExps >= 2 ? "done" : "active", metric: `${focus.completedExps}/${state.experiments.length} DONE`, tab: "tasks" },
-      { code: "03", name: "L2 PAIN PROOF", state: l2Count >= 1 ? "done" : focus.contacted > 0 ? "active" : "pending", metric: `${focus.confirmedSignals}/3 SIGNALS`, tab: "tasks" },
-      { code: "04", name: "L3 SPEC & PRICE", state: l3Count >= 1 ? "done" : "pending", metric: `${l3Count} CONTENDERS`, tab: "findings" },
-      { code: "05", name: "L4 PAID PILOT", state: l4Count >= 1 ? "done" : "pending", metric: `${l4Count} SIGNED`, tab: "findings" },
-      { code: "06", name: "VENTURE LOCK", state: state.activeLockCandidateId ? "done" : "pending", metric: state.activeLockCandidateId ? "LOCKED" : "STANDBY", tab: "telemetry" }
+      { code: "01", name: "Calibrate", state: "done", metric: "4/4 Locked", tab: "telemetry" },
+      { code: "02", name: "Gate 0 Kill-Tests", state: focus.completedExps >= 2 ? "done" : "active", metric: `${focus.completedExps}/${state.experiments.length} Done`, tab: "tasks" },
+      { code: "03", name: "L2 Pain Proof", state: l2Count >= 1 ? "done" : focus.contacted > 0 ? "active" : "pending", metric: `${focus.confirmedSignals}/3 Signals`, tab: "tasks" },
+      { code: "04", name: "L3 Spec & Price", state: l3Count >= 1 ? "done" : "pending", metric: `${l3Count} Contenders`, tab: "findings" },
+      { code: "05", name: "L4 Paid Pilot", state: l4Count >= 1 ? "done" : "pending", metric: `${l4Count} Signed`, tab: "findings" },
+      { code: "06", name: "Venture Lock", state: state.activeLockCandidateId ? "done" : "pending", metric: state.activeLockCandidateId ? "Locked" : "Standby", tab: "telemetry" }
     ];
 
     const stepperEl = document.getElementById("phaseStepper");
@@ -1388,7 +1466,7 @@
       cl2dBtn.setAttribute("aria-pressed", String(!isParallel));
     }
     if (titleEl) {
-      const tag = document.getElementById("ovMatrixCountTag")?.textContent || (isParallel ? "// 6D PARALLEL AXES" : "// 2D CLUSTER VIEW");
+      const tag = document.getElementById("ovMatrixCountTag")?.textContent || "";
       titleEl.innerHTML = `${isParallel ? "6D Parallel Axes" : "2D Cluster View"} <span class="mono-dim" id="ovMatrixCountTag">${escapeHtml(tag)}</span>`;
     }
     if (classicCtrl) classicCtrl.classList.add("hidden");
@@ -1470,13 +1548,13 @@
     host.innerHTML = `
       <div class="copilot-head">
         <div>
-          <div class="eyebrow mono">CO-PILOT OPERATING CONTRACT // HUMAN + AI SHARED DASHBOARD</div>
+          <div class="eyebrow mono">Co-Pilot Operating Contract // Human + AI Shared Dashboard</div>
           <h2 id="coPilotContractTitle">Mutual Capabilities, Honest Limits &amp; Entry Wedge</h2>
         </div>
         <div class="chip-grid">
-          <span class="mono-pill tag-cyan">MODE: ${escapeHtml(opMode)}</span>
-          <span class="mono-pill tag-emerald">CORPUS: ${state.candidates.length} IDEAS</span>
-          <span class="mono-pill">LOCAL GEMMA CORRELATION READY</span>
+          <span class="mono-pill tag-cyan">Mode: ${escapeHtml(humanizeLabel(opMode))}</span>
+          <span class="mono-pill tag-emerald">Portfolio: ${state.candidates.length} Ideas</span>
+          <span class="mono-pill">Local Gemma Correlation Ready</span>
         </div>
       </div>
       <div class="copilot-wedge-strip">
@@ -1959,47 +2037,47 @@
     const qvLines = (items, emptyTxt) =>
       items && items.length
         ? `<ul class="insp-exp-lines mt-8">${items.slice(0, 3).map((it) => `<li><span>${it.qty} × ${escapeHtml(it.name)}</span><strong class="mono">${formatCurrency(it.lineTotal)}</strong></li>`).join("")}${items.length > 3 ? `<li class="mono-dim">+${items.length - 3} more in Workbench</li>` : ""}</ul>`
-        : `<div class="mono-dim mt-8" style="font-size:11px">${emptyTxt}</div>`;
+        : `<div class="mono-dim micro-meta mt-8">${emptyTxt}</div>`;
 
     document.getElementById("quickViewTitle").textContent = c.name;
     document.getElementById("quickViewBody").innerHTML = `
       <div class="qv-narrative-head">
         <div class="chip-grid">
-          <span class="mono-tag tag-cyan">${escapeHtml((c.track || "General").toUpperCase())}</span>
-          ${isMeta ? `<span class="mono-tag tag-meta">META_IDEA</span>` : ""}
-          ${isOol ? `<span class="mono-tag tag-crimson">OUT_OF_LIMITS</span>` : ""}
+          <span class="mono-tag tag-cyan">${escapeHtml(c.track || "General")}</span>
+          ${isMeta ? `<span class="mono-tag tag-meta">Meta Idea</span>` : ""}
+          ${isOol ? `<span class="mono-tag tag-crimson">Out of Limits</span>` : ""}
         </div>
         <h2 class="qv-full-title">${escapeHtml(c.name)}</h2>
       </div>
       <div class="kv-box problem-box">
-        <span class="kv-k">THE PROBLEM (PLAIN ENGLISH)</span>
+        <span class="kv-k">The Problem (Plain English)</span>
         <p class="narrative-prose">${escapeHtml(problemText)}</p>
         ${demandNote ? `<p class="narrative-sub-note"><strong>Market Pain Signal:</strong> ${escapeHtml(demandNote)}</p>` : ""}
       </div>
       <div class="kv-box solution-box">
-        <span class="kv-k">THE SOLUTION &amp; HOW IT WORKS</span>
+        <span class="kv-k">The Solution &amp; How It Works</span>
         ${whatItIs ? `<p class="narrative-prose">${escapeHtml(whatItIs)}</p>` : ""}
         ${solutionDetail ? `<p class="narrative-prose mt-8">${escapeHtml(solutionDetail)}</p>` : ""}
         ${physicalForm ? `<p class="narrative-sub-note"><strong>Physical Form:</strong> ${escapeHtml(physicalForm)}</p>` : ""}
       </div>
       <div class="form-grid-2">
-        <div class="kv-box"><span class="kv-k">TARGET BUYER</span><div class="narrative-prose">${escapeHtml(c.buyer || "Not specified")}</div></div>
-        <div class="kv-box"><span class="kv-k">WHAT IT REPLACES</span><div class="narrative-prose">${escapeHtml(replacesText)}</div></div>
+        <div class="kv-box"><span class="kv-k">Target Buyer</span><div class="narrative-prose">${escapeHtml(c.buyer || "Not specified")}</div></div>
+        <div class="kv-box"><span class="kv-k">What It Replaces</span><div class="narrative-prose">${escapeHtml(replacesText)}</div></div>
       </div>
       <div class="chip-grid mt-8">
         <span class="mono-tag tone-${ev.verdict.tone}">${escapeHtml(ev.verdict.label)}</span>
-        <span class="mono-tag">RAW:${ev.rawScore}/100 · READY:${ev.effectiveReadiness}% (${escapeHtml(ev.evidence.code)})</span>
-        <span class="mono-tag">GATE 0: ${escapeHtml((dossier.ballpark?.gate0Cost || `≤ ${getCurrencyCfg().symbol}1,000`) + " · " + (c.timeToCash || "—"))}</span>
+        <span class="mono-tag">Raw: ${ev.rawScore}/100 · Ready: ${ev.effectiveReadiness}% (${escapeHtml(ev.evidence.code)})</span>
+        <span class="mono-tag">Gate 0: ${escapeHtml((dossier.ballpark?.gate0Cost || `≤ ${getCurrencyCfg().symbol}1,000`) + " · " + (c.timeToCash || "—"))}</span>
       </div>
       <div class="form-grid-3">
-        <div class="kv-box"><span class="kv-k">BALLPARK_SELL</span><strong class="mono">${formatCurrency(econ.sellPrice)}</strong></div>
-        <div class="kv-box"><span class="kv-k">GROSS_MARGIN</span><strong class="mono" style="color:var(--emerald)">${calc.grossMarginPct}% (${formatCurrency(calc.contributionMargin)})</strong></div>
-        <div class="kv-box"><span class="kv-k">BREAK_EVEN / RISK</span><strong class="mono">${calc.breakEvenUnitsMo ?? "—"} u/mo · Loss ${formatCurrency(calc.maxUnrecoverableLoss)}</strong></div>
+        <div class="kv-box"><span class="kv-k">Ballpark Sell</span><strong class="mono">${formatCurrency(econ.sellPrice)}</strong></div>
+        <div class="kv-box"><span class="kv-k">Gross Margin</span><strong class="mono" style="color:var(--emerald)">${calc.grossMarginPct}% (${formatCurrency(calc.contributionMargin)})</strong></div>
+        <div class="kv-box"><span class="kv-k">Break-Even / Risk</span><strong class="mono">${calc.breakEvenUnitsMo ?? "—"} u/mo · Loss ${formatCurrency(calc.maxUnrecoverableLoss)}</strong></div>
       </div>
       <div class="qv-expense-section">
         <div class="insp-exp-head mono">
-          <span>EXPENSE &amp; BoM SPLIT</span>
-          <span class="mono-tag ${bd?.isLegacyFallback === false ? "tag-emerald" : "tag-amber"}">${bd?.isLegacyFallback === false ? `ITEMIZED (${bd.totalItemCount})` : "LEGACY_ECON_FALLBACK"}</span>
+          <span>Expense &amp; BoM Split</span>
+          <span class="mono-tag ${bd?.isLegacyFallback === false ? "tag-emerald" : "tag-amber"}">${bd?.isLegacyFallback === false ? `Itemized (${bd.totalItemCount})` : "Aggregate Econ"}</span>
         </div>
         <div class="qv-expense-grid mt-8">
           <div class="kv-box">
@@ -2020,10 +2098,10 @@
         </div>
       </div>
       <div class="kv-box sra-box">
-        <span class="kv-k">SINGLE_RISKIEST_ASSUMPTION</span>
+        <span class="kv-k">Single Riskiest Assumption</span>
         <div class="narrative-prose">${escapeHtml(c.sra || "Not defined")}</div>
       </div>
-      ${ev.mismatches.length ? `<div class="mismatch-box"><strong>PROFILE_CLASH:</strong> ${escapeHtml(ev.mismatches.join(" "))}</div>` : ""}
+      ${ev.mismatches.length ? `<div class="mismatch-box"><strong>Profile Clash:</strong> ${escapeHtml(ev.mismatches.join(" "))}</div>` : ""}
     `;
     document.getElementById("candidateQuickViewDialog").showModal();
   }
@@ -2036,31 +2114,81 @@
     return !raw && cand.reviewStatus === "dismissed";
   }
 
+  function armOrConfirmDelete(btn, onConfirm, confirmLabel = "Confirm?") {
+    if (!btn) {
+      onConfirm();
+      return;
+    }
+    if (btn.dataset.armed === "1") {
+      if (btn._armTimer) {
+        clearTimeout(btn._armTimer);
+        btn._armTimer = null;
+      }
+      btn.dataset.armed = "0";
+      btn.classList.remove("is-armed");
+      if (btn.dataset.origHtml !== undefined) {
+        btn.innerHTML = btn.dataset.origHtml;
+      }
+      onConfirm();
+      return;
+    }
+    btn.dataset.origHtml = btn.innerHTML;
+    btn.dataset.armed = "1";
+    btn.classList.add("is-armed");
+    btn.textContent = confirmLabel;
+    btn._armTimer = setTimeout(() => {
+      btn.dataset.armed = "0";
+      btn.classList.remove("is-armed");
+      if (btn.dataset.origHtml !== undefined) {
+        btn.innerHTML = btn.dataset.origHtml;
+      }
+      btn._armTimer = null;
+    }, 3500);
+  }
+  window.VentureArmConfirm = armOrConfirmDelete;
+
+  function getEffectiveCapitalCeiling() {
+    const rawSg = state?.selfGraph?.capitalCeiling ?? state?.selfGraph?.capital_ceiling;
+    if (rawSg !== undefined && rawSg !== null && rawSg !== "" && Number.isFinite(Number(rawSg)) && Number(rawSg) > 0) {
+      return Number(rawSg);
+    }
+    const rawProf = state?.profile?.hardCap;
+    if (rawProf !== undefined && rawProf !== null && rawProf !== "" && Number.isFinite(Number(rawProf)) && Number(rawProf) > 0) {
+      return Number(rawProf);
+    }
+    return Number(activeMeta?.founderConstraints?.profileDefaults?.hardCap ?? Engine.CAPITAL_BREACH_CURVE?.baselineCap ?? 25000);
+  }
+
+  function syncScaledTrancheUi() {
+    const fc = activeMeta?.founderConstraints || {};
+    const effectiveCap = getEffectiveCapitalCeiling();
+    const scaled = typeof Engine.scaleBudgetTranches === "function"
+      ? Engine.scaleBudgetTranches(effectiveCap, fc.budgetTranches)
+      : (fc.budgetTranches || []);
+    const txGateSel = document.getElementById("txGate");
+    if (txGateSel && scaled.length) {
+      const prevVal = txGateSel.value;
+      const trancheOpts = scaled.map((t) => {
+        const capTxt = formatCurrency(t.cap);
+        const lbl = t.gate === "Working Capital"
+          ? `${t.gate} (${capTxt})`
+          : `${t.gate} (Cap ${capTxt})`;
+        return `<option value="${escapeHtml(t.gate)}">${escapeHtml(lbl)}</option>`;
+      });
+      const nonTrancheOpts = (fc.nonTrancheLedgerGates || [])
+        .filter((g) => g.gate !== "Init")
+        .map((g) => `<option value="${escapeHtml(g.gate)}">${escapeHtml(g.selectLabel || g.gate)}</option>`);
+      txGateSel.innerHTML = trancheOpts.concat(nonTrancheOpts).join("");
+      if (prevVal) txGateSel.value = prevVal;
+    }
+    const guideEl = document.getElementById("telemetryStageGateGuide");
+    if (guideEl && scaled.length >= 4) {
+      guideEl.innerHTML = `<strong>2. Stage-Gate Ceiling</strong>Track Gate 0 (<code>≤${escapeHtml(formatCurrency(scaled[0].cap))}</code>), Gate 1 (<code>≤${escapeHtml(formatCurrency(scaled[1].cap))}</code>), Gate 2 (<code>≤${escapeHtml(formatCurrency(scaled[2].cap))}</code>), and Working Capital (<code>${escapeHtml(formatCurrency(scaled[3].cap))}</code>) scaled to your <code>${escapeHtml(formatCurrency(effectiveCap))}</code> ceiling; unlocking higher capital requires Score &gt; 85 + Paid Pilot L4.`;
+    }
+  }
+
   function classifyIdeaTrack(cand) {
-    if (!cand) return "hardware";
-    const track = String(cand.track || "").toLowerCase();
-    const text = `${cand.name || ""} ${cand.whatItIs || ""}`.toLowerCase();
-    const flags = cand.flags || {};
-    const hasHardwareFlags = Boolean(
-      flags.requiresColdFactory ||
-      flags.requiresCustomAnalog ||
-      flags.requiresCustomMechChem ||
-      flags.requiresHeavyBenchHardware ||
-      flags.requiresPhysicalHardwareOps
-    );
-    const hasExplicitHardwareCue = /\b(pcb|iot|sensor|enclosure|firmware|benchtop|hardware|mechatronics|cnc|spindle|machining|appliance)\b/i.test(`${track} ${text}`);
-    if (hasHardwareFlags || hasExplicitHardwareCue || /hardware|iot|device|manufacturing|sensor|robotics|mechatronics|physical|appliance|cnc|spindle|machining/i.test(track)) {
-      return "hardware";
-    }
-    if (flags.isSoftwareOrDigital) return "saas";
-    if (/\b(saas|software|ai|automation|developer|data|cloud|api|compliance|workflow|copilot|webhook|clinic)\b/i.test(track) ||
-        /\b(saas|software|api|cloud|workflow|dashboard|compliance|ai agent|copilot|webhook)\b/i.test(text)) {
-      return "saas";
-    }
-    if (!hasExplicitHardwareCue && /\b(3pl|logistics|fulfillment|restock|supply|courier|freight|delivery|distribution|cold-chain|agency|service|marketplace|e-commerce)\b/i.test(`${track} ${text}`)) {
-      return "service";
-    }
-    if (/service|marketplace|distribution/i.test(track)) return "service";
+    if (typeof Engine.classifyIdeaTrack === "function") return Engine.classifyIdeaTrack(cand);
     return "hardware";
   }
 
@@ -2081,7 +2209,7 @@
         code: `EXP-${String(idx + 1).padStart(2, "0")}`,
         priority: isActive ? "P0" : isOpen ? "P1" : "P2",
         type: "kill-test",
-        typeLabel: "KILL_TEST",
+        typeLabel: "Kill-Test",
         id: e.id,
         candidateId: e.candidateId,
         candidateShort: cand ? cand.name.split("·")[0].trim() : "UNLINKED",
@@ -2109,7 +2237,7 @@
         code: `BET-${String(idx + 1).padStart(2, "0")}`,
         priority: isActive ? "P0" : (!isVerified && !isFailed) ? "P1" : "P2",
         type: "bet",
-        typeLabel: "BET",
+        typeLabel: "Bet",
         id: b.id,
         candidateId: b.opportunityId || "",
         candidateShort: cand ? cand.name.split("·")[0].trim() : "UNLINKED",
@@ -2129,23 +2257,36 @@
       const cand = state.candidates.find((c) => c.id === b.candidateId);
       const isKilled = _isCandidateKilled(cand);
       if (!includeGraveyard && isKilled) return;
-      const mtVerified = Engine.isMomTestVerified(b);
-      const claimsHighStage = ["Pain Confirmed", "Spec & Price Confirmed"].includes(b.status);
-      const isSoftCompliment = claimsHighStage && !mtVerified;
-      const isVerified = b.status === "Pilot / LOI" || (claimsHighStage && mtVerified);
-      const isActive = ["DM / Demo Sent", "Replied", "Call Done"].includes(b.status) || isSoftCompliment;
-      const mtTag = b.status === "Pilot / LOI" ? " · [LOI]" : mtVerified ? " · [MOM ✓]" : isSoftCompliment ? " · [⚠ Unverified Praise]" : "";
+      const outCls = typeof Engine.classifyBuyerOutreach === "function"
+        ? Engine.classifyBuyerOutreach(b)
+        : { bucket: Engine.isMomTestVerified(b) ? "verified" : "contacted", isVerified: Engine.isMomTestVerified(b), isSoftCompliment: false, badgeLabel: Engine.isMomTestVerified(b) ? "Mom Test Verified" : (b.status || "Not Sent"), status: b.status || "Not Sent" };
+      const isVerified = outCls.isVerified;
+      const isSoftCompliment = outCls.isSoftCompliment;
+      const isActive = !isVerified && (["DM / Demo Sent", "Replied", "Call Done"].includes(b.status) || isSoftCompliment);
+      const mtTagClean = outCls.status === "Pilot / LOI"
+        ? "[LOI]"
+        : outCls.isVerified
+          ? "[Mom Test Verified]"
+          : isSoftCompliment
+            ? "[Unverified Praise]"
+            : "";
+      const subParts = [
+        String(b.location || "").trim(),
+        String(b.channel || "").trim(),
+        mtTagClean,
+        b.painQuote ? `“${b.painQuote}”` : ""
+      ].filter(Boolean);
       rows.push({
         code: `BUY-${String(idx + 1).padStart(2, "0")}`,
         priority: cand && cand.flags?.isHybridSoftwareAppliance ? "P0" : "P1",
         type: "outreach",
-        typeLabel: "OUTREACH",
+        typeLabel: "Outreach",
         id: b.id,
         candidateId: b.candidateId,
         candidateShort: cand ? cand.name.split("·")[0].trim() : "GENERAL",
         isKilled,
         title: b.company,
-        subtitle: `${b.location || ""} · ${b.channel || ""}${mtTag}${b.painQuote ? ` · “${b.painQuote}”` : ""}`,
+        subtitle: subParts.join(" · "),
         url: safeUrl(b.url),
         updatedAt: b.updatedAt ? String(b.updatedAt).slice(0, 10) : todayISO(),
         deadline: b.deadline || "",
@@ -2623,7 +2764,7 @@ Regards,
     if (!host) return;
     const row = (visibleRows || []).find((r) => `${r.type}:${r.id}` === selectedTaskKey) || (visibleRows && visibleRows[0]);
     if (!row) {
-      host.innerHTML = `<div class="mono-dim" style="padding:16px">No tasks match the current filter. Switch to ALL or launch a Validation Bet to open the Outreach &amp; Discovery Workbench.</div>`;
+      host.innerHTML = `<div class="mono-dim panel-pad">No tasks match the current filter. Switch to All or launch a Validation Bet to open the Outreach &amp; Discovery Workbench.</div>`;
       return;
     }
     const rKey = `${row.type}:${row.id}`;
@@ -2647,43 +2788,43 @@ Regards,
 
     const tabsHtml = pb.trackKind === "saas"
       ? `
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 SAAS PILOT DM</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ CUSTOMER DISCOVERY</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 DISCOVERY CALL</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🧩 TECH / API PARTNER</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">${ico("message", 13)} SAAS PILOT DM</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">${ico("mail", 13)} CUSTOMER DISCOVERY</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">${ico("phone", 13)} DISCOVERY CALL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">${ico("puzzle", 13)} TECH / API PARTNER</button>
       `
       : pb.trackKind === "service"
       ? `
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🚚 PARTNER / 3PL SLA &amp; PILOT QUOTE</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 PILOT DM</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ PARTNER / BUYER EMAIL</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 SLA DISCOVERY CALL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">${ico("truck", 13)} PARTNER / 3PL SLA &amp; PILOT QUOTE</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">${ico("message", 13)} PILOT DM</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">${ico("mail", 13)} PARTNER / BUYER EMAIL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">${ico("phone", 13)} SLA DISCOVERY CALL</button>
       `
       : `
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">🔧 VENDOR RFQ</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">💬 PROOF-FIRST DM</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">✉ ASYNC EMAIL</button>
-        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">📞 WARM / RFQ CALL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "vendor" ? "active" : ""}" data-prep-ch="vendor">${ico("wrench", 13)} VENDOR RFQ</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "whatsapp" ? "active" : ""}" data-prep-ch="whatsapp">${ico("message", 13)} PROOF-FIRST DM</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "email" ? "active" : ""}" data-prep-ch="email">${ico("mail", 13)} ASYNC EMAIL</button>
+        <button type="button" class="filter-btn mono ${selectedPrepChannel === "call" ? "active" : ""}" data-prep-ch="call">${ico("phone", 13)} WARM / RFQ CALL</button>
       `;
 
     const modeBadge = pb.isCustom
-      ? "PLAYBOOK ✓"
+      ? `${ico("check", 12)} Playbook`
       : pb.trackKind === "saas"
-      ? "SAAS / DISCOVERY"
+      ? "SaaS / Discovery"
       : pb.trackKind === "service"
-      ? "SERVICE / 3PL SLA"
-      : "PROOF-FIRST STARTER";
+      ? "Service / 3PL SLA"
+      : "Proof-First Starter";
 
     host.innerHTML = `
       <div class="prep-head">
         <div>
           <div class="eyebrow mono">${escapeHtml(row.code)} · ${escapeHtml(row.typeLabel)} · ${modeBadge}</div>
           <h3>${escapeHtml(pb.company)}</h3>
-          <div class="mono-dim" style="font-size:11.5px">${cand ? `<a href="#/ideas/${encodeURIComponent(cand.id)}">${escapeHtml(pb.candName)}</a>` : escapeHtml(pb.candName)}</div>
+          <div class="mono-dim">${cand ? `<a href="#/ideas/${encodeURIComponent(cand.id)}">${escapeHtml(pb.candName)}</a>` : escapeHtml(pb.candName)}</div>
         </div>
         <div class="prep-quick-actions">
           <button type="button" class="btn btn-sm btn-primary mono" id="prepAdvanceBtn" title="Advance task status">${escapeHtml(row.status.toUpperCase())} ↻</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="prepLogModalBtn">${row.type === "bet" ? "LOG / RESOLVE" : "LOG REPLY"}</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="prepLogModalBtn">${row.type === "bet" ? "Log / Resolve" : "Log Reply"}</button>
         </div>
       </div>
 
@@ -2691,13 +2832,13 @@ Regards,
         <div class="prep-channel-tabs" role="tablist" aria-label="Outreach Channel Scripts">
           ${tabsHtml}
         </div>
-        <button type="button" class="btn btn-sm btn-ghost mono" id="prepCopyScriptBtn">COPY SCRIPT</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="prepCopyScriptBtn">Copy Script</button>
       </div>
 
       <pre class="prep-script-box" id="prepScriptText">${escapeHtml(activeScript)}</pre>
 
       <div class="prep-card prep-card-emerald">
-        <div class="prep-card-title mono">${pb.isSoftwareService ? "WHY THIS MATTERS &amp; BUYER / PARTNER HOOKS" : "WHY THIS MATTERS &amp; WHAT EXCITES BUYERS / VENDORS"}</div>
+        <div class="prep-card-title mono">${pb.isSoftwareService ? "Why This Matters &amp; Buyer / Partner Hooks" : "Why This Matters &amp; What Excites Buyers / Vendors"}</div>
         <div class="prep-kv-row"><strong>Core Pain Reason:</strong> ${escapeHtml(pb.whyCalling)}</div>
         <div class="prep-kv-row"><strong>Buyer Excitement Hook:</strong> ${escapeHtml(pb.buyerExcite)}</div>
         <div class="prep-kv-row"><strong>${pb.isSoftwareService ? "Partner / Stack Hook:" : "Vendor Excitement Hook:"}</strong> ${escapeHtml(pb.vendorExcite)}</div>
@@ -2731,9 +2872,9 @@ Regards,
     document.getElementById("prepCopyScriptBtn")?.addEventListener("click", (e) => {
       const txt = document.getElementById("prepScriptText")?.textContent || "";
       navigator.clipboard?.writeText(txt).then(() => {
-        e.target.textContent = "COPIED ✓";
+        e.target.innerHTML = `${ico("check", 12)} Copied`;
         showVentureToast("Copied script to clipboard.", "ok");
-        setTimeout(() => { e.target.textContent = "COPY SCRIPT"; }, 1400);
+        setTimeout(() => { e.target.textContent = "Copy Script"; }, 1400);
       }).catch(() => {});
     });
     document.getElementById("prepAdvanceBtn")?.addEventListener("click", () => {
@@ -2759,11 +2900,11 @@ Regards,
 
     // Compact Task Stat Bar
     document.getElementById("taskStatBar").innerHTML = `
-      <span class="mono-pill">TOTAL: ${allRows.length}</span>
-      <span class="mono-pill tag-cyan">BETS: ${betsCount} (${runningBets} RUN)</span>
-      <span class="mono-pill tag-cyan">KILL TESTS: ${visibleExpCount} (${focus.runningExps} RUN · ${focus.completedExps} DONE)</span>
-      <span class="mono-pill tag-amber">OUTREACH: ${focus.contacted}/${visibleOutreachCount}</span>
-      <span class="mono-pill tag-emerald">VERIFIED SIGNALS: ${focus.confirmedSignals}</span>
+      <span class="mono-pill">Total: ${allRows.length}</span>
+      <span class="mono-pill tag-cyan">Bets: ${betsCount} (${runningBets} active)</span>
+      <span class="mono-pill tag-cyan">Kill-Tests: ${visibleExpCount} (${focus.runningExps} running · ${focus.completedExps} done)</span>
+      <span class="mono-pill tag-amber">Outreach: ${focus.contacted}/${visibleOutreachCount}</span>
+      <span class="mono-pill tag-emerald">Verified Signals: ${focus.confirmedSignals}</span>
     `;
 
     // Candidate track dropdown (capped cleanly for huge corpora)
@@ -2826,10 +2967,10 @@ Regards,
                 ${escapeHtml(r.status.toUpperCase())} ↻
               </button>
             </td>
-            <td data-label="ACT">
-              <button type="button" class="btn btn-sm btn-ghost mono" data-prep-key="${escapeHtml(rKey)}" title="Open Outreach &amp; Discovery Prep">PREP</button>
-              <button type="button" class="btn btn-sm btn-ghost mono" data-edit-type="${r.type}" data-edit-id="${escapeHtml(r.id)}">LOG</button>
-              <button type="button" class="btn btn-sm btn-danger mono" data-del-type="${r.type}" data-del-id="${escapeHtml(r.id)}" title="Delete task">✕</button>
+            <td data-label="Actions">
+              <button type="button" class="btn btn-sm btn-ghost mono" data-prep-key="${escapeHtml(rKey)}" title="Open Outreach &amp; Discovery Prep">Prep</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-edit-type="${r.type}" data-edit-id="${escapeHtml(r.id)}">Log</button>
+              <button type="button" class="btn btn-sm btn-row-danger mono" data-del-type="${r.type}" data-del-id="${escapeHtml(r.id)}" title="Click twice to delete task" aria-label="Delete task">${ico("x", 12) || "×"}</button>
             </td>
           </tr>`;
         })
@@ -2874,37 +3015,39 @@ Regards,
         });
       });
       tbody.querySelectorAll("[data-del-id]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const delType = btn.dataset.delType;
-          const delId = btn.dataset.delId;
-          if (delType === "bet") {
-            if (storageMode === "local-disk") {
-              try {
-                const res = await fetch(`/api/decision/bets/${encodeURIComponent(delId)}`, { method: "DELETE" });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                await syncStateFromDisk({ forceRefresh: true });
-                renderAll();
-                showVentureToast("Deleted validation bet.", "info");
-                return;
-              } catch (err) {
-                showVentureToast(`Could not delete bet: ${err.message}`, "error");
-                return;
+        btn.addEventListener("click", () => {
+          armOrConfirmDelete(btn, async () => {
+            const delType = btn.dataset.delType;
+            const delId = btn.dataset.delId;
+            if (delType === "bet") {
+              if (storageMode === "local-disk") {
+                try {
+                  const res = await fetch(`/api/decision/bets/${encodeURIComponent(delId)}`, { method: "DELETE" });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                  await syncStateFromDisk({ forceRefresh: true });
+                  renderAll();
+                  showVentureToast("Deleted validation bet.", "info");
+                  return;
+                } catch (err) {
+                  showVentureToast(`Could not delete bet: ${err.message}`, "error");
+                  return;
+                }
               }
+              mutateState(() => {
+                state.validationBets = (state.validationBets || []).filter((x) => x.id !== delId);
+              });
+              showVentureToast("Deleted validation bet.", "info");
+              return;
             }
             mutateState(() => {
-              state.validationBets = (state.validationBets || []).filter((x) => x.id !== delId);
+              if (delType === "kill-test") {
+                state.experiments = state.experiments.filter((x) => x.id !== delId);
+              } else {
+                state.buyers = state.buyers.filter((x) => x.id !== delId);
+              }
             });
-            showVentureToast("Deleted validation bet.", "info");
-            return;
-          }
-          mutateState(() => {
-            if (delType === "kill-test") {
-              state.experiments = state.experiments.filter((x) => x.id !== delId);
-            } else {
-              state.buyers = state.buyers.filter((x) => x.id !== delId);
-            }
-          });
-          showVentureToast("Deleted task.", "info");
+            showVentureToast("Deleted task.", "info");
+          }, "Confirm?");
         });
       });
     }
@@ -2919,7 +3062,7 @@ Regards,
       <div class="script-card">
         <div class="panel-head" style="margin-bottom:0">
           <h3>${escapeHtml(s.title)}</h3>
-          <button class="btn btn-sm btn-ghost mono" type="button" data-copy-script="${escapeHtml(s.id)}">COPY</button>
+          <button class="btn btn-sm btn-ghost mono" type="button" data-copy-script="${escapeHtml(s.id)}">Copy</button>
         </div>
         <pre class="script-pre">${escapeHtml(s.body)}</pre>
       </div>`
@@ -2930,18 +3073,18 @@ Regards,
         const item = state.outreachScripts.find((x) => x.id === btn.dataset.copyScript);
         if (item && navigator.clipboard) {
           navigator.clipboard.writeText(item.body);
-          btn.textContent = "COPIED";
-          setTimeout(() => (btn.textContent = "COPY"), 1400);
+          btn.textContent = "Copied";
+          setTimeout(() => (btn.textContent = "Copy"), 1400);
         }
       });
     });
 
     // Focus Time Log
-    document.getElementById("focusLogSummaryLabel").textContent = `${focus.validationHrs}H VAL · ${focus.knowledgeHrs}H STUDY`;
+    document.getElementById("focusLogSummaryLabel").textContent = `${focus.validationHrs}h Val · ${focus.knowledgeHrs}h Study`;
     document.getElementById("focusSummaryRow").innerHTML = `
-      <div class="focus-stat"><strong>${focus.validationHrs}h</strong><span>VALIDATION</span></div>
-      <div class="focus-stat"><strong>${focus.knowledgeHrs}h</strong><span>KNOWLEDGE_OS</span></div>
-      <div class="focus-stat"><strong>${focus.feasibilityRatioPct}%</strong><span>FOCUS_RATIO</span></div>
+      <div class="focus-stat"><strong>${focus.validationHrs}h</strong><span>Validation</span></div>
+      <div class="focus-stat"><strong>${focus.knowledgeHrs}h</strong><span>Research Study</span></div>
+      <div class="focus-stat"><strong>${focus.feasibilityRatioPct}%</strong><span>Focus Ratio</span></div>
     `;
     const entries = (state.focusLog.entries || []).slice(0, 8);
     document.getElementById("focusLogList").innerHTML = entries.length
@@ -2954,7 +3097,7 @@ Regards,
           </div>`
           )
           .join("")
-      : `<p class="mono-dim">NO_ENTRIES_LOGGED // USE + LOG_TIME IN HEADER</p>`;
+      : `<p class="mono-dim">No focus entries logged yet — use Log Focus Time in the header menu.</p>`;
   }
 
   function renderCircuitBreaker() {
@@ -3013,7 +3156,7 @@ Regards,
         if (CacheStore && state.candidates?.length) {
           CacheStore.set("state_snapshot", state, { etag: res.headers.get("ETag") || opts.prevStateEtag, source: "local-disk" });
         }
-        setSyncPill("ok", `CACHE_304 · ${state.candidates.length} IDEAS`);
+        setSyncPill("ok", `Live · SQLite (${state.candidates.length})`);
       } else if (res && res.ok) {
         const out = await res.json();
         if (out && out.exists && out.state) {
@@ -3022,8 +3165,7 @@ Regards,
           changed = true;
           const etag = res.headers.get("ETag") || null;
           if (CacheStore) CacheStore.set("state_snapshot", state, { etag, source: "local-disk" });
-          const cHdr = res.headers.get("X-Venture-Cache") || "SQLITE_SYNC";
-          setSyncPill("ok", `${cHdr} · ${state.candidates.length} IDEAS · ${timeHHMMSS(state._lastSavedAt)}`);
+          setSyncPill("ok", `Live · SQLite (${state.candidates.length})`);
         }
       }
 
@@ -3048,7 +3190,7 @@ Regards,
     document.getElementById("entityForm").reset();
     const existing = editId ? (state.entities || []).find((e) => e.id === editId) : null;
 
-    document.getElementById("entityDialogTitle").textContent = existing ? `EDIT_ENTITY // ${existing.name}` : "ADD_ECOSYSTEM_ENTITY";
+    document.getElementById("entityDialogTitle").textContent = existing ? `Edit Entity · ${existing.name}` : "Add Ecosystem Entity";
     document.getElementById("entId").value = existing ? existing.id : "";
     document.getElementById("entName").value = existing ? existing.name : "";
     document.getElementById("entRole").value = existing ? existing.role : defaultRole;
@@ -3215,7 +3357,7 @@ Regards,
     if (sumBadge) {
       sumBadge.textContent = hygieneIndex.available
         ? `${hygieneIndex.wedges.length} WEDGES · ${hygieneIndex.correlations.length} CORRELATIONS · ${hygieneIndex.suspectByIdeaId.size} SUSPECTS · ${hygieneIndex.nearDuplicates.length} DUPS`
-        : "LOCAL GEMMA CORRELATION NOT RUN YET (CLICK ✦ GEMMA_CORRELATE)";
+        : "Local Gemma correlation not run yet (click Run Correlation)";
     }
   }
 
@@ -3302,8 +3444,8 @@ Regards,
     const statusEl = document.getElementById("dupModalStatus");
     if (!bodyEl) return;
     if (!hygieneIndex.available) {
-      bodyEl.innerHTML = `<div class="panel"><p class="mono-dim">NO_HYGIENE_REPORT // Run <code>python3 scripts/local_hygiene.py --dry-run</code> to generate near-duplicate pairs.</p></div>`;
-      if (statusEl) statusEl.textContent = "UNAVAILABLE";
+      bodyEl.innerHTML = `<div class="panel"><p class="mono-dim">No hygiene report found — run <code>python3 scripts/local_hygiene.py --dry-run</code> to generate near-duplicate pairs.</p></div>`;
+      if (statusEl) statusEl.textContent = "Unavailable";
       return;
     }
 
@@ -3352,22 +3494,22 @@ Regards,
         return `
           <article class="dup-pair-row ${bDismissed ? "is-dismissed" : ""}">
             <div class="dup-pair-score">
-              <span class="mono-tag ${cosCls}">COS ${p.cosine.toFixed(3)}</span>
-              <span class="mono-dim" style="font-size:10px">#${idx + 1}</span>
+              <span class="mono-tag ${cosCls}">Cos ${p.cosine.toFixed(3)}</span>
+              <span class="micro-meta">#${idx + 1}</span>
             </div>
             <div class="dup-pair-sides">
               <div class="dup-side">
                 <span class="mono-tag tag-cyan">A</span>
                 <div class="dup-side-info">
                   <strong>${escapeHtml(aCand?.name || p.nameA)}</strong>
-                  <div class="mono-dim" style="font-size:10.5px">${escapeHtml(aMeta)}</div>
+                  <div class="micro-meta">${escapeHtml(aMeta)}</div>
                 </div>
               </div>
               <div class="dup-side">
                 <span class="mono-tag ${bDismissed ? "tag-crimson" : ""}">B</span>
                 <div class="dup-side-info">
                   <strong>${escapeHtml(bCand?.name || p.nameB)}</strong>
-                  <div class="mono-dim" style="font-size:10.5px">${escapeHtml(bMeta)}</div>
+                  <div class="micro-meta">${escapeHtml(bMeta)}</div>
                 </div>
               </div>
             </div>
@@ -3432,7 +3574,7 @@ Regards,
           if (out.note) {
             state.ideaNotes = [out.note, ...(state.ideaNotes || [])];
           }
-          setSyncPill("ok", `DUP_DISMISSED · ${pair.ideaB.slice(0, 18)}`);
+          setSyncPill("ok", `Duplicate Dismissed · ${pair.ideaB.slice(0, 18)}`);
         }
       } catch (_) {}
     } else {
@@ -3526,7 +3668,7 @@ Regards,
     if (!host) return;
     if (!report || !report.ok || report.available === false) {
       if (applyBtn) applyBtn.disabled = true;
-      host.innerHTML = `<div class="panel"><p class="mono-dim">No correlation report generated yet. Add 2+ ideas and click <strong>✦ RUN CORRELATION</strong> to embed with local Gemma and surface thematic wedges, synergies, and duplicate pairs.</p></div>`;
+      host.innerHTML = `<div class="panel"><p class="mono-dim">No correlation report generated yet. Add 2+ ideas and click <strong>${ico("sparkle", 13)} Run Correlation</strong> to embed with local Gemma and surface thematic wedges, synergies, and duplicate pairs.</p></div>`;
       return;
     }
     if (applyBtn) applyBtn.disabled = false;
@@ -3539,11 +3681,11 @@ Regards,
 
     host.innerHTML = `
       <div class="harness-strip" style="margin-bottom:12px">
-        <div class="harness-cell"><span class="harness-k mono">IDEAS_PROCESSED</span><span class="harness-v mono">${report.scope?.ideasProcessed ?? 0}</span></div>
-        <div class="harness-cell"><span class="harness-k mono">WEDGES</span><span class="harness-v mono">${wedges.length}</span></div>
-        <div class="harness-cell"><span class="harness-k mono">SYNERGY_PAIRS</span><span class="harness-v mono">${corrs.length}</span></div>
-        <div class="harness-cell"><span class="harness-k mono">RESOURCE_FAMILIES</span><span class="harness-v mono">${fams.length}</span></div>
-        <div class="harness-cell"><span class="harness-k mono">NEAR_DUPS / SUSPECTS</span><span class="harness-v mono">${dups.length} / ${suspects.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Ideas Processed</span><span class="harness-v mono">${report.scope?.ideasProcessed ?? 0}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Wedges</span><span class="harness-v mono">${wedges.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Synergy Pairs</span><span class="harness-v mono">${corrs.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Resource Families</span><span class="harness-v mono">${fams.length}</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Near Dups / Suspects</span><span class="harness-v mono">${dups.length} / ${suspects.length}</span></div>
       </div>
       <div class="gemma-results-grid">
         <section class="panel">
@@ -3884,11 +4026,11 @@ Regards,
           if (curTarget && curTarget.reviewStatus !== "shortlisted") {
             const wip = Engine.computeWipHealth(state);
             if (wip.shortlistedCount >= wip.maxWip) {
-              setSyncPill("warn", `WIP_CAP ${wip.shortlistedCount}/${wip.maxWip} · DEMOTE ONE FIRST`);
+              setSyncPill("warn", `Shortlist full (${wip.shortlistedCount}/${wip.maxWip}) · Demote one first`);
               const wipBanner = document.getElementById("findingsWipBanner");
               if (wipBanner) {
                 wipBanner.classList.remove("hidden");
-                wipBanner.innerHTML = `<span class="mono-tag tag-amber">WIP_CAP_LOCKED</span> Shortlist cap is <strong>${wip.shortlistedCount} / ${wip.maxWip}</strong>. Demote one shortlisted idea before adding <strong>${escapeHtml(curTarget.name)}</strong>.`;
+                wipBanner.innerHTML = `<span class="mono-tag tag-amber">Shortlist Full</span> Shortlist cap is <strong>${wip.shortlistedCount} / ${wip.maxWip}</strong>. Demote one shortlisted idea before adding <strong>${escapeHtml(curTarget.name)}</strong>.`;
               }
               return false;
             }
@@ -4024,7 +4166,7 @@ Regards,
     const quotes = state.buyers.filter((b) => (b.painQuote && b.painQuote.trim()) || b.budgetSignal > 0 || b.status !== "Not Sent");
     const qWrap = document.getElementById("findingsBuyerQuotesList");
     if (!quotes.length) {
-      qWrap.innerHTML = `<div class="panel"><p class="mono-dim">NO_FIELD_NOTES_YET // LOG BUYER QUOTES IN TASKS TO POPULATE EMPIRICAL EVIDENCE</p></div>`;
+      qWrap.innerHTML = `<div class="panel"><p class="mono-dim">No field notes yet — log buyer quotes in Tasks to populate empirical evidence.</p></div>`;
     } else {
       qWrap.innerHTML = quotes
         .map((b) => {
@@ -4033,12 +4175,12 @@ Regards,
           const claimsPain = b.status === "Pain Confirmed" || b.status === "Spec & Price Confirmed";
           const mtPill =
             b.status === "Pilot / LOI"
-              ? `<span class="mono-tag tag-emerald">LOI_SIGNED</span>`
+              ? `<span class="mono-tag tag-emerald">LOI Signed</span>`
               : mtOk
-                ? `<span class="mono-tag tag-emerald">MOM_TEST ✓</span>`
+                ? `<span class="mono-tag tag-emerald">${ico("check", 12)} Mom Test</span>`
                 : claimsPain
-                  ? `<span class="mono-tag tag-amber">SOFT_COMPLIMENT</span>`
-                  : `<span class="mono-tag">UNVERIFIED</span>`;
+                  ? `<span class="mono-tag tag-amber">Soft Compliment</span>`
+                  : `<span class="mono-tag">Unverified</span>`;
           return `
           <details class="finding-card">
             <summary class="finding-summary">
@@ -4054,7 +4196,7 @@ Regards,
               </div>
             </summary>
             <div class="finding-body">
-              <div class="kv-box"><span class="kv-k">VERBATIM_QUOTE</span>${escapeHtml(b.painQuote || "No quote recorded yet.")}</div>
+              <div class="kv-box"><span class="kv-k">Verbatim Quote</span>${escapeHtml(b.painQuote || "No quote recorded yet.")}</div>
               ${b.notes ? `<p class="panel-sub mt-8">Notes: ${escapeHtml(b.notes)}</p>` : ""}
             </div>
           </details>`;
@@ -4093,6 +4235,25 @@ Regards,
     renderEconomicsOutput();
   }
 
+  function updateSimulatorTrackLabels(cand) {
+    if (typeof Engine.getTrackEconomicsSchema !== "function") return;
+    const sc = Engine.getTrackEconomicsSchema(cand);
+    const setTxt = (id, txt) => {
+      const el = document.getElementById(id);
+      if (el && txt) el.textContent = txt;
+    };
+    setTxt("simLblSell", sc.sellPriceLabel);
+    setTxt("simLblBom", sc.bomInputLabel);
+    setTxt("simLblMfg", sc.mfgInputLabel);
+    setTxt("simLblPkg", sc.pkgInputLabel);
+    setTxt("simLblScrap", sc.scrapLabel);
+    setTxt("simLblUnits", sc.unitsInputLabel);
+    setTxt("simLblCapex", sc.capexInputLabel);
+    setTxt("simLblInventory", sc.inventoryInputLabel);
+    setTxt("simLblLiq", sc.liquidationFieldLabel);
+    setTxt("simLblLiqUnit", sc.trackKind === "hardware" ? "salvageable" : "recoverable");
+  }
+
   function renderEconomicsOutput() {
     const liq = Number(document.getElementById("simLiquidation").value) || 0;
     document.getElementById("simLiqLabel").textContent = `${liq}%`;
@@ -4116,12 +4277,14 @@ Regards,
 
     const activePresetId = document.getElementById("simPresetSelect")?.value;
     const presetCand = state.candidates.find((c) => c.id === activePresetId);
+    updateSimulatorTrackLabels(presetCand);
     const presetEval = presetCand ? Engine.evaluateCandidate(presetCand, state) : null;
-    const defaultCap = Number(activeMeta.founderConstraints?.profileDefaults?.hardCap ?? 25000);
+    const defaultCap = getEffectiveCapitalCeiling();
     const ceil = presetEval?.capitalCeiling || { unlockedCeiling: defaultCap, theoreticalCeiling: defaultCap };
 
     const asymBadge = document.getElementById("simAsymBadge");
-    asymBadge.textContent = `${res.defaultAliveStatus} · ASYM ${res.asymmetryRatio}× · CAP ${formatCurrencyK(ceil.unlockedCeiling)}`;
+    const aliveLabel = humanizeLabel(res.defaultAliveStatus);
+    asymBadge.textContent = `${aliveLabel} · Asym ${res.asymmetryRatio}× · Cap ${formatCurrencyK(ceil.unlockedCeiling)}`;
     asymBadge.className =
       "mono-pill " +
       (res.defaultAliveStatus === "SAFE_TARGET" || res.defaultAliveStatus === "LIVING_FLOOR"
@@ -4130,28 +4293,28 @@ Regards,
           ? "tag-amber"
           : "tag-crimson");
 
-    document.getElementById("simBreakEvenReadout").textContent = `OP ${res.breakEvenUnitsMo ?? "—"}u · LIV ${res.livingBreakEvenUnitsMo ?? "—"}u · TGT ${res.targetIncomeUnitsMo ?? "—"}u`;
+    document.getElementById("simBreakEvenReadout").textContent = `Op ${res.breakEvenUnitsMo ?? "—"}u · Living ${res.livingBreakEvenUnitsMo ?? "—"}u · Target ${res.targetIncomeUnitsMo ?? "—"}u`;
 
     document.getElementById("simOutputGrid").innerHTML = `
       <div class="sim-metric">
-        <div class="k">UNIT_CONTRIBUTION_MARGIN</div>
-        <div class="v">${formatCurrency(res.contributionMargin)}</div>
-        <div class="s">GM ${res.grossMarginPct}% · VAR ${formatCurrency(res.variableCost)}</div>
+        <div class="k">Unit Contribution Margin</div>
+        <div class="v"><span class="num-nowrap">${formatCurrency(res.contributionMargin)}</span></div>
+        <div class="s">Margin ${res.grossMarginPct}% · Var <span class="num-nowrap">${formatCurrency(res.variableCost)}</span></div>
       </div>
       <div class="sim-metric">
-        <div class="k">3-TIER_BREAK_EVEN (OP / LIVING / TARGET)</div>
+        <div class="k">3-Tier Break-Even (Op / Living / Target)</div>
         <div class="v">${res.breakEvenUnitsMo ?? "—"}u / ${res.livingBreakEvenUnitsMo ?? "—"}u / ${res.targetIncomeUnitsMo ?? "—"}u</div>
-        <div class="s">${escapeHtml(res.defaultAliveStatus)} · 2× OP: ${res.growth2xUnitsMo ?? "—"}u</div>
+        <div class="s">${escapeHtml(aliveLabel)} · 2× Op: ${res.growth2xUnitsMo ?? "—"}u</div>
       </div>
       <div class="sim-metric">
-        <div class="k">MAX_UNRECOVERABLE_LOSS</div>
-        <div class="v" style="color:var(--crimson)">${formatCurrency(res.maxUnrecoverableLoss)}</div>
-        <div class="s">50% STRESS: ${formatCurrency(res.distressLossAt50Pct)} · RISK ${formatCurrency(res.totalCapitalAtRisk)}</div>
+        <div class="k">Max Unrecoverable Loss</div>
+        <div class="v" style="color:var(--crimson)"><span class="num-nowrap">${formatCurrency(res.maxUnrecoverableLoss)}</span></div>
+        <div class="s">50% Stress: <span class="num-nowrap">${formatCurrency(res.distressLossAt50Pct)}</span> · Risk <span class="num-nowrap">${formatCurrency(res.totalCapitalAtRisk)}</span></div>
       </div>
       <div class="sim-metric">
-        <div class="k">12_MO_OP_SURPLUS // LIVING_NET</div>
-        <div class="v" style="color:${res.targetIncomeSurplus >= 0 || res.livingMonthlySurplus >= 0 ? "var(--emerald)" : res.monthlySurplus >= 0 ? "var(--amber)" : "var(--crimson)"}">${formatCurrency(res.annualNetSurplus)}</div>
-        <div class="s">LIVING NET: ${formatCurrency(res.livingMonthlySurplus)}/mo · TARGET NET: ${formatCurrency(res.targetIncomeSurplus)}/mo</div>
+        <div class="k">12-Mo Operating Surplus · Living Net</div>
+        <div class="v" style="color:${res.targetIncomeSurplus >= 0 || res.livingMonthlySurplus >= 0 ? "var(--emerald)" : res.monthlySurplus >= 0 ? "var(--amber)" : "var(--crimson)"}"><span class="num-nowrap">${formatCurrency(res.annualNetSurplus)}</span></div>
+        <div class="s">Living Net: <span class="num-nowrap">${formatCurrency(res.livingMonthlySurplus)}/mo</span> · Target Net: <span class="num-nowrap">${formatCurrency(res.targetIncomeSurplus)}/mo</span></div>
       </div>
     `;
 
@@ -4175,8 +4338,10 @@ Regards,
     if (lifeLineEl && lifeLabelEl) {
       lifeLineEl.setAttribute("y1", lifeY.toFixed(1));
       lifeLineEl.setAttribute("y2", lifeY.toFixed(1));
-      lifeLabelEl.setAttribute("y", Math.max(14, lifeY - 4).toFixed(1));
-      lifeLabelEl.textContent = lifelineThreshold > 0 ? `LIVING_ALIVE: +${formatCurrency(lifelineThreshold)}/mo` : `LIVING_ALIVE: ${getCurrencyCfg().symbol}0`;
+      lifeLabelEl.setAttribute("x", "46");
+      lifeLabelEl.setAttribute("text-anchor", "start");
+      lifeLabelEl.setAttribute("y", Math.max(14, lifeY - 5).toFixed(1));
+      lifeLabelEl.textContent = lifelineThreshold > 0 ? `Living Floor: +${formatCurrency(lifelineThreshold)}/mo` : `Living Floor: ${getCurrencyCfg().symbol}0`;
     }
     document.getElementById("simMaxLabel").textContent = formatCurrencyK(maxVal);
 
@@ -4204,9 +4369,9 @@ Regards,
 
     const evaluated = getEvaluatedCandidates();
     const total = evaluated.length;
-    if (pillEl) pillEl.textContent = `${total} IDEAS`;
+    if (pillEl) pillEl.textContent = `${total} Ideas`;
     if (!total) {
-      bodyEl.innerHTML = `<p class="mono-dim">NO_IDEAS_IN_CORPUS</p>`;
+      bodyEl.innerHTML = `<p class="mono-dim">No ideas in portfolio yet.</p>`;
       return;
     }
 
@@ -4270,16 +4435,16 @@ Regards,
     const parityDiff = Number((stQlt.mean - stHyb.mean).toFixed(1));
 
     const tierOrder = [
-      { key: "LOCK_READY", label: "L4 LOCK_READY", tone: "var(--emerald)" },
-      { key: "SPEC_CONFIRMED", label: "L3 SPEC_CONFIRMED", tone: "var(--emerald)" },
-      { key: "VALIDATING", label: "L2 VALIDATING", tone: "var(--cyan)" },
-      { key: "STRONG_CONTENDER", label: "STRONG_CONTENDER", tone: "var(--emerald)" },
-      { key: "SOLID_DESK_VERIFIED", label: "SOLID_DESK_VERIFIED", tone: "var(--cyan)" },
-      { key: "NEEDS_PRICE_PROOF", label: "NEEDS_PRICE_PROOF", tone: "var(--amber)" },
-      { key: "MARGIN_OR_VOLUME_WATCH", label: "MARGIN_OR_VOLUME_WATCH", tone: "var(--amber)" },
-      { key: "MISMATCH", label: "MISMATCH", tone: "var(--amber)" },
-      { key: "KILL_STAGE2_OOL", label: "KILL_STAGE2_OOL", tone: "var(--crimson)" },
-      { key: "KILL_HARD", label: "KILL_HARD", tone: "var(--crimson)" }
+      { key: "LOCK_READY", label: humanizeLabel("LOCK_READY"), tone: "var(--emerald)" },
+      { key: "SPEC_CONFIRMED", label: humanizeLabel("SPEC_CONFIRMED"), tone: "var(--emerald)" },
+      { key: "VALIDATING", label: humanizeLabel("VALIDATING"), tone: "var(--cyan)" },
+      { key: "STRONG_CONTENDER", label: humanizeLabel("STRONG_CONTENDER"), tone: "var(--emerald)" },
+      { key: "SOLID_DESK_VERIFIED", label: humanizeLabel("SOLID_DESK_VERIFIED"), tone: "var(--cyan)" },
+      { key: "NEEDS_PRICE_PROOF", label: humanizeLabel("NEEDS_PRICE_PROOF"), tone: "var(--amber)" },
+      { key: "MARGIN_OR_VOLUME_WATCH", label: humanizeLabel("MARGIN_OR_VOLUME_WATCH"), tone: "var(--amber)" },
+      { key: "MISMATCH", label: humanizeLabel("MISMATCH"), tone: "var(--amber)" },
+      { key: "KILL_STAGE2_OOL", label: humanizeLabel("KILL_STAGE2_OOL"), tone: "var(--crimson)" },
+      { key: "KILL_HARD", label: humanizeLabel("KILL_HARD"), tone: "var(--crimson)" }
     ];
 
     const tierBarsHtml = tierOrder
@@ -4307,30 +4472,30 @@ Regards,
       .join("");
 
     const warnSummaryHtml = Array.from(warnCodeCounts.entries())
-      .map(([wc, cnt]) => `<span class="mono-tag tag-amber">${escapeHtml(wc)}: ${cnt}</span>`)
+      .map(([wc, cnt]) => `<span class="mono-tag tag-amber">${escapeHtml(humanizeLabel(wc))}: ${cnt}</span>`)
       .join("");
 
     bodyEl.innerHTML = `
       <div class="calib-grid">
         <div class="calib-card">
-          <div class="subhead mono">VERDICT_SHOPPING_TIER_DISTRIBUTION</div>
+          <div class="subhead mono">Verdict Tier Distribution</div>
           <div class="dist-bar-list">${tierBarsHtml}</div>
         </div>
         <div class="calib-card">
-          <div class="subhead mono">EVIDENCE_FUNNEL (L0–L4) &amp; COHERENCE</div>
+          <div class="subhead mono">Evidence Funnel (L0–L4) &amp; Coherence</div>
           <div class="dist-bar-list">${evBarsHtml}</div>
           <div class="insp-cons-box mono mt-8">
-            <div>ERROR-FREE COHERENCE: <strong style="color:${cleanErrorCount === total ? "var(--emerald)" : "var(--amber)"}">${cleanErrorCount}/${total}</strong></div>
-            <div>ZERO-WARNING IDEAS: <strong>${cleanAllCount}/${total}</strong></div>
-            <div>HEURISTIC RAW PARITY: <strong>${heurParityCount}/${total}</strong></div>
+            <div>Error-Free Coherence: <strong style="color:${cleanErrorCount === total ? "var(--emerald)" : "var(--amber)"}">${cleanErrorCount}/${total}</strong></div>
+            <div>Zero-Warning Ideas: <strong>${cleanAllCount}/${total}</strong></div>
+            <div>Heuristic Raw Parity: <strong>${heurParityCount}/${total}</strong></div>
           </div>
-          ${warnSummaryHtml ? `<div class="chip-grid">${warnSummaryHtml}</div>` : `<span class="mono-tag tag-emerald">0 COHERENCE ERRORS ACROSS CORPUS</span>`}
+          ${warnSummaryHtml ? `<div class="chip-grid">${warnSummaryHtml}</div>` : `<span class="mono-tag tag-emerald">0 Coherence Errors Across Portfolio</span>`}
         </div>
         <div class="calib-card">
-          <div class="subhead mono">TRACK_SCORE_PARITY (QUIET LOW-TECH vs HW/SW)</div>
+          <div class="subhead mono">Track Score Parity (Quiet Low-Tech vs HW/SW)</div>
           <div class="insp-cons-box mono">
-            <div>CORPUS MEAN / MED: <strong>${stAll.mean} / ${stAll.median}</strong></div>
-            <div>ELITE (&gt;85 PTS): <strong>${eliteCnt}/${total} (${elitePct}%)</strong></div>
+            <div>Portfolio Mean / Med: <strong>${stAll.mean} / ${stAll.median}</strong></div>
+            <div>Elite (&gt;85 pts): <strong>${eliteCnt}/${total} (${elitePct}%)</strong></div>
           </div>
           <div class="dist-bar-list">
             <div class="dist-bar-row">
@@ -4350,10 +4515,12 @@ Regards,
               <div class="dist-bar-track"><div class="dist-bar-fill" style="width:${Math.min(100, stMech.mean)}%;background:var(--amber)"></div></div>
             </div>
           </div>
-          <div class="mono-dim" style="font-size:10.5px">QLT vs Hybrid Appliance Delta: <strong style="color:${Math.abs(parityDiff) <= 4 ? "var(--emerald)" : "var(--amber)"}">${parityDiff >= 0 ? "+" : ""}${parityDiff} pts</strong></div>
+          <div class="micro-meta">QLT vs Hybrid Appliance Delta: <strong style="color:${Math.abs(parityDiff) <= 4 ? "var(--emerald)" : "var(--amber)"}">${parityDiff >= 0 ? "+" : ""}${parityDiff} pts</strong></div>
         </div>
       </div>
     `;
+    const calSumPill = document.getElementById("telemetryCalibSummaryPill");
+    if (calSumPill) calSumPill.textContent = `${total} Ideas · ${total - cleanErrorCount} Errors`;
   }
 
   function renderAssumptionStressTester() {
@@ -4404,7 +4571,7 @@ Regards,
       const k4Ok = ko.k4 !== false;
       const k5Ok = relaxK5 || ko.k5 !== false;
       const profOk = relaxProfile || !x.eval.profileMismatches?.length;
-      const hardCapVal = Number(activeMeta.founderConstraints?.profileDefaults?.hardCap ?? 25000);
+      const hardCapVal = getEffectiveCapitalCeiling();
       const capOk = relaxK2 || (Number(c.econ?.capex || 0) <= hardCapVal);
       const passesNow = k1Ok && k2Ok && k3Ok && k4Ok && k5Ok && profOk && capOk;
       const altScore = scoreWithLens(c, x.eval.rawScore);
@@ -4446,7 +4613,7 @@ Regards,
     }
 
     const renderList = (items, fmtRight, emptyMsg) => {
-      if (!items.length) return `<div class="mono-dim" style="font-size:11.5px">${escapeHtml(emptyMsg)}</div>`;
+      if (!items.length) return `<div class="mono-dim">${escapeHtml(emptyMsg)}</div>`;
       return `<ul class="stress-item-list">` +
         items.slice(0, 6).map((it) => `<li><a href="#/ideas/${encodeURIComponent(it.c.id)}" title="${escapeHtml(it.c.name)}">${escapeHtml(it.c.name)}</a>${fmtRight(it)}</li>`).join("") +
         `</ul>`;
@@ -4454,7 +4621,7 @@ Regards,
 
     host.innerHTML = `
       <div class="stress-card">
-        <div class="stress-card-title mono">UNLOCKED BY RELAXING RULES (${unlockedGems.length} IDEAS)</div>
+        <div class="stress-card-title mono">Unlocked by Relaxing Rules (${unlockedGems.length} Ideas)</div>
         ${renderList(
           unlockedGems,
           (it) => `<span class="delta-up mono">${it.altScore} pts</span>`,
@@ -4462,22 +4629,22 @@ Regards,
         )}
       </div>
       <div class="stress-card">
-        <div class="stress-card-title mono">RANK-SHIFT UNDER "${escapeHtml(lens.toUpperCase())}" LENS</div>
+        <div class="stress-card-title mono">Rank-Shift Under "${escapeHtml(humanizeLabel(lens))}" Lens</div>
         ${renderList(
           risers.length ? risers : fallers,
           (it) => it.delta >= 0
             ? `<span class="delta-up mono">+${it.delta} (#${it.newRank})</span>`
             : `<span class="delta-down mono">${it.delta} (#${it.newRank})</span>`,
-          "Switch WEIGHT_LENS (e.g. Equal Weights or Rust Moat 2×) to expose fragile Top-25 winners."
+          "Switch Weighting (e.g. Equal Weights or Rust Moat 2×) to expose fragile Top-25 winners."
         )}
       </div>
       <div class="stress-card">
-        <div class="stress-card-title mono">EPISTEMIC REALITY CHECK (ALL ${evaluated.length} IDEAS)</div>
+        <div class="stress-card-title mono">Epistemic Reality Check (All ${evaluated.length} Ideas)</div>
         <ul class="stress-item-list">
-          <li><span>AI Ballpark ±35% (<code>ai_ballpark</code>)</span><span class="mono" style="color:var(--amber)">${provCounts.ai_ballpark}</span></li>
-          <li><span>URL Scraped Desk (<code>url_scraped</code>)</span><span class="mono" style="color:var(--cyan)">${provCounts.url_scraped}</span></li>
-          <li><span>Vendor Quote Backed (<code>vendor_quote</code>)</span><span class="mono ${provCounts.vendor_quote > 0 ? "delta-up" : ""}">${provCounts.vendor_quote}</span></li>
-          <li><span>Buyer Confirmed (<code>buyer_confirmed</code>)</span><span class="mono ${provCounts.buyer_confirmed > 0 ? "delta-up" : "delta-down"}">${provCounts.buyer_confirmed}</span></li>
+          <li><span>AI Ballpark Estimate (±35%)</span><span class="mono" style="color:var(--amber)">${provCounts.ai_ballpark}</span></li>
+          <li><span>URL Scraped Desk Research</span><span class="mono" style="color:var(--cyan)">${provCounts.url_scraped}</span></li>
+          <li><span>Vendor Quote Backed</span><span class="mono ${provCounts.vendor_quote > 0 ? "delta-up" : ""}">${provCounts.vendor_quote}</span></li>
+          <li><span>Buyer Confirmed</span><span class="mono ${provCounts.buyer_confirmed > 0 ? "delta-up" : "delta-down"}">${provCounts.buyer_confirmed}</span></li>
           <li><span>Evidence Tiers (L0 / L1 / L2+)</span><span class="mono">${l0Count} / ${l1Count} / <span class="${l2PlusCount > 0 ? "delta-up" : "delta-down"}">${l2PlusCount}</span></span></li>
           <li><span>Fragile Top-25 Fallers (this lens)</span><span class="mono delta-down">${fallers.length}</span></li>
         </ul>
@@ -4490,18 +4657,18 @@ Regards,
     const countPill = document.getElementById("beliefLogCountPill");
     if (!body) return;
     const beliefs = Array.isArray(state.beliefUpdates) ? state.beliefUpdates : [];
-    if (countPill) countPill.textContent = `${beliefs.length} LOGGED`;
+    if (countPill) countPill.textContent = `${beliefs.length} Logged`;
 
     if (!beliefs.length) {
-      body.innerHTML = `<div class="mono-dim" style="font-size:11.5px;padding:6px 0">No field surprises or belief updates logged yet. Click <strong>+ LOG_BELIEF</strong> on OVERVIEW, TASKS, or here whenever a real buyer call or vendor quote contradicts your model.</div>`;
+      body.innerHTML = `<div class="mono-dim">No field surprises or belief updates logged yet. Click <strong>+ Log Belief</strong> on Overview, Tasks, or here whenever a real buyer call or vendor quote contradicts your model.</div>`;
       return;
     }
 
     const candMap = new Map((state.candidates || []).map((c) => [c.id, c]));
     const badgeInfo = (st) => {
-      if (st === "buyer_call") return { label: "BUYER_CALL", cls: "tag-emerald" };
-      if (st === "vendor_quote" || st === "vendor_rfq") return { label: "VENDOR_QUOTE", cls: "tag-cyan" };
-      return { label: "FIELD_SURPRISE", cls: "tag-amber" };
+      if (st === "buyer_call") return { label: "Buyer Call", cls: "tag-emerald" };
+      if (st === "vendor_quote" || st === "vendor_rfq") return { label: "Vendor Quote", cls: "tag-cyan" };
+      return { label: "Field Surprise", cls: "tag-amber" };
     };
 
     body.innerHTML = `<div class="belief-log-list">${beliefs
@@ -4520,7 +4687,7 @@ Regards,
                     : ""
                 }
               </div>
-              <button type="button" class="btn btn-sm btn-ghost mono" data-delete-belief="${escapeHtml(b.id)}" title="Remove belief update">✕</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-delete-belief="${escapeHtml(b.id)}" title="Remove belief update" aria-label="Remove belief update">${ico("x", 12) || "×"}</button>
             </div>
             <div class="belief-log-obs">${escapeHtml(b.rawObservation || "")}</div>
             ${
@@ -4546,7 +4713,7 @@ Regards,
               state.beliefUpdates = (state.beliefUpdates || []).filter((x) => x.id !== bid);
               if (CacheStore) CacheStore.set("state_snapshot", state, { source: "mutation" }).catch(() => {});
               renderBeliefUpdatesLog();
-              setSyncPill("ok", `BELIEF_REMOVED · ${timeHHMMSS()}`);
+              setSyncPill("ok", `Belief Removed · ${timeHHMMSS()}`);
               return;
             }
           } catch (_) {}
@@ -4588,6 +4755,7 @@ Regards,
   }
 
   function renderTelemetry() {
+    syncScaledTrancheUi();
     populateSimulatorPresets();
     renderEconomicsOutput();
     renderCorpusCalibration();
@@ -4622,16 +4790,18 @@ Regards,
         <td data-label="ITEM">${escapeHtml(tx.item)}</td>
         <td data-label="INFLOW" class="mono" style="color:var(--emerald)">${tx.inflow ? formatCurrency(tx.inflow) : "—"}</td>
         <td data-label="OUTFLOW" class="mono" style="color:var(--crimson)">${tx.outflow ? formatCurrency(tx.outflow) : "—"}</td>
-        <td data-label="ACT">${tx.id !== "tx-init" ? `<button class="btn btn-sm btn-danger mono" type="button" data-tx-del="${escapeHtml(tx.id)}">✕</button>` : `<span class="mono-dim">INIT</span>`}</td>
+        <td data-label="ACT">${tx.id !== "tx-init" ? `<button class="btn btn-sm btn-row-danger mono" type="button" data-tx-del="${escapeHtml(tx.id)}" title="Click twice to delete" aria-label="Delete ledger entry">${ico("x", 12) || "×"}</button>` : `<span class="mono-dim">INIT</span>`}</td>
       </tr>`
       )
       .join("");
 
     document.querySelectorAll("[data-tx-del]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        mutateState(() => {
-          state.ledger = state.ledger.filter((x) => x.id !== btn.dataset.txDel);
-        });
+        armOrConfirmDelete(btn, () => {
+          mutateState(() => {
+            state.ledger = state.ledger.filter((x) => x.id !== btn.dataset.txDel);
+          });
+        }, "Confirm?");
       });
     });
 
@@ -4677,8 +4847,12 @@ Regards,
     const resolvedCnt = auditItems.filter((a) => a.status === "RESOLVED").length;
     const summaryPill = document.getElementById("coherenceSummaryPill");
     if (summaryPill) {
-      summaryPill.textContent = `${resolvedCnt} / ${auditItems.length} RESOLVED`;
+      summaryPill.textContent = `${resolvedCnt} / ${auditItems.length} Resolved`;
       summaryPill.className = "mono-pill " + (resolvedCnt === auditItems.length && auditItems.length > 0 ? "tag-emerald" : "tag-amber");
+    }
+    const auditDrawerPill = document.getElementById("telemetryAuditSummaryPill");
+    if (auditDrawerPill) {
+      auditDrawerPill.textContent = `${resolvedCnt} / ${auditItems.length} Tensions Resolved`;
     }
     const auditEl = document.getElementById("coherenceAuditList");
     if (auditEl) {
@@ -4690,13 +4864,13 @@ Regards,
             <div class="audit-top">
               <span class="audit-title">${escapeHtml(item.title)}</span>
               <div class="audit-actions">
-                <button type="button" class="mono-tag ${stTone}" style="cursor:pointer" data-audit-cycle="${escapeHtml(item.id)}" title="Click to toggle OPEN -> CONFRONTED -> RESOLVED">${escapeHtml(item.status)} ↻</button>
-                <button type="button" class="btn btn-sm btn-ghost mono" data-audit-note="${escapeHtml(item.id)}">NOTE</button>
+                <button type="button" class="mono-tag ${stTone}" style="cursor:pointer" data-audit-cycle="${escapeHtml(item.id)}" title="Click to toggle OPEN -> CONFRONTED -> RESOLVED">${escapeHtml(humanizeLabel(item.status))} ↻</button>
+                <button type="button" class="btn btn-sm btn-ghost mono" data-audit-note="${escapeHtml(item.id)}">Note</button>
               </div>
             </div>
             <div class="audit-desc">${escapeHtml(item.tension)}</div>
-            <div class="mono-dim" style="font-size:11px"><strong>PROOF:</strong> ${escapeHtml(item.requiredProof)}</div>
-            ${item.resolutionNote ? `<div class="mono-tag tag-cyan" style="white-space:normal;text-align:left">LOG: ${escapeHtml(item.resolutionNote)}</div>` : ""}
+            <div class="micro-meta"><strong>Proof:</strong> ${escapeHtml(item.requiredProof)}</div>
+            ${item.resolutionNote ? `<div class="mono-tag tag-cyan" style="white-space:normal;text-align:left">Log: ${escapeHtml(item.resolutionNote)}</div>` : ""}
           </div>`;
         })
         .join("");
@@ -4736,21 +4910,23 @@ Regards,
                   <strong class="mono">${escapeHtml(r.weekEnding)}</strong>
                   <div class="audit-actions">
                     <span class="mono-tag tag-cyan">${r.convos} CONVOS · ${r.buildHrs}H BUILD</span>
-                    ${drift ? `<span class="mono-tag tag-crimson">FREEZE_HARNESS</span>` : `<span class="mono-tag tag-emerald">DISCIPLINED</span>`}
-                    <button type="button" class="btn btn-sm btn-danger mono" data-retro-del="${escapeHtml(r.id)}">✕</button>
+                    ${drift ? `<span class="mono-tag tag-crimson">Freeze Harness</span>` : `<span class="mono-tag tag-emerald">Disciplined</span>`}
+                    <button type="button" class="btn btn-sm btn-row-danger mono" data-retro-del="${escapeHtml(r.id)}" title="Click twice to delete" aria-label="Delete weekly retro">${ico("x", 12) || "×"}</button>
                   </div>
                 </div>
                 <div class="audit-desc"><strong>Excuse:</strong> ${escapeHtml(r.excuse)}</div>
-                <div class="mono-dim" style="font-size:11px"><strong>Next 7d:</strong> ${escapeHtml(r.nextAction)}</div>
+                <div class="micro-meta"><strong>Next 7d:</strong> ${escapeHtml(r.nextAction)}</div>
               </div>`;
             })
             .join("")
-        : `<p class="mono-dim">NO_RETROS_LOGGED // RUN EVERY SUNDAY (15 MIN) USING + LOG_WEEKLY_RETRO TO PREVENT DECOUPLING FROM REAL BUYERS.</p>`;
+        : `<p class="mono-dim">No weekly retros logged yet — run a 15-min check every Sunday using + Log Weekly Retro to stay grounded with real buyers.</p>`;
       retroEl.querySelectorAll("[data-retro-del]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          mutateState(() => {
-            state.weeklyRetros = (state.weeklyRetros || []).filter((r) => r.id !== btn.dataset.retroDel);
-          });
+          armOrConfirmDelete(btn, () => {
+            mutateState(() => {
+              state.weeklyRetros = (state.weeklyRetros || []).filter((r) => r.id !== btn.dataset.retroDel);
+            });
+          }, "Confirm?");
         });
       });
     }
@@ -4809,7 +4985,7 @@ Regards,
     const expOpts = buildCompactCandidateOptions(targetCid, 250);
     sel.innerHTML = expOpts.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
 
-    document.getElementById("experimentDialogTitle").textContent = existing ? "UPDATE_KILL_TEST" : "NEW_72H_KILL_TEST";
+    document.getElementById("experimentDialogTitle").textContent = existing ? "Update 72h Kill-Test" : "New 72h Kill-Test";
     document.getElementById("expId").value = existing ? existing.id : "";
     sel.value = targetCid;
     document.getElementById("expStatus").value = existing ? existing.status : "Queued";
@@ -4840,7 +5016,7 @@ Regards,
     const stSel = document.getElementById("buyerStatus");
     stSel.innerHTML = Engine.BUYER_STAGES.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
 
-    document.getElementById("buyerDialogTitle").textContent = existing ? `LOG_EVIDENCE // ${existing.company}` : "ADD_TARGET_BUYER";
+    document.getElementById("buyerDialogTitle").textContent = existing ? `Log Evidence · ${existing.company}` : "Add Target Buyer";
     document.getElementById("buyerId").value = existing ? existing.id : "";
     document.getElementById("buyerCompany").value = existing ? existing.company : "";
     candSel.value = targetBuyerCid;
@@ -4914,12 +5090,12 @@ Regards,
     document.getElementById("addExperimentBtn").addEventListener("click", () => openExperimentModal(null, null));
     document.getElementById("addBuyerBtn").addEventListener("click", () => openBuyerModal(null));
 
-    // Findings filters
-    document.getElementById("candFilterPills").addEventListener("click", (e) => {
+    // Findings filters (delegated across #candFilterPills + #atlasFilterDrawer track pills)
+    document.getElementById("tab-ideas")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-filter]");
       if (!btn) return;
       candFilter = btn.dataset.filter;
-      document.querySelectorAll("#candFilterPills [data-filter]").forEach((b) => {
+      document.querySelectorAll("#tab-ideas [data-filter]").forEach((b) => {
         b.classList.toggle("active", b.dataset.filter === candFilter);
       });
       renderFindings();
@@ -4984,7 +5160,7 @@ Regards,
       } catch (err) {
         if (banner) banner.textContent = `CORRELATION ERR: ${err.message}`;
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = "✦ RUN CORRELATION"; }
+        if (btn) { btn.disabled = false; btn.innerHTML = `${ico("sparkle", 13)} Run Correlation`; }
       }
     });
     document.getElementById("gemmaApplyNotesBtn")?.addEventListener("click", async () => {
@@ -5047,7 +5223,7 @@ Regards,
           });
           const out = await res.json();
           if (!res.ok || !out.ok) {
-            setSyncPill("warn", `BELIEF_ERR · ${out.error || res.status}`);
+            setSyncPill("warn", `Belief Error · ${out.error || res.status}`);
             return;
           }
           state.beliefUpdates = [out.beliefUpdate, ...(state.beliefUpdates || [])];
@@ -5056,11 +5232,11 @@ Regards,
           const det = document.getElementById("beliefUpdatesDetails");
           if (det) det.open = true;
           renderBeliefUpdatesLog();
-          setSyncPill("ok", `BELIEF_LOGGED · ${timeHHMMSS()}`);
+          setSyncPill("ok", `Belief Logged · ${timeHHMMSS()}`);
           showVentureToast("Saved belief update.", "ok");
           return;
         } catch (err) {
-          setSyncPill("warn", `BELIEF_NET_ERR · ${err.message}`);
+          setSyncPill("warn", `Belief Network Error · ${err.message}`);
           showVentureToast(`Error saving belief: ${err.message}`, "error");
           return;
         }
@@ -5083,7 +5259,7 @@ Regards,
       const det = document.getElementById("beliefUpdatesDetails");
       if (det) det.open = true;
       renderBeliefUpdatesLog();
-      setSyncPill("ok", `BELIEF_LOGGED · ${timeHHMMSS()}`);
+      setSyncPill("ok", `Belief Logged · ${timeHHMMSS()}`);
       showVentureToast("Saved belief update.", "ok");
     });
 
@@ -5117,7 +5293,7 @@ Regards,
       try {
         parsed = JSON.parse(document.getElementById("importBatchTextarea").value.trim());
       } catch (err) {
-        resultEl.textContent = "ERR // INVALID_JSON: " + err.message;
+        resultEl.textContent = "Invalid JSON: " + err.message;
         return;
       }
       const advanceCursor = Boolean(document.getElementById("importAdvanceCursor").checked);
@@ -5132,7 +5308,7 @@ Regards,
           });
           const out = await res.json();
           if (!res.ok || !out.ok) {
-            resultEl.textContent = "ERR // " + (out.error || "Ingest failed");
+            resultEl.textContent = "Error: " + (out.error || "Ingest failed");
             return;
           }
           const stRes = await fetch("/api/state", { cache: "no-store" });
@@ -5142,14 +5318,14 @@ Regards,
           }
           await refreshResearchCursor();
           candFilter = "inbox";
-          document.querySelectorAll("#candFilterPills [data-filter]").forEach((b) => {
+          document.querySelectorAll("#tab-ideas [data-filter]").forEach((b) => {
             b.classList.toggle("active", b.dataset.filter === "inbox");
           });
           renderAll();
-          resultEl.textContent = `INGEST_OK // Added ${out.addedCount}, skipped ${out.skippedDuplicates?.length || 0} duplicates.`;
+          resultEl.textContent = `Ingested ${out.addedCount} ideas (skipped ${out.skippedDuplicates?.length || 0} duplicates).`;
           return;
         } catch (err) {
-          resultEl.textContent = "ERR // " + err.message;
+          resultEl.textContent = "Error: " + err.message;
           return;
         }
       }
@@ -5157,7 +5333,7 @@ Regards,
       // Browser cache fallback ingest
       const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.candidates) ? parsed.candidates : null;
       if (!list) {
-        resultEl.textContent = "ERR // JSON must have a 'candidates' array.";
+        resultEl.textContent = "Error: JSON must have a 'candidates' array.";
         return;
       }
       const existingIds = new Set(state.candidates.map((c) => c.id));
@@ -5176,7 +5352,7 @@ Regards,
           addedCount += 1;
         }
       });
-      resultEl.textContent = `INGEST_OK (BROWSER_CACHE) // Added ${addedCount}, skipped ${skipped}.`;
+      resultEl.textContent = `Ingested ${addedCount} ideas to browser cache (skipped ${skipped}).`;
     });
 
     // Candidate submit
@@ -5469,6 +5645,12 @@ Regards,
           moreMenu.open = false;
         }
       });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && moreMenu.open) {
+          moreMenu.open = false;
+          moreMenu.querySelector("summary")?.focus();
+        }
+      });
     }
 
     document.getElementById("headerSearchBtn")?.addEventListener("click", () => {
@@ -5494,6 +5676,15 @@ Regards,
       document.getElementById("focusLogDialog").showModal();
     });
     document.getElementById("headerDemoBtn")?.addEventListener("click", () => {
+      const mm = document.getElementById("headerMoreMenu");
+      if (mm) mm.open = false;
+      if (DemoTour && typeof DemoTour.start === "function") {
+        DemoTour.start(getDemoHooks());
+      }
+    });
+    document.getElementById("helpStartDemoBtn")?.addEventListener("click", () => {
+      const dlg = document.getElementById("helpGlossaryDialog");
+      if (dlg && dlg.open) dlg.close("demo");
       if (DemoTour && typeof DemoTour.start === "function") {
         DemoTour.start(getDemoHooks());
       }
@@ -5635,19 +5826,19 @@ Regards,
         const res = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         if (res.ok) {
           const out = await res.json();
-          setStatus(`SNAPSHOT_OK // ${out.path}`);
+          setStatus(`Snapshot saved · ${out.path}`);
           return;
         }
       }
       downloadFile("aibo_backup.json", JSON.stringify(state, null, 2), "application/json");
-      setStatus("DOWNLOADED_JSON_BACKUP");
+      setStatus("Downloaded JSON backup");
     };
     document.getElementById("headerSyncCacheBtn")?.addEventListener("click", async () => {
       if (storageMode !== "local-disk") {
-        setSyncPill("warn", "OFFLINE_CACHE_ONLY");
+        setSyncPill("warn", "Offline Cache");
         return;
       }
-      setSyncPill("warn", "SYNCING_SQLITE…");
+      setSyncPill("warn", "Syncing…");
       await syncStateFromDisk({ forceRefresh: true });
       const [freshMeta, freshCaps] = await Promise.all([loadMetaBundle(true), loadCapabilitiesManifest(true)]);
       activeMeta = freshMeta || {};
@@ -5662,7 +5853,7 @@ Regards,
 
     document.getElementById("exportJsonBtn").addEventListener("click", () => {
       downloadFile(`aibo_state_${todayISO()}.json`, JSON.stringify(state, null, 2), "application/json");
-      setStatus("EXPORTED_JSON");
+      setStatus("Exported JSON snapshot");
     });
     document.getElementById("exportMdBtn").addEventListener("click", async () => {
       const md = buildMarkdownSnapshot();
@@ -5674,13 +5865,23 @@ Regards,
         });
         if (res.ok) {
           const out = await res.json();
-          setStatus(`EXPORTED_MD // ${out.path}`);
+          setStatus(`Exported Markdown · ${out.path}`);
         }
       }
       downloadFile(`Aibo_Snapshot_${todayISO()}.md`, md, "text/markdown");
     });
     document.getElementById("headerResearchQueueBtn")?.addEventListener("click", () => {
       switchTab("queue");
+    });
+    document.getElementById("headerWikiBtn")?.addEventListener("click", () => {
+      const mm = document.getElementById("headerMoreMenu");
+      if (mm) mm.open = false;
+      switchTab("wiki");
+    });
+    document.getElementById("helpOpenWikiBtn")?.addEventListener("click", () => {
+      const dlg = document.getElementById("helpGlossaryDialog");
+      if (dlg && dlg.open) dlg.close("wiki");
+      switchTab("wiki");
     });
     document.getElementById("headerGeminiIngestBtn")?.addEventListener("click", () => {
       if (DecisionUI) DecisionUI.openGeminiIngestModal(buildUiCtx(), null, getDecisionCallbacks());
@@ -5700,7 +5901,7 @@ Regards,
         await syncStateFromDisk({ forceRefresh: true });
         if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
         renderAll();
-        setStatus("SAMPLE_SEED_LOADED // 4 ENTITIES READY");
+        setStatus("Sample seed loaded · 4 entities ready");
       }
     });
     document.getElementById("resetBlankSlateBtn")?.addEventListener("click", async () => {
@@ -5710,7 +5911,7 @@ Regards,
         await syncStateFromDisk({ forceRefresh: true });
         if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
         renderAll();
-        setStatus("BLANK_SLATE_RESET // 0 RECORDS");
+        setStatus("Blank slate reset · 0 records");
       }
     });
     document.getElementById("importJsonInput").addEventListener("change", (e) => {
@@ -5721,13 +5922,13 @@ Regards,
         try {
           const parsed = JSON.parse(String(reader.result));
           if (!parsed || !Array.isArray(parsed.candidates)) {
-            setStatus("ERR // INVALID_JSON_SCHEMA");
+            setStatus("Error: Invalid JSON schema");
             return;
           }
           mutateState(() => {
             state = mergeWithSeed(parsed);
           });
-          setStatus("IMPORT_OK // PERSISTED");
+          setStatus("Import complete · persisted");
         } catch (err) {
           setStatus("ERR // " + err.message);
         }
@@ -5831,11 +6032,11 @@ Regards,
       { title: "OP Break-Even", badge: "Year 1 Lean Burn", desc: "Monthly unit sales required to cover lean business overhead assuming $0 personal draw in Year 1." },
       { title: "LIVING Floor", badge: "Month-13 Living Floor", desc: "Units/mo required to cover personal living floor + monthly business overhead." },
       { title: "SAFE TARGET Income", badge: "Target Comfort Bracket", desc: "Units/mo required to sustain full target income plus monthly business burn." },
-      { title: "CONSERVATIVE_STRESS", badge: "Solo Volume Stress-Test", desc: "Recomputes monthly survival after capping targetMonthlyUnits to a realistic solo founder pace; >=12 u/mo targets trigger an optimistic-volume warning." },
-      { title: "CAR & MAX_UNRECOV_LOSS", badge: "Downside Floor", desc: "Capital at Risk (CAR = CapEx + initial inventory). Max Unrecoverable Loss deducts 3-month resale liquidation recovery to measure worst-case exit loss." },
-      { title: "Pareto Frontier (✦ Spotlight)", badge: "Non-Dominated Winners", desc: "Highlights ideas where no other visible candidate beats them on all plotted dimensions simultaneously." },
+      { title: "Conservative Stress-Test", badge: "Solo Volume Stress-Test", desc: "Recomputes monthly survival after capping targetMonthlyUnits to a realistic solo founder pace; >=12 u/mo targets trigger an optimistic-volume warning." },
+      { title: "Capital at Risk & Max Unrecoverable Loss", badge: "Downside Floor", desc: "Capital at Risk (CAR = CapEx + initial inventory). Max Unrecoverable Loss deducts 3-month resale liquidation recovery to measure worst-case exit loss." },
+      { title: "Pareto Frontier (Spotlight)", badge: "Non-Dominated Winners", desc: "Highlights ideas where no other visible candidate beats them on all plotted dimensions simultaneously." },
       { title: "Asymmetry Ratio", badge: "12M Surplus / Max Loss", desc: "12-month operating net surplus divided by Max Unrecoverable Loss; measures cash upside per unit of capital at risk." },
-      { title: "IN_LIMITS vs OUT_OF_LIMITS", badge: "Constraint Classifier", desc: "Stage-1 solo boundary (within configured CapEx+inventory limit, <=180d speed, passes K1–K5) vs Stage-2 concepts preserved honestly." }
+      { title: "In Limits vs Out of Limits", badge: "Constraint Classifier", desc: "Stage-1 solo boundary (within configured CapEx+inventory limit, <=180d speed, passes K1–K5) vs Stage-2 concepts preserved honestly." }
     ];
 
     const ecoDims = (ecoMeta.entityScoreDimensions || []).map((d) => ({
@@ -5845,18 +6046,18 @@ Regards,
     }));
 
     const sections = [
-      { id: "narrative", title: "00 // ZERO-GOOGLE-REQUIRED NARRATIVE POLICY (TEXT-FIRST STANDARD)", items: narrativeItems },
-      { id: "rubric", title: "01 // 9 FEASIBILITY RUBRIC CRITERIA (STORED vs HEURISTIC)", items: rubricItems },
-      { id: "axes", title: "02 // 6D PARALLEL ATLAS AXES", items: parallelItems },
-      { id: "verdicts", title: "03 // SHOPPER VERDICT TIERS & RECOMMENDED ACTIONS", items: tierItems },
-      { id: "evidence", title: "04 // EVIDENCE TIERS (L0–L4) & MOM-TEST GATE", items: evidenceItems },
-      { id: "knockouts", title: "05 // 5 HARD KNOCKOUT GATES (K1–K5)", items: koItems },
-      { id: "economics", title: "06 // ECONOMICS, RISK & PARETO CONCEPTS", items: econConceptItems },
+      { id: "narrative", title: "Zero-Google-Required Narrative Policy (Text-First Standard)", items: narrativeItems },
+      { id: "rubric", title: "9 Feasibility Rubric Criteria (Stored vs Heuristic)", items: rubricItems },
+      { id: "axes", title: "6D Parallel Atlas Axes", items: parallelItems },
+      { id: "verdicts", title: "Verdict Tiers & Recommended Actions", items: tierItems },
+      { id: "evidence", title: "Evidence Tiers (L0–L4) & Mom-Test Gate", items: evidenceItems },
+      { id: "knockouts", title: "5 Hard Knockout Gates (K1–K5)", items: koItems },
+      { id: "economics", title: "Economics, Risk & Pareto Concepts", items: econConceptItems },
       {
         id: "clustering",
-        title: "07 // CLUSTERING MODES, ORTHOGONAL TAGS & ECOSYSTEM 5-SCALE (P·R·S·M·L)",
+        title: "Clustering Modes, Orthogonal Tags & Ecosystem 5-Scale (P·R·S·M·L)",
         items: [
-          { title: "10 Semantic Domain Clusters", badge: "CLUSTER_BY: semantic", desc: (tax.semanticClusters || []).map((c) => c.label).join(" · ") },
+          { title: "10 Semantic Domain Clusters", badge: "Cluster By: Semantic", desc: (tax.semanticClusters || []).map((c) => c.label).join(" · ") },
           { title: "26 Orthogonal Filter Tags", badge: "domain / stack / channel / fit", desc: "Combine multiple #tags across Domain, Stack, Channel, and Fit to isolate matching ideas." },
           { title: "Parametric Cells (Lxx-Ax-Gx)", badge: `${(tax.lenses || []).length}×${(tax.archetypes || []).length}×${(tax.geos || []).length} Matrix`, desc: "Domain Lens × Product Archetype × Go-to-Market Channel (configurable in meta/taxonomy.json)." },
           ...ecoDims
@@ -5864,7 +6065,7 @@ Regards,
       },
       {
         id: "resources",
-        title: "08 // CAPEX, RECURRING BoM, WORKING CAPITAL & RESOURCE REPOSITORY",
+        title: "CapEx, Recurring BoM, Working Capital & Resource Repository",
         items: [
           {
             title: "One-Time CapEx & Equipment (resources.capexItems[])",
@@ -5882,9 +6083,9 @@ Regards,
             desc: "Initial pilot safety stock, long-lead component buffers, and calibration spares reconciling with econ.initialInventory. Combined with CapEx to calculate Total Capital at Risk (CAR) and Max Unrecoverable Loss."
           },
           {
-            title: "Reconciliation with econ & COHERENCE_RESOURCE_ECON_DELTA",
+            title: "Economics Reconciliation & Resource Delta Check",
             badge: "meta/founder_constraints.json",
-            desc: "Itemized totals reconcile deterministically against econ.capex, econ.landedBom, and econ.initialInventory. Divergences above policy thresholds raise a COHERENCE_RESOURCE_ECON_DELTA warning in Idea Workbench and Atlas."
+            desc: "Itemized totals reconcile deterministically against econ.capex, econ.landedBom, and econ.initialInventory. Divergences above policy thresholds raise a resource-economics delta warning in Idea Workbench and Atlas."
           },
           {
             title: "Cross-Project Resource Repository & Dependent Project Count (resources / idea_resources)",
@@ -5900,7 +6101,7 @@ Regards,
       },
       {
         id: "cache",
-        title: "09 // PERFORMANCE, 30-MIN CACHING & 100K-IDEA RENDERING",
+        title: "Performance, 30-Min Caching & 100K-Idea Rendering",
         items: [
           {
             title: "Server In-Memory SWR Cache (cache_store.py)",
@@ -5921,7 +6122,7 @@ Regards,
       },
       {
         id: "v2knowledge",
-        title: "10 // AIBO V2: THOUGHTS, INTEREST FIT, ANTI-GOALS, VOI, LINKS & PATTERNS",
+        title: "Aibo V2: Thoughts, Interest Fit, Anti-Goals, VOI, Links & Patterns",
         items: [
           {
             title: "Thought Inbox (thoughts)",
@@ -5934,7 +6135,7 @@ Regards,
             desc: "Measures how strongly an opportunity overlaps your selfGraph.interests[] (neutral 50 when none configured) and adjusts personal_edge by +/-8 points so sustainable passion counts alongside skills and access."
           },
           {
-            title: "Anti-Goal Conflict Advisory (ANTI_GOAL_CONFLICT)",
+            title: "Anti-Goal Conflict Advisory",
             badge: "Whole-Word >=4-Char Match",
             desc: "Extracts lowercase tokens >=4 chars from selfGraph.antiGoals[] and matches exact word boundaries against opportunity text. Flags non-blocking dealbreaker warnings without false substring hits."
           },
@@ -5984,7 +6185,7 @@ Regards,
       .filter(Boolean)
       .join("");
 
-    bodyEl.innerHTML = html || `<p class="mono-dim">NO_GLOSSARY_MATCHES // CLEAR FILTER TO VIEW ALL SECTIONS</p>`;
+    bodyEl.innerHTML = html || `<p class="mono-dim">No glossary matches — clear the filter to view all sections.</p>`;
 
     if (scrollSection && !q) {
       const target = document.getElementById(`help-sec-${scrollSection}`);
@@ -6168,7 +6369,7 @@ Regards,
     document.getElementById("navDaysCount").textContent = `${daysLeft}D`;
 
     const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
-    document.getElementById("headerPhaseLabel").textContent = `GATE_0 · ${focus.confirmedSignals}/3 L2`;
+    document.getElementById("headerPhaseLabel").textContent = `Gate 0 · ${focus.confirmedSignals}/3 Verified`;
     document.getElementById("headerPhasePct").textContent = `${gate0Pct}%`;
     document.getElementById("headerPhaseBar").style.width = `${gate0Pct}%`;
   }
@@ -6199,6 +6400,9 @@ Regards,
     } else if (tab === "queue" && QueueUI) {
       dirtyTabs.delete("queue");
       QueueUI.renderQueueView(buildUiCtx(), getDecisionCallbacks());
+    } else if (tab === "wiki" && WikiUI) {
+      dirtyTabs.delete("wiki");
+      WikiUI.renderWikiView(buildUiCtx(), getDecisionCallbacks(), route.wikiSlug || "wiki");
     } else if (tab === "telemetry" && dirtyTabs.has("telemetry")) {
       dirtyTabs.delete("telemetry");
       renderTelemetry();
@@ -6321,7 +6525,7 @@ Regards,
 
     // Background Stale-While-Revalidate sync + 30-min periodic poll for external backfills
     if (initMeta && initMeta.needsBgRevalidate && storageMode === "local-disk") {
-      setSyncPill("warn", `SYNCING_BACKFILL… (${state.candidates.length} CACHED)`);
+      setSyncPill("warn", `Syncing… (${state.candidates.length} Cached)`);
       syncStateFromDisk({
         background: true,
         prevStateEtag: initMeta.prevStateEtag,

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-CLI Research Ingestion & Watched ./inbox/ Folder Runner for Aibo.
+CLI Research Ingestion & Watched ./research_bridge/inbox/ Folder Runner for Aibo.
 Usage:
   python3 scripts/ingest_research.py path/to/response.json [--dry-run] [--actor gemini]
-  python3 scripts/ingest_research.py --watch-once [--inbox ./inbox] [--actor gemini]
+  python3 scripts/ingest_research.py --watch-once [--inbox ./research_bridge/inbox] [--actor gemini]
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import db  # noqa: E402
 import gemini_bridge  # noqa: E402
 import research_queue  # noqa: E402
 
-DEFAULT_INBOX_DIR = APP_DIR / "inbox"
+DEFAULT_INBOX_DIR = APP_DIR / "research_bridge" / "inbox"
 _JOB_ID_RX = re.compile(r"\b(job-[a-f0-9]{6,16})\b", flags=re.IGNORECASE)
 
 
@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("file", nargs="?", help="Path to a .json, .md, or .txt research output")
     parser.add_argument("--dry-run", action="store_true", help="Validate and preview without modifying SQLite")
     parser.add_argument("--actor", default="gemini", help="Attribution actor (founder|gemini|antigravity|local_gemma)")
-    parser.add_argument("--watch-once", action="store_true", help="Scan ./inbox once cleanly and exit")
+    parser.add_argument("--watch-once", action="store_true", help="Scan ./research_bridge/inbox once cleanly and exit")
     parser.add_argument("--inbox", default=str(DEFAULT_INBOX_DIR), help="Inbox directory for --watch-once")
     args = parser.parse_args(argv)
 

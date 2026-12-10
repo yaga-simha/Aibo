@@ -1,6 +1,6 @@
 # Agent & API Technical Reference — Aibo v2
 
-> Authoritative backend, REST API, SQLite schema, MCP toolset, and algorithmic contract for **Aibo (Partner #1)**. For scenario walkthroughs, see [USE_CASES_AND_RECIPES.md](USE_CASES_AND_RECIPES.md). For system motivation and overview, see [../SPEC.md](../SPEC.md).
+> Authoritative backend, REST API, SQLite schema, MCP toolset, and algorithmic contract for **Aibo (Partner #1)**. For the complete 12-chapter universal reference manual, see [../WIKI.md](../WIKI.md). For scenario walkthroughs, see [USE_CASES_AND_RECIPES.md](USE_CASES_AND_RECIPES.md). For system motivation and overview, see [../SPEC.md](../SPEC.md).
 
 ---
 
@@ -14,9 +14,10 @@
 | **Domain Services** | `domain_service.py` | 6-entity coordination, Thought promotion, Cross-Link graph, full-text `search_workspace()`, and deterministic `analyze_patterns()`. |
 | **Gemini Research Bridge** | `gemini_bridge.py` | Prompt compilation (Gap, Spark Synthesis, Portfolio Patterns), fenced JSON extraction, v1.0/v1.1 schema validation, contradiction detection, preview diffing, and atomic commit. |
 | **Local Offline Gemma** | `scripts/local_hygiene.py`, `scripts/gemma_correlate.py` | RAM-aware Ollama host integration (`compact_16gb`, `balanced_24gb`, `full_32gb_plus`), semantic embeddings, Buyer-Problem Wedge clustering, near-duplicate & synergy detection, and resource canonicalization. |
-| **HTTP Server** | `server.py` (`http://127.0.0.1:8790`) | Zero-dependency stdlib `ThreadingHTTPServer` serving static console UI, JSON REST endpoints, SSE `/api/events`, background `inbox/` watcher, and Streamable HTTP `POST /mcp`. |
+| **HTTP Server** | `server.py` (`http://127.0.0.1:8790`) | Zero-dependency stdlib `ThreadingHTTPServer` serving static console UI, JSON REST endpoints, SSE `/api/events`, background `research_bridge/inbox/` watcher, and Streamable HTTP `POST /mcp`. |
 | **MCP Server** | `scripts/aibo_mcp.py` | 20-tool dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) using live HTTP API with transparent SQLite fallback. |
 | **Research Queue & Worker** | `research_queue.py`, `scripts/research_worker.py`, `scripts/setup_automation.py` | Dual-lane SQLite queue (`gemini_app` outbox/inbox + `antigravity` MCP), lease fencing, Auto-Pilot planner, headless `agy -p` runner, and automation installer. |
+| **Zero-Build Browser UI** | `index.html`, `style.css`, `styles/*.css` (12 `@layer` files), `icons.js` (50-icon UMD SVG kit), `app.js`, `decision_ui.js`, `knowledge_ui.js`, `queue_ui.js`, `wiki_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js`, `spline.js` | Modern-only browser workbench (zero legacy fallbacks, native `light-dark()`, `color-mix(in oklab, ...)`, `document.startViewTransition()`, `@starting-style` dialogs, `>= 11px` `--text-2xs` floor, contextual Constraint Ribbon, progressive `<details>` drawers, non-overlapping `.kg-bar-top` Constellation Graph, live `#/wiki` reader). |
 
 ---
 
@@ -53,8 +54,10 @@ Pass optional header `X-Aibo-Actor: <founder|gemini|antigravity|local_gemma>` (o
 | `GET /api/health` | Service status, DB path, entity counts (`stats`). |
 | `GET /api/meta` | Full `meta/*.json` bundle (`no-cache`). |
 | `GET /api/capabilities` | Machine-readable agent capability manifest + live DB `stats`. |
+| `GET /api/docs` · `GET /api/docs/<slug>` | Allowlisted in-app Documentation Wiki catalog and live Markdown reader (`wiki`, `how-to-use`, `spec`, `api`, `recipes`, `gemini-gem`, `agents`, `data-safety`). |
 | `GET /api/state` | Full canonical workspace state JSON (`ETag` supported; pass `?refresh=1` to bypass RAM cache cleanly). |
 | `POST /api/state` | Persist complete UI workspace state object (snapshots SQLite). |
+| `GET /api/events` | Server-Sent Events (SSE) stream pushing `event: db_changed` on any SQLite write. |
 | `GET /api/cache/status` | State & Resource ETags plus `ideasCount`. |
 | `POST /api/cache/refresh` | Force server SWR cache rebuild from SQLite. |
 | `POST /api/reset` | Reset SQLite cleanly to blank-slate [data/seed_data.json](../data/seed_data.json) (`0` records across all tables). |
@@ -198,4 +201,5 @@ python3 scripts/aibo_mcp.py --self-test
 2. **Evidence Citation Discipline:** Gemini prompts and ingestion audit flag `Verified` claims lacking a valid `source_url`.
 3. **Schema Versioning:** Accept `schema_version` `"1.0"`, `"1.1"`, `"1.2"`, and `"1.3"`; always provide `new_opportunities[]` when `target_opportunity_id` is `null` in Spark Synthesis. Optional `commitment_tier` (`desk|opinion|time|cash`), `bayesian_prior_pct`, `bayesian_posterior_pct`, and `triggered_kill_criteria[]` (alias `recommended_kill_criteria_triggered[]`) persist atomically across preview/commit and SQLite snapshots.
 4. **Zero-Leakage & USD Blank-Slate:** [data/seed_data.json](../data/seed_data.json) stays `0`-record empty; [tests/test_blank_slate_and_sanitization.py](../tests/test_blank_slate_and_sanitization.py) rejects any personal/regional/legacy terms across all project files and SQLite dumps.
-5. **Deterministic Parity (`maxDiff: 0`):** Every scoring or constraint rule added to `meta_loader.py` MUST be mirrored identically in `engine.js` and pass `node tests/test_engine_parity.mjs`.
+5. **Deterministic Parity (`maxDiff: 0`):** Every scoring or constraint rule added to `meta_loader.py` MUST be mirrored identically in `engine.js` and pass `node tests/test_engine_parity.mjs` (15 JS files including `icons.js`).
+6. **Modern-Only Frontend & Visual Regression Gates:** `style.css` + `styles/*.css` maintain zero hardcoded colors outside `styles/tokens.css`, zero legacy browser fallbacks/shims, WCAG 2.1 AA contrast (`>=4.5:1` text/accents, `>=3.0:1` `--border-control`), `>=11px` `--text-2xs` floor, zero raw OS emojis (use `icons.js`), and non-overlapping Constellation Graph labels — enforced by Tests 22–31 (31 total contracts) in `tests/test_ui_contracts.mjs`.

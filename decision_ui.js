@@ -26,16 +26,19 @@
   let lastPreviewRawText = "";
   let _filterUpdateRaf = 0;
   let showAllNba = false;
+  let nbaCategoryFilter = "all";
   let stagedPreprocessState = null;
+  const openGraveyardIds = new Set();
 
   const OV_AXES_STORAGE_KEY = "aibo_overview_parallel_axes_v1";
-  const DEFAULT_OV_AXIS_KEYS = ["market_pull", "personal_edge", "confidence", "gmPct", "capK", "paybackDays"];
+  const DEFAULT_OV_AXIS_KEYS = ["market_pull", "personal_edge", "confidence", "capK", "gmPct", "paybackDays"];
   const parallelUiState = {
     activeAxisKeys: null,
     selectedAxisKey: "market_pull",
     brushes: {}, // { [axisKey]: { minVal, maxVal, intent: "more" | "avoid" } }
     focusedOppId: null,
     showAxesPopover: false,
+    showRangePicker: false,
     showAllStrands: false,
     nbaMatchChart: false,
     lastCtx: null,
@@ -49,6 +52,12 @@
     return ctx && typeof ctx.escapeHtml === "function"
       ? ctx.escapeHtml(str)
       : String(str ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  function _ico(name, size = 13, className = "") {
+    return root.AiboIcons && typeof root.AiboIcons.svg === "function"
+      ? root.AiboIcons.svg(name, { size, className })
+      : "";
   }
 
   function _notifyToast(msg, tone = "ok") {
@@ -172,7 +181,7 @@
       ? `${(capNum / 1000).toFixed(capNum % 1000 === 0 ? 0 : 1)}k`
       : `${Math.round(capNum)}`;
     const isOpen = Boolean(shell?.classList.contains("is-open") || bar?.classList.contains("is-open"));
-    btn.textContent = `⚙ Filters (${passCnt} Fit · ${sym}${capK} · ${filterState.weeklyHoursAvailable}h/wk) ${isOpen ? "▴" : "▾"}`;
+    btn.innerHTML = `${_ico("sliders", 13)} Filters (${passCnt} Fit · ${_esc(ctx, sym)}${capK} · ${filterState.weeklyHoursAvailable}h/wk) ${isOpen ? "&#9652;" : "&#9662;"}`;
     btn.setAttribute("aria-expanded", String(isOpen));
   }
 
@@ -265,7 +274,11 @@
     const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
     const passCnt = all.filter((x) => x.constraints.passes).length;
     const failCnt = all.length - passCnt;
-    const baseCapMax = Math.max(50000, Math.ceil(Math.max(Number(sg.capitalCeiling || 25000), Number(filterState.capitalCeiling || 0)) / 5000) * 5000);
+    const scaleDiv = Number(root.VentureEngine?.getCurrencyConfig?.()?.scaleDivisor || 1000);
+    const minStep = Math.max(500, Math.round(scaleDiv / 2));
+    const roundUnit = minStep * 10;
+    const baseCapMax = Math.max(minStep * 100, Math.ceil(Math.max(Number(sg.capitalCeiling || 25000), Number(filterState.capitalCeiling || 0)) / roundUnit) * roundUnit);
+    const capSliderStep = Math.max(minStep, Math.floor((baseCapMax / 100) / minStep) * minStep);
     const baseHrsMax = Math.max(60, Math.min(80, Math.ceil(Number(filterState.weeklyHoursAvailable || 20) / 5) * 5));
     const basePayMax = Math.max(180, Math.ceil(Number(filterState.paybackHorizonDays || 60) / 30) * 30);
 
@@ -280,7 +293,7 @@
         <div class="cfb-slider" title="Maximum upfront capital allocation (click number to type exact amount)">
           <label for="cfbCapRange">Budget</label>
           <button type="button" class="cfb-val-pill mono" id="cfbCapVal" data-cfb-pill="cap" title="Click to enter exact budget (e.g. $5,000)">${_esc(ctx, ctx.formatCurrency(filterState.capitalCeiling))}</button>
-          <input type="range" id="cfbCapRange" min="0" max="${baseCapMax}" step="500" value="${filterState.capitalCeiling}" />
+          <input type="range" id="cfbCapRange" min="0" max="${baseCapMax}" step="${capSliderStep}" value="${filterState.capitalCeiling}" />
         </div>
 
         <div class="cfb-slider" title="Maximum weekly solo hours available (click number to type exact hours)">
@@ -310,7 +323,7 @@
           </button>
           <button type="button" class="btn btn-sm btn-ghost hidden" id="cfbResetSelfGraphBtn" hidden disabled title="Discard unsaved slider changes and revert to saved limits">Reset</button>
           <button type="button" class="btn btn-sm btn-ghost" id="cfbSaveSelfGraphBtn" title="Save current filter limits to My Limits">Save</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="cfbOpenSelfGraphBtn" title="Edit skills, owned assets, and network leverage">⚙ Limits</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="cfbOpenSelfGraphBtn" title="Edit skills, owned assets, and network leverage">${_ico("sliders", 13)} Limits</button>
         </div>
       </div>
     `;
@@ -503,6 +516,66 @@
   }
 
   // ---------- 2. 2x2 OPPORTUNITY RADAR ----------
+  const radarAxisState = {
+    xKey: "market_pull",
+    yKey: "personal_edge",
+    colorKey: "quadrant"
+  };
+
+  function _getRadarAxisDefs() {
+    return [
+      {
+        key: "market_pull",
+        label: "Market Pull",
+        axisTitle: "MARKET PULL (0–100)",
+        get: (item) => Number(item.mcda.market_pull ?? 50),
+        fmt: (v) => `${Math.round(v)}`
+      },
+      {
+        key: "personal_edge",
+        label: "Personal Edge",
+        axisTitle: "PERSONAL EDGE (0–100)",
+        get: (item) => Number(item.mcda.personal_edge ?? 50),
+        fmt: (v) => `${Math.round(v)}`
+      },
+      {
+        key: "confidence",
+        label: "Evidence Conf",
+        axisTitle: "EVIDENCE CONFIDENCE (0–100%)",
+        get: (item) => Number(item.mcda.confidence ?? 25),
+        fmt: (v) => `${Math.round(v)}%`
+      },
+      {
+        key: "interest_fit",
+        label: "Interest Fit",
+        axisTitle: "INTEREST FIT (0–100)",
+        get: (item) => Number(item.mcda.interest_fit ?? 50),
+        fmt: (v) => `${Math.round(v)}`
+      },
+      {
+        key: "capital_efficiency",
+        label: "Capital Safety",
+        axisTitle: "CAPITAL SAFETY (100 = LOWEST RISK)",
+        get: (item) => {
+          const cap = Math.max(1000, Number(filterState.capitalCeiling || 12000));
+          const req = Math.max(0, Number(item.constraints?.metrics?.capitalRequired ?? 0));
+          return Math.max(0, Math.min(100, Math.round((1 - req / (cap * 1.5)) * 100)));
+        },
+        fmt: (v) => `${Math.round(v)}`
+      },
+      {
+        key: "speed",
+        label: "Speed to Cash",
+        axisTitle: "SPEED TO CASH (100 = FASTEST)",
+        get: (item) => {
+          const pb = Math.max(1, Number(item.constraints?.metrics?.paybackDays ?? 60));
+          return Math.max(0, Math.min(100, Math.round((1 - Math.min(pb, 180) / 180) * 100)));
+        },
+        fmt: (v) => `${Math.round(v)}`
+      }
+    ];
+  }
+
   function renderOpportunityRadar(ctx, callbacks) {
     const container = document.getElementById("matrixContainer");
     if (!container) return;
@@ -514,7 +587,12 @@
     const visible = filterState.violationMode === "hide" ? all.filter((x) => x.constraints.passes) : all;
 
     const countTag = document.getElementById("ovMatrixCountTag");
-    if (countTag) countTag.textContent = `// 2D CLUSTER (${visible.length} ACTIVE)`;
+    if (countTag) countTag.textContent = `(${visible.length} active)`;
+
+    const axisDefs = _getRadarAxisDefs();
+    const xDef = axisDefs.find((d) => d.key === radarAxisState.xKey) || axisDefs[0];
+    const yDef = axisDefs.find((d) => d.key === radarAxisState.yKey) || axisDefs[1];
+    const isDefaultAxes = xDef.key === "market_pull" && yDef.key === "personal_edge";
 
     const W = 680;
     const H = 376;
@@ -543,16 +621,20 @@
     }).join("");
 
     const nodes = visible.map((item) => {
-      const pull = Math.max(3, Math.min(97, item.mcda.market_pull));
-      const edge = Math.max(3, Math.min(97, item.mcda.personal_edge));
+      const xRaw = xDef.get(item);
+      const yRaw = yDef.get(item);
+      const xv = Math.max(3, Math.min(97, xRaw));
+      const yv = Math.max(3, Math.min(97, yRaw));
       const conf = item.mcda.confidence;
-      const px = padL + (pull / 100) * plotW;
-      const py = padT + plotH - (edge / 100) * plotH;
+      const px = padL + (xv / 100) * plotW;
+      const py = padT + plotH - (yv / 100) * plotH;
       const r = 7 + (conf / 100) * 13; // 7px..20px
       const baseOp = 0.38 + (conf / 100) * 0.54;
       const dimmed = !item.constraints.passes;
       return {
         item,
+        xRaw,
+        yRaw,
         px,
         py,
         r,
@@ -585,7 +667,7 @@
 
     const hoverBar = document.getElementById("ovMatrixHoverBar");
     if (hoverBar) {
-      hoverBar.textContent = "HOVER ANY BUBBLE TO INSPECT PULL × EDGE · CLICK TO OPEN KILL TREE";
+      hoverBar.textContent = `HOVER ANY BUBBLE TO INSPECT ${xDef.label.toUpperCase()} × ${yDef.label.toUpperCase()} · CLICK TO OPEN KILL TREE`;
     }
 
     // Greedy 2D candidate placement + collision suppression (zero label/watermark overlaps at 20+ ideas)
@@ -713,7 +795,11 @@
       const it = n.item;
       const c = it.candidate;
       const hasConflict = it.mcda.unresolvedContradictions > 0;
-      const fill = n.dimmed
+      const fill = radarAxisState.colorKey === "limits"
+        ? (it.constraints.passes ? "var(--emerald)" : "var(--crimson)")
+        : radarAxisState.colorKey === "confidence"
+        ? (it.mcda.confidence >= 65 ? "var(--emerald)" : it.mcda.confidence >= 40 ? "var(--cyan)" : "var(--amber)")
+        : n.dimmed
         ? "var(--muted)"
         : hasConflict
         ? "var(--crimson)"
@@ -744,8 +830,37 @@
       ? `<text x="${midX}" y="${midY}" text-anchor="middle" class="radar-quad-label" fill="var(--muted)">NO ACTIVE IDEAS IN CURRENT LIMIT WINDOW</text>`
       : "";
 
+    const axisOptsHtml = (selKey) => axisDefs
+      .map((d) => `<option value="${_esc(ctx, d.key)}" ${d.key === selKey ? "selected" : ""}>${_esc(ctx, d.label)}</option>`)
+      .join("");
+    const radarAxisBarHtml = `
+      <div class="radar-axis-bar" role="group" aria-label="2D Cluster Axis Controls">
+        <label class="kg-ctrl-select"><span>X</span><select id="ovRadarXSel" aria-label="2D X axis">${axisOptsHtml(xDef.key)}</select></label>
+        <label class="kg-ctrl-select"><span>Y</span><select id="ovRadarYSel" aria-label="2D Y axis">${axisOptsHtml(yDef.key)}</select></label>
+        <label class="kg-ctrl-select"><span>Color</span>
+          <select id="ovRadarColorSel" aria-label="2D bubble color mode">
+            <option value="quadrant" ${radarAxisState.colorKey === "quadrant" ? "selected" : ""}>Quadrant</option>
+            <option value="confidence" ${radarAxisState.colorKey === "confidence" ? "selected" : ""}>Evidence</option>
+            <option value="limits" ${radarAxisState.colorKey === "limits" ? "selected" : ""}>Limit Fit</option>
+          </select>
+        </label>
+      </div>
+    `;
+
+    const quadLabelsSvg = isDefaultAxes
+      ? `
+        <text x="${padL + 10}" y="${padT - 8}" class="radar-quad-label" fill="var(--cyan)">UNFAIR EDGE · TEST PULL</text>
+        <text x="${padL + plotW - 10}" y="${padT - 8}" text-anchor="end" class="radar-quad-label" fill="var(--emerald)">PRIME WEDGE · VALIDATE NOW</text>
+        <text x="${padL + 10}" y="${padT + plotH - 10}" class="radar-quad-label" fill="var(--muted)">ELIMINATE / DEFER</text>
+        <text x="${padL + plotW - 10}" y="${padT + plotH - 10}" text-anchor="end" class="radar-quad-label" fill="var(--amber)">MARKET TRAP · BUILD EDGE</text>
+      `
+      : `
+        <text x="${padL + plotW - 10}" y="${padT - 8}" text-anchor="end" class="radar-quad-label" fill="var(--emerald)">HIGH ${_esc(ctx, xDef.label.toUpperCase())} × HIGH ${_esc(ctx, yDef.label.toUpperCase())}</text>
+      `;
+
     container.innerHTML = `
-      <svg class="matrix-svg ov-radar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="2D Cluster View: Market Pull vs Personal Edge sized by Confidence">
+      ${radarAxisBarHtml}
+      <svg class="matrix-svg ov-radar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="2D Cluster View: ${_esc(ctx, xDef.label)} vs ${_esc(ctx, yDef.label)} sized by Confidence">
         <rect x="${midX}" y="${padT}" width="${plotW * 0.5}" height="${plotH * 0.5}" fill="var(--emerald-soft)" opacity="0.45" />
         <rect x="${padL}" y="${padT}" width="${plotW * 0.5}" height="${plotH * 0.5}" fill="var(--cyan-soft)" opacity="0.28" />
         <rect x="${midX}" y="${midY}" width="${plotW * 0.5}" height="${plotH * 0.5}" fill="var(--amber-soft)" opacity="0.26" />
@@ -755,18 +870,28 @@
         ${yTicksSvg}
         <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border-strong)" stroke-width="1.2" />
 
-        <text x="${padL + 10}" y="${padT - 8}" class="radar-quad-label" fill="var(--cyan)">UNFAIR EDGE · TEST PULL</text>
-        <text x="${padL + plotW - 10}" y="${padT - 8}" text-anchor="end" class="radar-quad-label" fill="var(--emerald)">PRIME WEDGE · VALIDATE NOW</text>
-        <text x="${padL + 10}" y="${padT + plotH - 10}" class="radar-quad-label" fill="var(--muted)">ELIMINATE / DEFER</text>
-        <text x="${padL + plotW - 10}" y="${padT + plotH - 10}" text-anchor="end" class="radar-quad-label" fill="var(--amber)">MARKET TRAP · BUILD EDGE</text>
+        ${quadLabelsSvg}
 
-        <text x="${midX}" y="${H - 10}" text-anchor="middle" class="radar-axis-title">MARKET PULL (0–100) &rarr;</text>
-        <text x="18" y="${midY}" text-anchor="middle" transform="rotate(-90 18 ${midY})" class="radar-axis-title">PERSONAL EDGE (0–100) &rarr;</text>
+        <text x="${midX}" y="${H - 10}" text-anchor="middle" class="radar-axis-title">${_esc(ctx, xDef.axisTitle)} &rarr;</text>
+        <text x="18" y="${midY}" text-anchor="middle" transform="rotate(-90 18 ${midY})" class="radar-axis-title">${_esc(ctx, yDef.axisTitle)} &rarr;</text>
 
         ${emptyNotice}
         ${nodesSvg}
       </svg>
     `;
+
+    document.getElementById("ovRadarXSel")?.addEventListener("change", (e) => {
+      radarAxisState.xKey = e.target.value;
+      renderOpportunityRadar(ctx, callbacks);
+    });
+    document.getElementById("ovRadarYSel")?.addEventListener("change", (e) => {
+      radarAxisState.yKey = e.target.value;
+      renderOpportunityRadar(ctx, callbacks);
+    });
+    document.getElementById("ovRadarColorSel")?.addEventListener("change", (e) => {
+      radarAxisState.colorKey = e.target.value;
+      renderOpportunityRadar(ctx, callbacks);
+    });
 
     const byId = new Map(nodes.map((n) => [n.item.candidate.id, n.item]));
     container.querySelectorAll("[data-radar-id]").forEach((el) => {
@@ -795,7 +920,7 @@
   // ---------- 2B. OVERVIEW CONFIGURABLE N-DIMENSIONAL PARALLEL AXES ----------
   function _getOverviewAxisPresets() {
     return [
-      { id: "decision_fit", label: "Decision Fit 6D", keys: ["market_pull", "personal_edge", "confidence", "gmPct", "capK", "paybackDays"] },
+      { id: "decision_fit", label: "Decision Fit 6D", keys: ["market_pull", "personal_edge", "confidence", "capK", "gmPct", "paybackDays"] },
       { id: "unit_econ_moat", label: "Unit Econ & Moat 6D", keys: ["rawScore", "gmPct", "paybackDays", "capK", "moat", "annualSurplusK"] },
       { id: "founder", label: "Founder Fit 6D", keys: ["interest_fit", "personal_edge", "weeklyHours", "capK", "paybackDays", "confidence"] },
       { id: "core8", label: "Core 8D", keys: ["market_pull", "personal_edge", "interest_fit", "confidence", "gmPct", "capK", "paybackDays", "weeklyHours"] }
@@ -976,7 +1101,7 @@
     });
     const countTag = document.getElementById("ovMatrixCountTag");
     if (countTag) {
-      countTag.textContent = `// ${meta.axes.length}D PARALLEL AXES (${matchedCount}/${totalCount} MATCHED)`;
+      countTag.textContent = `(${matchedCount}/${totalCount} matched)`;
     }
   }
 
@@ -1274,8 +1399,8 @@
       if (parallelUiState.hoveredOppId) pillOppIds.add(parallelUiState.hoveredOppId);
     }
 
-    const capTag = canCapStrands && !parallelUiState.showAllStrands ? ` · SHOWING TOP 8/${items.length}` : "";
-    const countLabel = `// ${axes.length}D PARALLEL AXES (${matchedSorted.length}/${items.length} ACTIVE MATCHED${capTag}${killedCount ? ` · ${killedCount} GRAVEYARD` : ""})`;
+    const capTag = canCapStrands && !parallelUiState.showAllStrands ? ` · top 8/${items.length}` : "";
+    const countLabel = `(${matchedSorted.length}/${items.length} active${capTag}${killedCount ? ` · ${killedCount} graveyard` : ""})`;
     const titleEl = document.getElementById("matrixTitle");
     if (titleEl) {
       titleEl.innerHTML = `${axes.length}D Parallel Axes <span class="mono-dim" id="ovMatrixCountTag">${countLabel}</span>`;
@@ -1284,9 +1409,9 @@
       if (countTag) countTag.textContent = countLabel;
     }
 
-    const W = axes.length <= 6 ? 760 : 760 + (axes.length - 6) * 86;
+    const W = axes.length <= 6 ? 780 : 780 + (axes.length - 6) * 86;
     const H = 352;
-    const padL = 62;
+    const padL = 68;
     const padR = 186;
     const topY = 56;
     const botY = 304;
@@ -1294,42 +1419,6 @@
     const byId = new Map(items.map((x) => [x.candidate.id, x]));
 
     parallelUiState.lastMeta = { axes, axX, catalogByKey, topY, botY, svgW: W, svgH: H, matchedSorted, byId };
-
-    const axesSvg = axes.map((ax, i) => {
-      const xNum = axX[i];
-      const x = xNum.toFixed(1);
-      const isSel = ax.key === selAxis.key;
-      const topTxt = ax.invert ? ax.fmt(ax.min) : ax.fmt(ax.max);
-      const midTxt = ax.fmt((ax.min + ax.max) / 2);
-      const botTxt = ax.invert ? ax.fmt(ax.max) : ax.fmt(ax.min);
-      const midY = ((topY + botY) / 2).toFixed(1);
-      let capThresholdSvg = "";
-      if (ax.key === "capK") {
-        const capValK = Number(filterState.capitalCeiling || 0) / 1000;
-        const capLineY = _ovValToY(capValK, ax, topY, botY);
-        capThresholdSvg = `
-          <line x1="${(xNum - 18).toFixed(1)}" y1="${capLineY.toFixed(1)}" x2="${(xNum + 18).toFixed(1)}" y2="${capLineY.toFixed(1)}" stroke="var(--amber)" stroke-width="1.6" stroke-dasharray="4 2" data-ov-cap-threshold="1" />
-          <text x="${(xNum - 20).toFixed(1)}" y="${(capLineY + 3).toFixed(1)}" text-anchor="end" class="p-brush-badge" fill="var(--amber)">CAP ${_esc(ctx, _formatCurrencyK(ctx, filterState.capitalCeiling))}</text>
-        `;
-      }
-      return `
-        <g class="ov-axis-head ${isSel ? "is-selected" : ""}" data-ov-axis-select="${_esc(ctx, ax.key)}" tabindex="0" role="button" aria-label="Select ${_esc(ctx, ax.label)} for arrow-key cycling">
-          <rect x="${(xNum - 43).toFixed(1)}" y="5" width="86" height="35" rx="5" fill="${isSel ? "var(--cyan-soft)" : "transparent"}" stroke="${isSel ? "var(--cyan)" : "transparent"}" stroke-width="1" />
-          <text x="${x}" y="20" text-anchor="middle" class="matrix-axis-title ${isSel ? "ov-axis-title-selected" : ""}">${isSel ? "▼ " : ""}${_esc(ctx, ax.label)}</text>
-          <text x="${x}" y="33" text-anchor="middle" class="matrix-axis-hint">[${_esc(ctx, ax.unit)}]</text>
-        </g>
-        <line x1="${x}" y1="${topY}" x2="${x}" y2="${botY}" stroke="${isSel ? "var(--cyan)" : "var(--chart-axis)"}" stroke-width="${isSel ? "2" : "1.3"}" stroke-opacity="${isSel ? "0.85" : "1"}" />
-        <line x1="${(xNum - 5).toFixed(1)}" y1="${topY}" x2="${(xNum + 5).toFixed(1)}" y2="${topY}" stroke="var(--chart-axis)" />
-        <line x1="${(xNum - 3).toFixed(1)}" y1="${midY}" x2="${(xNum + 3).toFixed(1)}" y2="${midY}" stroke="var(--chart-axis)" />
-        <line x1="${(xNum - 5).toFixed(1)}" y1="${botY}" x2="${(xNum + 5).toFixed(1)}" y2="${botY}" stroke="var(--chart-axis)" />
-        ${capThresholdSvg}
-        <text x="${(xNum + 6).toFixed(1)}" y="${topY + 4}" class="matrix-tick">${_esc(ctx, topTxt)}</text>
-        <text x="${(xNum + 6).toFixed(1)}" y="${midY}" class="matrix-tick">${_esc(ctx, midTxt)}</text>
-        <text x="${(xNum + 6).toFixed(1)}" y="${botY + 3}" class="matrix-tick">${_esc(ctx, botTxt)}</text>
-      `;
-    }).join("") + `
-      <text x="${(W / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" class="matrix-axis-hint">DRAG AXIS RAIL TO FILTER RANGE · CLICK AXIS TO SELECT · ←/→ CYCLE ALONG ${_esc(ctx, selAxis.label)} · ENTER OPEN</text>
-    `;
 
     const hasFocus = Boolean(parallelUiState.focusedOppId);
     const ordered = [...renderedItems].sort((a, b) => {
@@ -1354,6 +1443,84 @@
       return { it, pts, endPt: pts[pts.length - 1] };
     });
 
+    let capCalloutSvg = "";
+    const axesSvg = axes.map((ax, i) => {
+      const xNum = axX[i];
+      const x = xNum.toFixed(1);
+      const isSel = ax.key === selAxis.key;
+      const topTxt = ax.invert ? ax.fmt(ax.min) : ax.fmt(ax.max);
+      const midTxt = ax.fmt((ax.min + ax.max) / 2);
+      const botTxt = ax.invert ? ax.fmt(ax.max) : ax.fmt(ax.min);
+      const midYNum = (topY + botY) / 2;
+      const midY = midYNum.toFixed(1);
+      let capThresholdSvg = "";
+      if (ax.key === "capK") {
+        const capValK = Number(filterState.capitalCeiling || 0) / 1000;
+        const capLineY = _ovValToY(capValK, ax, topY, botY);
+        const capDotYs = strandNodes
+          .filter((sn) => sn.it.inFocus)
+          .map((sn) => sn.pts[i]?.y)
+          .filter((v) => Number.isFinite(v));
+        const tickYs = [topY, midYNum, botY];
+        const minBandY = topY + 14;
+        const maxBandY = botY - 14;
+        const candidates = [capLineY, capLineY - 22, capLineY + 22];
+        for (let cy = minBandY; cy <= maxBandY; cy += 4) {
+          candidates.push(cy);
+        }
+        let bestY = Math.max(minBandY, Math.min(maxBandY, capLineY));
+        let bestScore = -Infinity;
+        for (const rawCy of candidates) {
+          const cy = Math.max(minBandY, Math.min(maxBandY, rawCy));
+          const minTickDist = Math.min(...tickYs.map((ty) => Math.abs(cy - ty)));
+          const minDotDist = capDotYs.length ? Math.min(...capDotYs.map((dy) => Math.abs(cy - dy))) : 999;
+          const distFromCap = Math.abs(cy - capLineY);
+          const tickClear = Math.min(28, minTickDist);
+          const dotClear = Math.min(20, minDotDist);
+          const tickPenalty = minTickDist < 19 ? (19 - minTickDist) * 14 : 0;
+          const dotPenalty = minDotDist < 14 ? (14 - minDotDist) * 7 : 0;
+          const score = tickClear * 2.4 + dotClear * 1.4 - tickPenalty - dotPenalty - distFromCap * 0.2;
+          if (score > bestScore) {
+            bestScore = score;
+            bestY = cy;
+          }
+        }
+        const capText = `CAP ${_formatCurrencyK(ctx, filterState.capitalCeiling)}`;
+        const badgeW = Math.max(60, capText.length * 6.4 + 12);
+        const badgeH = 16;
+        const badgeRightX = xNum - 22;
+        const badgeX = badgeRightX - badgeW;
+        const leaderPath = Math.abs(bestY - capLineY) > 1.5
+          ? `M ${badgeRightX.toFixed(1)} ${bestY.toFixed(1)} L ${(xNum - 18).toFixed(1)} ${bestY.toFixed(1)} L ${(xNum - 18).toFixed(1)} ${capLineY.toFixed(1)}`
+          : `M ${badgeRightX.toFixed(1)} ${capLineY.toFixed(1)} L ${(xNum - 18).toFixed(1)} ${capLineY.toFixed(1)}`;
+        capThresholdSvg = `
+          <line x1="${(xNum - 18).toFixed(1)}" y1="${capLineY.toFixed(1)}" x2="${(xNum + 18).toFixed(1)}" y2="${capLineY.toFixed(1)}" stroke="var(--amber)" stroke-width="1.6" stroke-dasharray="4 2" data-ov-cap-threshold="1" />
+        `;
+        capCalloutSvg = `
+          <path d="${leaderPath}" class="ov-cap-leader" />
+          <rect x="${badgeX.toFixed(1)}" y="${(bestY - badgeH / 2).toFixed(1)}" width="${badgeW.toFixed(1)}" height="${badgeH}" rx="4" class="ov-cap-pill-rect" />
+          <text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(bestY + 3.6).toFixed(1)}" text-anchor="middle" class="ov-cap-pill-text">${_esc(ctx, capText)}</text>
+        `;
+      }
+      return `
+        <g class="ov-axis-head ${isSel ? "is-selected" : ""}" data-ov-axis-select="${_esc(ctx, ax.key)}" tabindex="0" role="button" aria-label="Select ${_esc(ctx, ax.label)} for arrow-key cycling">
+          <rect x="${(xNum - 57).toFixed(1)}" y="5" width="114" height="36" rx="5" fill="${isSel ? "var(--cyan-soft)" : "transparent"}" stroke="${isSel ? "var(--cyan)" : "transparent"}" stroke-width="1" />
+          <text x="${x}" y="20" text-anchor="middle" class="matrix-axis-title ${isSel ? "ov-axis-title-selected" : ""}">${isSel ? "▼ " : ""}${_esc(ctx, ax.label)}</text>
+          <text x="${x}" y="34" text-anchor="middle" class="matrix-axis-hint">[${_esc(ctx, ax.unit)}]</text>
+        </g>
+        <line x1="${x}" y1="${topY}" x2="${x}" y2="${botY}" stroke="${isSel ? "var(--cyan)" : "var(--chart-axis)"}" stroke-width="${isSel ? "2" : "1.3"}" stroke-opacity="${isSel ? "0.85" : "1"}" />
+        <line x1="${(xNum - 5).toFixed(1)}" y1="${topY}" x2="${(xNum + 5).toFixed(1)}" y2="${topY}" stroke="var(--chart-axis)" />
+        <line x1="${(xNum - 3).toFixed(1)}" y1="${midY}" x2="${(xNum + 3).toFixed(1)}" y2="${midY}" stroke="var(--chart-axis)" />
+        <line x1="${(xNum - 5).toFixed(1)}" y1="${botY}" x2="${(xNum + 5).toFixed(1)}" y2="${botY}" stroke="var(--chart-axis)" />
+        ${capThresholdSvg}
+        <text x="${(xNum + 9).toFixed(1)}" y="${topY + 4}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3" stroke-linejoin="round" class="matrix-tick">${_esc(ctx, topTxt)}</text>
+        <text x="${(xNum + 9).toFixed(1)}" y="${midY}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3" stroke-linejoin="round" class="matrix-tick">${_esc(ctx, midTxt)}</text>
+        <text x="${(xNum + 9).toFixed(1)}" y="${botY + 3}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3" stroke-linejoin="round" class="matrix-tick">${_esc(ctx, botTxt)}</text>
+      `;
+    }).join("") + `
+      <text x="${(W / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" class="matrix-axis-hint">DRAG RAIL TO FILTER · CLICK AXIS TO SELECT · ←/→ CYCLE · ENTER OPEN</text>
+    `;
+
     const pillStrands = pillOppIds ? strandNodes.filter((sn) => pillOppIds.has(sn.it.candidate.id)) : strandNodes;
     const strandCount = pillStrands.length;
     const pillMinGap = strandCount >= 16
@@ -1362,7 +1529,7 @@
     const pillH = Math.min(16, Math.max(10, pillMinGap - 1));
     const pillHalfH = pillH / 2;
     const pillPadEdge = Math.max(6, Math.ceil(pillHalfH));
-    const pillFontAttr = pillH < 14 ? ` style="font-size:${Math.max(8, pillH - 3).toFixed(1)}px"` : "";
+    const pillFontAttr = pillH < 14 ? ` font-size="${Math.max(11, pillH - 1).toFixed(1)}"` : "";
 
     const relaxedYMap = _relaxVerticalLabels(
       pillStrands.map((sn) => ({ id: sn.it.candidate.id, rawY: sn.endPt.y })),
@@ -1375,14 +1542,14 @@
       ? root.VentureSpline.monotoneCubicSplineToSvgPath
       : _monotoneCubicSplineToSvgPath;
 
-    let calloutsSvg = "";
+    let calloutsSvg = capCalloutSvg;
     const curvesSvg = strandNodes.map(({ it, pts, endPt }) => {
       const c = it.candidate;
       const dimmed = !it.inFocus;
       const isFocused = !dimmed && c.id === parallelUiState.focusedOppId;
       const hasConflict = it.mcda.unresolvedContradictions > 0;
       const stroke = dimmed
-        ? "var(--muted)"
+        ? "var(--chart-text-muted)"
         : hasConflict
         ? "var(--crimson)"
         : it.mcda.quadrant === "PRIME_WEDGE"
@@ -1393,14 +1560,14 @@
         ? "var(--amber)"
         : "var(--muted)";
 
-      const dPath = splineFn(pts);
+      const dPath = splineFn(pts, { bounds: { minY: topY, maxY: botY } });
 
       const fullTitle = String(c.name || c.title || c.id);
       const shortCode = fullTitle.length > 18 ? `${fullTitle.slice(0, 17).trim()}…` : fullTitle;
       const showPill = !pillOppIds || pillOppIds.has(c.id);
       const pillY = relaxedYMap.get(c.id) ?? endPt.y;
-      const op = dimmed ? 0.18 : isFocused ? 1 : hasFocus ? 0.24 : 0.88;
-      const sw = isFocused ? 3.4 : dimmed ? 1.4 : 2.3;
+      const op = dimmed ? 0.44 : isFocused ? 1 : hasFocus ? 0.32 : 0.9;
+      const sw = isFocused ? 3.4 : dimmed ? 1.6 : 2.3;
       const pillX = endPt.x + 44;
       const pillW = Math.min(134, W - pillX - 6, Math.max(66, shortCode.length * 6.4 + 12));
       const breachReason = !it.constraints.passes
@@ -1412,17 +1579,19 @@
       const focusDots = isFocused
         ? pts.map((pt, pIdx) => {
             const onSel = pt.key === selAxis.key;
-            const nearTop = pt.y < topY + 22;
-            const calloutY = nearTop ? pt.y + 15 : pt.y - 7;
-            calloutsSvg += `<text x="${(pIdx === pts.length - 1 ? pt.x - 8 : pt.x + 8).toFixed(1)}" y="${calloutY.toFixed(1)}" text-anchor="${pIdx === pts.length - 1 ? "end" : "start"}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="p-val-callout">${_esc(ctx, pt.valTxt)}</text>`;
+            const nearTop = pt.y < topY + 26;
+            const anchorLeft = pIdx === pts.length - 1 || (nearTop && pIdx > 0);
+            const calloutX = anchorLeft ? pt.x - 9 : pt.x + 9;
+            const calloutY = nearTop ? Math.max(topY + 18, pt.y + 16) : pt.y - 8;
+            calloutsSvg += `<text x="${calloutX.toFixed(1)}" y="${calloutY.toFixed(1)}" text-anchor="${anchorLeft ? "end" : "start"}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="p-val-callout">${_esc(ctx, pt.valTxt)}</text>`;
             return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${onSel ? 6 : 4.2}" fill="${stroke}" stroke="var(--ink)" stroke-width="${onSel ? 2 : 1.2}" />`;
           }).join("")
-        : pts.map((pt) => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${dimmed ? 2.2 : 3.2}" fill="${stroke}" fill-opacity="${op}" />`).join("");
+        : pts.map((pt) => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${dimmed ? 2.5 : 3.2}" fill="${stroke}" fill-opacity="${dimmed ? 0.65 : op}" />`).join("");
 
       const pillSvg = showPill
-        ? `<line x1="${(endPt.x + 2).toFixed(1)}" y1="${endPt.y.toFixed(1)}" x2="${pillX.toFixed(1)}" y2="${pillY.toFixed(1)}" stroke="${stroke}" stroke-opacity="${(dimmed ? 0.32 : Math.max(0.42, op * 0.72)).toFixed(2)}" stroke-width="1" ${dimmed ? 'stroke-dasharray="2 2"' : ""} />
-           <rect x="${pillX.toFixed(1)}" y="${(pillY - pillHalfH).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="4" class="ov-strand-pill-bg ${isFocused ? "is-focused" : ""}" opacity="${dimmed ? "0.45" : "0.95"}" />
-           <text x="${(pillX + 5).toFixed(1)}" y="${(pillY + pillH * 0.22).toFixed(1)}" class="matrix-dot-label"${pillFontAttr} opacity="${dimmed ? "0.55" : isFocused ? "1" : "0.96"}">${_esc(ctx, shortCode)}</text>`
+        ? `<line x1="${(endPt.x + 2).toFixed(1)}" y1="${endPt.y.toFixed(1)}" x2="${pillX.toFixed(1)}" y2="${pillY.toFixed(1)}" stroke="${stroke}" stroke-opacity="${(dimmed ? 0.52 : Math.max(0.45, op * 0.75)).toFixed(2)}" stroke-width="1" ${dimmed ? 'stroke-dasharray="2 2"' : ""} />
+           <rect x="${pillX.toFixed(1)}" y="${(pillY - pillHalfH).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="4" class="ov-strand-pill-bg ${isFocused ? "is-focused" : ""}" opacity="${dimmed ? "0.75" : "0.96"}" />
+           <text x="${(pillX + 5).toFixed(1)}" y="${(pillY + pillH * 0.22).toFixed(1)}" class="matrix-dot-label"${pillFontAttr} opacity="${dimmed ? "0.78" : isFocused ? "1" : "0.96"}">${_esc(ctx, shortCode)}</text>`
         : "";
 
       return `
@@ -1467,13 +1636,13 @@
     const axesPopoverHtml = parallelUiState.showAxesPopover ? `
       <div class="ov-axes-popover" id="ovAxesPopover" role="region" aria-label="Configure Parallel Axes">
         <div class="ov-axes-presets">
-          <span class="mono-dim" style="font-size:10.5px">PRESETS:</span>
+          <span class="micro-meta">Presets:</span>
           ${presets.map((pr) => {
             const isActivePreset = pr.keys.join(",") === activeKeyStr;
             return `<button type="button" class="btn btn-sm ${isActivePreset ? "btn-primary" : "btn-ghost"} mono" data-ov-preset="${_esc(ctx, pr.id)}">${_esc(ctx, pr.label)}</button>`;
           }).join("")}
         </div>
-        <div class="mono-dim" style="font-size:10.5px">Decision Fit 6D compares Market Pull, Edge, Confidence &amp; Cash · Unit Econ &amp; Moat 6D matches the Ideas Atlas default lens.</div>
+        <div class="micro-meta">Decision Fit 6D compares Market Pull, Edge, Confidence &amp; Cash · Unit Econ &amp; Moat 6D matches the Ideas Atlas default lens.</div>
         <div class="ov-axes-list">
           ${catalog.map((ax) => {
             const pos = activeKeys.indexOf(ax.key);
@@ -1487,8 +1656,8 @@
                 </label>
                 ${checked ? `
                   <div class="ov-axis-move">
-                    <button type="button" class="btn btn-sm btn-ghost mono" data-ov-axis-move="${_esc(ctx, ax.key)}:-1" ${pos === 0 ? "disabled" : ""} title="Move left">◀</button>
-                    <button type="button" class="btn btn-sm btn-ghost mono" data-ov-axis-move="${_esc(ctx, ax.key)}:1" ${pos === activeKeys.length - 1 ? "disabled" : ""} title="Move right">▶</button>
+                    <button type="button" class="btn btn-sm btn-ghost mono" data-ov-axis-move="${_esc(ctx, ax.key)}:-1" ${pos === 0 ? "disabled" : ""} title="Move left" aria-label="Move ${_esc(ctx, ax.label)} left">${_ico("arrow-left", 12)}</button>
+                    <button type="button" class="btn btn-sm btn-ghost mono" data-ov-axis-move="${_esc(ctx, ax.key)}:1" ${pos === activeKeys.length - 1 ? "disabled" : ""} title="Move right" aria-label="Move ${_esc(ctx, ax.label)} right">${_ico("arrow-right", 12)}</button>
                   </div>
                 ` : ""}
               </div>
@@ -1498,30 +1667,33 @@
       </div>
     ` : "";
 
+    const showRangeRow = parallelUiState.showRangePicker || Boolean(selBrush);
     container.innerHTML = `
       <div class="ov-parallel-bar">
         <div class="ov-cycle-group">
-          <label class="mono-dim" for="ovCycleAxisSel" style="font-size:10.5px">AXIS</label>
+          <label class="micro-meta" for="ovCycleAxisSel">Axis</label>
           <select id="ovCycleAxisSel" class="select-compact mono" title="Selected axis for ←/→ strand cycling & range picker">
             ${axes.map((ax) => `<option value="${_esc(ctx, ax.key)}" ${ax.key === selAxis.key ? "selected" : ""}>${_esc(ctx, ax.label)}</option>`).join("")}
           </select>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="ovCyclePrevBtn" ${matchedSorted.length ? "" : "disabled"} title="Previous strand along ${_esc(ctx, selAxis.label)} (←)">◀</button>
-          <span class="mono" id="ovCycleRankTxt" style="font-size:11px;min-width:34px;text-align:center">${rankTxt}</span>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="ovCycleNextBtn" ${matchedSorted.length ? "" : "disabled"} title="Next strand along ${_esc(ctx, selAxis.label)} (→)">▶</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="ovCyclePrevBtn" ${matchedSorted.length ? "" : "disabled"} title="Previous strand along ${_esc(ctx, selAxis.label)} (←)" aria-label="Previous strand">${_ico("arrow-left", 12)}</button>
+          <span class="mono-dim" id="ovCycleRankTxt" style="min-width:34px;text-align:center">${rankTxt}</span>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="ovCycleNextBtn" ${matchedSorted.length ? "" : "disabled"} title="Next strand along ${_esc(ctx, selAxis.label)} (→)" aria-label="Next strand">${_ico("arrow-right", 12)}</button>
         </div>
 
-        <div class="ov-range-mini" title="Numeric range filter for ${_esc(ctx, selAxis.label)} (${_esc(ctx, selAxis.min)}..${_esc(ctx, selAxis.max)})">
-          <span class="mono-dim" style="font-size:10.5px">RANGE</span>
+        <button type="button" class="btn btn-sm ${showRangeRow ? "btn-primary" : "btn-ghost"} mono" id="ovRangeToggleBtn" aria-expanded="${String(showRangeRow)}" aria-controls="ovRangeMiniRow" title="Filter numeric range for ${_esc(ctx, selAxis.label)}">Range${selBrush ? " *" : ""}</button>
+
+        <div class="head-actions" style="margin-left:auto">
+          ${canCapStrands ? `<button type="button" class="btn btn-sm ${parallelUiState.showAllStrands ? "btn-primary" : "btn-ghost"} mono" id="ovToggleAllStrandsBtn" title="Toggle between top 8 strands and all ${items.length} active ideas">${parallelUiState.showAllStrands ? "Top 8" : `All (${items.length})`}</button>` : ""}
+          <button type="button" class="btn btn-sm ${parallelUiState.showAxesPopover ? "btn-primary" : "btn-ghost"} mono" id="ovAxesConfigBtn">${_ico("sliders", 13)} Axes (${axes.length}/10)</button>
+        </div>
+
+        <div class="ov-range-mini${showRangeRow ? "" : " hidden"}" id="ovRangeMiniRow" style="flex-basis:100%" title="Numeric range filter for ${_esc(ctx, selAxis.label)} (${_esc(ctx, selAxis.min)}..${_esc(ctx, selAxis.max)})">
+          <span class="micro-meta">${_esc(ctx, selAxis.label)} Range</span>
           <input type="number" id="ovRangeMinInput" class="ov-range-inp mono" step="${selAxis.step}" placeholder="${selAxis.min}" value="${minPlaceholder}" aria-label="Range min for ${_esc(ctx, selAxis.label)}" />
           <span class="mono-dim">–</span>
           <input type="number" id="ovRangeMaxInput" class="ov-range-inp mono" step="${selAxis.step}" placeholder="${selAxis.max}" value="${maxPlaceholder}" aria-label="Range max for ${_esc(ctx, selAxis.label)}" />
           <button type="button" class="btn btn-sm btn-primary mono" id="ovRangeApplyBtn">Filter</button>
           ${selBrush ? `<button type="button" class="btn btn-sm btn-ghost mono" id="ovRangeClearAxisBtn" title="Clear range on ${_esc(ctx, selAxis.label)}">×</button>` : ""}
-        </div>
-
-        <div class="head-actions" style="margin-left:auto">
-          ${canCapStrands ? `<button type="button" class="btn btn-sm ${parallelUiState.showAllStrands ? "btn-primary" : "btn-ghost"} mono" id="ovToggleAllStrandsBtn" title="Toggle between top 8 strands and all ${items.length} active ideas">${parallelUiState.showAllStrands ? "Top 8" : `All (${items.length})`}</button>` : ""}
-          <button type="button" class="btn btn-sm ${parallelUiState.showAxesPopover ? "btn-primary" : "btn-ghost"} mono" id="ovAxesConfigBtn">⚙ Axes (${axes.length})</button>
         </div>
       </div>
       ${axesPopoverHtml}
@@ -1553,6 +1725,10 @@
     });
     document.getElementById("ovAxesConfigBtn")?.addEventListener("click", () => {
       parallelUiState.showAxesPopover = !parallelUiState.showAxesPopover;
+      renderOverviewParallelAxes(ctx, callbacks);
+    });
+    document.getElementById("ovRangeToggleBtn")?.addEventListener("click", () => {
+      parallelUiState.showRangePicker = !parallelUiState.showRangePicker;
       renderOverviewParallelAxes(ctx, callbacks);
     });
 
@@ -1699,7 +1875,7 @@
         const rIdx = matchedSorted.findIndex((x) => x.candidate.id === parallelUiState.focusedOppId) + 1;
         renderHoverSummary(fItem, rIdx);
       } else {
-        hoverBar.textContent = `AXIS: ${selAxis.label} · ←/→ CYCLE (${matchedSorted.length} MATCHED) · DRAG AXIS RAILS TO FILTER · CLICK STRAND TO OPEN`;
+        hoverBar.textContent = `Active axis: ${selAxis.label} · ${matchedSorted.length} of ${items.length} matched · Hover any strand to inspect`;
       }
     }
 
@@ -1725,9 +1901,32 @@
   }
 
   // ---------- 3. NEXT-BEST-ACTION PRIORITY QUEUE ----------
+  function _classifyNbaAction(act) {
+    const needsDecide = act.confidence === "Contradicted" && Number(act.riskWeight || 0) >= 4;
+    if (act.actionType === "gemini_research") {
+      return {
+        key: "research",
+        label: "Research",
+        icon: "search",
+        cls: "nba-cat-research",
+        tip: "AI desk research — gather external market, pricing, or technical proof",
+        needsDecide
+      };
+    }
+    return {
+      key: "reach_out",
+      label: "Reach Out",
+      icon: "message",
+      cls: "nba-cat-reachout",
+      tip: "Customer or vendor reach-out — run a real-world call, DM, or validation bet",
+      needsDecide
+    };
+  }
+
   function renderNextBestActionQueue(ctx, callbacks) {
     const listEl = document.getElementById("actionQueueList");
     if (!listEl) return;
+    const catBarEl = document.getElementById("nbaCategoryFilterBar");
 
     const Engine = root.VentureEngine;
     const sg = _effectiveSg(ctx);
@@ -1739,16 +1938,15 @@
     const matchBtn = document.getElementById("nbaMatchChartBtn");
     const isCluster2d = filterState.overviewPlotMode === "cluster2d";
     if (matchBtn) {
-      matchBtn.disabled = isCluster2d;
+      matchBtn.disabled = false;
       matchBtn.title = isCluster2d
-        ? "Switch to 6D Axes to filter by chart limits & brushes"
+        ? "Filter Next-Best Actions to ideas passing active My Limits"
         : "Filter Next-Best Actions to match active chart limits & Parallel Axes brushes";
-      const activeMatch = !isCluster2d && parallelUiState.nbaMatchChart;
+      const activeMatch = Boolean(parallelUiState.nbaMatchChart);
       matchBtn.setAttribute("aria-pressed", String(activeMatch));
       matchBtn.classList.toggle("btn-primary", activeMatch);
       matchBtn.classList.toggle("btn-ghost", !activeMatch);
       matchBtn.onclick = () => {
-        if (filterState.overviewPlotMode === "cluster2d") return;
         parallelUiState.nbaMatchChart = !parallelUiState.nbaMatchChart;
         renderNextBestActionQueue(ctx, callbacks);
       };
@@ -1758,24 +1956,33 @@
     const evalByOppId = new Map(evalList.map((x) => [x.candidate.id, x]));
 
     let filteredNba = nba;
-    if (parallelUiState.nbaMatchChart && filterState.overviewPlotMode !== "cluster2d") {
-      const sym = (ctx && ctx.currencySymbol) || "$";
+    if (parallelUiState.nbaMatchChart) {
       const activeEval = evalList.filter((x) => x.status !== "killed");
-      const enriched = _enrichOverviewItems(ctx, activeEval);
-      const catalog = _buildOverviewAxisCatalog(enriched, sym);
-      const catalogByKey = new Map(catalog.map((a) => [a.key, a]));
-      const matchedOppIds = new Set(
-        enriched.filter((it) => it.constraints.passes && _itemMatchesOverviewBrushes(it, catalogByKey)).map((it) => it.candidate.id)
-      );
-      filteredNba = nba.filter((act) => matchedOppIds.has(act.opportunityId));
+      if (isCluster2d) {
+        const matchedOppIds = new Set(
+          activeEval.filter((it) => it.constraints.passes).map((it) => it.candidate.id)
+        );
+        filteredNba = nba.filter((act) => matchedOppIds.has(act.opportunityId));
+      } else {
+        const sym = (ctx && ctx.currencySymbol) || "$";
+        const enriched = _enrichOverviewItems(ctx, activeEval);
+        const catalog = _buildOverviewAxisCatalog(enriched, sym);
+        const catalogByKey = new Map(catalog.map((a) => [a.key, a]));
+        const matchedOppIds = new Set(
+          enriched.filter((it) => it.constraints.passes && _itemMatchesOverviewBrushes(it, catalogByKey)).map((it) => it.candidate.id)
+        );
+        filteredNba = nba.filter((act) => matchedOppIds.has(act.opportunityId));
+      }
     }
 
     if (!nba.length) {
+      if (catBarEl) catBarEl.innerHTML = "";
       listEl.innerHTML = `<li class="nba-empty"><strong>No open validation gaps queued</strong><span>Add an Idea or Evidence Atom (or load example data in Telemetry) to rank the highest-impact next move.</span></li>`;
       return;
     }
 
     if (!filteredNba.length) {
+      if (catBarEl) catBarEl.innerHTML = "";
       listEl.innerHTML = `
         <li class="nba-empty">
           <strong>No actions match active chart filters</strong>
@@ -1789,61 +1996,126 @@
       return;
     }
 
-    const visibleNba = showAllNba ? filteredNba : filteredNba.slice(0, 10);
+    const total = filteredNba.length;
+    let researchCount = 0;
+    let reachOutCount = 0;
+    let decideCount = 0;
+    for (const act of filteredNba) {
+      const cat = _classifyNbaAction(act);
+      if (cat.key === "research") researchCount += 1;
+      else reachOutCount += 1;
+      if (cat.needsDecide) decideCount += 1;
+    }
+
+    if (catBarEl) {
+      const pills = [
+        { key: "all", cls: "", html: `All <span class="nba-cat-count mono">${total}</span>` },
+        { key: "research", cls: "nba-cat-research", html: `${_ico("search", 12)} Research <span class="nba-cat-count mono">${researchCount}</span>` },
+        { key: "reach_out", cls: "nba-cat-reachout", html: `${_ico("message", 12)} Reach Out <span class="nba-cat-count mono">${reachOutCount}</span>` }
+      ];
+      if (decideCount > 0) {
+        pills.push({ key: "decide", cls: "nba-cat-decide", html: `${_ico("alert", 12)} Decide <span class="nba-cat-count mono">${decideCount}</span>` });
+      }
+      catBarEl.innerHTML = pills.map((p) => {
+        const active = nbaCategoryFilter === p.key;
+        return `<button type="button" class="nba-cat-filter-btn ${p.cls} ${active ? "is-active" : ""}" data-nba-cat="${p.key}" aria-pressed="${active ? "true" : "false"}">${p.html}</button>`;
+      }).join("");
+      catBarEl.querySelectorAll("[data-nba-cat]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          nbaCategoryFilter = btn.dataset.nbaCat || "all";
+          renderNextBestActionQueue(ctx, callbacks);
+        });
+      });
+    }
+
+    const catFilteredNba = nbaCategoryFilter === "all"
+      ? filteredNba
+      : filteredNba.filter((act) => {
+          const cat = _classifyNbaAction(act);
+          if (nbaCategoryFilter === "decide") return cat.needsDecide;
+          return cat.key === nbaCategoryFilter;
+        });
+
+    if (!catFilteredNba.length) {
+      const labelMap = { research: "Research", reach_out: "Reach Out", decide: "Decide" };
+      const catLabel = labelMap[nbaCategoryFilter] || "selected";
+      listEl.innerHTML = `
+        <li class="nba-empty">
+          <strong>No ${catLabel} actions queued</strong>
+          <span>Switch to another category or view all ranked next-best actions.</span>
+          <button type="button" class="btn btn-sm btn-ghost mono mt-8" id="nbaClearCatBtn">Show All Actions</button>
+        </li>`;
+      document.getElementById("nbaClearCatBtn")?.addEventListener("click", () => {
+        nbaCategoryFilter = "all";
+        renderNextBestActionQueue(ctx, callbacks);
+      });
+      return;
+    }
+
+    const initialLimit = 3;
+    const visibleNba = showAllNba ? catFilteredNba : catFilteredNba.slice(0, initialLimit);
     const activeByEv = (state.researchQueueSummary && state.researchQueueSummary.activeByEvidenceId) || {};
     const highAlerts = (state.unreadResearchAlerts || []).filter((a) => a.severity === "high");
 
     const alertStripHtml = highAlerts.length ? `
       <li class="nba-card rq-alert-banner-card">
         <div class="nba-card-head">
-          <span class="mono-tag tag-crimson">⚠ ${highAlerts.length} RESEARCH ALERT${highAlerts.length > 1 ? "S" : ""}</span>
+          <span class="mono-tag tag-crimson">${_ico("alert", 12)} ${highAlerts.length} Research ${highAlerts.length > 1 ? "Alerts" : "Alert"}</span>
           <button type="button" class="btn-link mono" id="nbaOpenQueueAlertsBtn">Review in Research Queue →</button>
         </div>
         <div class="nba-claim">${_esc(ctx, highAlerts[0].message || highAlerts[0].code)}${highAlerts.length > 1 ? ` (+${highAlerts.length - 1} more)` : ""}</div>
       </li>` : "";
 
     listEl.innerHTML = alertStripHtml + visibleNba.map((act, idx) => {
-      const isDesk = act.actionType === "gemini_research";
-      const confCls = act.confidence === "Contradicted" ? "tag-crimson" : (act.confidence === "Unknown" ? "tag-crimson" : "tag-amber");
+      const cat = _classifyNbaAction(act);
+      const isDesk = cat.key === "research";
+      const statusDotCls = act.confidence === "Contradicted"
+        ? "is-crimson"
+        : (act.confidence === "Unknown" ? "is-crimson" : (act.confidence === "Verified" ? "is-emerald" : "is-amber"));
       const oppEval = evalByOppId.get(act.opportunityId);
       const violations = oppEval?.constraints?.violations || [];
       const breachDetail = _formatViolations(ctx, violations);
       const breachBadge = !act.constraintPasses
         ? (violations.length
-            ? `<span class="mono-tag tag-crimson" title="${_esc(ctx, breachDetail)}">⚠ ${_esc(ctx, _formatViolationShort(violations[0]))}${violations.length > 1 ? ` +${violations.length - 1}` : ""}</span>`
-            : `<span class="mono-tag tag-crimson" title="Exceeds active My Limits">⚠ Over Limits</span>`)
+            ? `<span class="mono-tag tag-crimson" title="${_esc(ctx, breachDetail)}">${_ico("alert", 11)} ${_esc(ctx, _formatViolationShort(violations[0]))}${violations.length > 1 ? ` +${violations.length - 1}` : ""}</span>`
+            : `<span class="mono-tag tag-crimson" title="Exceeds active My Limits">${_ico("alert", 11)} Over Limits</span>`)
         : "";
       const activeJob = activeByEv[act.evidenceId];
       const jobBadge = activeJob
-        ? `<span class="mono-tag ${activeJob.status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}" title="Job ${_esc(ctx, activeJob.id)} (${_esc(ctx, activeJob.targetRunner || "gemini_app")})">${activeJob.status === "queued" ? "⏳ QUEUED" : "⚡ RUNNING"}</span>`
+        ? `<span class="mono-tag ${activeJob.status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}" title="Job ${_esc(ctx, activeJob.id)} (${_esc(ctx, activeJob.targetRunner || "gemini_app")})">${activeJob.status === "queued" ? `${_ico("clock", 11)} Queued` : `${_ico("bolt", 11)} Running`}</span>`
+        : "";
+      const decideBadge = cat.needsDecide
+        ? `<span class="nba-cat-pill nba-cat-decide" title="Contradicted high-risk claim — decide whether to kill or pivot">${_ico("alert", 11)} Decide</span>`
         : "";
       return `
         <li class="nba-card ${act.constraintPasses ? "" : "is-dimmed"}" ${!act.constraintPasses && breachDetail ? `title="${_esc(ctx, breachDetail)}"` : ""}>
           <div class="nba-card-head">
-            <span class="mono-tag tag-cyan" title="Value-of-Information priority score (${act.voiScore})">#${idx + 1} · Priority ${act.voiScore}</span>
-            <span class="mono-tag ${confCls}">${_esc(ctx, act.confidence.toUpperCase())} · Risk ${act.riskWeight}/5</span>
+            <span class="nba-cat-pill ${cat.cls}" title="${_esc(ctx, cat.tip)}">${_ico(cat.icon, 11)} ${cat.label}</span>
+            <span class="nba-rank-badge mono" title="Value-of-Information priority score (${act.voiScore})">#${idx + 1} · VoI ${Math.round(Number(act.voiScore || 0))}</span>
+            ${decideBadge}
+            <span class="nba-status-meta mono" title="Confidence: ${_esc(ctx, act.confidence)} · Risk ${act.riskWeight}/5"><span class="nba-status-dot ${statusDotCls}" aria-hidden="true"></span>${_esc(ctx, act.confidence)} · R${act.riskWeight}/5</span>
             ${jobBadge}
             ${breachBadge}
-            <button type="button" class="btn-link mono" data-nba-open="${_esc(ctx, act.opportunityId)}">${_esc(ctx, act.opportunityTitle.slice(0, 30))}</button>
           </div>
+          <button type="button" class="btn-link nba-idea-link" data-nba-open="${_esc(ctx, act.opportunityId)}" title="${_esc(ctx, act.opportunityTitle)}">${_esc(ctx, act.opportunityTitle)}</button>
           <div class="nba-claim">${_esc(ctx, act.claim)}</div>
-          <div class="nba-card-actions mt-8">
+          <div class="nba-card-actions">
             ${isDesk
-              ? `<button type="button" class="btn btn-sm btn-primary mono" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="research_gap" title="1-click enqueue into Research Queue">${activeJob ? "⏳ QUEUED" : "✦ RESEARCH THIS GAP"}</button>
-                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-inspect="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="research_gap" title="Inspect or copy prompt manually">👁</button>
-                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-paste="${_esc(ctx, act.opportunityId)}">📥 PASTE RESULT</button>`
-              : `<button type="button" class="btn btn-sm btn-primary mono" data-nba-bet="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}">🧪 LOG VALIDATION BET</button>
-                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="ask_gemini" title="1-click enqueue into Research Queue">✦ ASK GEMINI</button>
-                 <button type="button" class="btn btn-sm btn-ghost mono" data-nba-inspect="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="ask_gemini" title="Inspect or copy prompt manually">👁</button>`}
-            ${act.confidence === "Contradicted" && Number(act.riskWeight || 0) >= 4
-              ? `<button type="button" class="btn btn-sm btn-danger mono" data-nba-kill="${_esc(ctx, act.opportunityId)}">☠ KILL / PIVOT</button>`
+              ? `<button type="button" class="btn btn-sm btn-ai" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="research_gap" title="1-click enqueue into Research Queue">${activeJob ? `${_ico("clock", 13)} Queued` : `${_ico("sparkle", 13)} Research This Gap`}</button>
+                 <button type="button" class="btn btn-sm btn-ghost" data-nba-inspect="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="research_gap" title="Inspect or copy prompt manually" aria-label="Inspect prompt">${_ico("eye", 13)}</button>
+                 <button type="button" class="btn btn-sm btn-ghost" data-nba-paste="${_esc(ctx, act.opportunityId)}" title="Paste Gemini research JSON result">${_ico("download", 13)} Paste</button>`
+              : `<button type="button" class="btn btn-sm btn-primary" data-nba-bet="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" title="Log a real-world validation bet">${_ico("flask", 13)} Log Bet</button>
+                 <button type="button" class="btn btn-sm btn-ghost" data-nba-research="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="ask_gemini" title="1-click enqueue into Research Queue">${_ico("sparkle", 13)} Ask AI</button>
+                 <button type="button" class="btn btn-sm btn-ghost" data-nba-inspect="${_esc(ctx, act.opportunityId)}" data-nba-ev="${_esc(ctx, act.evidenceId)}" data-nba-mode="ask_gemini" title="Inspect or copy prompt manually" aria-label="Inspect prompt">${_ico("eye", 13)}</button>`}
+            ${cat.needsDecide
+              ? `<button type="button" class="btn btn-sm btn-danger-ghost" data-nba-kill="${_esc(ctx, act.opportunityId)}">${_ico("skull", 13)} Kill / Pivot</button>`
               : ""}
           </div>
         </li>
       `;
-    }).join("") + (filteredNba.length > 10 ? `
+    }).join("") + (catFilteredNba.length > initialLimit ? `
       <li class="nba-show-all-row">
-        <button type="button" class="btn btn-sm btn-ghost mono" id="nbaShowAllBtn">${showAllNba ? "Show top 10" : `Show all (${filteredNba.length})`}</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="nbaShowAllBtn">${showAllNba ? `Show top ${initialLimit}` : `Show all (${catFilteredNba.length})`}</button>
       </li>` : "");
 
     document.getElementById("nbaOpenQueueAlertsBtn")?.addEventListener("click", () => {
@@ -1920,11 +2192,11 @@
     const statusTone = item.status === "killed" ? "tag-crimson" : (item.status === "validating" || item.status === "active") ? "tag-emerald" : "tag-cyan";
 
     const colorForAtom = (a) => {
-      if (a.confidence === "Verified") return { cls: "kt-green", label: "VERIFIED", pill: "tag-emerald" };
+      if (a.confidence === "Verified") return { cls: "kt-green", label: "Verified", pill: "tag-emerald" };
       if (a.confidence === "Contradicted" || (a.confidence === "Unknown" && Number(a.riskWeight || 3) >= 4)) {
-        return { cls: "kt-red", label: a.confidence === "Contradicted" ? "CONTRADICTED" : "FATAL UNKNOWN", pill: "tag-crimson" };
+        return { cls: "kt-red", label: a.confidence === "Contradicted" ? "Contradicted" : "Fatal Unknown", pill: "tag-crimson" };
       }
-      return { cls: "kt-amber", label: String(a.confidence || "ASSUMED").toUpperCase(), pill: "tag-amber" };
+      return { cls: "kt-amber", label: a.confidence === "Assumed" ? "Assumed" : (a.confidence || "Assumed"), pill: "tag-amber" };
     };
 
     const advisories = cEval.advisories || [];
@@ -1940,10 +2212,10 @@
     const resolveRefLabel = (t, id) => {
       if (t === "thought") {
         const th = allThoughts.find((x) => x.id === id);
-        return th ? `⚡ ${th.title}` : id;
+        return th ? th.title : id;
       }
       const cd = allCands.find((x) => x.id === id);
-      return cd ? `💡 ${cd.name}` : id;
+      return cd ? cd.name : id;
     };
 
     return `
@@ -1951,48 +2223,53 @@
         <div class="kt-header">
           <div>
             <div class="chip-grid">
-              <span class="mono-tag ${statusTone}">${_esc(ctx, item.status.toUpperCase())}</span>
+              <span class="mono-tag ${statusTone}">${_esc(ctx, item.status === "killed" ? "Killed" : item.status === "validating" ? "Validating" : item.status === "active" ? "Active" : "Exploring")}</span>
               <span class="mono-tag">${_esc(ctx, c.track || "General")}</span>
               ${cEval.passes
-                ? `<span class="mono-tag tag-emerald">FITS LIMITS</span>`
-                : `<span class="mono-tag tag-crimson">OVER LIMITS: ${_esc(ctx, _formatViolations(ctx, cEval.violations))}</span>`}
-              ${advisories.map((ad) => `<span class="mono-tag tag-amber">⚠ ANTI-GOAL: ${_esc(ctx, ad.detail)}</span>`).join("")}
+                ? `<span class="mono-tag tag-emerald">Fits Limits</span>`
+                : `<span class="mono-tag tag-crimson">Over Limits: ${_esc(ctx, _formatViolations(ctx, cEval.violations))}</span>`}
+              ${advisories.map((ad) => `<span class="mono-tag tag-amber">${_ico("alert", 12)} Anti-Goal: ${_esc(ctx, ad.detail)}</span>`).join("")}
             </div>
             <h2 class="mt-8">${_esc(ctx, c.name)}</h2>
             <p class="panel-sub">${_esc(ctx, (c.dossier && c.dossier.problemSolved) || c.whatItIs || "No problem statement yet.")}</p>
-            <div class="mono-dim mt-8" style="font-size:11px">TARGET BUYER: <strong>${_esc(ctx, c.buyer || "Unspecified")}</strong> · CAP ${ctx.formatCurrency(cEval.metrics.capitalRequired)} · ${cEval.metrics.weeklyHours}h/wk · PAYBACK ${cEval.metrics.paybackDays}d</div>
+            <div class="mono-dim mt-8">Target Buyer: <strong>${_esc(ctx, c.buyer || "Unspecified")}</strong> · Cap ${ctx.formatCurrency(cEval.metrics.capitalRequired)} · ${cEval.metrics.weeklyHours}h/wk · Payback ${cEval.metrics.paybackDays}d</div>
           </div>
-          <div class="kt-head-actions">
-            <button type="button" class="btn btn-sm btn-primary mono" data-kt-research="${_esc(ctx, oppId)}" title="1-click enqueue into Research Queue">✦ RESEARCH THIS GAP</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" data-kt-inspect="${_esc(ctx, oppId)}" title="Inspect or copy prompt manually">👁</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" data-kt-paste="${_esc(ctx, oppId)}">📥 PASTE GEMINI JSON</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-ev="${_esc(ctx, oppId)}">+ EVIDENCE</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-bet="${_esc(ctx, oppId)}">+ BET</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-link="${_esc(ctx, oppId)}">🔗 + LINK</button>
-            ${item.status !== "killed"
-              ? `<button type="button" class="btn btn-sm btn-danger mono" data-kt-kill="${_esc(ctx, oppId)}">☠ KILL</button>`
-              : `<button type="button" class="btn btn-sm btn-ghost mono" data-kt-restore="${_esc(ctx, oppId)}">↺ RESTORE</button>`}
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+            <div class="kt-head-actions">
+              <button type="button" class="btn btn-sm btn-ai" data-kt-research="${_esc(ctx, oppId)}" title="1-click enqueue into Research Queue">${_ico("sparkle", 13)} Research This Gap</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-kt-inspect="${_esc(ctx, oppId)}" title="Inspect or copy prompt manually" aria-label="Inspect prompt">${_ico("eye", 13)}</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-kt-paste="${_esc(ctx, oppId)}">${_ico("download", 13)} Paste Result</button>
+              ${item.status !== "killed"
+                ? `<button type="button" class="btn btn-sm btn-danger-ghost" data-kt-kill="${_esc(ctx, oppId)}">${_ico("skull", 13)} Kill</button>`
+                : `<button type="button" class="btn btn-sm btn-ghost" data-kt-restore="${_esc(ctx, oppId)}">${_ico("refresh", 13)} Restore</button>`}
+            </div>
+            <div class="kt-head-actions">
+              <button type="button" class="btn btn-sm btn-ghost" data-kt-add-ev="${_esc(ctx, oppId)}">+ Evidence</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-kt-add-bet="${_esc(ctx, oppId)}">+ Bet</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-kt-add-link="${_esc(ctx, oppId)}">${_ico("link", 13)} + Link</button>
+              <a class="btn btn-sm btn-ghost" href="#/ideas/${_esc(ctx, oppId)}" data-kt-open-dossier="1">Open Full Dossier →</a>
+            </div>
           </div>
         </div>
 
         <div class="kt-score-strip kt-score-strip-5 mt-12">
-          <div class="kt-score-box"><span class="mono-dim">MARKET PULL</span><strong class="mono">${mcda.market_pull}/100</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">PERSONAL EDGE</span><strong class="mono">${mcda.personal_edge}/100</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">INTEREST FIT</span><strong class="mono">${mcda.interest_fit ?? 50}%</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">CONFIDENCE</span><strong class="mono">${mcda.confidence}%</strong></div>
-          <div class="kt-score-box"><span class="mono-dim">EFFORT LOAD</span><strong class="mono">${mcda.effort}/100</strong></div>
+          <div class="kt-score-box"><span class="micro-meta">Market Pull</span><strong class="mono">${mcda.market_pull}/100</strong></div>
+          <div class="kt-score-box"><span class="micro-meta">Personal Edge</span><strong class="mono">${mcda.personal_edge}/100</strong></div>
+          <div class="kt-score-box"><span class="micro-meta">Interest Fit</span><strong class="mono">${mcda.interest_fit ?? 50}%</strong></div>
+          <div class="kt-score-box"><span class="micro-meta">Confidence</span><strong class="mono">${mcda.confidence}%</strong></div>
+          <div class="kt-score-box"><span class="micro-meta">Effort Load</span><strong class="mono">${mcda.effort}/100</strong></div>
         </div>
 
         ${oppAlerts.length ? `
           <div class="kt-conflict-box mt-12">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <div>
-                <span class="mono-tag tag-crimson">⚠ AUTONOMOUS RESEARCH ALERT</span>
+                <span class="mono-tag tag-crimson">${_ico("alert", 12)} Autonomous Research Alert</span>
                 <div class="mt-8"><strong>${_esc(ctx, oppAlerts[0].message || oppAlerts[0].code)}</strong></div>
               </div>
               <div class="kt-head-actions">
-                ${item.status !== "killed" ? `<button type="button" class="btn btn-sm btn-danger mono" data-kt-kill="${_esc(ctx, oppId)}">☠ REVIEW &amp; KILL</button>` : ""}
-                <button type="button" class="btn btn-sm btn-ghost mono" data-kt-ack-alert="${_esc(ctx, oppAlerts[0].jobId)}">✓ ACK</button>
+                ${item.status !== "killed" ? `<button type="button" class="btn btn-sm btn-danger-ghost" data-kt-kill="${_esc(ctx, oppId)}">${_ico("skull", 13)} Review &amp; Kill</button>` : ""}
+                <button type="button" class="btn btn-sm btn-ghost" data-kt-ack-alert="${_esc(ctx, oppAlerts[0].jobId)}">${_ico("check", 13)} Ack</button>
               </div>
             </div>
           </div>` : ""}
@@ -2000,32 +2277,32 @@
         ${highestAtom ? `
           <div class="kt-spotlight mt-12">
             <div>
-              <span class="mono-tag tag-crimson">HIGH-RISK ASSUMPTION TO TEST NEXT</span>
-              ${activeByEv[highestAtom.id] ? `<span class="mono-tag ${activeByEv[highestAtom.id].status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}">${activeByEv[highestAtom.id].status === "queued" ? "⏳ QUEUED" : "⚡ RUNNING"}</span>` : ""}
+              <span class="mono-tag tag-crimson">High-Risk Assumption to Test Next</span>
+              ${activeByEv[highestAtom.id] ? `<span class="mono-tag ${activeByEv[highestAtom.id].status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}">${activeByEv[highestAtom.id].status === "queued" ? `${_ico("clock", 12)} Queued` : `${_ico("bolt", 12)} Running`}</span>` : ""}
               <div class="mt-8"><strong>${_esc(ctx, highestAtom.claim)}</strong></div>
-              <div class="mono-dim mt-8" style="font-size:11px">Category: ${highestAtom.category} · Risk ${highestAtom.riskWeight}/5 · Mode: ${highestAtom.evidenceMode}</div>
+              <div class="mono-dim mt-8">Category: ${_esc(ctx, highestAtom.category)} · Risk ${highestAtom.riskWeight}/5 · Mode: ${_esc(ctx, highestAtom.evidenceMode)}</div>
             </div>
             <div class="kt-head-actions">
-              <button type="button" class="btn btn-sm btn-primary mono" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}" title="1-click enqueue into Research Queue">${activeByEv[highestAtom.id] ? "⏳ QUEUED" : "✦ RESEARCH THIS GAP"}</button>
-              <button type="button" class="btn btn-sm btn-ghost mono" data-kt-inspect="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}" title="Inspect or copy prompt manually">👁</button>
-              <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-bet="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}">🧪 VALIDATE</button>
+              <button type="button" class="btn btn-sm btn-ai" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}" title="1-click enqueue into Research Queue">${activeByEv[highestAtom.id] ? `${_ico("clock", 13)} Queued` : `${_ico("sparkle", 13)} Research This Gap`}</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-kt-inspect="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}" title="Inspect or copy prompt manually" aria-label="Inspect prompt">${_ico("eye", 13)}</button>
+              <button type="button" class="btn btn-sm btn-primary" data-kt-add-bet="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, highestAtom.id)}">${_ico("flask", 13)} Validate</button>
             </div>
           </div>` : ""}
 
         <div class="kt-tree mt-16">
-          <div class="kt-branch-label mono">1 // EXPLICIT KILL CRITERIA (${kcList.length})</div>
+          <div class="kt-branch-label mono">Explicit Kill Criteria (${kcList.length})</div>
           <div class="kt-gates-row">
             ${kcList.length ? kcList.map((kc, i) => {
               const txt = typeof kc === "object" ? kc.criterion : String(kc);
               const trig = typeof kc === "object" && kc.triggered;
               return `<div class="kt-gate-node ${trig ? "is-triggered" : ""}">
-                <span class="mono-tag ${trig ? "tag-crimson" : "tag-cyan"}">KC${i + 1} ${trig ? "TRIGGERED" : "ARMED"}</span>
+                <span class="mono-tag ${trig ? "tag-crimson" : "tag-cyan"}">KC${i + 1} · ${trig ? "Triggered" : "Armed"}</span>
                 <span>${_esc(ctx, txt)}</span>
               </div>`;
             }).join("") : `<div class="mono-dim">No kill criteria added yet — click Research This Gap to propose falsification thresholds.</div>`}
           </div>
 
-          <div class="kt-branch-label mono mt-16">2 // EVIDENCE &amp; ASSUMPTIONS (${linkedAtoms.length} ATOMS · RED=CONTRADICTED/FATAL · AMBER=ASSUMED · GREEN=VERIFIED)</div>
+          <div class="kt-branch-label mono mt-16">Evidence &amp; Assumptions (${linkedAtoms.length} atoms)</div>
           <div class="kt-nodes-stack">
             ${linkedAtoms.length ? linkedAtoms.map((a) => {
               const meta = colorForAtom(a);
@@ -2037,42 +2314,61 @@
                   <div class="kt-atom-head">
                     <div class="chip-grid">
                       <span class="mono-tag ${meta.pill}">${meta.label}</span>
-                      <span class="mono-tag">${_esc(ctx, String(a.category || "").toUpperCase())}</span>
-                      <span class="mono-tag">RISK ${a.riskWeight}/5</span>
-                      <span class="mono-tag">${_esc(ctx, String(a.evidenceMode || "desk").toUpperCase())}</span>
-                      ${activeByEv[a.id] ? `<span class="mono-tag ${activeByEv[a.id].status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}">${activeByEv[a.id].status === "queued" ? "⏳ QUEUED" : "⚡ RUNNING"}</span>` : ""}
-                      ${safeHref ? `<a class="mono-tag tag-cyan" href="${_esc(ctx, safeHref)}" target="_blank" rel="noopener noreferrer">SRC ↗</a>` : ""}
+                      <span class="mono-tag">${_esc(ctx, String(a.category || "").replace(/_/g, " "))}</span>
+                      <span class="mono-tag">Risk ${a.riskWeight}/5</span>
+                      <span class="mono-tag">${_esc(ctx, String(a.evidenceMode || "desk"))}</span>
+                      ${activeByEv[a.id] ? `<span class="mono-tag ${activeByEv[a.id].status === "queued" ? "tag-amber" : "tag-cyan rq-pulse"}">${activeByEv[a.id].status === "queued" ? `${_ico("clock", 12)} Queued` : `${_ico("bolt", 12)} Running`}</span>` : ""}
+                      ${safeHref ? `<a class="mono-tag tag-cyan" href="${_esc(ctx, safeHref)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ""}
                     </div>
                     <div class="kt-head-actions">
-                      ${a.confidence !== "Verified" ? `<button type="button" class="btn btn-sm btn-ghost mono" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}" title="1-click enqueue into Research Queue">✦ RESEARCH</button>
-                      <button type="button" class="btn btn-sm btn-ghost mono" data-kt-inspect="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}" title="Inspect or copy prompt manually">👁</button>` : ""}
-                      <button type="button" class="btn btn-sm btn-ghost mono" data-kt-add-bet="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}">+ BET</button>
-                      <button type="button" class="btn btn-sm btn-ghost mono" data-kt-edit-ev="${_esc(ctx, a.id)}">EDIT</button>
+                      ${a.confidence !== "Verified" ? `<button type="button" class="btn btn-sm btn-ai" data-kt-research="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}" title="1-click enqueue into Research Queue">${_ico("sparkle", 13)} Research</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-kt-inspect="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}" title="Inspect or copy prompt manually" aria-label="Inspect prompt">${_ico("eye", 13)}</button>` : ""}
+                      <button type="button" class="btn btn-sm btn-ghost" data-kt-add-bet="${_esc(ctx, oppId)}" data-kt-ev="${_esc(ctx, a.id)}">+ Bet</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-kt-edit-ev="${_esc(ctx, a.id)}">Edit</button>
                     </div>
                   </div>
                   <div class="kt-atom-claim">${_esc(ctx, a.claim)}</div>
-                  ${conflictingAtom ? `<div class="kt-conflict-box mono">⚠ CONTRADICTS [${_esc(ctx, conflictingAtom.id)}]: “${_esc(ctx, conflictingAtom.claim)}”</div>` : ""}
+                  ${conflictingAtom ? (() => {
+                    const aid = String(conflictingAtom.id || "");
+                    const srcType = String(conflictingAtom.sourceType || conflictingAtom.actor || "").toLowerCase();
+                    const srcName = srcType.includes("antigravity") || aid.startsWith("ev-agy-")
+                      ? "Antigravity Research"
+                      : srcType.includes("gemini") || aid.startsWith("ev-gem-")
+                      ? "Gemini Research"
+                      : srcType.includes("buyer") || srcType.includes("interview")
+                      ? "Buyer Interview"
+                      : srcType.includes("founder") || srcType.includes("manual")
+                      ? "Founder Note"
+                      : "Evidence";
+                    const rawDt = conflictingAtom.updatedAt || conflictingAtom.createdAt || "";
+                    const parsedDt = rawDt ? new Date(rawDt) : null;
+                    const dtLabel = parsedDt && Number.isFinite(parsedDt.getTime())
+                      ? parsedDt.toLocaleDateString("en-US", { month: "short", day: "numeric" })
+                      : "";
+                    const chipTxt = dtLabel ? `${srcName} · ${dtLabel}` : srcName;
+                    return `<div class="kt-conflict-box mono">${_ico("alert", 12)} Contradicts <span class="mono-tag tag-crimson" title="Evidence ID: ${_esc(ctx, aid)}">${_esc(ctx, chipTxt)}</span>: “${_esc(ctx, conflictingAtom.claim)}”</div>`;
+                  })() : ""}
                   ${linkedBets.length ? `
                     <div class="kt-bets-branch">
                       ${linkedBets.map((b) => `
                         <div class="kt-bet-leaf status-${_esc(ctx, b.status)}">
                           <div>
-                            <span class="mono-tag ${b.status === "passed" ? "tag-emerald" : b.status === "failed" ? "tag-crimson" : "tag-cyan"}">BET · ${_esc(ctx, b.status.toUpperCase())}</span>
+                            <span class="mono-tag ${b.status === "passed" ? "tag-emerald" : b.status === "failed" ? "tag-crimson" : "tag-cyan"}">Bet · ${_esc(ctx, b.status)}</span>
                             <strong>${_esc(ctx, b.hypothesis)}</strong>
-                            <div class="mono-dim" style="font-size:11px">Metric: ${_esc(ctx, b.successMetric)} · Cap: ${b.timeBoxHours}h · Due: ${_esc(ctx, b.deadline || "TBD")}${b.outcome ? ` · Outcome: ${_esc(ctx, b.outcome)}` : ""}</div>
+                            <div class="mono-dim">Metric: ${_esc(ctx, b.successMetric)} · Cap: ${b.timeBoxHours}h · Due: ${_esc(ctx, b.deadline || "TBD")}${b.outcome ? ` · Outcome: ${_esc(ctx, b.outcome)}` : ""}</div>
                           </div>
                           <div class="kt-head-actions">
                             ${(b.status === "planned" || b.status === "running")
-                              ? `<button type="button" class="btn btn-sm btn-ghost mono" data-kt-resolve-bet="${_esc(ctx, b.id)}" data-kt-bet-status="passed">✓ PASS</button>
-                                 <button type="button" class="btn btn-sm btn-ghost mono" data-kt-resolve-bet="${_esc(ctx, b.id)}" data-kt-bet-status="failed">✕ FAIL</button>`
+                              ? `<button type="button" class="btn btn-sm btn-ghost" data-kt-resolve-bet="${_esc(ctx, b.id)}" data-kt-bet-status="passed">${_ico("check", 13)} Pass</button>
+                                 <button type="button" class="btn btn-sm btn-ghost" data-kt-resolve-bet="${_esc(ctx, b.id)}" data-kt-bet-status="failed">${_ico("x", 13)} Fail</button>`
                               : ""}
                           </div>
                         </div>`).join("")}
                     </div>` : ""}
                 </article>`;
-            }).join("") : `<div class="mono-dim">No Evidence atoms linked yet. Click <strong>+ EVIDENCE</strong> or <strong>✦ RESEARCH THIS GAP</strong>.</div>`}
+            }).join("") : `<div class="mono-dim">No Evidence atoms linked yet. Click <strong>+ Evidence</strong> or <strong>${_ico("sparkle", 12)} Research This Gap</strong>.</div>`}
           </div>
-          <div class="kt-branch-label mono mt-16">3 // CROSS-REFERENCES &amp; LINKED THOUGHTS (${(() => {
+          <div class="kt-branch-label mono mt-16">Cross-References &amp; Linked Thoughts (${(() => {
             const seenThoughtIds = new Set();
             for (const lk of allLinks) {
               const otherIsTarget = lk.sourceType === "idea" && lk.sourceId === oppId;
@@ -2081,7 +2377,8 @@
               if (oType === "thought") seenThoughtIds.add(oId);
             }
             const extraThoughtCnt = linkedThoughts.filter((th) => !seenThoughtIds.has(th.id)).length;
-            return `${allLinks.length} LINKS · ${extraThoughtCnt + seenThoughtIds.size} THOUGHTS`;
+            const totalThoughtCnt = extraThoughtCnt + seenThoughtIds.size;
+            return `${allLinks.length} ${allLinks.length === 1 ? "link" : "links"} · ${totalThoughtCnt} ${totalThoughtCnt === 1 ? "thought" : "thoughts"}`;
           })()})</div>
           <div class="kt-crossref-row">
             ${(() => {
@@ -2106,16 +2403,16 @@
               const extraThoughts = linkedThoughts.filter((th) => !seenThoughtIds.has(th.id));
               const linkBtns = groupedLinks.map((g) => `
                 <button type="button" class="btn btn-sm btn-ghost" ${g.oType === "idea" ? `data-kt-jump-opp="${_esc(ctx, g.oId)}"` : `data-kt-jump-thought="${_esc(ctx, g.oId)}"`}>
-                  ${g.relations.map((r) => `<span class="mono-tag tag-cyan">${_esc(ctx, r)}</span>`).join("")}
-                  <span>${_esc(ctx, resolveRefLabel(g.oType, g.oId))}</span>
+                  ${g.relations.map((r) => `<span class="mono-tag tag-cyan">${_esc(ctx, r.replace(/_/g, " "))}</span>`).join("")}
+                  <span>${_ico(g.oType === "thought" ? "bolt" : "lightbulb", 12)} ${_esc(ctx, resolveRefLabel(g.oType, g.oId))}</span>
                 </button>`).join("");
               const thBtns = extraThoughts.map((th) => `
                 <button type="button" class="btn btn-sm btn-ghost" data-kt-jump-thought="${_esc(ctx, th.id)}">
-                  <span class="mono-tag tag-amber">THOUGHT</span>
-                  <span>⚡ ${_esc(ctx, th.title)}</span>
+                  <span class="mono-tag tag-amber">Thought</span>
+                  <span>${_ico("bolt", 12)} ${_esc(ctx, th.title)}</span>
                 </button>`).join("");
               if (!groupedLinks.length && !extraThoughts.length) {
-                return `<div class="mono-dim">No cross-references yet — click <strong>🔗 + LINK</strong> above to connect related ideas or thoughts.</div>`;
+                return `<div class="mono-dim">No cross-references yet — click <strong>${_ico("link", 12)} + Link</strong> above to connect related ideas or thoughts.</div>`;
               }
               return linkBtns + thBtns;
             })()}
@@ -2177,6 +2474,11 @@
         if (root.VentureKnowledgeUI) {
           root.VentureKnowledgeUI.openIdeaLinkModal(ctx, { sourceType: "idea", sourceId: btn.dataset.ktAddLink }, callbacks);
         }
+      });
+    });
+    rootEl.querySelectorAll("[data-kt-open-dossier]").forEach((lnk) => {
+      lnk.addEventListener("click", () => {
+        document.getElementById("opportunityDrawerDialog")?.close();
       });
     });
     rootEl.querySelectorAll("[data-kt-jump-opp]").forEach((btn) => {
@@ -2268,9 +2570,9 @@
         } catch (_) {}
       }
       if (status) {
-        status.textContent = copied
-          ? `✓ COPIED TO CLIPBOARD · belief_id=${data.beliefId || evId || "auto"} · ${data.gapCount} open gap(s) · Schema v${data.schemaVersion}`
-          : `Prompt ready (belief_id=${data.beliefId || evId || "auto"} · ${data.gapCount} open gap(s)). Copy manually below.`;
+        status.innerHTML = copied
+          ? `${_ico("check", 12)} COPIED TO CLIPBOARD · belief_id=${_esc(ctx, data.beliefId || evId || "auto")} · ${data.gapCount} open gap(s) · Schema v${_esc(ctx, data.schemaVersion)}`
+          : `Prompt ready (belief_id=${_esc(ctx, data.beliefId || evId || "auto")} · ${data.gapCount} open gap(s)). Copy manually below.`;
       }
     } catch (err) {
       if (status) status.textContent = `Error: ${err.message}`;
@@ -2334,7 +2636,7 @@
 
     if (!prevData || !prevData.ok) {
       const errs = (prevData && prevData.errors) || ["Invalid Gemini payload."];
-      host.innerHTML = `<div class="kt-conflict-box mono">${errs.map((e) => `✕ ${_esc(ctx, e)}`).join("<br/>")}</div>`;
+      host.innerHTML = `<div class="kt-conflict-box mono">${errs.map((e) => `${_ico("x", 12)} ${_esc(ctx, e)}`).join("<br/>")}</div>`;
       if (commitBtn) commitBtn.disabled = true;
       return;
     }
@@ -2355,16 +2657,16 @@
           ${newOpps.length ? `<span class="mono-tag tag-cyan">${newOpps.length} NEW OPPORTUNITIES</span>` : ""}
           ${suggLinks.length ? `<span class="mono-tag tag-cyan">${suggLinks.length} CROSS-LINKS</span>` : ""}
           <span class="mono-tag">${(p.suggestedBets || []).length} SUGGESTED BETS</span>
-          ${contradictions.length ? `<span class="mono-tag tag-crimson">⚠ ${contradictions.length} CONTRADICTION(S) FLAGGED</span>` : `<span class="mono-tag tag-emerald">0 CONTRADICTIONS</span>`}
+          ${contradictions.length ? `<span class="mono-tag tag-crimson">${_ico("alert", 12)} ${contradictions.length} CONTRADICTION(S) FLAGGED</span>` : `<span class="mono-tag tag-emerald">0 CONTRADICTIONS</span>`}
         </div>
         ${newOpps.length ? `
           <div class="mt-8">
-            <div class="mono-dim" style="font-size:11px">NEW OPPORTUNITIES TO CREATE</div>
+            <div class="micro-meta">New Opportunities to Create</div>
             <ul class="copilot-list mt-8">${newOpps.map((o) => `<li><strong>${_esc(ctx, o.title)}</strong> — ${_esc(ctx, o.target_buyer)}</li>`).join("")}</ul>
           </div>` : ""}
         ${suggLinks.length ? `
           <div class="mt-8">
-            <div class="mono-dim" style="font-size:11px">SUGGESTED CROSS-LINKS</div>
+            <div class="micro-meta">Suggested Cross-Links</div>
             <ul class="copilot-list mt-8">${suggLinks.map((l) => `<li><span class="mono-tag">${_esc(ctx, l.relation)}</span> ${_esc(ctx, l.sourceId)} &rarr; ${_esc(ctx, l.targetId)}</li>`).join("")}</ul>
           </div>` : ""}
 
@@ -2379,18 +2681,18 @@
 
         ${contradictions.length ? `
           <div class="mt-12">
-            <div class="mono-dim" style="font-size:11px;color:var(--crimson)"><strong>⚠ AUTOMATIC CONTRADICTION DETECTION</strong></div>
+            <div class="mono-dim" style="color:var(--crimson)"><strong>${_ico("alert", 12)} Automatic Contradiction Detection</strong></div>
             ${contradictions.map((c) => `
               <div class="kt-conflict-box mt-8">
                 <div><strong>Existing [${_esc(ctx, c.existingConfidence)} · ${_esc(ctx, c.existingId)}]:</strong> ${_esc(ctx, c.existingClaim)}</div>
                 <div class="mt-8"><strong>Incoming Conflicting Claim:</strong> ${_esc(ctx, c.incomingClaim)}</div>
-                <div class="mono-dim mt-8" style="font-size:10.5px">${_esc(ctx, c.reason)} &middot; Action: ${_esc(ctx, c.suggestedAction)}</div>
+                <div class="micro-meta mt-8">${_esc(ctx, c.reason)} &middot; Action: ${_esc(ctx, c.suggestedAction)}</div>
               </div>
             `).join("")}
           </div>` : ""}
 
         <div class="mt-12">
-          <div class="mono-dim" style="font-size:11px">STAGED EVIDENCE ATOMS PREVIEW</div>
+          <div class="micro-meta">Staged Evidence Atoms Preview</div>
           <ul class="copilot-list mt-8">
             ${(p.incomingAtoms || []).map((a) => `<li><span class="mono-tag">${_esc(ctx, a.confidence)}</span> <span class="mono-tag">Risk ${a.riskWeight}/5</span> ${_esc(ctx, a.claim)}</li>`).join("")}
           </ul>
@@ -2498,7 +2800,7 @@
     if (!host) return;
     if (!out || !out.ok) {
       stagedPreprocessState = null;
-      host.innerHTML = `<div class="kt-conflict-box mono">✕ ${_esc(ctx, (out && out.error) || "Pre-processing failed.")}</div>`;
+      host.innerHTML = `<div class="kt-conflict-box mono">${_ico("x", 12)} ${_esc(ctx, (out && out.error) || "Pre-processing failed.")}</div>`;
       if (commitBtn) commitBtn.disabled = true;
       return;
     }
@@ -2526,7 +2828,7 @@
 
     host.innerHTML = `
       <div class="gemini-preview-card">
-        ${!isLocalGemma ? `<div class="alert-banner alert-amber mb-8" role="status">⚠ Ollama offline — Heuristic preview (verify before saving)</div>` : ""}
+        ${!isLocalGemma ? `<div class="alert-banner alert-amber mb-8" role="status">${_ico("alert", 13)} Ollama offline — Heuristic preview (verify before saving)</div>` : ""}
         <div class="chip-grid">
           <span class="mono-tag tag-cyan">MOM-TEST PRE-PROCESSOR</span>
           <span class="mono-tag">${_esc(ctx, isLocalGemma ? `Local Gemma (${stagedPreprocessState.model})` : `Offline Heuristic (${stagedPreprocessState.model})`)}</span>
@@ -2578,16 +2880,16 @@
                   <span class="mono-tag tag-cyan" title="Bayesian confidence update (${it.likelihoodRatio}× signal)">Confidence: ${it.priorPct}% &rarr; ${it.posteriorPct}% (${deltaSign}%)</span>
                 </div>
                 <div class="mt-8"><strong>${_esc(ctx, it.claim)}</strong></div>
-                <div class="mono-dim" style="font-size:11px">${_esc(ctx, it.rationale)}${it.mappedClaim ? ` · Mapped to: "${_esc(ctx, it.mappedClaim.slice(0, 90))}"` : ""}</div>
+                <div class="micro-meta">${_esc(ctx, it.rationale)}${it.mappedClaim ? ` · Mapped to: "${_esc(ctx, it.mappedClaim.slice(0, 90))}"` : ""}</div>
               </div>
             `;
           }).join("")}
         </div>
         <details class="mt-8" id="gemmaStagedJsonDetails">
-          <summary class="mono-dim" style="cursor:pointer;font-size:11px">Inspect staged JSON payload (Schema v1.2)</summary>
+          <summary class="micro-meta" style="cursor:pointer">Inspect staged JSON payload (Schema v1.2)</summary>
           <pre class="help-code-block mt-8" id="gemmaStagedJsonPre">${_esc(ctx, jsonStr)}</pre>
         </details>
-        <div class="mono-dim mt-8" style="font-size:11px">Your raw notes remain intact above — click <strong>Save to Workspace</strong> to commit selected claims atomically.</div>
+        <div class="micro-meta mt-8">Your raw notes remain intact above — click <strong>Save to Workspace</strong> to commit selected claims atomically.</div>
       </div>
     `;
 
@@ -2658,7 +2960,7 @@
     lastPreviewToken = null;
     lastPreviewRawText = "";
     stagedPreprocessState = null;
-    if (host) host.innerHTML = `<div class="mono-dim">Paste Gemini's reply or drop a <code>.json</code>/<code>.md</code> file, OR paste raw call notes/emails and click <strong>✦ PRE-PROCESS RAW NOTES (LOCAL GEMMA)</strong>.</div>`;
+    if (host) host.innerHTML = "";
     if (commitBtn) commitBtn.disabled = true;
 
     ta.oninput = () => {
@@ -2945,7 +3247,7 @@
 
       if (errors.length) {
         if (errBox) {
-          errBox.innerHTML = errors.map((msg) => `✕ ${_esc(ctx, msg)}`).join("<br/>");
+          errBox.innerHTML = errors.map((msg) => `${_ico("x", 12)} ${_esc(ctx, msg)}`).join("<br/>");
           errBox.hidden = false;
         }
         firstBadEl?.focus();
@@ -3168,7 +3470,7 @@
       host.innerHTML = `
         <div class="panel">
           <h2>Graveyard Log Empty</h2>
-          <p class="panel-sub">Zero ideas have been retired yet. When an idea triggers a kill criterion, use <strong>☠ Kill</strong> in its Idea Dossier to archive it permanently with an explicit reason.</p>
+          <p class="panel-sub">Zero ideas have been retired yet. When an idea triggers a kill criterion, use <strong>${_ico("skull", 12)} Kill</strong> in its Idea Dossier to archive it permanently with an explicit reason.</p>
         </div>`;
       return;
     }
@@ -3179,51 +3481,72 @@
           const c = item.candidate;
           const kcs = Array.isArray(c.killCriteria) ? c.killCriteria : [];
           const falsifying = _resolveGraveyardFalsifyingEvidence(c.id, allEv);
+          const isOpen = openGraveyardIds.has(c.id);
+          const detailsMeta = [
+            kcs.length ? `${kcs.length} ${kcs.length === 1 ? "criterion" : "criteria"}` : "",
+            falsifying.length ? `${falsifying.length} falsifying` : ""
+          ].filter(Boolean).join(" · ");
           return `
             <article class="panel graveyard-card">
               <div class="panel-head">
                 <div>
                   <div class="chip-grid">
-                    <span class="mono-tag tag-crimson">KILLED · GRAVEYARD</span>
+                    <span class="mono-tag tag-crimson">Killed · Graveyard</span>
                     <span class="mono-tag">${_esc(ctx, c.track || "General")}</span>
                   </div>
                   <h2 class="mt-8">${_esc(ctx, c.name)}</h2>
                 </div>
                 <div class="kt-head-actions">
-                  <button type="button" class="btn btn-sm btn-ghost mono" data-grv-inspect="${_esc(ctx, c.id)}">INSPECT TREE</button>
-                  <button type="button" class="btn btn-sm btn-ghost mono" data-grv-restore="${_esc(ctx, c.id)}">↺ RESTORE</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-grv-inspect="${_esc(ctx, c.id)}">Inspect Tree</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-grv-restore="${_esc(ctx, c.id)}">${_ico("refresh", 13)} Restore</button>
                 </div>
               </div>
               <div class="kv-box mt-8">
-                <span class="kv-k">WHY IT DIED</span>
+                <span class="kv-k">Why It Died</span>
                 <strong style="color:var(--crimson)">${_esc(ctx, c.killReason || "No kill rationale recorded.")}</strong>
               </div>
-              <div class="kv-box mt-8">
-                <span class="kv-k">ORIGINAL THESIS &amp; BUYER</span>
-                <div>${_esc(ctx, (c.dossier && c.dossier.problemSolved) || c.whatItIs || "—")}</div>
-                <div class="mono-dim mt-8" style="font-size:11px">Target Buyer: ${_esc(ctx, c.buyer || "—")}</div>
-              </div>
-              ${kcs.length ? `
-                <div class="mt-12">
-                  <div class="mono-dim" style="font-size:11px">KILL CRITERIA STATUS</div>
-                  <div class="chip-grid mt-8">
-                    ${kcs.map((kc) => {
-                      const txt = typeof kc === "object" ? kc.criterion : String(kc);
-                      const trig = typeof kc === "object" && kc.triggered;
-                      return `<span class="mono-tag ${trig ? "tag-crimson" : ""}">${trig ? "✗ TRIGGERED: " : ""}${_esc(ctx, txt)}</span>`;
-                    }).join("")}
+              <details class="graveyard-details mt-12" data-grv-details="${_esc(ctx, c.id)}" ${isOpen ? "open" : ""}>
+                <summary>
+                  <span>View Original Thesis &amp; Evidence</span>
+                  ${detailsMeta ? `<span class="micro-meta">${_esc(ctx, detailsMeta)}</span>` : ""}
+                </summary>
+                <div class="graveyard-details-body">
+                  <div class="kv-box mt-8">
+                    <span class="kv-k">Original Thesis &amp; Buyer</span>
+                    <div>${_esc(ctx, (c.dossier && c.dossier.problemSolved) || c.whatItIs || "—")}</div>
+                    <div class="micro-meta mt-8">Target Buyer: ${_esc(ctx, c.buyer || "—")}</div>
                   </div>
-                </div>` : ""}
-              ${falsifying.length ? `
-                <div class="kt-conflict-box mt-12">
-                  <strong>Falsifying Evidence:</strong> ${falsifying.map((f) => _esc(ctx, f.claim)).join(" · ")}
-                </div>` : ""}
+                  ${kcs.length ? `
+                    <div class="mt-12">
+                      <div class="micro-meta">Kill Criteria Status</div>
+                      <div class="chip-grid mt-8">
+                        ${kcs.map((kc) => {
+                          const txt = typeof kc === "object" ? kc.criterion : String(kc);
+                          const trig = typeof kc === "object" && kc.triggered;
+                          return `<span class="mono-tag ${trig ? "tag-crimson" : ""}">${trig ? `${_ico("x", 12)} Triggered: ` : ""}${_esc(ctx, txt)}</span>`;
+                        }).join("")}
+                      </div>
+                    </div>` : ""}
+                  ${falsifying.length ? `
+                    <div class="kt-conflict-box mt-12">
+                      <strong>Falsifying Evidence:</strong> ${falsifying.map((f) => _esc(ctx, f.claim)).join(" · ")}
+                    </div>` : ""}
+                </div>
+              </details>
             </article>
           `;
         }).join("")}
       </div>
     `;
 
+    host.querySelectorAll("[data-grv-details]").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        const id = det.dataset.grvDetails;
+        if (!id) return;
+        if (det.open) openGraveyardIds.add(id);
+        else openGraveyardIds.delete(id);
+      });
+    });
     host.querySelectorAll("[data-grv-inspect]").forEach((btn) => {
       btn.addEventListener("click", () => openOpportunityDrawer(ctx, btn.dataset.grvInspect, callbacks));
     });

@@ -1,6 +1,53 @@
 (function (root) {
   "use strict";
 
+  const openDrawerKeys = new Set();
+  const userToggledDrawerKeys = new Set();
+
+  function ico(name, size = 13) {
+    return root.AiboIcons?.svg?.(name, { size }) || "";
+  }
+
+  const HUMAN_LABEL_MAP = {
+    SAFE_TARGET: "Target Surplus",
+    LIVING_FLOOR: "Living Floor",
+    OP_ALIVE_ONLY: "Ops-Only Break-Even",
+    BELOW_OP: "Below Break-Even",
+    DEFICIT: "Deficit",
+    MARGIN_OR_VOLUME_WATCH: "Margin / Volume Watch",
+    STRONG_CONTENDER: "Strong Contender",
+    SOLID_DESK_VERIFIED: "Desk Verified",
+    NEEDS_PRICE_PROOF: "Needs Price Proof",
+    LOCK_READY: "Lock Ready",
+    SPEC_CONFIRMED: "Spec Confirmed",
+    KILL_STAGE2_OOL: "Out of Limits",
+    KILL_HARD: "Auto-Killed",
+    FIELD_NOTE: "Field Note",
+    VENDOR_QUOTE: "Vendor Quote",
+    TECHNICAL: "Technical",
+    OBJECTION: "Objection",
+    DECISION: "Decision",
+    RAW_MATERIAL: "Raw Material",
+    COMPONENT: "Component",
+    EQUIPMENT: "Equipment",
+    WORKING_CAPITAL: "Working Capital"
+  };
+
+  function humanizeToken(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "—";
+    const upper = s.toUpperCase();
+    if (HUMAN_LABEL_MAP[s]) return HUMAN_LABEL_MAP[s];
+    if (HUMAN_LABEL_MAP[upper]) return HUMAN_LABEL_MAP[upper];
+    if (/^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+$/.test(s)) {
+      return s
+        .toLowerCase()
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (m) => m.toUpperCase());
+    }
+    return s;
+  }
+
   function renderIdeaDetail(ctx, ideaId) {
     const host = document.getElementById("ideaDetailRoot");
     if (!host) return;
@@ -9,9 +56,9 @@
     if (!item) {
       host.innerHTML = `
         <div class="panel">
-          <h1>IDEA_NOT_FOUND</h1>
+          <h1>Idea Not Found</h1>
           <p class="panel-sub">Candidate ID <code>${ctx.escapeHtml(ideaId || "")}</code> does not exist in SQLite.</p>
-          <a class="btn btn-primary mono mt-12" href="#/ideas">← BACK TO IDEA ATLAS</a>
+          <a class="btn btn-primary mono mt-12" href="#/ideas">← Back to Idea Atlas</a>
         </div>`;
       return;
     }
@@ -52,7 +99,7 @@
       : "K?";
     const suspectTone = suspect?.confidence === "high" ? "tag-crimson" : "tag-amber";
     const suspectPillHtml = suspect
-      ? `<span class="mono-tag suspect-badge ${suspectTone}" title="${ctx.escapeHtml(suspect.reason || "Flagged by local Gemma 4 K1/K3/K4 pre-screener")}">⚠ GEMMA4 ${ctx.escapeHtml(suspectCodes)} SUSPECT</span>`
+      ? `<span class="mono-tag suspect-badge ${suspectTone}" title="${ctx.escapeHtml(suspect.reason || "Flagged by local Gemma 4 K1/K3/K4 pre-screener")}">${ico("alert", 12)} GEMMA4 ${ctx.escapeHtml(suspectCodes)} SUSPECT</span>`
       : "";
     const buyerResolved = typeof ctx.resolveTargetBuyer === "function"
       ? ctx.resolveTargetBuyer(c)
@@ -86,12 +133,12 @@
       const rid = rec ? rec.id : item.resourceId;
       const cnt = rec ? Number(rec.dependentCount || 1) : 1;
       const tone = cnt >= 3 ? "tag-emerald" : cnt === 2 ? "tag-cyan" : "";
-      return `<a class="mono-tag dep-count-badge ${tone}" href="#/resources/${encodeURIComponent(rid)}" title="Inspect cross-project dependencies in Resource Repository">USED BY ${cnt} ${cnt === 1 ? "PROJECT" : "PROJECTS"}</a>`;
+      return `<a class="mono-tag dep-count-badge ${tone}" href="#/resources/${encodeURIComponent(rid)}" title="Inspect cross-project dependencies in Resource Repository">Shared: ${cnt} ${cnt === 1 ? "project" : "projects"}</a>`;
     };
     const renderSrcCell = (item) => {
       const safeHref = ctx.safeUrl(item.sourceUrl || "");
       return safeHref
-        ? `<a class="mono-tag tag-cyan" href="${ctx.escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">SRC ↗</a>`
+        ? `<a class="mono-tag tag-cyan" href="${ctx.escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">Source ↗</a>`
         : `<span class="mono-dim">—</span>`;
     };
 
@@ -103,20 +150,20 @@
     const fmtSignedDelta = (n) => (n >= 0 ? `+${ctx.formatCurrency(n)}` : ctx.formatCurrency(n));
 
     let expStatusCls = "tag-cyan";
-    let expStatusText = "LEGACY_AGGREGATE_FALLBACK";
+    let expStatusText = "Aggregate Economics";
     if (bdRec.status === "RECONCILED") {
       expStatusCls = "tag-emerald";
-      expStatusText = `ITEMIZED_RECONCILED (${breakdown.totalItemCount} items)`;
+      expStatusText = `Itemized & Reconciled (${breakdown.totalItemCount} items)`;
     } else if (bdRec.status === "DELTA_WARN") {
       expStatusCls = "tag-amber";
       const dParts = [];
       if (bdRec.capexExceedsWarn) dParts.push(`CapEx ${fmtSignedDelta(bdRec.capexDelta)}`);
       if (bdRec.bomExceedsWarn) dParts.push(`BoM ${fmtSignedDelta(bdRec.bomDelta)}`);
       if (bdRec.workingCapitalExceedsWarn) dParts.push(`WC ${fmtSignedDelta(bdRec.workingCapitalDelta)}`);
-      expStatusText = `ITEMIZED_DELTA (${dParts.join(" · ") || "Check Totals"})`;
+      expStatusText = `Itemized Delta (${dParts.join(" · ") || "Check Totals"})`;
     } else if (bdRec.status === "PARTIAL_ITEMIZED") {
       expStatusCls = "tag-cyan";
-      expStatusText = `PARTIAL_ITEMIZED (${breakdown.totalItemCount} items)`;
+      expStatusText = `Partially Itemized (${breakdown.totalItemCount} items)`;
     }
 
     const capexPanelBody = bdCap.isItemized
@@ -125,14 +172,14 @@
           <table class="data-table expense-table">
             <thead>
               <tr>
-                <th scope="col">EQUIPMENT / TOOLING &amp; SPEC</th>
-                <th scope="col">CATEGORY</th>
-                <th scope="col">QTY</th>
-                <th scope="col">UNIT COST (${curSym})</th>
-                <th scope="col">LINE TOTAL (${curSym})</th>
-                <th scope="col">SALVAGE / OTS</th>
-                <th scope="col">SHARED ACROSS PROJECTS</th>
-                <th scope="col">SRC</th>
+                <th scope="col">Equipment / Tooling &amp; Spec</th>
+                <th scope="col">Category</th>
+                <th scope="col">Qty</th>
+                <th scope="col">Unit Cost (${curSym})</th>
+                <th scope="col">Line Total (${curSym})</th>
+                <th scope="col">Salvage / OTS</th>
+                <th scope="col">Shared Across Projects</th>
+                <th scope="col">Source</th>
               </tr>
             </thead>
             <tbody>
@@ -140,14 +187,14 @@
                 .map(
                   (it) => `
                 <tr>
-                  <td data-label="EQUIPMENT"><strong>${ctx.escapeHtml(it.name)}</strong>${it.spec ? `<div class="task-sub">${ctx.escapeHtml(it.spec)}</div>` : ""}${it.notes ? `<div class="task-sub">${ctx.escapeHtml(it.notes)}</div>` : ""}</td>
-                  <td data-label="CATEGORY"><span class="mono-tag tag-amber">${ctx.escapeHtml(String(it.category || "equipment").toUpperCase())}</span></td>
-                  <td data-label="QTY" class="mono">${it.qty} ${ctx.escapeHtml(it.unit || "unit")}</td>
-                  <td data-label="UNIT_COST" class="mono">${ctx.formatCurrency(it.unitCost)}</td>
-                  <td data-label="LINE_TOTAL" class="mono"><strong>${ctx.formatCurrency(it.lineTotal)}</strong></td>
-                  <td data-label="SALVAGE_OTS" class="mono">${it.salvagePct}% · ${it.isOts ? "OTS" : "CUSTOM"}</td>
-                  <td data-label="SHARED">${renderSharedPill(it)}</td>
-                  <td data-label="SRC">${renderSrcCell(it)}</td>
+                  <td data-label="Equipment"><strong>${ctx.escapeHtml(it.name)}</strong>${it.spec ? `<div class="task-sub">${ctx.escapeHtml(it.spec)}</div>` : ""}${it.notes ? `<div class="task-sub">${ctx.escapeHtml(it.notes)}</div>` : ""}</td>
+                  <td data-label="Category"><span class="mono-tag tag-amber">${ctx.escapeHtml(humanizeToken(it.category || "equipment"))}</span></td>
+                  <td data-label="Qty" class="mono">${it.qty} ${ctx.escapeHtml(it.unit || "unit")}</td>
+                  <td data-label="Unit Cost" class="mono">${ctx.formatCurrency(it.unitCost)}</td>
+                  <td data-label="Line Total" class="mono"><strong>${ctx.formatCurrency(it.lineTotal)}</strong></td>
+                  <td data-label="Salvage / OTS" class="mono">${it.salvagePct}% · ${it.isOts ? "OTS" : "Custom"}</td>
+                  <td data-label="Shared">${renderSharedPill(it)}</td>
+                  <td data-label="Source">${renderSrcCell(it)}</td>
                 </tr>`
                 )
                 .join("")}
@@ -157,9 +204,9 @@
       : `<div class="legacy-fallback-banner mt-8">
           <div>
             <strong>Aggregate CapEx: ${ctx.formatCurrency(bdCap.econCapex)}</strong>
-            <div class="task-sub">Using aggregate <code>econ.capex</code> until itemized Gate 1–2 equipment &amp; tooling lines are added.</div>
+            <div class="task-sub">Using Baseline CapEx until itemized Gate 1–2 equipment &amp; tooling lines are added.</div>
           </div>
-          <span class="mono-tag">SALVAGE EST: ${ctx.formatCurrency(bdCap.salvageable)}</span>
+          <span class="mono-tag">Salvage Est: ${ctx.formatCurrency(bdCap.salvageable)}</span>
         </div>`;
 
     const targetMoUnits = Number(bdBom.targetMonthlyUnits || 0);
@@ -169,14 +216,14 @@
           <table class="data-table expense-table">
             <thead>
               <tr>
-                <th scope="col">RAW MATERIAL / COMPONENT &amp; SPEC</th>
-                <th scope="col">CATEGORY</th>
-                <th scope="col">QTY / UNIT</th>
-                <th scope="col">UNIT COST (${curSym})</th>
-                <th scope="col">PER-UNIT TOTAL (${curSym})</th>
-                <th scope="col">MONTHLY @ ${targetMoUnits} u/mo</th>
-                <th scope="col">SHARED ACROSS PROJECTS</th>
-                <th scope="col">SRC</th>
+                <th scope="col">Raw Material / Component &amp; Spec</th>
+                <th scope="col">Category</th>
+                <th scope="col">Qty / Unit</th>
+                <th scope="col">Unit Cost (${curSym})</th>
+                <th scope="col">Per-Unit Total (${curSym})</th>
+                <th scope="col">Monthly @ ${targetMoUnits} u/mo</th>
+                <th scope="col">Shared Across Projects</th>
+                <th scope="col">Source</th>
               </tr>
             </thead>
             <tbody>
@@ -187,14 +234,14 @@
                   const moSpend = Math.round(Number(it.lineTotal || 0) * targetMoUnits);
                   return `
                 <tr>
-                  <td data-label="ITEM"><strong>${ctx.escapeHtml(it.name)}</strong>${it.spec ? `<div class="task-sub">${ctx.escapeHtml(it.spec)}</div>` : ""}${it.notes ? `<div class="task-sub">${ctx.escapeHtml(it.notes)}</div>` : ""}</td>
-                  <td data-label="CATEGORY"><span class="mono-tag ${catCls}">${ctx.escapeHtml(catUpper)}</span></td>
-                  <td data-label="QTY_UNIT" class="mono">${it.qty} ${ctx.escapeHtml(it.unit || "pcs")}</td>
-                  <td data-label="UNIT_COST" class="mono">${ctx.formatCurrency(it.unitCost)}</td>
-                  <td data-label="PER_UNIT_TOTAL" class="mono"><strong>${ctx.formatCurrency(it.lineTotal)}</strong></td>
-                  <td data-label="MONTHLY" class="mono">${ctx.formatCurrency(moSpend)}</td>
-                  <td data-label="SHARED">${renderSharedPill(it)}</td>
-                  <td data-label="SRC">${renderSrcCell(it)}</td>
+                  <td data-label="Item"><strong>${ctx.escapeHtml(it.name)}</strong>${it.spec ? `<div class="task-sub">${ctx.escapeHtml(it.spec)}</div>` : ""}${it.notes ? `<div class="task-sub">${ctx.escapeHtml(it.notes)}</div>` : ""}</td>
+                  <td data-label="Category"><span class="mono-tag ${catCls}">${ctx.escapeHtml(humanizeToken(catUpper))}</span></td>
+                  <td data-label="Qty / Unit" class="mono">${it.qty} ${ctx.escapeHtml(it.unit || "pcs")}</td>
+                  <td data-label="Unit Cost" class="mono">${ctx.formatCurrency(it.unitCost)}</td>
+                  <td data-label="Per-Unit Total" class="mono"><strong>${ctx.formatCurrency(it.lineTotal)}</strong></td>
+                  <td data-label="Monthly" class="mono">${ctx.formatCurrency(moSpend)}</td>
+                  <td data-label="Shared">${renderSharedPill(it)}</td>
+                  <td data-label="Source">${renderSrcCell(it)}</td>
                 </tr>`;
                 })
                 .join("")}
@@ -204,13 +251,13 @@
                 <td colspan="4" class="mono">Raw Materials Subtotal</td>
                 <td class="mono"><strong>${ctx.formatCurrency(bdBom.rawMaterialTotal)}</strong></td>
                 <td class="mono">${ctx.formatCurrency(Math.round(bdBom.rawMaterialTotal * targetMoUnits))}</td>
-                <td colspan="2" class="mono-dim">Category: raw_material</td>
+                <td colspan="2" class="mono-dim">Category: Raw Material</td>
               </tr>
               <tr>
                 <td colspan="4" class="mono">Components Subtotal</td>
                 <td class="mono"><strong>${ctx.formatCurrency(bdBom.componentTotal)}</strong></td>
                 <td class="mono">${ctx.formatCurrency(Math.round(bdBom.componentTotal * targetMoUnits))}</td>
-                <td colspan="2" class="mono-dim">Category: component</td>
+                <td colspan="2" class="mono-dim">Category: Component</td>
               </tr>
               <tr>
                 <td colspan="4" class="mono">Outsourced Mfg (PCBA / Machining / Assembly)</td>
@@ -234,7 +281,7 @@
                 <td colspan="4" class="mono"><strong>Total Variable Cost / Unit</strong></td>
                 <td class="mono"><strong>${ctx.formatCurrency(bdBom.variableCost)}</strong></td>
                 <td class="mono"><strong>${ctx.formatCurrency(bdBom.monthlyVariableSpend)}</strong></td>
-                <td colspan="2" class="mono">econ.landedBom ${ctx.formatCurrency(bdBom.econLandedBom)} (${fmtSignedDelta(bdBom.bomDelta)} delta)</td>
+                <td colspan="2" class="mono">Baseline BoM ${ctx.formatCurrency(bdBom.econLandedBom)} (${fmtSignedDelta(bdBom.bomDelta)} delta)</td>
               </tr>
             </tfoot>
           </table>
@@ -242,9 +289,9 @@
       : `<div class="legacy-fallback-banner mt-8">
           <div>
             <strong>Aggregate Landed BoM: ${ctx.formatCurrency(bdBom.econLandedBom)}/unit + Mfg ${ctx.formatCurrency(bdBom.outsourcedMfg)} + Pkg ${ctx.formatCurrency(bdBom.pkgShip)} + Scrap ${bdBom.scrapPct}% → Variable Cost ${ctx.formatCurrency(bdBom.variableCost)}/unit</strong>
-            <div class="task-sub">Using aggregate <code>econ.landedBom</code> until itemized raw materials &amp; components are added.</div>
+            <div class="task-sub">Using Baseline BoM until itemized raw materials &amp; components are added.</div>
           </div>
-          <span class="mono-tag">MONTHLY BoM: ${ctx.formatCurrency(bdBom.monthlyBomRunRate)}</span>
+          <span class="mono-tag">Monthly BoM: ${ctx.formatCurrency(bdBom.monthlyBomRunRate)}</span>
         </div>`;
 
     const wcPanelBody = bdWc.isItemized
@@ -253,14 +300,14 @@
           <table class="data-table expense-table">
             <thead>
               <tr>
-                <th scope="col">BUFFER / INVENTORY LOT &amp; SPEC</th>
-                <th scope="col">CATEGORY</th>
-                <th scope="col">QTY</th>
-                <th scope="col">UNIT COST (${curSym})</th>
-                <th scope="col">LINE TOTAL (${curSym})</th>
-                <th scope="col">SALVAGE / OTS</th>
-                <th scope="col">SHARED ACROSS PROJECTS</th>
-                <th scope="col">SRC</th>
+                <th scope="col">Buffer / Inventory Lot &amp; Spec</th>
+                <th scope="col">Category</th>
+                <th scope="col">Qty</th>
+                <th scope="col">Unit Cost (${curSym})</th>
+                <th scope="col">Line Total (${curSym})</th>
+                <th scope="col">Salvage / OTS</th>
+                <th scope="col">Shared Across Projects</th>
+                <th scope="col">Source</th>
               </tr>
             </thead>
             <tbody>
@@ -268,14 +315,14 @@
                 .map(
                   (it) => `
                 <tr>
-                  <td data-label="BUFFER"><strong>${ctx.escapeHtml(it.name)}</strong>${it.spec ? `<div class="task-sub">${ctx.escapeHtml(it.spec)}</div>` : ""}${it.notes ? `<div class="task-sub">${ctx.escapeHtml(it.notes)}</div>` : ""}</td>
-                  <td data-label="CATEGORY"><span class="mono-tag tag-meta">WORKING_CAPITAL</span></td>
-                  <td data-label="QTY" class="mono">${it.qty} ${ctx.escapeHtml(it.unit || "lot")}</td>
-                  <td data-label="UNIT_COST" class="mono">${ctx.formatCurrency(it.unitCost)}</td>
-                  <td data-label="LINE_TOTAL" class="mono"><strong>${ctx.formatCurrency(it.lineTotal)}</strong></td>
-                  <td data-label="SALVAGE" class="mono">${it.salvagePct}%</td>
-                  <td data-label="SHARED">${renderSharedPill(it)}</td>
-                  <td data-label="SRC">${renderSrcCell(it)}</td>
+                  <td data-label="Buffer"><strong>${ctx.escapeHtml(it.name)}</strong>${it.spec ? `<div class="task-sub">${ctx.escapeHtml(it.spec)}</div>` : ""}${it.notes ? `<div class="task-sub">${ctx.escapeHtml(it.notes)}</div>` : ""}</td>
+                  <td data-label="Category"><span class="mono-tag tag-meta">Working Capital</span></td>
+                  <td data-label="Qty" class="mono">${it.qty} ${ctx.escapeHtml(it.unit || "lot")}</td>
+                  <td data-label="Unit Cost" class="mono">${ctx.formatCurrency(it.unitCost)}</td>
+                  <td data-label="Line Total" class="mono"><strong>${ctx.formatCurrency(it.lineTotal)}</strong></td>
+                  <td data-label="Salvage" class="mono">${it.salvagePct}%</td>
+                  <td data-label="Shared">${renderSharedPill(it)}</td>
+                  <td data-label="Source">${renderSrcCell(it)}</td>
                 </tr>`
                 )
                 .join("")}
@@ -287,7 +334,7 @@
             <strong>Aggregate Initial Inventory / Working Capital Reserve: ${ctx.formatCurrency(bdWc.econInitialInventory)}</strong>
             <div class="task-sub">Total Capital at Risk (CAR = CapEx + Working Capital): ${ctx.formatCurrency(bdWc.totalCapitalAtRisk)} · Recoverable (${bdWc.liquidationPct}%): ${ctx.formatCurrency(bdWc.recoverable)} · Max Unrecoverable Loss: ${ctx.formatCurrency(bdWc.maxUnrecoverableLoss)}.</div>
           </div>
-          <span class="mono-tag">LIQ ${bdWc.liquidationPct}%</span>
+          <span class="mono-tag">Liquidation ${bdWc.liquidationPct}%</span>
         </div>`;
     const cons = ev.conservative || heur.conservative || {};
     const semClusters = ctx.meta?.taxonomy?.semanticClusters || [];
@@ -300,11 +347,11 @@
 
     const supplyOptions = entities
       .filter((e) => ["Supplier", "Vendor", "Distributor"].includes(e.role))
-      .map((e) => `<option value="${ctx.escapeHtml(e.id)}" data-role="${ctx.escapeHtml((e.role || "supplier").toLowerCase())}">[${ctx.escapeHtml((e.role || "SUPPLIER").toUpperCase())}] ${ctx.escapeHtml(e.name)}</option>`)
+      .map((e) => `<option value="${ctx.escapeHtml(e.id)}" data-role="${ctx.escapeHtml((e.role || "supplier").toLowerCase())}">[${ctx.escapeHtml(e.role || "Supplier")}] ${ctx.escapeHtml(e.name)}</option>`)
       .join("");
     const buyerOptions = entities
       .filter((e) => ["Buyer", "Integrator"].includes(e.role))
-      .map((e) => `<option value="${ctx.escapeHtml(e.id)}" data-role="${ctx.escapeHtml((e.role || "buyer").toLowerCase())}">[${ctx.escapeHtml((e.role || "BUYER").toUpperCase())}] ${ctx.escapeHtml(e.name)}</option>`)
+      .map((e) => `<option value="${ctx.escapeHtml(e.id)}" data-role="${ctx.escapeHtml((e.role || "buyer").toLowerCase())}">[${ctx.escapeHtml(e.role || "Buyer")}] ${ctx.escapeHtml(e.name)}</option>`)
       .join("");
 
     const rStatus = c.reviewStatus || "inbox";
@@ -335,45 +382,51 @@
                   <strong>${ctx.escapeHtml(ent.name)}</strong>
                   <div class="task-sub">${ctx.escapeHtml(ent.productOrReq || lk.roleNote || "")}</div>
                 </td>
-                <td><span class="mono-tag">${ctx.escapeHtml((ent.role || "Supplier").toUpperCase())}</span></td>
+                <td><span class="mono-tag">${ctx.escapeHtml(ent.role || "Supplier")}</span></td>
                 <td class="mono">${ctx.escapeHtml(ent.moqQty || "—")}<div class="task-sub">${ctx.escapeHtml(ent.priceBand || "—")}</div></td>
                 <td class="mono">${ent.leadTimeDays || "—"}d</td>
                 <td class="mono"><span class="mono-tag tag-cyan">${score}/100</span></td>
                 <td>
-                  <button type="button" class="btn btn-sm btn-ghost mono" data-det-edit-ent="${ctx.escapeHtml(ent.id)}">EDIT</button>
-                  <button type="button" class="btn btn-sm btn-danger mono" data-det-unlink="${ctx.escapeHtml(ent.id)}" data-rel="${ctx.escapeHtml(lk.relation)}">✕</button>
+                  <button type="button" class="btn btn-sm btn-ghost mono" data-det-edit-ent="${ctx.escapeHtml(ent.id)}">Edit</button>
+                  <button type="button" class="btn btn-sm btn-row-danger mono" data-det-unlink="${ctx.escapeHtml(ent.id)}" data-rel="${ctx.escapeHtml(lk.relation)}" aria-label="Unlink supplier" title="Click twice to unlink">${ico("x", 12)}</button>
                 </td>
               </tr>`;
           })
           .join("")
-      : `<tr><td colspan="6" class="mono-dim">NO_LINKED_SUPPLIERS // LINK ONE BELOW OR ADD NEW IN ECOSYSTEM</td></tr>`;
+      : `<tr><td colspan="6" class="mono-dim">No linked suppliers yet — link one below or add a new supplier in Ecosystem.</td></tr>`;
 
     const buyerRows = buyerLinks.length
       ? buyerLinks
           .map((lk) => {
             const ent = entityById.get(lk.entityId);
             if (!ent) return "";
-            const mtOk = window.VentureEngine.isMomTestVerified(ent);
-            const entStatus = ent.status || "Not Sent";
-            const claimsPain = entStatus === "Pain Confirmed" || entStatus === "Spec & Price Confirmed";
-            const badge = entStatus === "Pilot / LOI" ? "LOI" : mtOk ? "MOM ✓" : claimsPain ? "SOFT_COMPLIMENT" : entStatus.toUpperCase();
+            const outCls = (window.VentureEngine && typeof window.VentureEngine.classifyBuyerOutreach === "function")
+              ? window.VentureEngine.classifyBuyerOutreach(ent)
+              : { isVerified: window.VentureEngine.isMomTestVerified(ent), isSoftCompliment: false, status: ent.status || "Not Sent", badgeLabel: ent.status || "Not Sent" };
+            const badgeHtml = outCls.status === "Pilot / LOI"
+              ? "LOI"
+              : outCls.isVerified
+                ? `Mom-Verified ${ico("check", 12)}`
+                : outCls.isSoftCompliment
+                  ? "Unverified Praise"
+                  : ctx.escapeHtml(outCls.status);
             return `
               <tr>
                 <td>
                   <strong>${ctx.escapeHtml(ent.name)}</strong>
                   <div class="task-sub">${ctx.escapeHtml(ent.location || "")} · ${ctx.escapeHtml(ent.productOrReq || lk.roleNote || "")}</div>
                 </td>
-                <td><span class="mono-tag">${ctx.escapeHtml((ent.role || "Buyer").toUpperCase())}</span></td>
-                <td><span class="mono-tag ${mtOk || entStatus === "Pilot / LOI" ? "tag-emerald" : claimsPain ? "tag-amber" : ""}">${ctx.escapeHtml(badge)}</span></td>
+                <td><span class="mono-tag">${ctx.escapeHtml(ent.role || "Buyer")}</span></td>
+                <td><span class="mono-tag ${outCls.isVerified ? "tag-emerald" : outCls.isSoftCompliment ? "tag-amber" : ""}">${badgeHtml}</span></td>
                 <td class="mono">${ent.budgetSignal > 0 ? ctx.formatCurrency(ent.budgetSignal) : ctx.escapeHtml(ent.priceBand || "—")}</td>
                 <td>
-                  <button type="button" class="btn btn-sm btn-ghost mono" data-det-edit-ent="${ctx.escapeHtml(ent.id)}">LOG</button>
-                  <button type="button" class="btn btn-sm btn-danger mono" data-det-unlink="${ctx.escapeHtml(ent.id)}" data-rel="${ctx.escapeHtml(lk.relation)}">✕</button>
+                  <button type="button" class="btn btn-sm btn-ghost mono" data-det-edit-ent="${ctx.escapeHtml(ent.id)}">Log</button>
+                  <button type="button" class="btn btn-sm btn-row-danger mono" data-det-unlink="${ctx.escapeHtml(ent.id)}" data-rel="${ctx.escapeHtml(lk.relation)}" aria-label="Unlink buyer" title="Click twice to unlink">${ico("x", 12)}</button>
                 </td>
               </tr>`;
           })
           .join("")
-      : `<tr><td colspan="5" class="mono-dim">NO_LINKED_BUYERS // LINK OR CREATE A BUYER / INTEGRATOR BELOW</td></tr>`;
+      : `<tr><td colspan="5" class="mono-dim">No linked buyers yet — link or create a buyer or integrator below.</td></tr>`;
 
     const seqHtml = seq.length
       ? seq
@@ -382,7 +435,7 @@
             return `
               <div class="seq-step-card">
                 <div class="seq-step-head mono">
-                  <span class="mono-tag tag-cyan">STEP ${String(s.step).padStart(2, "0")}</span>
+                  <span class="mono-tag tag-cyan">Step ${String(s.step).padStart(2, "0")}</span>
                   <span>${ctx.escapeHtml(s.partyRole || "")}</span>
                 </div>
                 <div class="seq-step-title">${ctx.escapeHtml(s.phase || "")}</div>
@@ -395,7 +448,7 @@
               </div>`;
           })
           .join("")
-      : `<p class="mono-dim">NO_SEQUENCE_DEFINED</p>`;
+      : `<p class="mono-dim">No integration sequence defined yet.</p>`;
 
     const notesHtml = notes.length
       ? notes
@@ -403,15 +456,15 @@
             (n) => `
           <div class="note-card">
             <div class="note-head">
-              <span class="mono-tag tag-cyan">${ctx.escapeHtml(n.category || "FIELD_NOTE")}</span>
+              <span class="mono-tag tag-cyan">${ctx.escapeHtml(humanizeToken(n.category || "FIELD_NOTE"))}</span>
               <span class="mono-dim">${ctx.escapeHtml((n.createdAt || "").replace("T", " ").slice(0, 19))}</span>
-              <button type="button" class="btn btn-sm btn-danger mono" data-del-note="${ctx.escapeHtml(n.id)}">✕</button>
+              <button type="button" class="btn btn-sm btn-row-danger mono" data-del-note="${ctx.escapeHtml(n.id)}" aria-label="Delete note" title="Click twice to delete">${ico("x", 12)}</button>
             </div>
             <div class="note-body">${ctx.escapeHtml(n.body)}</div>
           </div>`
           )
           .join("")
-      : `<p class="mono-dim">NO_NOTES_YET // ADD YOUR CALL NOTES, VENDOR QUOTES, OR TECH DECISIONS ABOVE.</p>`;
+      : `<p class="mono-dim">No notes yet — add your call notes, vendor quotes, or technical decisions above.</p>`;
 
     const sourcesHtml = sources.length
       ? `<ul class="sources-list">${sources
@@ -425,41 +478,43 @@
             return `<li><span>${ctx.escapeHtml(String(label || src))}</span></li>`;
           })
           .join("")}</ul>`
-      : `<p class="mono-dim">NO_VERIFICATION_SOURCES_LOGGED</p>`;
+      : `<p class="mono-dim">No verification sources logged yet.</p>`;
 
     const oolBannerHtml = isOutOfLimits
       ? `<div class="ool-banner mt-12" role="status">
           <div class="ool-banner-head">
-            <span class="mono-tag tag-crimson">OUT_OF_LIMITS</span>
+            <span class="mono-tag tag-crimson">Out of Limits</span>
             <strong>Classified outside Phase-1 constraints (${limitReasons.length} ${limitReasons.length === 1 ? "reason" : "reasons"})</strong>
           </div>
           <div class="chip-grid mt-8">
             ${limitReasons
               .map((reason) => {
                 const desc = reasonDescriptions[reason] || "";
-                return `<span class="mono-tag tag-crimson" title="${ctx.escapeHtml(desc)}">${ctx.escapeHtml(reason)}${desc ? ` · ${ctx.escapeHtml(desc)}` : ""}</span>`;
+                return `<span class="mono-tag tag-crimson" title="${ctx.escapeHtml(desc)}">${ctx.escapeHtml(humanizeToken(reason))}${desc ? ` · ${ctx.escapeHtml(desc)}` : ""}</span>`;
               })
               .join("")}
           </div>
         </div>`
       : "";
 
+    const suspectConfRaw = String(suspect?.confidence || "medium").trim();
+    const suspectConfLabel = suspectConfRaw ? suspectConfRaw.charAt(0).toUpperCase() + suspectConfRaw.slice(1).toLowerCase() : "Medium";
     const suspectBannerHtml = suspect
       ? `<div class="suspect-banner ${suspect?.confidence === "high" ? "is-high" : "is-med"} mt-12" role="status">
           <div class="suspect-banner-head">
-            <span class="mono-tag suspect-badge ${suspectTone}">⚠ GEMMA4 ${ctx.escapeHtml(suspectCodes)} SUSPECT (${ctx.escapeHtml(String(suspect.confidence || "medium").toUpperCase())})</span>
+            <span class="mono-tag suspect-badge ${suspectTone}">${ico("alert", 13)} Flagged for Review · ${ctx.escapeHtml(humanizeToken(suspectCodes))} (${ctx.escapeHtml(suspectConfLabel)})</span>
             <span class="suspect-banner-reason">${ctx.escapeHtml(suspect.reason || "Flagged during offline K1/K3/K4 pre-screening for founder review.")}</span>
           </div>
         </div>`
       : "";
 
-    const renderList = (arr) => (arr && arr.length ? arr : ["Not specified"]).map((x) => `<li>${ctx.escapeHtml(x)}</li>`).join("");
+    const renderList = (arr) => (arr && arr.length ? arr : ["—"]).map((x) => `<li>${ctx.escapeHtml(x)}</li>`).join("");
     const renderWorkflow = (wf) => {
       if (Array.isArray(wf) && wf.length) {
         return `<ol class="workflow-steps">${wf.map((x) => `<li>${ctx.escapeHtml(x)}</li>`).join("")}</ol>`;
       }
       const txt = String(wf || "").trim();
-      if (!txt) return `<p class="exec-brief-prose">Not specified</p>`;
+      if (!txt) return "";
       const lines = txt.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       if (lines.length > 1) {
         return `<ol class="workflow-steps">${lines.map((x) => `<li>${ctx.escapeHtml(x)}</li>`).join("")}</ol>`;
@@ -467,25 +522,68 @@
       return `<p class="exec-brief-prose">${ctx.escapeHtml(txt)}</p>`;
     };
 
-    const problemPrimary = (d.problemSolved || c.demandSupply || c.whatItIs || "Not specified").trim();
+    const normCmp = (v) => String(v || "").trim().toLowerCase();
+    const titleNorm = normCmp(c.name);
+    const rawProblem = (d.problemSolved || c.demandSupply || "").trim();
     const demandExtra = (c.demandSupply && d.problemSolved && !d.problemSolved.includes(c.demandSupply))
       ? c.demandSupply.trim()
       : "";
-    const whatItIsText = (c.whatItIs || "").trim();
-    const solDetailText = (d.solutionDetail && d.solutionDetail.trim() !== whatItIsText)
+    const whatItIsRaw = (c.whatItIs || "").trim();
+    const whatItIsText = whatItIsRaw && normCmp(whatItIsRaw) !== titleNorm ? whatItIsRaw : "";
+    const solDetailText = (d.solutionDetail && normCmp(d.solutionDetail) !== normCmp(whatItIsRaw) && normCmp(d.solutionDetail) !== titleNorm)
       ? d.solutionDetail.trim()
       : "";
-    const physicalFormText = (d.physicalForm || whatItIsText || "Not specified").trim();
-    const replacesText = (d.replaces || c.competitors || "Not specified").trim();
+    const physicalFormText = (d.physicalForm && normCmp(d.physicalForm) !== titleNorm && normCmp(d.physicalForm) !== normCmp(whatItIsRaw))
+      ? d.physicalForm.trim()
+      : "";
+    const workflowHtml = renderWorkflow(d.customerWorkflow);
+    const hasBuyer = Boolean(buyerResolved.text && normCmp(buyerResolved.text) !== "not specified");
+    const replacesText = (d.replaces || c.competitors || "").trim();
     const competitorsExtra = (c.competitors && d.replaces && c.competitors.trim() !== d.replaces.trim())
       ? c.competitors.trim()
       : "";
+    const moatText = (c.moat || "").trim();
+    const sraText = (c.sra || "").trim();
+    const riskCatchText = (c.riskCatch || "").trim();
+
+    const missingDossierFields = [];
+    if (!rawProblem) missingDossierFields.push("Problem");
+    if (!whatItIsText && !solDetailText) missingDossierFields.push("Solution");
+    if (!physicalFormText) missingDossierFields.push("Physical Form");
+    if (!workflowHtml) missingDossierFields.push("Buyer Workflow");
+    if (!hasBuyer) missingDossierFields.push("Target Buyer");
+    if (!replacesText) missingDossierFields.push("What It Replaces");
+    if (!moatText) missingDossierFields.push("Defensibility & Moat");
+    if (!sraText) missingDossierFields.push("Single Riskiest Assumption");
+    if (!riskCatchText) missingDossierFields.push("Go-to-Market Risk");
+
+    const completeDossierLinkHtml = missingDossierFields.length
+      ? `<button type="button" class="btn-link mono" id="detCompleteDossierBtn" title="Missing: ${ctx.escapeHtml(missingDossierFields.join(", "))}">Complete missing dossier fields (${missingDossierFields.length}) →</button>`
+      : "";
+
+    const metaCardsHtml = [
+      hasBuyer
+        ? `<div class="kv-box"><span class="kv-k">Target Buyer</span><div class="exec-brief-prose">${buyerDisplayHtml}</div></div>`
+        : "",
+      replacesText
+        ? `<div class="kv-box"><span class="kv-k">What It Replaces</span><div class="exec-brief-prose">${ctx.escapeHtml(replacesText)}</div>${competitorsExtra ? `<p class="narrative-sub-note"><strong>Incumbents / Competitors:</strong> ${ctx.escapeHtml(competitorsExtra)}</p>` : ""}</div>`
+        : "",
+      moatText
+        ? `<div class="kv-box"><span class="kv-k">Defensibility &amp; Moat</span><div class="exec-brief-prose">${ctx.escapeHtml(moatText)}</div></div>`
+        : "",
+      sraText
+        ? `<div class="kv-box sra-box"><span class="kv-k">Single Riskiest Assumption (SRA)</span><div class="exec-brief-prose">${ctx.escapeHtml(sraText)}</div></div>`
+        : "",
+      riskCatchText
+        ? `<div class="kv-box"><span class="kv-k">Key Catch / Go-to-Market Risk</span><div class="exec-brief-prose">${ctx.escapeHtml(riskCatchText)}</div></div>`
+        : ""
+    ].filter(Boolean).join("");
 
     const heurRowsHtml = (heur.breakdown || []).map((row) => {
       const pctStored = row.max > 0 ? Math.min(100, Math.round((row.stored / row.max) * 100)) : 0;
       const pctHeur = row.max > 0 ? Math.min(100, Math.round((row.heuristic / row.max) * 100)) : 0;
       const deltaTone = row.delta === 0 ? "tag-emerald" : Math.abs(row.delta) <= 1 ? "tag-cyan" : "tag-amber";
-      const deltaText = row.delta === 0 ? "0 MATCH" : (row.delta > 0 ? `+${row.delta}` : `${row.delta}`);
+      const deltaText = row.delta === 0 ? "Match" : (row.delta > 0 ? `+${row.delta}` : `${row.delta}`);
       return `
         <tr>
           <td><strong>${ctx.escapeHtml(row.label)}</strong><div class="task-sub">${ctx.escapeHtml(row.group || "")}${row.help ? ` · ${ctx.escapeHtml(row.help)}` : ""}</div></td>
@@ -506,15 +604,15 @@
           const sev = String(w.severity || "info").toLowerCase();
           const tagCls = sev === "error" ? "tag-crimson" : sev === "warn" ? "tag-amber" : "tag-cyan";
           return `<div class="coherence-warn-item sev-${ctx.escapeHtml(sev)}">
-            <span class="mono-tag ${tagCls}">${ctx.escapeHtml(w.code || "COHERENCE")}</span>
+            <span class="mono-tag ${tagCls}">${ctx.escapeHtml(humanizeToken(w.code || "Warning"))}</span>
             <span>${ctx.escapeHtml(w.message || "")}</span>
           </div>`;
         }).join("")}</div>`
-      : `<div class="mt-8"><span class="mono-tag tag-emerald">0 COHERENCE WARNINGS · CLEAN ALIGNMENT</span></div>`;
+      : `<div class="mt-8"><span class="mono-tag tag-emerald">0 Warnings · Clean Alignment</span></div>`;
 
     const mergedProvHtml = mergedProv.length
       ? `<div class="mt-12">
-          <div class="dossier-label">MERGED_PROVENANCE (${mergedProv.length} CONSOLIDATED ${mergedProv.length === 1 ? "DUPLICATE" : "DUPLICATES"})</div>
+          <div class="dossier-label">Merged Provenance (${mergedProv.length} consolidated ${mergedProv.length === 1 ? "duplicate" : "duplicates"})</div>
           <div class="provenance-grid mt-8">${mergedProv.map((mp) => {
             const mpSources = Array.isArray(mp.sources) ? mp.sources : [];
             return `
@@ -536,32 +634,78 @@
         </div>`
       : "";
 
+    const drawerKey = (k) => `${c.id}:${k}`;
+    const isDrawerOpen = (k) => openDrawerKeys.has(drawerKey(k));
+
+    const linkedAtoms = (ctx.state.evidenceLedger || []).filter(
+      (e) => e.opportunityId === c.id || (e.opportunityIds || []).includes(c.id)
+    );
+    const contraCount = linkedAtoms.filter((e) => e.confidence === "Contradicted").length;
+    const highRiskGapCount = linkedAtoms.filter((e) => e.confidence !== "Verified" && Number(e.riskWeight || 0) >= 4).length;
+    const ktDefaultOpen = contraCount > 0 || highRiskGapCount > 0;
+    const ktKey = drawerKey("killtree");
+    const ktOpen = userToggledDrawerKeys.has(ktKey) ? openDrawerKeys.has(ktKey) : ktDefaultOpen;
+    if (ktOpen) openDrawerKeys.add(ktKey);
+
+    const corrs = ctx.hygieneIndex?.correlationsByIdeaId?.get(c.id) || [];
+    const wedge = ctx.hygieneIndex?.wedgeByIdeaId?.get(c.id) || null;
+    const corrHtml = (corrs.length || wedge)
+      ? `<div class="mt-12">
+          <div class="dossier-label">Semantic Correlations &amp; Buyer-Problem Wedge</div>
+          ${wedge ? `<div class="kv-box mt-8"><span class="kv-k">${ctx.escapeHtml(wedge.wedgeName || wedge.wedgeId)}</span>${ctx.escapeHtml(wedge.wedgeThesis || "")}</div>` : ""}
+          ${corrs.length ? `
+            <div class="chip-grid mt-8">
+              ${corrs.slice(0, 8).map((p) => {
+                const peerId = p.ideaA === c.id ? p.ideaB : p.ideaA;
+                const peerName = p.ideaA === c.id ? (p.nameB || p.ideaB) : (p.nameA || p.ideaA);
+                return `<a class="mono-tag tag-emerald" href="#/ideas/${encodeURIComponent(peerId)}" title="Inspect correlated idea">${ctx.escapeHtml(peerName)} · cos ${Number(p.cosine || 0).toFixed(3)}</a>`;
+              }).join("")}
+            </div>` : ""}
+        </div>`
+      : "";
+
+    const econSchema = (window.VentureEngine && typeof window.VentureEngine.getTrackEconomicsSchema === "function")
+      ? window.VentureEngine.getTrackEconomicsSchema(c)
+      : { formLabel: "Physical Form", bomShort: "BoM", mfgShort: "Mfg", pkgShort: "Pkg", unitShort: "unit", recoveryLabel: "3-mo resale", costDrawerTitle: "Cost Breakdown (CapEx, Unit BoM & Working Capital)", capexCardTitle: "One-Time CapEx / Equipment", bomCardTitle: "Recurring Unit Cost & Monthly BoM", wcCardTitle: "Initial Inventory / Working Capital" };
+    const cellDesc = (c.parametricCell && window.VentureEngine && typeof window.VentureEngine.describeParametricCell === "function")
+      ? window.VentureEngine.describeParametricCell(c.parametricCell, ctx.meta)
+      : null;
+
+    const costSummaryPill = `${expStatusText} · ${ctx.formatCurrency(bdCap.effectiveTotal)} CapEx · ${ctx.formatCurrency(bdBom.variableCost)}/${econSchema.unitShort} Var · ${ctx.formatCurrency(bdWc.maxUnrecoverableLoss)} Max Loss`;
+    const ktSummaryPill = `${linkedAtoms.length} ${linkedAtoms.length === 1 ? "atom" : "atoms"}${contraCount ? ` · ${contraCount} Contradicted` : highRiskGapCount ? ` · ${highRiskGapCount} High-Risk Gaps` : " · Clear"}`;
+    const auditSummaryPill = `Stored ${ev.rawScore} · Audit ${heur.rawScore} · ${coherenceWarns.length} ${coherenceWarns.length === 1 ? "Warning" : "Warnings"}${corrs.length ? ` · ${corrs.length} Correlated` : ""}`;
+    const ecoSummaryPill = `${supplyLinks.length + buyerLinks.length} Linked · ${seq.length} ${seq.length === 1 ? "Step" : "Steps"}`;
+    const notesSummaryPill = `${notes.length} ${notes.length === 1 ? "Note" : "Notes"}`;
+    const swotSummaryPill = `4 Quadrants · ${sources.length} ${sources.length === 1 ? "Source" : "Sources"}`;
+
     host.innerHTML = `
       <div class="section-head">
         <div>
-          <div class="eyebrow mono">SYS.02D // DEDICATED IDEA WORKSPACE · SQLITE PERSISTENT DOSSIER</div>
+          <div class="eyebrow mono">Idea Workspace · Persistent Dossier</div>
           <h1 id="ideaDetailHeading" tabindex="-1">${ctx.escapeHtml(c.name)}</h1>
           <div class="chip-grid mt-8">
-            <span class="mono-tag ${rTone}">${ctx.escapeHtml(rStatus.toUpperCase())}</span>
-            ${isMeta ? `<span class="mono-tag tag-meta">META_IDEA</span>` : ""}
-            ${isOutOfLimits ? `<span class="mono-tag tag-crimson">OUT_OF_LIMITS</span>` : ""}
-            <span class="mono-tag tag-cyan">${ctx.escapeHtml((c.track || "General").toUpperCase())}</span>
-            ${c.parametricCell ? `<span class="mono-tag">${ctx.escapeHtml(c.parametricCell)}</span>` : ""}
+            <span class="mono-tag ${rTone}">${ctx.escapeHtml(humanizeToken(rStatus.toUpperCase()))}</span>
+            ${isMeta ? `<span class="mono-tag tag-meta">Meta Idea</span>` : ""}
+            ${isOutOfLimits ? `<span class="mono-tag tag-crimson">Out of Limits</span>` : ""}
+            <span class="mono-tag tag-cyan">${ctx.escapeHtml(c.track || "General")}</span>
+            ${c.parametricCell ? `<span class="mono-tag" title="${ctx.escapeHtml(cellDesc ? cellDesc.tooltip : c.parametricCell)}">${ctx.escapeHtml(cellDesc ? cellDesc.shortLabel : c.parametricCell)}</span>` : ""}
             <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(ev.verdict.label)}</span>
             ${provPillHtml}
             ${suspectPillHtml}
-            <span class="mono-tag">RAW ${ev.rawScore}/100 · READY ${ev.effectiveReadiness}%</span>
+            <span class="mono-tag">Score ${ev.rawScore}/100 · Readiness ${ev.effectiveReadiness}%</span>
           </div>
         </div>
         <div class="head-actions">
-          <a class="btn btn-ghost mono" href="#/ideas">← IDEA_ATLAS</a>
-          <button class="btn ${rStatus === "shortlisted" ? "btn-primary" : "btn-ghost"} mono" type="button" data-det-triage="shortlisted">SHORTLIST</button>
-          <button class="btn btn-ghost mono" type="button" data-det-triage="inbox">INBOX</button>
-          <button class="btn btn-ghost mono" type="button" data-det-triage="dismissed">DISMISS</button>
-          <button class="btn btn-ghost mono" type="button" id="detSimBtn">SIMULATE_${curSym}</button>
-          <button class="btn btn-ghost mono" type="button" id="detExpBtn">+ KILL_TEST</button>
-          <button class="btn btn-ghost mono" type="button" id="detEditBtn">EDIT</button>
-          <button class="btn btn-danger mono" type="button" id="detDelBtn">REMOVE</button>
+          <a class="btn btn-sm btn-ghost" href="#/ideas">← Atlas</a>
+          <div class="filter-group dossier-triage-group" role="group" aria-label="Idea triage status">
+            <button class="filter-btn ${rStatus === "shortlisted" ? "active" : ""}" type="button" data-det-triage="shortlisted" aria-pressed="${String(rStatus === "shortlisted")}">Shortlist</button>
+            <button class="filter-btn ${rStatus === "inbox" ? "active" : ""}" type="button" data-det-triage="inbox" aria-pressed="${String(rStatus === "inbox")}">Inbox</button>
+            <button class="filter-btn ${rStatus === "dismissed" ? "active" : ""}" type="button" data-det-triage="dismissed" aria-pressed="${String(rStatus === "dismissed")}">Dismiss</button>
+          </div>
+          <button class="btn btn-sm btn-ghost" type="button" id="detSimBtn">Simulate</button>
+          <button class="btn btn-sm btn-ghost" type="button" id="detExpBtn">+ Kill Test</button>
+          <button class="btn btn-sm btn-ghost" type="button" id="detEditBtn">Edit</button>
+          <button class="btn btn-sm btn-danger-ghost" type="button" id="detDelBtn">Remove</button>
         </div>
       </div>
 
@@ -570,399 +714,342 @@
 
       <details class="view-guide">
         <summary>
-          <span class="view-guide-title">WORKSPACE_GUIDE // Kill-Sheet Sections, Supplier/Buyer Linking &amp; Persistent Notes</span>
-          <span class="mono-dim">HOW TO USE</span>
+          <span class="view-guide-title">Workspace Guide · Executive Brief, Unit Economics &amp; Progressive Drawers</span>
+          <span class="mono-dim">Guide</span>
         </summary>
         <div class="view-guide-body">
           <div class="guide-grid">
-            <div class="guide-item"><strong>00 // EXECUTIVE BRIEF</strong>Read the plain-English problem, end-to-end solution walkthrough, physical form, buyer workflow, and competitive moat first—no external jargon lookup required.</div>
-            <div class="guide-item"><strong>01 // 3-TIER ECONOMICS</strong>Inspect Gate 0 cost, 3-tier margins, break-even volume, and CapEx salvage floor below the brief.</div>
-            <div class="guide-item"><strong>01B // SCORE &amp; COHERENCE AUDIT</strong>Check whether stored rubric points match deterministic heuristics, verify conservative-volume survival, and inspect any coherence flags.</div>
-            <div class="guide-item"><strong>02 // SEQUENCE OF INTEGRATION</strong>Follow the 4 numbered execution phases; badges inside each card come from linked rows in <code>03A</code> and <code>03B</code> mapped to that step.</div>
-            <div class="guide-item"><strong>03–04 // LINKING &amp; FIELD NOTES</strong>Attach or create Suppliers, Vendors, Buyers, or Integrators here, and log call quotes/specs to SQLite in Section <code>04</code>.</div>
-            <div class="guide-item"><strong>SIMULATE IN TELEMETRY</strong>Click <code>SIMULATE_${curSym}</code> above to load this idea's BOM/price numbers straight into the Break-Even &amp; Downside Simulator.</div>
+            <div class="guide-item"><strong>Executive Brief &amp; Economics</strong>Review the plain-English problem, solution walkthrough, buyer fit, 3-tier break-even numbers, and 4 risk dimensions above the fold.</div>
+            <div class="guide-item"><strong>Progressive Drawers</strong>Expand Cost Breakdown, Kill Tree, Score Audit, Ecosystem, Research Notes, or SWOT &amp; Sources below — your open drawers stay open as you edit or add notes.</div>
+            <div class="guide-item"><strong>Simulate in Telemetry</strong>Click <code>Simulate</code> above to load this idea's BOM and sell price straight into the Break-Even &amp; Downside Simulator.</div>
           </div>
         </div>
       </details>
 
-      <!-- 00 EXECUTIVE BRIEF: PROBLEM, SOLUTION & HOW IT WORKS -->
+      <!-- EXECUTIVE BRIEF: PROBLEM, SOLUTION & HOW IT WORKS -->
       <section class="panel exec-brief-panel" aria-labelledby="execBriefHeading">
         <div class="panel-head">
           <div>
-            <h2 id="execBriefHeading">00 // EXECUTIVE BRIEF — PROBLEM, SOLUTION &amp; HOW IT WORKS</h2>
-            <p class="panel-sub">Plain-English briefing: who hurts today, how the product works end-to-end, what it looks like, and why buyers switch.</p>
+            <h2 id="execBriefHeading">Executive Brief</h2>
+            <p class="panel-sub">Plain-English briefing: who hurts today, how the product works end-to-end, and why buyers switch.</p>
           </div>
-          <span class="mono-pill tag-cyan">TEXT-FIRST BRIEF</span>
+          <div class="head-actions">
+            ${completeDossierLinkHtml}
+            <span class="mono-pill tag-cyan">Plain-English Brief</span>
+          </div>
         </div>
 
+        ${rawProblem ? `
         <div class="exec-brief-section">
-          <div class="dossier-label">00A. THE PROBLEM (PLAIN ENGLISH &amp; MARKET PAIN)</div>
+          <div class="dossier-label">The Problem</div>
           <div class="problem-box">
-            <p class="exec-brief-prose">${ctx.escapeHtml(problemPrimary)}</p>
+            <p class="exec-brief-prose">${ctx.escapeHtml(rawProblem)}</p>
             ${demandExtra ? `<p class="narrative-sub-note"><strong>Market &amp; Demand Pain:</strong> ${ctx.escapeHtml(demandExtra)}</p>` : ""}
           </div>
-        </div>
+        </div>` : ""}
 
-        <div class="exec-brief-section mt-16">
-          <div class="dossier-label">00B. THE SOLUTION &amp; HOW IT WORKS END-TO-END</div>
+        ${(whatItIsText || solDetailText || physicalFormText || workflowHtml) ? `
+        <div class="exec-brief-section ${rawProblem ? "mt-16" : ""}">
+          <div class="dossier-label">Solution &amp; How It Works</div>
+          ${(whatItIsText || solDetailText) ? `
           <div class="solution-box">
-            ${whatItIsText ? `<div class="exec-brief-subblock"><span class="kv-k">EXECUTIVE SUMMARY</span><p class="exec-brief-prose">${ctx.escapeHtml(whatItIsText)}</p></div>` : ""}
-            ${solDetailText ? `<div class="exec-brief-subblock mt-12"><span class="kv-k">HOW IT WORKS STEP-BY-STEP</span><p class="exec-brief-prose">${ctx.escapeHtml(solDetailText)}</p></div>` : ""}
-          </div>
+            ${whatItIsText ? `<div class="exec-brief-subblock"><span class="kv-k">Executive Summary</span><p class="exec-brief-prose">${ctx.escapeHtml(whatItIsText)}</p></div>` : ""}
+            ${solDetailText ? `<div class="exec-brief-subblock ${whatItIsText ? "mt-12" : ""}"><span class="kv-k">How It Works Step-by-Step</span><p class="exec-brief-prose">${ctx.escapeHtml(solDetailText)}</p></div>` : ""}
+          </div>` : ""}
+          ${(physicalFormText || workflowHtml) ? `
           <div class="picture-grid mt-12">
-            <div class="picture-card">
-              <span class="kv-k">PHYSICAL FORM (DESK / BENCH / DIN-RAIL)</span>
-              <p class="exec-brief-prose">${ctx.escapeHtml(physicalFormText)}</p>
-            </div>
-            <div class="picture-card">
-              <span class="kv-k">DAY-IN-THE-LIFE BUYER WORKFLOW</span>
-              ${renderWorkflow(d.customerWorkflow)}
-            </div>
-          </div>
-        </div>
+            ${physicalFormText ? `<div class="picture-card"><span class="kv-k">${ctx.escapeHtml(econSchema.formLabel)}</span><p class="exec-brief-prose">${ctx.escapeHtml(physicalFormText)}</p></div>` : ""}
+            ${workflowHtml ? `<div class="picture-card"><span class="kv-k">Day-in-the-Life Buyer Workflow</span>${workflowHtml}</div>` : ""}
+          </div>` : ""}
+        </div>` : ""}
 
+        ${metaCardsHtml ? `
         <div class="exec-brief-section mt-16">
-          <div class="dossier-label">00C. WHO BUYS, WHAT IT REPLACES &amp; WHY WE WIN</div>
-          <div class="exec-brief-meta-grid">
-            <div class="kv-box">
-              <span class="kv-k">TARGET BUYER</span>
-              <div class="exec-brief-prose">${buyerDisplayHtml}</div>
-            </div>
-            <div class="kv-box">
-              <span class="kv-k">WHAT IT REPLACES</span>
-              <div class="exec-brief-prose">${ctx.escapeHtml(replacesText)}</div>
-              ${competitorsExtra ? `<p class="narrative-sub-note"><strong>Incumbents / Competitors:</strong> ${ctx.escapeHtml(competitorsExtra)}</p>` : ""}
-            </div>
-            <div class="kv-box">
-              <span class="kv-k">DEFENSIBILITY &amp; MOAT</span>
-              <div class="exec-brief-prose">${ctx.escapeHtml(c.moat || "Not specified")}</div>
-            </div>
-            <div class="kv-box sra-box">
-              <span class="kv-k">SINGLE RISKIEST ASSUMPTION (SRA)</span>
-              <div class="exec-brief-prose">${ctx.escapeHtml(c.sra || "Not specified")}</div>
-            </div>
-            <div class="kv-box">
-              <span class="kv-k">KEY CATCH / GO-TO-MARKET RISK</span>
-              <div class="exec-brief-prose">${ctx.escapeHtml(c.riskCatch || "Not specified")}</div>
-            </div>
-          </div>
-        </div>
+          <div class="dossier-label">Buyer, Alternatives &amp; Strategic Edge</div>
+          <div class="exec-brief-meta-grid">${metaCardsHtml}</div>
+        </div>` : ""}
       </section>
 
-      <!-- 01 3-TIER ECONOMICS & RISK PROFILE -->
-      <section class="panel mt-16">
+      <!-- 3-TIER ECONOMICS & 4-RISK STRIP -->
+      <section class="panel mt-16" aria-labelledby="unitEconStripHeading">
         <div class="panel-head">
-          <div class="dossier-label" style="margin-bottom:0">01 // 3-TIER ECONOMICS &amp; RISK PROFILE (OP BURN · LIVING FLOOR · TARGET INCOME)</div>
+          <div>
+            <h2 id="unitEconStripHeading">Unit Economics &amp; Risk Profile</h2>
+            <p class="panel-sub">Operating burn, living floor, target income break-even, and downside exposure.</p>
+          </div>
           <div class="chip-grid">${provPillHtml}</div>
         </div>
         <div class="ballpark-strip mt-8">
-          <div class="ballpark-cell"><span class="bp-k">GATE_0_PROOF</span><span class="bp-v">${ctx.escapeHtml(bp.gate0Cost || `≤ ${curSym}1,000`)}</span><span class="bp-s">${ctx.escapeHtml(bp.gate0Time || c.timeToCash)}</span></div>
-          <div class="ballpark-cell"><span class="bp-k">SELL_PRICE</span><span class="bp-v">${ctx.formatCurrency(econ.sellPrice)}</span><span class="bp-s">${ctx.escapeHtml(bp.pilotPrice || "50% upfront")}</span></div>
-          <div class="ballpark-cell"><span class="bp-k">VAR_COST</span><span class="bp-v">${ctx.formatCurrency(calc.variableCost)}</span><span class="bp-s">BOM ${ctx.formatCurrency(econ.landedBom)} + Mfg ${ctx.formatCurrency(econ.outsourcedMfg)}</span></div>
-          <div class="ballpark-cell"><span class="bp-k">CONTRIBUTION</span><span class="bp-v" style="color:${calc.grossMarginPct >= 45 ? "var(--emerald)" : "var(--amber)"}">${calc.grossMarginPct}% GM</span><span class="bp-s">${ctx.formatCurrency(calc.contributionMargin)}/unit</span></div>
-          <div class="ballpark-cell"><span class="bp-k">3-TIER_BREAK_EVEN</span><span class="bp-v">${calc.breakEvenUnitsMo ?? "—"} // ${calc.livingBreakEvenUnitsMo ?? "—"} // ${calc.targetIncomeUnitsMo ?? "—"}</span><span class="bp-s">${ctx.escapeHtml(calc.defaultAliveStatus)}</span></div>
-          <div class="ballpark-cell"><span class="bp-k">MAX_UNRECOV_LOSS</span><span class="bp-v" style="color:var(--crimson)">${ctx.formatCurrency(calc.maxUnrecoverableLoss)}</span><span class="bp-s">${econ.liquidationPct}% 3-mo resale</span></div>
+          <div class="ballpark-cell"><span class="bp-k">Gate 0 Proof</span><span class="bp-v">${ctx.escapeHtml(bp.gate0Cost || `≤ ${curSym}1,000`)}</span><span class="bp-s">${ctx.escapeHtml(bp.gate0Time || c.timeToCash)}</span></div>
+          <div class="ballpark-cell"><span class="bp-k">Sell Price</span><span class="bp-v">${ctx.formatCurrency(econ.sellPrice)}</span><span class="bp-s">${ctx.escapeHtml(bp.pilotPrice || "50% upfront")}</span></div>
+          <div class="ballpark-cell"><span class="bp-k">${ctx.escapeHtml(econSchema.varCostLabel || "Variable Cost")}</span><span class="bp-v">${ctx.formatCurrency(calc.variableCost)}</span><span class="bp-s">${ctx.escapeHtml(econSchema.bomShort)} ${ctx.formatCurrency(econ.landedBom)} + ${ctx.escapeHtml(econSchema.mfgShort)} ${ctx.formatCurrency(econ.outsourcedMfg)}</span></div>
+          <div class="ballpark-cell"><span class="bp-k">Contribution</span><span class="bp-v" style="color:${calc.grossMarginPct >= 45 ? "var(--emerald)" : "var(--amber)"}">${calc.grossMarginPct}% GM</span><span class="bp-s">${ctx.formatCurrency(calc.contributionMargin)}/${ctx.escapeHtml(econSchema.unitShort)}</span></div>
+          <div class="ballpark-cell"><span class="bp-k">3-Tier Break-Even</span><span class="bp-v">${calc.breakEvenUnitsMo ?? "—"} / ${calc.livingBreakEvenUnitsMo ?? "—"} / ${calc.targetIncomeUnitsMo ?? "—"}</span><span class="bp-s">${ctx.escapeHtml(humanizeToken(calc.defaultAliveStatus))}</span></div>
+          <div class="ballpark-cell"><span class="bp-k">Max Unrecoverable Loss</span><span class="bp-v" style="color:var(--crimson)">${ctx.formatCurrency(calc.maxUnrecoverableLoss)}</span><span class="bp-s">${econ.liquidationPct}% ${ctx.escapeHtml(econSchema.recoveryLabel)}</span></div>
         </div>
 
         <div class="risk-row mono mt-12">
-          <div class="risk-chip"><span>DESIRABILITY</span><strong class="risk-${ctx.escapeHtml(fr.desirability)}">${ctx.escapeHtml(fr.desirability)}</strong></div>
-          <div class="risk-chip"><span>VIABILITY</span><strong class="risk-${ctx.escapeHtml(fr.viability)}">${ctx.escapeHtml(fr.viability)}</strong></div>
-          <div class="risk-chip"><span>FEASIBILITY</span><strong class="risk-${ctx.escapeHtml(fr.feasibility)}">${ctx.escapeHtml(fr.feasibility)}</strong></div>
-          <div class="risk-chip"><span>CHANNEL_SAFE</span><strong class="risk-${ctx.escapeHtml(fr.channelSafety)}">${ctx.escapeHtml(fr.channelSafety)}</strong></div>
+          <div class="risk-chip"><span>Desirability</span><strong class="risk-${ctx.escapeHtml(fr.desirability)}">${ctx.escapeHtml(fr.desirability)}</strong></div>
+          <div class="risk-chip"><span>Viability</span><strong class="risk-${ctx.escapeHtml(fr.viability)}">${ctx.escapeHtml(fr.viability)}</strong></div>
+          <div class="risk-chip"><span>Feasibility</span><strong class="risk-${ctx.escapeHtml(fr.feasibility)}">${ctx.escapeHtml(fr.feasibility)}</strong></div>
+          <div class="risk-chip"><span>Channel Safety</span><strong class="risk-${ctx.escapeHtml(fr.channelSafety)}">${ctx.escapeHtml(fr.channelSafety)}</strong></div>
         </div>
       </section>
 
-      <!-- 01A EXPENSE ARCHITECTURE: CAPEX vs RECURRING BoM vs WORKING CAPITAL -->
-      <section class="panel expense-split-panel mt-16" aria-labelledby="expenseArchHeading">
-        <div class="panel-head">
-          <div>
-            <h2 id="expenseArchHeading">01A // EXPENSE ARCHITECTURE: ONE-TIME CAPEX vs. RECURRING PER-UNIT BoM vs. WORKING CAPITAL</h2>
-            <p class="panel-sub">Separates reusable one-time equipment/tooling from recurring per-unit raw materials/components and initial pilot inventory, reconciled against <code>econ</code>.</p>
-          </div>
-          <div class="chip-grid">
-            ${provPillHtml}
-            <span class="mono-pill ${expStatusCls}">${ctx.escapeHtml(expStatusText)}</span>
-          </div>
-        </div>
-
-        <details class="view-guide">
+      <!-- PROGRESSIVE DISCLOSURE DRAWERS -->
+      <div class="collapsible-stack mt-16">
+        <!-- 1. COST BREAKDOWN (CAPEX, UNIT BoM & WORKING CAPITAL) -->
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(drawerKey("cost"))}" ${isDrawerOpen("cost") ? "open" : ""}>
           <summary>
-            <span class="view-guide-title">EXPENSE_01A_GUIDE // One-Time CapEx vs Recurring BoM vs Working Capital &amp; Shared Resources</span>
-            <span class="mono-dim">HOW TO USE</span>
+            <span>${ctx.escapeHtml(econSchema.costDrawerTitle)}</span>
+            <span class="mono-pill ${expStatusCls}">${ctx.escapeHtml(costSummaryPill)}</span>
           </summary>
-          <div class="view-guide-body">
-            <div class="guide-grid">
-              <div class="guide-item"><strong>1. ONE-TIME CAPEX (EQUIPMENT)</strong>Upfront reusable Gate 1–2 benches, fixtures, and instruments (<code>capexItems[]</code>). Reconciles with <code>econ.capex</code> and tracks salvage resale value.</div>
-              <div class="guide-item"><strong>2. RECURRING PER-UNIT BoM</strong>Per-unit <code>raw_material</code> + <code>component</code> lines (<code>bomItems[]</code>) reconciling with <code>econ.landedBom</code>, plus Mfg, Pkg &amp; Ship, and Scrap % to equal <code>Variable Cost / Unit</code>.</div>
-              <div class="guide-item"><strong>3. WORKING CAPITAL &amp; CAR</strong>Initial pilot stock &amp; safety buffers (<code>workingCapitalItems[]</code>) reconciling with <code>econ.initialInventory</code>. Combined with CapEx to measure Capital at Risk (<code>CAR</code>).</div>
-              <div class="guide-item"><strong>4. USED BY N PROJECTS BADGES</strong>Every itemized line links deterministically to the Cross-Project Resource Repository (<code>#/resources/&lt;id&gt;</code>) showing bulk-buy and tooling reuse leverage.</div>
+          <div class="dossier-drawer-body">
+            <div class="expense-reconcile-grid">
+              <div class="expense-bucket-card">
+                <div class="bp-k">${ctx.escapeHtml(econSchema.capexCardTitle)}</div>
+                <div class="bp-v">${ctx.formatCurrency(bdCap.isItemized ? bdCap.itemizedTotal : bdCap.econCapex)}</div>
+                <div class="bp-s">Baseline CapEx: ${ctx.formatCurrency(bdCap.econCapex)} ${bdCap.isItemized ? `· Delta ${fmtSignedDelta(bdCap.delta)}` : "· Aggregate"}</div>
+                <div class="bp-s">Recoverable (${bdWc.liquidationPct}%): ${ctx.formatCurrency(bdCap.salvageable)} · Payback: ${bdCap.paybackMonths === null ? "—" : `${bdCap.paybackMonths} mo`}</div>
+              </div>
+              <div class="expense-bucket-card">
+                <div class="bp-k">${ctx.escapeHtml(econSchema.bomCardTitle)}</div>
+                <div class="bp-v">${ctx.formatCurrency(bdBom.isItemized ? bdBom.itemizedBomTotal : bdBom.econLandedBom)}/${ctx.escapeHtml(econSchema.unitShort)} <span class="mono-dim">→ Var ${ctx.formatCurrency(bdBom.variableCost)}/${ctx.escapeHtml(econSchema.unitShort)}</span></div>
+                <div class="bp-s">Baseline ${ctx.escapeHtml(econSchema.bomShort)}: ${ctx.formatCurrency(bdBom.econLandedBom)} + ${ctx.escapeHtml(econSchema.mfgShort)} ${ctx.formatCurrency(bdBom.outsourcedMfg)} + ${ctx.escapeHtml(econSchema.pkgShort)} ${ctx.formatCurrency(bdBom.pkgShip)} + Buffer ${bdBom.scrapPct}%</div>
+                <div class="bp-s">Price ${ctx.formatCurrency(bdBom.sellPrice)}/${ctx.escapeHtml(econSchema.unitShort)} · Monthly @ ${targetMoUnits}/mo: ${ctx.formatCurrency(bdBom.monthlyBomRunRate)}</div>
+              </div>
+              <div class="expense-bucket-card">
+                <div class="bp-k">${ctx.escapeHtml(econSchema.wcCardTitle)}</div>
+                <div class="bp-v">${ctx.formatCurrency(bdWc.isItemized ? bdWc.itemizedTotal : bdWc.econInitialInventory)}</div>
+                <div class="bp-s">Baseline Working Capital: ${ctx.formatCurrency(bdWc.econInitialInventory)} ${bdWc.isItemized ? `· Delta ${fmtSignedDelta(bdWc.delta)}` : "· Aggregate"}</div>
+                <div class="bp-s">CAR ${ctx.formatCurrency(bdWc.totalCapitalAtRisk)} · Recov ${ctx.formatCurrency(bdWc.recoverable)} · Max Loss ${ctx.formatCurrency(bdWc.maxUnrecoverableLoss)}</div>
+              </div>
+            </div>
+
+            <div class="expense-subpanel mt-12">
+              <div class="dossier-label">One-Time CapEx &amp; Equipment (${bdCap.itemCount} items)</div>
+              ${capexPanelBody}
+            </div>
+
+            <div class="expense-subpanel mt-12">
+              <div class="dossier-label">Recurring Per-Unit Raw Materials &amp; Components (${bdBom.itemCount} items)</div>
+              ${bomPanelBody}
+            </div>
+
+            <div class="expense-subpanel mt-12">
+              <div class="dossier-label">Initial Inventory &amp; Working Capital (${bdWc.itemCount} items)</div>
+              ${wcPanelBody}
             </div>
           </div>
         </details>
 
-        <div class="expense-reconcile-grid">
-          <div class="expense-bucket-card">
-            <div class="bp-k">ONE-TIME CAPEX / EQUIPMENT</div>
-            <div class="bp-v">${ctx.formatCurrency(bdCap.isItemized ? bdCap.itemizedTotal : bdCap.econCapex)}</div>
-            <div class="bp-s">econ.capex: ${ctx.formatCurrency(bdCap.econCapex)} ${bdCap.isItemized ? `· Delta ${fmtSignedDelta(bdCap.delta)}` : "· Aggregate"}</div>
-            <div class="bp-s">Salvageable (${bdWc.liquidationPct}%): ${ctx.formatCurrency(bdCap.salvageable)} · Payback: ${bdCap.paybackMonths === null ? "—" : `${bdCap.paybackMonths} mo`}</div>
-          </div>
-          <div class="expense-bucket-card">
-            <div class="bp-k">RECURRING UNIT COST &amp; MONTHLY BoM</div>
-            <div class="bp-v">${ctx.formatCurrency(bdBom.isItemized ? bdBom.itemizedBomTotal : bdBom.econLandedBom)}/u <span class="mono-dim">→ Var ${ctx.formatCurrency(bdBom.variableCost)}/u</span></div>
-            <div class="bp-s">econ.landedBom: ${ctx.formatCurrency(bdBom.econLandedBom)} + Mfg ${ctx.formatCurrency(bdBom.outsourcedMfg)} + Pkg ${ctx.formatCurrency(bdBom.pkgShip)} + Scrap ${bdBom.scrapPct}%</div>
-            <div class="bp-s">Sell ${ctx.formatCurrency(bdBom.sellPrice)}/u · Monthly BoM @ ${targetMoUnits} u/mo: ${ctx.formatCurrency(bdBom.monthlyBomRunRate)}</div>
-          </div>
-          <div class="expense-bucket-card">
-            <div class="bp-k">INITIAL INVENTORY / WORKING CAPITAL</div>
-            <div class="bp-v">${ctx.formatCurrency(bdWc.isItemized ? bdWc.itemizedTotal : bdWc.econInitialInventory)}</div>
-            <div class="bp-s">econ.initialInventory: ${ctx.formatCurrency(bdWc.econInitialInventory)} ${bdWc.isItemized ? `· Delta ${fmtSignedDelta(bdWc.delta)}` : "· Aggregate"}</div>
-            <div class="bp-s">CAR ${ctx.formatCurrency(bdWc.totalCapitalAtRisk)} · Recov ${ctx.formatCurrency(bdWc.recoverable)} · Max Loss ${ctx.formatCurrency(bdWc.maxUnrecoverableLoss)}</div>
-          </div>
-        </div>
-
-        <div class="expense-subpanel mt-12">
-          <div class="dossier-label">01A.1 // ONE-TIME CAPEX &amp; EQUIPMENT INVESTMENTS (${bdCap.itemCount} ITEMS)</div>
-          ${capexPanelBody}
-        </div>
-
-        <div class="expense-subpanel mt-12">
-          <div class="dossier-label">01A.2 // RECURRING PER-UNIT RAW MATERIALS &amp; COMPONENTS (${bdBom.itemCount} ITEMS)</div>
-          ${bomPanelBody}
-        </div>
-
-        <div class="expense-subpanel mt-12">
-          <div class="dossier-label">01A.3 // INITIAL INVENTORY &amp; WORKING CAPITAL (${bdWc.itemCount} ITEMS)</div>
-          ${wcPanelBody}
-        </div>
-      </section>
-
-      <!-- 01B 9-CRITERION SCORE & HEURISTIC AUDIT -->
-      <section class="panel mt-16" aria-labelledby="heurAuditHeading">
-        <div class="panel-head">
-          <div>
-            <h2 id="heurAuditHeading">01B // 9-Criterion Score &amp; Heuristic Audit</h2>
-            <p class="panel-sub">Stored rubric scores vs deterministic <code>meta/rubric.json</code> expectations, conservative volume stress-test, tags, and coherence audit.</p>
-          </div>
-          <div class="chip-grid">
-            <span class="mono-pill tone-${ev.verdict.tone}">${ctx.escapeHtml(ev.verdict.tier || ev.verdict.code)} · ${ctx.escapeHtml(ev.verdict.shopAction || "REVIEW")}</span>
-            <span class="mono-pill ${ev.rawScore === heur.rawScore ? "tag-emerald" : "tag-amber"}">STORED ${ev.rawScore}/100 · HEUR ${heur.rawScore}/100</span>
-          </div>
-        </div>
-
-        <details class="view-guide">
+        <!-- 2. KILL TREE & EVIDENCE LEDGER -->
+        ${root.VentureDecisionUI ? `
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(ktKey)}" ${ktOpen ? "open" : ""}>
           <summary>
-            <span class="view-guide-title">AUDIT_01B_GUIDE // Stored vs Heuristic Scores, Stress Tests &amp; Coherence</span>
-            <span class="mono-dim">HOW TO USE</span>
+            <span>Kill Tree &amp; Evidence Ledger</span>
+            <span class="mono-pill ${contraCount ? "tag-crimson" : highRiskGapCount ? "tag-amber" : "tag-emerald"}">${ctx.escapeHtml(ktSummaryPill)}</span>
           </summary>
-          <div class="view-guide-body">
-            <div class="guide-grid">
-              <div class="guide-item"><strong>STORED vs HEUR &amp; DELTA</strong><code>STORED</code> is the saved score; the amber tick line marks <code>HEUR</code> computed deterministically from hard facts (days to cash, unit economics, BOM/OTS purity, buyer signals, URLs). Large deltas highlight stale or inflated scores.</div>
-              <div class="guide-item"><strong>CONSERVATIVE STRESS &amp; GATE 0</strong><code>CONSERVATIVE_STRESS</code> caps monthly volume to a solo-realistic pace (<code>&gt;=12 u/mo</code> is flagged optimistic). <code>EFFECTIVE_GATE0_COST</code> ensures a zero-value string doesn't hide large CapEx needed for a first unit.</div>
-              <div class="guide-item"><strong>SHOPPER_FIT &amp; COHERENCE CHECK</strong><code>SHOPPER_FIT_SCORE</code> combines feasibility, evidence, cash speed, and conservative survival. <code>COHERENCE_AUDIT_CHECK</code> flags contradictions (e.g., claims L1 without URLs, or high score with high unit-volume dependence).</div>
-              <div class="guide-item"><strong>MERGED_PROVENANCE</strong>When semantic duplicates were consolidated into one canonical idea in SQLite, all original titles, cells, and source URLs stay preserved in <code>MERGED_PROVENANCE</code>.</div>
+          <div class="dossier-drawer-body" id="detKillTreePanel">
+            ${root.VentureDecisionUI.renderAssumptionKillTreeHtml(ctx, c.id)}
+          </div>
+        </details>` : ""}
+
+        <!-- 3. SCORE & HEURISTIC AUDIT (9 CRITERIA + CORRELATIONS) -->
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(drawerKey("audit"))}" ${isDrawerOpen("audit") ? "open" : ""}>
+          <summary>
+            <span>Score &amp; Heuristic Audit (9 Criteria + Correlations)</span>
+            <span class="mono-pill ${ev.rawScore === heur.rawScore ? "tag-emerald" : "tag-amber"}">${ctx.escapeHtml(auditSummaryPill)}</span>
+          </summary>
+          <div class="dossier-drawer-body">
+            <div class="chip-grid">
+              <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(humanizeToken(ev.verdict.tier || ev.verdict.code))} · ${ctx.escapeHtml(ev.verdict.shopAction || "Review")}</span>
+              <span class="mono-tag tag-cyan">Cluster: ${ctx.escapeHtml(semLabel)}</span>
+              ${tags.map((t) => `<span class="mono-tag">#${ctx.escapeHtml(t)}</span>`).join("")}
+            </div>
+
+            <div class="ballpark-strip mt-12">
+              <div class="ballpark-cell">
+                <span class="bp-k">Target Volume Status</span>
+                <span class="bp-v">${ctx.escapeHtml(humanizeToken(calc.defaultAliveStatus))}</span>
+                <span class="bp-s">${econ.targetMonthlyUnits} u/mo · ${ctx.formatCurrency(calc.monthlySurplus)}/mo</span>
+              </div>
+              <div class="ballpark-cell">
+                <span class="bp-k">Conservative Stress</span>
+                <span class="bp-v" style="color:${cons.conservativeAlive === "SAFE_TARGET" || cons.conservativeAlive === "LIVING_FLOOR" ? "var(--emerald)" : cons.conservativeAlive === "OP_ALIVE_ONLY" ? "var(--amber)" : "var(--crimson)"}">${ctx.escapeHtml(humanizeToken(cons.conservativeAlive || "—"))}</span>
+                <span class="bp-s">@ ${cons.conservativeUnits ?? "—"} u/mo · ${ctx.formatCurrency(cons.conservativeMonthlySurplus ?? 0)}/mo</span>
+              </div>
+              <div class="ballpark-cell">
+                <span class="bp-k">Conservative Living Net</span>
+                <span class="bp-v">${ctx.formatCurrency(cons.conservativeLivingSurplus ?? 0)}/mo</span>
+                <span class="bp-s">${cons.isOptimisticVolume ? `${ico("alert", 12)} Optimistic target (&gt;=12 u/mo)` : "Within solo capacity cap"}</span>
+              </div>
+              <div class="ballpark-cell">
+                <span class="bp-k">Effective Gate 0 Cost</span>
+                <span class="bp-v">${ctx.formatCurrency(heur.effectiveGate0Cost || 0)}</span>
+                <span class="bp-s">Parsed: ${ctx.formatCurrency(heur.parsedGate0Cost || 0)} · ${ev.timeToCashDays ?? 90}d</span>
+              </div>
+              <div class="ballpark-cell">
+                <span class="bp-k">Decision Fit Score</span>
+                <span class="bp-v">${ev.verdict.fitScore ?? ev.rawScore}/100</span>
+                <span class="bp-s">Action: ${ctx.escapeHtml(ev.verdict.shopAction || "—")}</span>
+              </div>
+              <div class="ballpark-cell">
+                <span class="bp-k">Verification Sources</span>
+                <span class="bp-v">${sources.length} URLs</span>
+                <span class="bp-s">${provPillHtml} · Desk: ${c.deskPriceVerified ? "Verified (L1+)" : "Unverified (L0)"}</span>
+              </div>
+            </div>
+
+            <div class="mt-12">
+              <div class="dossier-label">Coherence Audit Check</div>
+              ${coherenceHtml}
+            </div>
+
+            <div class="table-wrapper mt-12" tabindex="0" role="region" aria-label="9-Criterion Score vs Heuristic Audit Table">
+              <table>
+                <caption class="visually-hidden">9-Criterion Rubric Score vs Heuristic Audit</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Criterion</th>
+                    <th scope="col">Stored</th>
+                    <th scope="col">Heuristic</th>
+                    <th scope="col">Delta</th>
+                    <th scope="col">Stored vs Target</th>
+                  </tr>
+                </thead>
+                <tbody>${heurRowsHtml}</tbody>
+              </table>
+            </div>
+
+            ${mergedProvHtml}
+            ${corrHtml}
+          </div>
+        </details>
+
+        <!-- 4. SUPPLIERS, BUYERS & INTEGRATION SEQUENCE -->
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(drawerKey("ecosystem"))}" ${isDrawerOpen("ecosystem") ? "open" : ""}>
+          <summary>
+            <span>Suppliers, Buyers &amp; Integration Sequence</span>
+            <span class="mono-pill tag-cyan">${ctx.escapeHtml(ecoSummaryPill)}</span>
+          </summary>
+          <div class="dossier-drawer-body">
+            <div>
+              <div class="dossier-label">Sequence of Integration (${seq.length} steps)</div>
+              <div class="seq-pipeline">${seqHtml}</div>
+              <form id="detAddSeqForm" class="inline-add-bar mt-12">
+                <input type="text" id="seqPhase" placeholder="Phase (e.g. Enclosure Batch)" required />
+                <input type="text" id="seqRole" placeholder="Party (e.g. Supplier / Vendor)" required />
+                <input type="text" id="seqDetail" placeholder="What happens at this integration step…" required />
+                <button type="submit" class="btn btn-sm btn-primary">+ Add Step</button>
+              </form>
+            </div>
+
+            <div class="grid-two mt-16">
+              <div>
+                <div class="panel-head">
+                  <div>
+                    <div class="dossier-label" style="margin-bottom:2px">Linked Suppliers &amp; Vendors</div>
+                    <p class="panel-sub">Direct fabless/COTS chain feeding this idea.</p>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-primary" id="detNewSupplyBtn">+ New Supplier</button>
+                </div>
+                <div class="table-wrapper">
+                  <table>
+                    <thead><tr><th>Entity</th><th>Role</th><th>MOQ / ${curSym}</th><th>Lead</th><th>Score</th><th>Actions</th></tr></thead>
+                    <tbody>${supplyRows}</tbody>
+                  </table>
+                </div>
+                <form id="detLinkSupplyForm" class="inline-add-bar mt-12">
+                  <select id="detSupplySel" aria-label="Select supplier to link">${supplyOptions}</select>
+                  <input type="number" id="detSupplyStep" min="1" max="10" value="1" title="Integration Step #" aria-label="Integration Step" style="max-width:68px" />
+                  <button type="submit" class="btn btn-sm btn-ghost">+ Link to Idea</button>
+                </form>
+              </div>
+
+              <div>
+                <div class="panel-head">
+                  <div>
+                    <div class="dossier-label" style="margin-bottom:2px">Linked Buyers &amp; Integrators</div>
+                    <p class="panel-sub">Out-of-loop discovery &amp; pilot pipeline.</p>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-primary" id="detNewBuyerBtn">+ New Buyer</button>
+                </div>
+                <div class="table-wrapper">
+                  <table>
+                    <thead><tr><th>Entity</th><th>Role</th><th>Proof</th><th>Signal / Ticket</th><th>Actions</th></tr></thead>
+                    <tbody>${buyerRows}</tbody>
+                  </table>
+                </div>
+                <form id="detLinkBuyerForm" class="inline-add-bar mt-12">
+                  <select id="detBuyerSel" aria-label="Select buyer to link">${buyerOptions}</select>
+                  <input type="number" id="detBuyerStep" min="1" max="10" value="4" title="Integration Step #" aria-label="Integration Step" style="max-width:68px" />
+                  <button type="submit" class="btn btn-sm btn-ghost">+ Link to Idea</button>
+                </form>
+              </div>
             </div>
           </div>
         </details>
 
-        <div class="chip-grid">
-          <span class="mono-tag tag-cyan">CLUSTER: ${ctx.escapeHtml(semLabel)}</span>
-          ${tags.map((t) => `<span class="mono-tag">#${ctx.escapeHtml(t)}</span>`).join("")}
-        </div>
-
-        <div class="ballpark-strip mt-12">
-          <div class="ballpark-cell">
-            <span class="bp-k">TARGET_VOLUME_ALIVE</span>
-            <span class="bp-v">${ctx.escapeHtml(calc.defaultAliveStatus)}</span>
-            <span class="bp-s">${econ.targetMonthlyUnits} u/mo · ${ctx.formatCurrency(calc.monthlySurplus)}/mo</span>
+        <!-- 5. RESEARCH NOTES & CALL LOG -->
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(drawerKey("notes"))}" ${isDrawerOpen("notes") ? "open" : ""}>
+          <summary>
+            <span>Research Notes &amp; Call Log</span>
+            <span class="mono-pill">${ctx.escapeHtml(notesSummaryPill)}</span>
+          </summary>
+          <div class="dossier-drawer-body">
+            <form id="detAddNoteForm" class="note-composer">
+              <select id="detNoteCat" aria-label="Note category">
+                ${noteCats.map((cat) => `<option value="${ctx.escapeHtml(cat)}">${ctx.escapeHtml(humanizeToken(cat))}</option>`).join("")}
+              </select>
+              <textarea id="detNoteBody" rows="2" required aria-label="Note body" placeholder="Log a vendor quote, buyer objection, tolerance catch, or technical insight…"></textarea>
+              <button type="submit" class="btn btn-primary">Save Note</button>
+            </form>
+            <div class="notes-feed mt-12">${notesHtml}</div>
           </div>
-          <div class="ballpark-cell">
-            <span class="bp-k">CONSERVATIVE_STRESS</span>
-            <span class="bp-v" style="color:${cons.conservativeAlive === "SAFE_TARGET" || cons.conservativeAlive === "LIVING_FLOOR" ? "var(--emerald)" : cons.conservativeAlive === "OP_ALIVE_ONLY" ? "var(--amber)" : "var(--crimson)"}">${ctx.escapeHtml(cons.conservativeAlive || "—")}</span>
-            <span class="bp-s">@ ${cons.conservativeUnits ?? "—"} u/mo · ${ctx.formatCurrency(cons.conservativeMonthlySurplus ?? 0)}/mo</span>
-          </div>
-          <div class="ballpark-cell">
-            <span class="bp-k">CONSERVATIVE_LIVING_NET</span>
-            <span class="bp-v">${ctx.formatCurrency(cons.conservativeLivingSurplus ?? 0)}/mo</span>
-            <span class="bp-s">${cons.isOptimisticVolume ? "⚠ OPTIMISTIC TARGET (>=12 u/mo)" : "Within solo capacity cap"}</span>
-          </div>
-          <div class="ballpark-cell">
-            <span class="bp-k">EFFECTIVE_GATE0_COST</span>
-            <span class="bp-v">${ctx.formatCurrency(heur.effectiveGate0Cost || 0)}</span>
-            <span class="bp-s">Parsed: ${ctx.formatCurrency(heur.parsedGate0Cost || 0)} · ${ev.timeToCashDays ?? 90}d</span>
-          </div>
-          <div class="ballpark-cell">
-            <span class="bp-k">SHOPPER_FIT_SCORE</span>
-            <span class="bp-v">${ev.verdict.fitScore ?? ev.rawScore}/100</span>
-            <span class="bp-s">Action: ${ctx.escapeHtml(ev.verdict.shopAction || "—")}</span>
-          </div>
-          <div class="ballpark-cell">
-            <span class="bp-k">SOURCES_PROOF</span>
-            <span class="bp-v">${sources.length} URLS</span>
-            <span class="bp-s">${provPillHtml} · Desk: ${c.deskPriceVerified ? "YES (L1+)" : "NO (L0)"}</span>
-          </div>
-        </div>
+        </details>
 
-        <div class="mt-12">
-          <div class="dossier-label">COHERENCE_AUDIT_CHECK</div>
-          ${coherenceHtml}
-        </div>
-
-        <div class="table-wrapper mt-12" tabindex="0" role="region" aria-label="9-Criterion Score vs Heuristic Audit Table">
-          <table>
-            <caption class="visually-hidden">9-Criterion Rubric Score vs Heuristic Audit</caption>
-            <thead>
-              <tr>
-                <th scope="col">CRITERION</th>
-                <th scope="col">STORED</th>
-                <th scope="col">HEURISTIC</th>
-                <th scope="col">DELTA</th>
-                <th scope="col">STORED VS TARGET</th>
-              </tr>
-            </thead>
-            <tbody>${heurRowsHtml}</tbody>
-          </table>
-        </div>
-
-        ${mergedProvHtml}
-      </section>
-
-      <!-- 01B ASSUMPTION / KILL TREE & EVIDENCE LEDGER -->
-      ${root.VentureDecisionUI ? `<section class="panel mt-16" id="detKillTreePanel">${root.VentureDecisionUI.renderAssumptionKillTreeHtml(ctx, c.id)}</section>` : ""}
-
-      <!-- 01C LOCAL GEMMA SEMANTIC CORRELATIONS -->
-      ${(() => {
-        const corrs = ctx.hygieneIndex?.correlationsByIdeaId?.get(c.id) || [];
-        const wedge = ctx.hygieneIndex?.wedgeByIdeaId?.get(c.id) || null;
-        if (!corrs.length && !wedge) return "";
-        return `
-      <section class="panel mt-16">
-        <div class="panel-head">
-          <div>
-            <h2>01C // Local Gemma Correlations &amp; Buyer-Problem Wedge</h2>
-            <p class="panel-sub">Offline cosine similarity &amp; thematic grouping discovered via local Ollama Gemma.</p>
-          </div>
-          ${wedge ? `<span class="mono-pill tag-cyan">${ctx.escapeHtml(wedge.wedgeName || wedge.wedgeId)}</span>` : ""}
-        </div>
-        ${wedge?.wedgeThesis ? `<div class="kv-box mt-8"><span class="kv-k">WEDGE_THESIS</span>${ctx.escapeHtml(wedge.wedgeThesis)}</div>` : ""}
-        ${corrs.length ? `
-          <div class="chip-grid mt-12">
-            ${corrs.slice(0, 8).map((p) => {
-              const peerId = p.ideaA === c.id ? p.ideaB : p.ideaA;
-              const peerName = p.ideaA === c.id ? (p.nameB || p.ideaB) : (p.nameA || p.ideaA);
-              return `<a class="mono-tag tag-emerald" href="#/ideas/${encodeURIComponent(peerId)}" title="Inspect correlated idea">${ctx.escapeHtml(peerName)} · cos ${Number(p.cosine || 0).toFixed(3)}</a>`;
-            }).join("")}
-          </div>` : ""}
-      </section>`;
-      })()}
-
-      <!-- 02 SEQUENCE OF INTEGRATION -->
-      <section class="panel mt-16">
-        <div class="panel-head">
-          <div>
-            <h2>02 // Sequence of Integration (End-to-End Execution Pipeline)</h2>
-            <p class="panel-sub">Shows exact handoffs across Distributors, Suppliers, Vendors, Integrators, and Buyers.</p>
-          </div>
-          <span class="mono-pill tag-cyan">${seq.length} STEPS</span>
-        </div>
-        <div class="seq-pipeline">${seqHtml}</div>
-        <form id="detAddSeqForm" class="inline-add-bar mt-12">
-          <input type="text" id="seqPhase" placeholder="Phase (e.g. Enclosure Batch)" required />
-          <input type="text" id="seqRole" placeholder="Party (e.g. Supplier / Vendor)" required />
-          <input type="text" id="seqDetail" placeholder="What happens at this integration step…" required />
-          <button type="submit" class="btn btn-sm btn-primary mono">+ ADD_STEP</button>
-        </form>
-      </section>
-
-      <!-- 03 LINKED SUPPLIERS & BUYERS (SQLITE N:M) -->
-      <div class="grid-two mt-16">
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>03A // Linked Suppliers, Vendors &amp; Distributors</h2>
-              <p class="panel-sub">Direct fabless/COTS chain feeding this idea.</p>
+        <!-- 6. SWOT, ROADMAP & VERIFICATION SOURCES -->
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(drawerKey("swot"))}" ${isDrawerOpen("swot") ? "open" : ""}>
+          <summary>
+            <span>SWOT, Roadmap &amp; Verification Sources</span>
+            <span class="mono-pill">${ctx.escapeHtml(swotSummaryPill)}</span>
+          </summary>
+          <div class="dossier-drawer-body">
+            <div class="swot-grid">
+              <div class="swot-cell swot-s"><div class="swot-head">Strengths</div><ul class="swot-list">${renderList(swot.strengths)}</ul></div>
+              <div class="swot-cell swot-w"><div class="swot-head">Weaknesses</div><ul class="swot-list">${renderList(swot.weaknesses)}</ul></div>
+              <div class="swot-cell swot-o"><div class="swot-head">Opportunities</div><ul class="swot-list">${renderList(swot.opportunities)}</ul></div>
+              <div class="swot-cell swot-t"><div class="swot-head">Threats</div><ul class="swot-list">${renderList(swot.threats)}</ul></div>
             </div>
-            <button type="button" class="btn btn-sm btn-primary mono" id="detNewSupplyBtn">+ NEW_SUPPLIER</button>
-          </div>
-          <div class="table-wrapper">
-            <table>
-              <thead><tr><th>ENTITY</th><th>ROLE</th><th>MOQ / ${curSym}</th><th>LEAD</th><th>SCORE</th><th>ACT</th></tr></thead>
-              <tbody>${supplyRows}</tbody>
-            </table>
-          </div>
-          <form id="detLinkSupplyForm" class="inline-add-bar mt-12">
-            <select id="detSupplySel" aria-label="Select supplier to link">${supplyOptions}</select>
-            <input type="number" id="detSupplyStep" min="1" max="10" value="1" title="Integration Step #" aria-label="Integration Step" style="max-width:68px" />
-            <button type="submit" class="btn btn-sm btn-ghost mono">+ LINK_TO_IDEA</button>
-          </form>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>03B // Linked Buyers &amp; Integrators</h2>
-              <p class="panel-sub">Out-of-loop discovery &amp; pilot pipeline.</p>
+            <div class="kill-grid mt-12">
+              <div class="kv-box"><span class="kv-k">OTS / Black-Box Stack</span>${ctx.escapeHtml(c.blackbox || "—")}</div>
+              <div class="kv-box"><span class="kv-k">L4 Revenue-Gated Ceiling</span>${ctx.formatCurrencyK(ceil.unlockedCeiling)} (Potential ${ctx.formatCurrencyK(ceil.theoreticalCeiling)} @ L4)</div>
             </div>
-            <button type="button" class="btn btn-sm btn-primary mono" id="detNewBuyerBtn">+ NEW_BUYER</button>
+            ${d.distributionEngine ? `<div class="dist-box"><span class="kv-k">Distribution Engine</span>${ctx.escapeHtml(d.distributionEngine)}</div>` : ""}
+            ${d.preMortem ? `<div class="premortem-box"><span class="kv-k">Pre-Mortem Risk Analysis</span>${ctx.escapeHtml(d.preMortem)}</div>` : ""}
+            <div class="mt-12">
+              <span class="kv-k">Launch Roadmap</span>
+              <ol class="roadmap-list">${renderList(d.launchRoadmap)}</ol>
+            </div>
+            <div class="mt-12">
+              <span class="kv-k">Verification Sources (${sources.length})</span>
+              ${sourcesHtml}
+            </div>
           </div>
-          <div class="table-wrapper">
-            <table>
-              <thead><tr><th>ENTITY</th><th>ROLE</th><th>PROOF</th><th>SIGNAL / TICKET</th><th>ACT</th></tr></thead>
-              <tbody>${buyerRows}</tbody>
-            </table>
-          </div>
-          <form id="detLinkBuyerForm" class="inline-add-bar mt-12">
-            <select id="detBuyerSel" aria-label="Select buyer to link">${buyerOptions}</select>
-            <input type="number" id="detBuyerStep" min="1" max="10" value="4" title="Integration Step #" aria-label="Integration Step" style="max-width:68px" />
-            <button type="submit" class="btn btn-sm btn-ghost mono">+ LINK_TO_IDEA</button>
-          </form>
-        </section>
+        </details>
       </div>
-
-      <!-- 04 IDEA NOTES (SQLITE) -->
-      <section class="panel mt-16">
-        <div class="panel-head">
-          <div>
-            <h2>04 // Research &amp; Call Notes Log (SQLite)</h2>
-            <p class="panel-sub">Attach vendor quotes, cold-call learnings, DFM catches, or kill/pivot decisions directly to this idea.</p>
-          </div>
-          <span class="mono-pill">${notes.length} NOTES</span>
-        </div>
-        <form id="detAddNoteForm" class="note-composer">
-          <select id="detNoteCat" aria-label="Note category">
-            ${noteCats.map((cat) => `<option value="${ctx.escapeHtml(cat)}">${ctx.escapeHtml(cat)}</option>`).join("")}
-          </select>
-          <textarea id="detNoteBody" rows="2" required aria-label="Note body" placeholder="Log a vendor quote, buyer objection, tolerance catch, or technical insight…"></textarea>
-          <button type="submit" class="btn btn-primary mono">SAVE_NOTE</button>
-        </form>
-        <div class="notes-feed mt-12">${notesHtml}</div>
-      </section>
-
-      <!-- 05 SWOT, OTS STACK, DISTRIBUTION, PRE-MORTEM, ROADMAP & SOURCES -->
-      <section class="panel mt-16">
-        <div class="dossier-label">05 // SWOT, OTS STACK, DISTRIBUTION, PRE-MORTEM, ROADMAP &amp; SOURCES</div>
-        <div class="swot-grid">
-          <div class="swot-cell swot-s"><div class="swot-head">STRENGTHS</div><ul class="swot-list">${renderList(swot.strengths)}</ul></div>
-          <div class="swot-cell swot-w"><div class="swot-head">WEAKNESSES</div><ul class="swot-list">${renderList(swot.weaknesses)}</ul></div>
-          <div class="swot-cell swot-o"><div class="swot-head">OPPORTUNITIES</div><ul class="swot-list">${renderList(swot.opportunities)}</ul></div>
-          <div class="swot-cell swot-t"><div class="swot-head">THREATS</div><ul class="swot-list">${renderList(swot.threats)}</ul></div>
-        </div>
-        <div class="kill-grid mt-12">
-          <div class="kv-box"><span class="kv-k">OTS_BLACK_BOX_STACK</span>${ctx.escapeHtml(c.blackbox || "—")}</div>
-          <div class="kv-box"><span class="kv-k">L4_REVENUE_GATED_CEILING</span>${ctx.formatCurrencyK(ceil.unlockedCeiling)} (Potential ${ctx.formatCurrencyK(ceil.theoreticalCeiling)} @ L4)</div>
-        </div>
-        ${d.distributionEngine ? `<div class="dist-box"><span class="kv-k">DISTRIBUTION_ENGINE</span>${ctx.escapeHtml(d.distributionEngine)}</div>` : ""}
-        ${d.preMortem ? `<div class="premortem-box"><span class="kv-k">GARY_KLEIN_PRE_MORTEM</span>${ctx.escapeHtml(d.preMortem)}</div>` : ""}
-        <div class="mt-12">
-          <span class="kv-k">LAUNCH_ROADMAP</span>
-          <ol class="roadmap-list">${renderList(d.launchRoadmap)}</ol>
-        </div>
-        <div class="mt-12">
-          <span class="kv-k">VERIFICATION_SOURCES (${sources.length})</span>
-          ${sourcesHtml}
-        </div>
-      </section>
     `;
+
+    host.querySelectorAll("details.dossier-drawer[data-dossier-drawer]").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        const key = det.dataset.dossierDrawer;
+        if (!key) return;
+        userToggledDrawerKeys.add(key);
+        if (det.open) openDrawerKeys.add(key);
+        else openDrawerKeys.delete(key);
+      });
+    });
 
     host.querySelectorAll("[data-det-triage]").forEach((btn) => {
       btn.addEventListener("click", () => ctx.onTriage(c.id, btn.dataset.detTriage));
@@ -970,6 +1057,7 @@
     document.getElementById("detSimBtn")?.addEventListener("click", () => ctx.onSimulate(c.id));
     document.getElementById("detExpBtn")?.addEventListener("click", () => ctx.onKillTest(c.id));
     document.getElementById("detEditBtn")?.addEventListener("click", () => ctx.onEdit(c.id));
+    document.getElementById("detCompleteDossierBtn")?.addEventListener("click", () => ctx.onEdit(c.id));
     document.getElementById("detDelBtn")?.addEventListener("click", () => {
       ctx.onRemove(c.id);
       window.location.hash = "#/ideas";
@@ -983,7 +1071,14 @@
     });
 
     host.querySelectorAll("[data-det-unlink]").forEach((btn) => {
-      btn.addEventListener("click", () => ctx.onUnlinkEntity(c.id, btn.dataset.detUnlink, btn.dataset.rel));
+      btn.addEventListener("click", () => {
+        const doUnlink = () => ctx.onUnlinkEntity(c.id, btn.dataset.detUnlink, btn.dataset.rel);
+        if (typeof root.VentureArmConfirm === "function") {
+          root.VentureArmConfirm(btn, doUnlink, "Confirm?");
+        } else {
+          doUnlink();
+        }
+      });
     });
 
     document.getElementById("detLinkSupplyForm")?.addEventListener("submit", (e) => {
@@ -1020,7 +1115,14 @@
     });
 
     host.querySelectorAll("[data-del-note]").forEach((btn) => {
-      btn.addEventListener("click", () => ctx.onDeleteNote(btn.dataset.delNote));
+      btn.addEventListener("click", () => {
+        const doDel = () => ctx.onDeleteNote(btn.dataset.delNote);
+        if (typeof root.VentureArmConfirm === "function") {
+          root.VentureArmConfirm(btn, doDel, "Confirm?");
+        } else {
+          doDel();
+        }
+      });
     });
 
     const ktPanel = document.getElementById("detKillTreePanel");

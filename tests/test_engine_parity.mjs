@@ -27,6 +27,7 @@ const __dirname = path.dirname(__filename);
 const APP_DIR = path.resolve(__dirname, "..");
 
 const JS_FILES = [
+  "icons.js",
   "engine.js",
   "cache.js",
   "spline.js",
@@ -38,6 +39,7 @@ const JS_FILES = [
   "decision_ui.js",
   "knowledge_ui.js",
   "queue_ui.js",
+  "wiki_ui.js",
   "demo_tour.js",
   "app.js",
 ];
@@ -577,6 +579,53 @@ print(json.dumps({
     assertNumericEqual(jsScaleNba[i].effortHours, p1.scaleNba[i].effortHours, `scaleNba[${i}].effortHours`);
     assert.equal(Boolean(jsScaleNba[i].hasRunningBet), Boolean(p1.scaleNba[i].hasRunningBet), `scaleNba[${i}].hasRunningBet`);
   }
+
+  // Capital ceiling override, proportional Stage-Gate scaling ($500 / 50,000 high-scale min step), and unified Mom-Test outreach parity
+  const ssotPy = `
+import json, meta_loader
+meta = meta_loader.load_meta_bundle()
+buyers = [
+  {"id": "b1", "status": "Not Sent", "momTest": {}},
+  {"id": "b2", "status": "Replied", "momTest": {"pastBehavior": True, "spendConfirmed": True, "concreteCommitment": False}},
+  {"id": "b3", "status": "Pain Confirmed", "momTest": {"pastBehavior": False, "spendConfirmed": False, "concreteCommitment": False}},
+  {"id": "b4", "status": "Pilot / LOI", "momTest": {}},
+]
+print(json.dumps({
+  "ceil12k": meta_loader.compute_capital_ceiling(95, 4, 12000, meta=meta),
+  "step12kUsd": meta_loader.get_capital_step_size(12000, 1000, meta=meta),
+  "step100kUsd": meta_loader.get_capital_step_size(100000, 1000, meta=meta),
+  "step12lHigh": meta_loader.get_capital_step_size(1200000, 100000, meta=meta),
+  "tr12kUsd": [t["cap"] for t in meta_loader.scale_budget_tranches(12000, scale_divisor=1000, meta=meta)],
+  "tr25kUsd": [t["cap"] for t in meta_loader.scale_budget_tranches(25000, scale_divisor=1000, meta=meta)],
+  "tr100kUsd": [t["cap"] for t in meta_loader.scale_budget_tranches(100000, scale_divisor=1000, meta=meta)],
+  "tr12lHigh": [t["cap"] for t in meta_loader.scale_budget_tranches(1200000, scale_divisor=100000, meta=meta)],
+  "outreach": [meta_loader.classify_buyer_outreach(b, meta=meta) for b in buyers],
+  "buyers": buyers,
+}, ensure_ascii=False))
+`;
+  const ssot = JSON.parse(execFileSync("python3", ["-c", ssotPy], { cwd: APP_DIR, encoding: "utf8" }));
+  assert.deepEqual(fromVm(Engine.computeCapitalCeiling(95, 4, 12000)), ssot.ceil12k, "computeCapitalCeiling 12k override parity");
+  assert.equal(Engine.getCapitalStepSize(12000, 1000), ssot.step12kUsd);
+  assert.equal(ssot.step12kUsd, 500, "1k-scale minimum step must be 500");
+  assert.equal(Engine.getCapitalStepSize(100000, 1000), ssot.step100kUsd);
+  assert.equal(ssot.step100kUsd, 2000, "$100k linear proportional step must be 2,000");
+  assert.equal(Engine.getCapitalStepSize(1200000, 100000), ssot.step12lHigh);
+  assert.equal(ssot.step12lHigh, 50000, "100k-scale minimum step must be 50,000");
+  assert.deepEqual(fromVm(Engine.scaleBudgetTranches(12000, null, 1000)).map((t) => t.cap), ssot.tr12kUsd);
+  assert.deepEqual(ssot.tr12kUsd, [500, 2000, 4000, 5500], "$12k tranches must step in $500 and sum to $12k");
+  assert.deepEqual(fromVm(Engine.scaleBudgetTranches(25000, null, 1000)).map((t) => t.cap), ssot.tr25kUsd);
+  assert.deepEqual(ssot.tr25kUsd, [1000, 4000, 8000, 12000], "$25k tranches must match baseline");
+  assert.deepEqual(fromVm(Engine.scaleBudgetTranches(100000, null, 1000)).map((t) => t.cap), ssot.tr100kUsd);
+  assert.deepEqual(ssot.tr100kUsd, [4000, 16000, 32000, 48000], "$100k tranches must scale linearly");
+  assert.deepEqual(fromVm(Engine.scaleBudgetTranches(1200000, null, 100000)).map((t) => t.cap), ssot.tr12lHigh);
+  assert.deepEqual(ssot.tr12lHigh, [50000, 200000, 400000, 550000], "100k-scale 1.2M tranches must step in 50,000");
+  ssot.buyers.forEach((b, idx) => {
+    assert.deepEqual(fromVm(Engine.classifyBuyerOutreach(b)), ssot.outreach[idx], `classifyBuyerOutreach[${idx}] parity`);
+  });
+  assert.equal(ssot.outreach[1].bucket, "verified", "Replied buyer with 2/3 Mom-Test proofs must classify as verified");
+  assert.equal(ssot.outreach[2].isSoftCompliment, true, "Pain Confirmed with 0 proofs must flag isSoftCompliment");
+  assert.equal(fromVm(Engine.getTrackEconomicsSchema("saas")).bomShort, "Infra/API");
+  assert.match(fromVm(Engine.describeParametricCell("L01-A3-G1")).shortLabel, /B2B Workflow Ops/i);
 
   console.log(JSON.stringify({
     ok: true,

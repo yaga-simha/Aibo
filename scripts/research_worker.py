@@ -189,6 +189,7 @@ def execute_single_job(
                     cli_bin,
                     "-p", mcp_prompt,
                     "--dangerously-skip-permissions",
+                    "--disable-slash-commands",
                     "--output-format", "json",
                     "--print-timeout", f"{max(30, int(timeout_sec))}s",
                 ]
@@ -251,7 +252,12 @@ def execute_single_job(
         else:
             err_msg = f"{r_name} exited 0 without calling aibo_submit_research_result or returning JSON output."
     else:
-        err_msg = (err_txt.strip() or out_txt.strip() or f"{r_name} exited with code {rc}")[:800]
+        err_clean = "\n".join(ln.rstrip() for ln in err_txt.strip().splitlines() if ln.strip())
+        out_clean = "\n".join(ln.rstrip() for ln in out_txt.strip().splitlines() if ln.strip())
+        combined = err_clean if err_clean else out_clean
+        if err_clean and out_clean and err_clean != out_clean:
+            combined = f"{err_clean}\n--- stdout ---\n{out_clean[-300:]}"
+        err_msg = (combined or f"{r_name} exited with code {rc}")[:800]
 
     res_fail = research_queue.fail_job(jid, err_msg, lease_token=lease_token, retryable=True, actor=actor)
     return {"ok": False, "claimed": True, "jobId": jid, "status": res_fail["status"], "error": err_msg}

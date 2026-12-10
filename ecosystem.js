@@ -19,6 +19,31 @@
   let tableSortBound = false;
   let latestCtx = null;
 
+  function _ico(name, size = 13) {
+    return root.AiboIcons && typeof root.AiboIcons.svg === "function"
+      ? root.AiboIcons.svg(name, { size })
+      : "";
+  }
+
+  const _PRESET_PREFIX_MAP = {
+    BALANCED: "Balanced",
+    COST_PRIORITY: "Cost Priority",
+    PROTOTYPE_SPEED: "Prototype Speed",
+    LOW_MOQ_FLEX: "Low MOQ Flexibility",
+    STRATEGIC_FIT: "Strategic Fit"
+  };
+
+  function _humanizePresetLabel(raw) {
+    const str = String(raw || "").trim();
+    if (!str) return "Balanced";
+    for (const [token, nice] of Object.entries(_PRESET_PREFIX_MAP)) {
+      if (str.startsWith(token)) {
+        return nice + str.slice(token.length);
+      }
+    }
+    return str.replace(/[_]+/g, " ");
+  }
+
   function replaceArrayInPlace(target, next) {
     target.splice(0, target.length, ...(Array.isArray(next) ? next : []));
   }
@@ -52,7 +77,7 @@
       const weightSel = document.getElementById("ecoWeightPreset");
       if (weightSel && Object.keys(WEIGHT_PRESETS).length) {
         weightSel.innerHTML = Object.entries(WEIGHT_PRESETS)
-          .map(([k, v]) => `<option value="${escape(k)}">${escape(v.label)}</option>`)
+          .map(([k, v]) => `<option value="${escape(k)}">${escape(_humanizePresetLabel(v.label))}</option>`)
           .join("");
         weightSel.value = localState.weightPreset;
       }
@@ -60,10 +85,10 @@
       const rolePills = document.getElementById("ecoRolePills");
       if (rolePills && VALID_ROLES.length) {
         rolePills.innerHTML =
-          `<button type="button" class="filter-btn ${localState.roleFilter === "all" ? "active" : ""} mono" data-eco-role="all">ALL</button>` +
+          `<button type="button" class="filter-btn ${localState.roleFilter === "all" ? "active" : ""} mono" data-eco-role="all">All</button>` +
           VALID_ROLES.map(
             (r) =>
-              `<button type="button" class="filter-btn ${localState.roleFilter === r ? "active" : ""} mono" data-eco-role="${escape(r)}">${escape(r.toUpperCase())}</button>`
+              `<button type="button" class="filter-btn ${localState.roleFilter === r ? "active" : ""} mono" data-eco-role="${escape(r)}">${escape(r)}</button>`
           ).join("");
       }
     }
@@ -182,7 +207,7 @@
 
     panel.classList.remove("hidden");
     const scales = getActiveDims();
-    const activePreset = WEIGHT_PRESETS[localState.weightPreset] || Object.values(WEIGHT_PRESETS)[0] || { label: "BALANCED" };
+    const activePreset = WEIGHT_PRESETS[localState.weightPreset] || Object.values(WEIGHT_PRESETS)[0] || { label: "Balanced" };
     const colWidth =
       picked.length === 2 ? "repeat(2, minmax(0,1fr))" : picked.length === 3 ? "repeat(3, minmax(0,1fr))" : "repeat(4, minmax(0,1fr))";
 
@@ -190,9 +215,9 @@
       <div class="panel-head">
         <div>
           <h2>Multi-Scale Head-to-Head Comparator (${picked.length} Selected)</h2>
-          <p class="panel-sub">Active Rubric: <strong>${ctx.escapeHtml(activePreset.label)}</strong></p>
+          <p class="panel-sub">Active Rubric: <strong>${ctx.escapeHtml(_humanizePresetLabel(activePreset.label))}</strong></p>
         </div>
-        <button type="button" class="btn btn-sm btn-ghost mono" id="ecoClearCmpBtn">CLEAR_COMPARE</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="ecoClearCmpBtn">Clear Compare</button>
       </div>
       <div class="compare-grid" style="grid-template-columns:${colWidth}">
         ${picked
@@ -212,19 +237,19 @@
             return `
               <div class="compare-card">
                 <div class="audit-top">
-                  <span class="mono-tag tag-cyan">${ctx.escapeHtml((e.role || "Entity").toUpperCase())}</span>
+                  <span class="mono-tag tag-cyan">${ctx.escapeHtml(e.role || "Entity")}</span>
                   <span class="mono-pill ${total >= 80 ? "tag-emerald" : "tag-amber"}">${total}/100</span>
                 </div>
                 <h3 style="margin:6px 0 4px">${ctx.escapeHtml(e.name)}</h3>
-                <div class="mono-dim" style="font-size:11px">${ctx.escapeHtml(e.location || "")} · ${ctx.escapeHtml(e.corridor || "Direct")}</div>
-                <div class="kv-box mt-8"><span class="kv-k">PRODUCT / REQUIREMENT</span>${ctx.escapeHtml(e.productOrReq || "—")}</div>
+                <div class="micro-meta">${ctx.escapeHtml(e.location || "")} · ${ctx.escapeHtml(e.corridor || "Direct")}</div>
+                <div class="kv-box mt-8"><span class="kv-k">Product / Requirement</span>${ctx.escapeHtml(e.productOrReq || "—")}</div>
                 <div class="cmp-metrics mono mt-8">
                   <span>MOQ: ${ctx.escapeHtml(e.moqQty || "—")}</span>
-                  <span>BAND: ${ctx.escapeHtml(e.priceBand || "—")}</span>
-                  <span>LEAD: ${e.leadTimeDays || "—"}d</span>
+                  <span>Band: ${ctx.escapeHtml(e.priceBand || "—")}</span>
+                  <span>Lead: ${e.leadTimeDays || "—"}d</span>
                 </div>
                 <div class="mt-8" style="display:flex;flex-direction:column;gap:6px">${bars}</div>
-                ${e.notes ? `<div class="mono-dim mt-8" style="font-size:11px">Note: ${ctx.escapeHtml(e.notes)}</div>` : ""}
+                ${e.notes ? `<div class="micro-meta mt-8">Note: ${ctx.escapeHtml(e.notes)}</div>` : ""}
               </div>`;
           })
           .join("")}
@@ -253,6 +278,11 @@
           b.classList.toggle("active", act);
           b.setAttribute("aria-pressed", String(act));
         });
+        renderEcosystem(latestCtx);
+      });
+
+      document.getElementById("ecoOutreachFilter")?.addEventListener("change", (e) => {
+        localState.outreachFilter = e.target.value || "all";
         renderEcosystem(latestCtx);
       });
 
@@ -316,7 +346,7 @@
             return pick;
           })();
       ideaSel.innerHTML =
-        `<option value="all">ALL_IDEAS (${cands.length})</option>` +
+        `<option value="all">All Ideas (${cands.length})</option>` +
         capped
           .map(
             (c) =>
@@ -328,10 +358,13 @@
       ideaSel.value = localState.ideaFilter;
     }
 
+    const outreachSel = document.getElementById("ecoOutreachFilter");
+    if (outreachSel) outreachSel.value = localState.outreachFilter;
+
     const weightSel = document.getElementById("ecoWeightPreset");
     if (weightSel && !weightSel.options.length && Object.keys(WEIGHT_PRESETS).length) {
       weightSel.innerHTML = Object.entries(WEIGHT_PRESETS)
-        .map(([k, v]) => `<option value="${ctx.escapeHtml(k)}">${ctx.escapeHtml(v.label)}</option>`)
+        .map(([k, v]) => `<option value="${ctx.escapeHtml(k)}">${ctx.escapeHtml(_humanizePresetLabel(v.label))}</option>`)
         .join("");
     }
     if (weightSel && WEIGHT_PRESETS[localState.weightPreset]) {
@@ -341,24 +374,26 @@
     const w = getActiveWeights(localState.weightPreset);
     const legendEl = document.getElementById("ecoWeightReadout");
     if (legendEl) {
-      legendEl.textContent = `WEIGHTS: PRICE ${Math.round((w.priceValue || 0) * 100)}% · RELIAB ${Math.round(
-        (w.reliability || 0) * 100
-      )}% · SPEED ${Math.round((w.responsiveness || 0) * 100)}% · MOQ ${Math.round(
-        (w.moqFlex || 0) * 100
-      )}% · HYD_SAFE ${Math.round((w.proximitySafety || 0) * 100)}%`;
+      const pPct = Math.round((w.priceValue || 0) * 100);
+      const rPct = Math.round((w.reliability || 0) * 100);
+      const sPct = Math.round((w.responsiveness || 0) * 100);
+      const mPct = Math.round((w.moqFlex || 0) * 100);
+      const fPct = Math.round((w.proximitySafety || 0) * 100);
+      legendEl.textContent = `Price ${pPct}% · Rel ${rPct}% · Speed ${sPct}% · MOQ ${mPct}% · Fit ${fPct}%`;
+      legendEl.title = `Active rubric weights — Price Value ${pPct}%, Reliability ${rPct}%, Responsiveness ${sPct}%, Low-MOQ Flex ${mPct}%, Strategic & Channel Fit ${fPct}%`;
     }
 
     const isBuyerRole = (e) => ["Buyer", "Integrator"].includes(e.role);
     const getOutreachBucket = (e) => {
       if (!isBuyerRole(e)) return "supply";
+      const Eng = root.VentureEngine;
+      if (Eng && typeof Eng.classifyBuyerOutreach === "function") {
+        return Eng.classifyBuyerOutreach(e).bucket;
+      }
       const st = String(e.status || "Not Sent").trim();
       if (!st || st === "Not Sent") return "not_sent";
-      const mtOk = root.VentureEngine && typeof root.VentureEngine.isMomTestVerified === "function"
-        ? root.VentureEngine.isMomTestVerified(e)
-        : false;
-      if (st === "Pilot / LOI" || ((st === "Pain Confirmed" || st === "Spec & Price Confirmed") && mtOk)) {
-        return "verified";
-      }
+      const mtOk = Eng && typeof Eng.isMomTestVerified === "function" ? Eng.isMomTestVerified(e) : false;
+      if (st === "Pilot / LOI" || mtOk) return "verified";
       return "contacted";
     };
 
@@ -393,21 +428,20 @@
 
     const stripEl = document.getElementById("ecoKpiStrip");
     if (stripEl) {
+      const topHubsText = topHubs.length
+        ? topHubs.map((h) => `${h.name.split("(")[0].trim()} (${(h.linkedIdeaIds || []).length})`).join(" · ")
+        : "—";
       stripEl.className = "harness-strip eco-harness-strip";
       stripEl.innerHTML = `
-        <div class="harness-cell"><span class="harness-k mono">SUPPLY_CHAIN</span><span class="harness-v mono">${supplyCnt} SUP/VEN/DIST</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Supply Chain</span><span class="harness-v mono">${supplyCnt} Partners</span></div>
         <div class="harness-cell ${notSentCnt > contactedCnt + verifiedCnt ? "warn" : ""}">
-          <span class="harness-k mono">BUYER_FUNNEL (${buyerCnt})</span>
-          <span class="harness-v mono">${notSentCnt} NOT_SENT · ${contactedCnt} ACTIVE · ${verifiedCnt} MOM✓</span>
+          <span class="harness-k mono">Buyer Funnel (${buyerCnt})</span>
+          <span class="harness-v mono eco-funnel-val"><span class="eco-stat-chunk">${notSentCnt} Not Sent</span><span aria-hidden="true">·</span><span class="eco-stat-chunk">${contactedCnt} Active</span><span aria-hidden="true">·</span><span class="eco-stat-chunk">${verifiedCnt} Mom ${_ico("check", 12)}</span></span>
         </div>
-        <div class="harness-cell"><span class="harness-k mono">AVG_WEIGHTED_SCORE</span><span class="harness-v mono">${avgScore}/100 (${filtered.length} SHOWN)</span></div>
+        <div class="harness-cell"><span class="harness-k mono">Avg Weighted Score</span><span class="harness-v mono">${avgScore}/100 (${filtered.length} shown)</span></div>
         <div class="harness-cell">
-          <span class="harness-k mono">TOP_HUB_ENTITIES</span>
-          <span class="harness-v mono">${
-            topHubs.length
-              ? topHubs.map((h) => `${ctx.escapeHtml(h.name.split("(")[0].trim().slice(0, 18))} (${(h.linkedIdeaIds || []).length})`).join(" · ")
-              : "—"
-          }</span>
+          <span class="harness-k mono">Top Hub Entities</span>
+          <span class="harness-v mono eco-kpi-ellipsis" title="${ctx.escapeHtml(topHubsText)}">${ctx.escapeHtml(topHubsText)}</span>
         </div>
       `;
     }
@@ -418,7 +452,7 @@
 
     if (tbody) {
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="mono-dim">NO_MATCHING_ENTITIES // ADJUST FILTERS OR CLICK + ADD_ENTITY</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="11" class="mono-dim">No matching entities — adjust filters or click + Add Entity</td></tr>`;
       } else {
         tbody.innerHTML = filtered
           .map((e) => {
@@ -436,17 +470,17 @@
             const linkedIds = e.linkedIdeaIds || [];
             const linkedCount = linkedIds.length;
             const leverageBadge = linkedCount >= 2
-              ? `<span class="mono-tag ${linkedCount >= 10 ? "tag-emerald" : "tag-cyan"} eco-leverage-badge">UNLOCKS ${linkedCount} IDEAS</span>`
+              ? `<span class="mono-tag ${linkedCount >= 10 ? "tag-emerald" : "tag-cyan"} eco-leverage-badge">Unlocks ${linkedCount} Ideas</span>`
               : linkedCount === 1
-                ? `<span class="mono-tag eco-leverage-badge">1 IDEA</span>`
+                ? `<span class="mono-tag eco-leverage-badge">1 Idea</span>`
                 : "";
             const outreachBadge = isBuyerRole(e)
               ? (() => {
                   const bkt = getOutreachBucket(e);
-                  const stLbl = String(e.status || "Not Sent").toUpperCase();
-                  if (bkt === "verified") return `<span class="mono-tag tag-emerald">MOM✓ · ${ctx.escapeHtml(stLbl)}</span>`;
+                  const stLbl = String(e.status || "Not Sent").trim();
+                  if (bkt === "verified") return `<span class="mono-tag tag-emerald eco-mom-badge">${_ico("check", 11)} Mom · ${ctx.escapeHtml(stLbl)}</span>`;
                   if (bkt === "contacted") return `<span class="mono-tag tag-cyan">${ctx.escapeHtml(stLbl)}</span>`;
-                  return `<span class="mono-tag tag-amber">NOT_SENT</span>`;
+                  return `<span class="mono-tag tag-amber">Not Sent</span>`;
                 })()
               : "";
             const ideaLinks = linkedIds
@@ -459,41 +493,57 @@
               })
               .join(" ");
             const overflowNote = linkedCount > 2 ? `<span class="mono-dim eco-overflow-note">+${linkedCount - 2} more</span>` : "";
+            const linkedCands = linkedIds.map((iid) => ideaMap.get(iid)).filter(Boolean);
+            const Eng = root.VentureEngine;
+            const isSaasOrServiceEntity = linkedCands.length > 0 && Eng && typeof Eng.classifyIdeaTrack === "function"
+              && linkedCands.every((c) => Eng.classifyIdeaTrack(c) !== "hardware");
+            const rawMoq = String(e.moqQty || "—");
+            const displayMoq = isSaasOrServiceEntity && /\bpcs\b/i.test(rawMoq)
+              ? rawMoq.replace(/\bpcs\b/gi, "teams / seats")
+              : rawMoq;
+            const rawPriceBand = String(e.priceBand || "").trim();
+            const hasBudgetSig = Number(e.budgetSignal || 0) > 0;
+            const displayPrice = (!rawPriceBand || rawPriceBand.toUpperCase() === "TBD") && hasBudgetSig
+              ? `${ctx.formatCurrency(e.budgetSignal)} budget`
+              : (rawPriceBand || "TBD");
+            const priceSubVal = Number(e.minUnitPrice || e.budgetSignal || 0);
             const safeHref = ctx.safeUrl(e.url);
 
             return `
               <tr>
-                <td data-label="CMP"><input type="checkbox" data-eco-cmp="${ctx.escapeHtml(e.id)}" ${checked} aria-label="Select ${ctx.escapeHtml(e.name)} for comparison" /></td>
-                <td data-label="ENTITY" data-value="${ctx.escapeHtml(e.name)}">
+                <td data-label="Compare"><input type="checkbox" data-eco-cmp="${ctx.escapeHtml(e.id)}" ${checked} aria-label="Select ${ctx.escapeHtml(e.name)} for comparison" /></td>
+                <td data-label="Entity" data-value="${ctx.escapeHtml(e.name)}">
                   <strong>${ctx.escapeHtml(e.name)}</strong>
                   <div class="task-sub">${ctx.escapeHtml(e.location || "")}${e.corridor ? ` · ${ctx.escapeHtml(e.corridor)}` : ""}</div>
                 </td>
-                <td data-label="ROLE" data-value="${ctx.escapeHtml(roleStr)}">
+                <td data-label="Role" data-value="${ctx.escapeHtml(roleStr)}">
                   <div class="chip-grid">
-                    <span class="mono-tag ${roleTone}">${ctx.escapeHtml(roleStr.toUpperCase())}</span>
+                    <span class="mono-tag ${roleTone}">${ctx.escapeHtml(roleStr)}</span>
                     ${outreachBadge}
                   </div>
                 </td>
-                <td data-label="SPEC" class="task-title-cell">
+                <td data-label="Spec" class="task-title-cell">
                   ${ctx.escapeHtml(e.productOrReq || "—")}
-                  ${safeHref ? `<div class="task-sub"><a href="${ctx.escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">REFERENCE_URL ↗</a></div>` : ""}
+                  ${safeHref ? `<div class="task-sub"><a href="${ctx.escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">Reference Link ↗</a></div>` : ""}
                 </td>
-                <td data-label="MOQ" class="mono">${ctx.escapeHtml(e.moqQty || "—")}</td>
-                <td data-label="PRICE" class="mono" data-value="${Number(e.minUnitPrice || 0)}">
-                  ${ctx.escapeHtml(e.priceBand || "TBD")}
-                  <div class="task-sub">Min ${ctx.formatCurrency(e.minUnitPrice || 0)}</div>
+                <td data-label="MOQ / Scope" class="mono">${ctx.escapeHtml(displayMoq)}</td>
+                <td data-label="Price" class="mono" data-value="${priceSubVal}">
+                  ${ctx.escapeHtml(displayPrice)}
+                  <div class="task-sub">${priceSubVal > 0 ? `Min ${ctx.formatCurrency(priceSubVal)}` : "—"}</div>
                 </td>
-                <td data-label="LEAD" class="mono" data-value="${Number(e.leadTimeDays || 999)}">${e.leadTimeDays || "—"}d</td>
-                <td data-label="SCALES">${renderScaleBars(e.scores)}</td>
-                <td data-label="SCORE" class="mono" data-value="${score}">
+                <td data-label="Cycle / Lead" class="mono" data-value="${Number(e.leadTimeDays || 999)}">${e.leadTimeDays || "—"}d</td>
+                <td data-label="Scales">${renderScaleBars(e.scores)}</td>
+                <td data-label="Score" class="mono" data-value="${score}">
                   <span class="mono-pill ${score >= 80 ? "tag-emerald" : score >= 65 ? "tag-cyan" : "tag-amber"}">${score}</span>
                 </td>
-                <td data-label="IDEAS" data-value="${linkedCount}">
+                <td data-label="Ideas" data-value="${linkedCount}">
                   <div class="chip-grid">${leverageBadge} ${ideaLinks || `<span class="mono-dim">—</span>`} ${overflowNote}</div>
                 </td>
-                <td data-label="ACT">
-                  <button type="button" class="btn btn-sm btn-ghost mono" data-eco-edit="${ctx.escapeHtml(e.id)}">EDIT</button>
-                  <button type="button" class="btn btn-sm btn-danger mono" data-eco-del="${ctx.escapeHtml(e.id)}">✕</button>
+                <td data-label="Actions">
+                  <div class="eco-act-row">
+                    <button type="button" class="btn btn-sm btn-ghost mono" data-eco-edit="${ctx.escapeHtml(e.id)}">Edit</button>
+                    <button type="button" class="btn btn-sm btn-row-danger eco-del-btn" data-eco-del="${ctx.escapeHtml(e.id)}" aria-label="Delete ${ctx.escapeHtml(e.name)}" title="Click twice to delete entity">${_ico("trash", 13) || "Del"}</button>
+                  </div>
                 </td>
               </tr>`;
           })
@@ -520,8 +570,15 @@
 
         tbody.querySelectorAll("[data-eco-del]").forEach((btn) => {
           btn.addEventListener("click", () => {
-            localState.compareIds.delete(btn.dataset.ecoDel);
-            ctx.onDeleteEntity(btn.dataset.ecoDel);
+            const doDel = () => {
+              localState.compareIds.delete(btn.dataset.ecoDel);
+              ctx.onDeleteEntity(btn.dataset.ecoDel);
+            };
+            if (typeof root.VentureArmConfirm === "function") {
+              root.VentureArmConfirm(btn, doDel, "Confirm?");
+            } else {
+              doDel();
+            }
           });
         });
       }

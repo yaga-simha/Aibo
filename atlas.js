@@ -35,6 +35,7 @@
     compareIds: new Set(),
     hoveredId: null,
     pinnedId: null,
+    inspMoreOpen: false,
     zoom: 1,
     panX: 0,
     panY: 0
@@ -48,6 +49,45 @@
   let parallelDragBound = false;
   let globalKeysBound = false;
   let renderAtlasRafId = null;
+
+  function ico(name, size = 13) {
+    return root.AiboIcons?.svg?.(name, { size }) || "";
+  }
+
+  const HUMAN_LABEL_MAP = {
+    SAFE_TARGET: "Target Surplus",
+    LIVING_FLOOR: "Living Floor",
+    OP_ALIVE_ONLY: "Ops-Only Break-Even",
+    BELOW_OP: "Below Break-Even",
+    DEFICIT: "Deficit",
+    MARGIN_OR_VOLUME_WATCH: "Margin / Volume Watch",
+    STRONG_CONTENDER: "Strong Contender",
+    SOLID_DESK_VERIFIED: "Desk Verified",
+    NEEDS_PRICE_PROOF: "Needs Price Proof",
+    LOCK_READY: "Lock Ready",
+    SPEC_CONFIRMED: "Spec Confirmed",
+    KILL_STAGE2_OOL: "Out of Limits",
+    KILL_HARD: "Auto-Killed",
+    OUT_OF_LIMITS: "Out of Limits",
+    IN_LIMITS: "In Limits",
+    LEGACY_FALLBACK: "Aggregate Econ",
+    PARTIAL_ITEMIZED: "Partially Itemized",
+    DELTA_WARN: "Econ Delta",
+    RECONCILED: "Reconciled"
+  };
+
+  function humanizeToken(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "—";
+    if (HUMAN_LABEL_MAP[s]) return HUMAN_LABEL_MAP[s];
+    if (/^[A-Z0-9]+(?:_[A-Z0-9]+)+$/.test(s)) {
+      return s
+        .toLowerCase()
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (m) => m.toUpperCase());
+    }
+    return s;
+  }
 
   function isKilledCandidate(c) {
     if (!c) return false;
@@ -188,9 +228,45 @@
     window.location.hash = `#/ideas/${encodeURIComponent(cid)}`;
   }
 
+  function cleanClusterLabel(raw) {
+    const stripped = String(raw || "")
+      .replace(/^(CLUSTER|ECO|CHANNEL)\s*\/\/\s*/i, "")
+      .trim();
+    if (!stripped) return "General";
+    const ACRONYMS = {
+      SAAS: "SaaS",
+      AI: "AI",
+      B2B: "B2B",
+      API: "API",
+      IOT: "IoT",
+      HW: "HW",
+      SW: "SW",
+      OPS: "Ops",
+      "3PL": "3PL",
+      G1: "G1",
+      G2: "G2",
+      G3: "G3"
+    };
+    return stripped
+      .split(/\s+/)
+      .map((tok) => {
+        const up = tok.toUpperCase();
+        if (ACRONYMS[up]) return ACRONYMS[up];
+        if (tok === "&" || tok === "/" || tok === "–" || tok === "-") return tok;
+        if (/^[A-Z0-9&-]+$/.test(tok) && tok.length > 1) {
+          return tok
+            .split("-")
+            .map((part) => ACRONYMS[part.toUpperCase()] || (part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()))
+            .join("-");
+        }
+        return tok;
+      })
+      .join(" ");
+  }
+
   function getSvgDims() {
     if (localState.viewMode === "parallel") {
-      return localState.layoutMode === "split" ? { w: 920, h: 460 } : { w: 1160, h: 520 };
+      return localState.layoutMode === "split" ? { w: 1040, h: 460 } : { w: 1200, h: 520 };
     }
     return { w: 880, h: 440 };
   }
@@ -215,9 +291,9 @@
   const SEMANTIC_CLUSTERS = [];
   const VERDICT_CLUSTERS = [];
   const TAG_DEFINITIONS = {};
-  const KILLED_CLUSTER = { key: "trk-killed", label: "CLUSTER // AUTO-KILLED & ARCHIVE" };
+  const KILLED_CLUSTER = { key: "trk-killed", label: "Auto-Killed & Archive" };
   const ECOSYSTEM_CLUSTER_RULES = [];
-  const DEFAULT_ECOSYSTEM_CLUSTER = { clusterKey: "eco-general", clusterLabel: "ECO // GENERAL SUPPLY" };
+  const DEFAULT_ECOSYSTEM_CLUSTER = { clusterKey: "eco-general", clusterLabel: "General Supply" };
   const DIMS = [];
   const PARALLEL_AXES = [];
 
@@ -284,7 +360,7 @@
     replaceArrayInPlace(ECOSYSTEM_CLUSTER_RULES, eco.ecosystemClusterRules || []);
     if (eco.defaultEcosystemCluster) {
       DEFAULT_ECOSYSTEM_CLUSTER.clusterKey = eco.defaultEcosystemCluster.clusterKey || "eco-general";
-      DEFAULT_ECOSYSTEM_CLUSTER.clusterLabel = eco.defaultEcosystemCluster.clusterLabel || "ECO // GENERAL SUPPLY";
+      DEFAULT_ECOSYSTEM_CLUSTER.clusterLabel = eco.defaultEcosystemCluster.clusterLabel || "General Supply";
     }
 
     const nextDims = (tax.atlasDimensions || []).map((d) => ({
@@ -515,7 +591,7 @@
         return {
           ...item,
           clusterKey: vcObj ? `verd-${vcObj.key}` : `verd-${tier}`,
-          clusterLabel: vcObj ? vcObj.label : `VERDICT // ${tier}`
+          clusterLabel: vcObj ? vcObj.label : humanizeToken(tier)
         };
       });
     }
@@ -523,11 +599,11 @@
     if (mode === "kmeans") {
       const ids = runDeterministicKMeans(items, 5);
       const labels = [
-        "K-CLUSTER_01 (Elite Hybrid Margin)",
-        "K-CLUSTER_02 (Fast Cash / Lean)",
-        "K-CLUSTER_03 (Industrial HW/SW)",
-        "K-CLUSTER_04 (Niche / Specialized)",
-        "K-CLUSTER_05 (High-Drag / Killed)"
+        "Cluster 01 · Elite Hybrid Margin",
+        "Cluster 02 · Fast Cash & Lean",
+        "Cluster 03 · Industrial HW/SW",
+        "Cluster 04 · Niche & Specialized",
+        "Cluster 05 · High-Drag / Killed"
       ];
       return items.map((item, idx) => {
         const cid = ids[idx] || 0;
@@ -543,7 +619,7 @@
         return {
           ...item,
           clusterKey: `lens-${lcode}`,
-          clusterLabel: LENS_NAMES[lcode] || `LENS // ${lcode}`
+          clusterLabel: LENS_NAMES[lcode] || `Lens ${humanizeToken(lcode)}`
         };
       });
     }
@@ -572,17 +648,17 @@
     }
 
     if (mode === "geo") {
-      const defaultGeo = GEOS.find((g) => g.code === "G2") || GEOS[0] || { code: "G2", clusterLabel: "CHANNEL // G2" };
+      const defaultGeo = GEOS.find((g) => g.code === "G2") || GEOS[0] || { code: "G2", clusterLabel: "Channel G2" };
       return items.map((item) => {
         const cell = String(item.candidate.parametricCell || "");
         if (!item.eval.allKnockoutsPass) {
-          return { ...item, clusterKey: "geo-killed", clusterLabel: "DEMOTED / AUTO-KILLED" };
+          return { ...item, clusterKey: "geo-killed", clusterLabel: "Demoted / Auto-Killed" };
         }
         const matched = GEOS.find((g) => cell.includes(g.code)) || defaultGeo;
         return {
           ...item,
           clusterKey: `geo-${String(matched.code || "g2").toLowerCase()}`,
-          clusterLabel: matched.clusterLabel || `CHANNEL // ${matched.code}`
+          clusterLabel: matched.clusterLabel || `Channel ${matched.code}`
         };
       });
     }
@@ -590,7 +666,7 @@
     // Default: track cluster mode driven by meta/taxonomy.json
     const defaultCluster = TRACK_CLUSTERS.find((tc) => tc.isDefault) || TRACK_CLUSTERS[TRACK_CLUSTERS.length - 1] || {
       key: "trk-hybrid",
-      label: "CLUSTER // HYBRID APPLIANCES & RIGS"
+      label: "Hybrid Appliances & Rigs"
     };
     return items.map((item) => {
       const c = item.candidate;
@@ -794,7 +870,7 @@
   function renderRadarSvg(m, colStroke) {
     const cx = 96;
     const cy = 78;
-    const R = 48;
+    const R = 42;
     const sym = root.VentureEngine?.getCurrencyConfig?.().symbol || "$";
     const axes = [
       { label: "FEAS", valStr: `${Math.round(m.rawScore)}`, val: m.rawScore / 100 },
@@ -817,11 +893,11 @@
     const spokes = axes
       .map((a, i) => {
         const outer = ptAt(i, 1);
-        const lbl = ptAt(i, 1.32);
+        const lbl = ptAt(i, 1.38);
         return `
           <line x1="${cx}" y1="${cy}" x2="${outer.x.toFixed(1)}" y2="${outer.y.toFixed(1)}" stroke="var(--chart-axis)" stroke-width="0.8" />
-          <text x="${lbl.x.toFixed(1)}" y="${(lbl.y - 1).toFixed(1)}" text-anchor="middle" fill="var(--chart-text)" font-family="var(--font-mono)" font-size="7.5" font-weight="600">${a.label}</text>
-          <text x="${lbl.x.toFixed(1)}" y="${(lbl.y + 8).toFixed(1)}" text-anchor="middle" fill="var(--chart-text-muted)" font-family="var(--font-mono)" font-size="7">${a.valStr}</text>`;
+          <text x="${lbl.x.toFixed(1)}" y="${(lbl.y - 2).toFixed(1)}" text-anchor="middle" fill="var(--chart-text)" font-family="var(--font-mono)" font-size="11" font-weight="600">${a.label}</text>
+          <text x="${lbl.x.toFixed(1)}" y="${(lbl.y + 10).toFixed(1)}" text-anchor="middle" fill="var(--chart-text-muted)" font-family="var(--font-mono)" font-size="11">${a.valStr}</text>`;
       })
       .join("");
     const polyPts = axes.map((a, i) => ptAt(i, Math.max(0.08, Math.min(1, a.val))));
@@ -893,7 +969,7 @@
       : "K?";
     const suspectTone = suspect?.confidence === "high" ? "tag-crimson" : "tag-amber";
     const suspectPillHtml = suspect
-      ? `<span class="mono-tag suspect-badge ${suspectTone}" title="${ctx.escapeHtml(suspect.reason || "Flagged by local Gemma 4 pre-screener")}">⚠ GEMMA4 ${ctx.escapeHtml(suspectCodes)} SUSPECT</span>`
+      ? `<span class="mono-tag suspect-badge ${suspectTone}" title="${ctx.escapeHtml(suspect.reason || "Flagged for pre-screen review")}">${ico("alert", 12)} Flagged · ${ctx.escapeHtml(humanizeToken(suspectCodes))}</span>`
       : "";
     const buyerResolved = typeof ctx.resolveTargetBuyer === "function"
       ? ctx.resolveTargetBuyer(c)
@@ -943,7 +1019,7 @@
           .map((w) => {
             const sev = String(w.severity || "info").toLowerCase();
             const cls = sev === "error" ? "tag-crimson" : sev === "warn" ? "tag-amber" : "tag-cyan";
-            return `<div class="coherence-warn-item sev-${ctx.escapeHtml(sev)}"><span class="mono-tag ${cls}">${ctx.escapeHtml(w.code || "WARN")}</span><span>${ctx.escapeHtml(w.message || "")}</span></div>`;
+            return `<div class="coherence-warn-item sev-${ctx.escapeHtml(sev)}"><span class="mono-tag ${cls}">${ctx.escapeHtml(humanizeToken(w.code || "Warn"))}</span><span>${ctx.escapeHtml(w.message || "")}</span></div>`;
           })
           .join("")}</div>`
       : "";
@@ -959,10 +1035,10 @@
         ? "tag-cyan"
         : "tag-amber";
     const expBadgeTxt = rec.status === "DELTA_WARN"
-      ? "ECON_DELTA"
+      ? "Econ Delta"
       : rec.isLegacyFallback
-        ? "LEGACY_ECON_FALLBACK"
-        : "ITEMIZED";
+        ? "Aggregate Econ"
+        : "Itemized";
     const capItems = Array.isArray(cap.items) ? cap.items : [];
     const bomItems = Array.isArray(bom.items) ? bom.items : [];
     const wcItems = Array.isArray(wc.items) ? wc.items : [];
@@ -981,63 +1057,81 @@
                 `<li><span>${it.qty} × ${ctx.escapeHtml(it.name)}</span><strong class="mono">${ctx.formatCurrency(it.lineTotal)}</strong></li>`
             )
             .join("")}</ul>`
-        : `<div class="mono-dim" style="font-size:10.5px">${emptyMsg}</div>`;
+        : `<div class="micro-meta">${emptyMsg}</div>`;
 
+    const econSchema = (root.VentureEngine && typeof root.VentureEngine.getTrackEconomicsSchema === "function")
+      ? root.VentureEngine.getTrackEconomicsSchema(c)
+      : { costDrawerTitle: "Expense Split · CapEx vs. Recurring BoM vs. Working Capital", capexCardTitle: "One-Time CapEx", bomCardTitle: "Recurring Unit BoM", wcCardTitle: "Working Capital", bomShort: "BoM", mfgShort: "Mfg", pkgShort: "Pkg", unitShort: "u" };
     const inspExpenseHtml = `
       <div class="insp-expense-box">
         <div class="insp-exp-head mono">
-          <span>EXPENSE_SPLIT // CAPEX vs RECURRING BoM vs WORKING_CAPITAL</span>
+          <span>${ctx.escapeHtml(econSchema.costDrawerTitle)}</span>
           <span class="chip-grid">${provPillHtml}<span class="mono-tag ${expBadgeCls}">${expBadgeTxt}</span></span>
         </div>
         <div class="insp-exp-rows">
           <div class="insp-exp-row">
             <div class="insp-exp-row-top mono">
-              <span>ONE-TIME CAPEX</span>
+              <span>${ctx.escapeHtml(econSchema.capexCardTitle)}</span>
               <strong>${ctx.formatCurrency(cap.effectiveTotal ?? m.econ.capex ?? 0)}</strong>
             </div>
-            ${fmtLineList(shownCap, "Aggregate econ.capex (pending itemized equipment list)")}
+            ${fmtLineList(shownCap, "Aggregate CapEx (pending itemized list)")}
           </div>
           <div class="insp-exp-row">
             <div class="insp-exp-row-top mono">
-              <span>RECURRING UNIT BoM</span>
-              <strong>${ctx.formatCurrency(bom.isItemized ? bom.itemizedBomTotal : (bom.econLandedBom ?? m.econ.landedBom ?? 0))}/u <span class="mono-dim">(Var ${ctx.formatCurrency(bom.variableCost ?? m.calc.variableCost)}/u · Sell ${ctx.formatCurrency(bom.sellPrice ?? m.econ.sellPrice ?? 0)}/u)</span></strong>
+              <span>${ctx.escapeHtml(econSchema.bomCardTitle)}</span>
+              <strong>${ctx.formatCurrency(bom.isItemized ? bom.itemizedBomTotal : (bom.econLandedBom ?? m.econ.landedBom ?? 0))}/${ctx.escapeHtml(econSchema.unitShort)} <span class="mono-dim">(Var ${ctx.formatCurrency(bom.variableCost ?? m.calc.variableCost)}/${ctx.escapeHtml(econSchema.unitShort)} · Sell ${ctx.formatCurrency(bom.sellPrice ?? m.econ.sellPrice ?? 0)}/${ctx.escapeHtml(econSchema.unitShort)})</span></strong>
             </div>
-            ${fmtLineList(shownBom, `Aggregate econ.landedBom + Mfg ${ctx.formatCurrency(bom.outsourcedMfg ?? m.econ.outsourcedMfg ?? 0)} + Pkg ${ctx.formatCurrency(bom.pkgShip ?? m.econ.pkgShip ?? 0)}`)}
+            ${fmtLineList(shownBom, `Aggregate ${econSchema.bomShort} + ${econSchema.mfgShort} ${ctx.formatCurrency(bom.outsourcedMfg ?? m.econ.outsourcedMfg ?? 0)} + ${econSchema.pkgShort} ${ctx.formatCurrency(bom.pkgShip ?? m.econ.pkgShip ?? 0)}`)}
           </div>
           <div class="insp-exp-row">
             <div class="insp-exp-row-top mono">
-              <span>WORKING CAPITAL</span>
+              <span>${ctx.escapeHtml(econSchema.wcCardTitle)}</span>
               <strong>${ctx.formatCurrency(wc.isItemized ? wc.itemizedTotal : (wc.econInitialInventory ?? m.econ.initialInventory ?? 0))} <span class="mono-dim">(CAR ${ctx.formatCurrency(wc.totalCapitalAtRisk ?? m.calc.totalCapitalAtRisk)} · Max Loss ${ctx.formatCurrency(wc.maxUnrecoverableLoss ?? m.maxUnrecoverableLoss)})</span></strong>
             </div>
-            ${fmtLineList(shownWc, "Aggregate initial inventory / working capital reserve")}
+            ${fmtLineList(shownWc, `Aggregate ${econSchema.inventoryLabel || "working capital reserve"}`)}
           </div>
         </div>
-        ${overflowItems > 0 ? `<a class="link-help-btn mono" href="#/ideas/${encodeURIComponent(c.id)}">+${overflowItems} more items in Workbench →</a>` : ""}
+        ${overflowItems > 0 ? `<a class="link-help-btn mono" href="#/ideas/${encodeURIComponent(c.id)}">+${overflowItems} more items in Dossier →</a>` : ""}
       </div>
     `;
+
+    const inspCorrs = ctx.hygieneIndex?.correlationsByIdeaId?.get(c.id) || [];
+    const inspWedge = ctx.hygieneIndex?.wedgeByIdeaId?.get(c.id) || null;
+    const inspCorrsHtml = (inspCorrs.length || inspWedge)
+      ? `<div class="insp-cons-box">
+          <div class="micro-meta">Gemma Correlations${inspWedge ? ` · ${ctx.escapeHtml(inspWedge.wedgeName || inspWedge.wedgeId)}` : ""}</div>
+          ${inspCorrs.length ? `<div class="chip-grid mt-8">${inspCorrs.slice(0, 5).map((p) => {
+            const peerId = p.ideaA === c.id ? p.ideaB : p.ideaA;
+            const peerName = p.ideaA === c.id ? (p.nameB || p.ideaB) : (p.nameA || p.ideaA);
+            return `<a class="mono-tag tag-emerald" href="#/ideas/${encodeURIComponent(peerId)}">${ctx.escapeHtml(String(peerName).split("·")[0].trim())} · cos ${Number(p.cosine || 0).toFixed(2)}</a>`;
+          }).join("")}</div>` : ""}
+        </div>`
+      : "";
+
+    const cleanClusterBadge = String(item.clusterLabel || "").replace(/^(CLUSTER|ECO|CHANNEL|VERDICT|LENS)\s*\/\/\s*/i, "");
 
     el.innerHTML = `
       <div class="atlas-insp-sticky-head">
         <div class="atlas-insp-top">
           <div class="chip-grid">
-            <span class="mono-tag tag-cyan">${ctx.escapeHtml(item.clusterLabel)}</span>
+            <span class="mono-tag tag-cyan">${ctx.escapeHtml(cleanClusterBadge)}</span>
             ${provPillHtml}
             ${suspectPillHtml}
-            ${isMeta ? `<span class="mono-tag tag-meta">META</span>` : ""}
-            ${isOol ? `<span class="mono-tag tag-crimson">OUT_OF_LIMITS</span>` : ""}
+            ${isMeta ? `<span class="mono-tag tag-meta">Meta</span>` : ""}
+            ${isOol ? `<span class="mono-tag tag-crimson">Out of Limits</span>` : ""}
           </div>
-          <span class="mono-dim" style="font-size:10px">${isPinned ? "PINNED" : "PREVIEW"}</span>
+          <span class="micro-meta">${isPinned ? "Pinned" : "Quick Preview"}</span>
         </div>
         <h3 class="atlas-insp-title">${ctx.escapeHtml(c.name)}</h3>
         <div class="atlas-insp-triage-bar" role="toolbar" aria-label="Quick idea triage actions">
-          <button type="button" class="btn btn-sm btn-ghost mono insp-triage-btn ${isShortlisted ? "is-shortlisted" : ""}" data-insp-act="shortlist" aria-pressed="${String(isShortlisted)}" title="Toggle shortlist respecting WIP=2 (Shortcut: S)">${isShortlisted ? "★ Shortlisted" : "★ Shortlist"}</button>
-          <button type="button" class="btn btn-sm btn-ghost mono insp-triage-btn ${isCompared ? "is-compared" : ""}" data-insp-act="compare" aria-pressed="${String(isCompared)}" title="Add or remove from comparator (Shortcut: C)">${isCompared ? "⚖ Compared" : "⚖ Compare"}</button>
-          <button type="button" class="btn btn-sm btn-ghost mono insp-triage-btn" data-insp-act="dismiss" title="Dismiss and advance to next idea (Shortcut: X)">✕ Dismiss</button>
-          <a class="btn btn-sm btn-primary mono insp-triage-btn" href="#/ideas/${encodeURIComponent(c.id)}" title="Open full Kill-Sheet dossier (Shortcut: Enter)">↗ Kill-Sheet</a>
+          <button type="button" class="btn btn-sm btn-ghost insp-triage-btn ${isShortlisted ? "is-shortlisted" : ""}" data-insp-act="shortlist" aria-pressed="${String(isShortlisted)}" title="Toggle shortlist respecting WIP=2 (Shortcut: S)">${ico("star", 13)} ${isShortlisted ? "Shortlisted" : "Shortlist"}</button>
+          <button type="button" class="btn btn-sm btn-ghost insp-triage-btn ${isCompared ? "is-compared" : ""}" data-insp-act="compare" aria-pressed="${String(isCompared)}" title="Add or remove from comparator (Shortcut: C)">${ico("layers", 13)} ${isCompared ? "Compared" : "Compare"}</button>
+          <button type="button" class="btn btn-sm btn-ghost insp-triage-btn" data-insp-act="dismiss" title="Dismiss and advance to next idea (Shortcut: X)">${ico("x", 13)} Dismiss</button>
+          <a class="btn btn-sm btn-primary insp-triage-btn" href="#/ideas/${encodeURIComponent(c.id)}" title="Open full Idea Dossier (Shortcut: Enter)">Open Dossier →</a>
           <div class="insp-nav-group mono">
-            <button type="button" class="btn btn-sm btn-ghost mono insp-triage-btn" data-insp-nav="-1" ${navDisabled} title="Previous idea (Shortcut: K or ↑)">← Prev</button>
+            <button type="button" class="btn btn-sm btn-ghost insp-triage-btn" data-insp-nav="-1" ${navDisabled} title="Previous idea (Shortcut: K or ↑)">← Prev</button>
             <span class="insp-nav-pos">${ctx.escapeHtml(navPosText)}</span>
-            <button type="button" class="btn btn-sm btn-ghost mono insp-triage-btn" data-insp-nav="1" ${navDisabled} title="Next idea (Shortcut: J or ↓)">Next →</button>
+            <button type="button" class="btn btn-sm btn-ghost insp-triage-btn" data-insp-nav="1" ${navDisabled} title="Next idea (Shortcut: J or ↓)">Next →</button>
           </div>
         </div>
       </div>
@@ -1045,30 +1139,30 @@
       ${
         suspect
           ? `<div class="insp-suspect-strip ${suspect.confidence === "high" ? "is-high" : "is-med"}" role="status">
-              <strong class="mono">⚠ GEMMA4 ${ctx.escapeHtml(suspectCodes)} (${ctx.escapeHtml(String(suspect.confidence || "medium").toUpperCase())})</strong>
-              <span>${ctx.escapeHtml(suspect.reason || "Flagged by local Gemma 4 K1/K3/K4 pre-screener.")}</span>
+              <strong class="mono">${ico("alert", 13)} Gemma ${ctx.escapeHtml(suspectCodes)} (${ctx.escapeHtml(String(suspect.confidence || "medium"))})</strong>
+              <span>${ctx.escapeHtml(suspect.reason || "Flagged by local Gemma K1/K3/K4 pre-screener.")}</span>
             </div>`
           : ""
       }
 
       <div class="atlas-insp-narrative">
         <div class="insp-narrative-section insp-problem">
-          <div class="insp-section-k">THE PROBLEM (PLAIN ENGLISH)</div>
+          <div class="insp-section-k">The Problem</div>
           <p class="atlas-insp-prob">${ctx.escapeHtml(problemText)}</p>
         </div>
         <div class="insp-narrative-section insp-solution">
-          <div class="insp-section-k">THE SOLUTION &amp; HOW IT WORKS</div>
+          <div class="insp-section-k">Solution &amp; How It Works</div>
           ${whatItIs ? `<p class="atlas-insp-sol">${ctx.escapeHtml(whatItIs)}</p>` : ""}
           ${visibleSolDetail ? `<p class="atlas-insp-sol mt-8">${ctx.escapeHtml(visibleSolDetail)}</p>` : ""}
-          ${isSolLong ? `<button type="button" class="link-help-btn mono mt-8" data-insp-toggle-sol="${ctx.escapeHtml(c.id)}" aria-expanded="${String(isSolExpanded)}">${isSolExpanded ? "COLLAPSE WALKTHROUGH ▴" : "READ FULL WALKTHROUGH ▾"}</button>` : ""}
+          ${isSolLong ? `<button type="button" class="link-help-btn mono mt-8" data-insp-toggle-sol="${ctx.escapeHtml(c.id)}" aria-expanded="${String(isSolExpanded)}">${isSolExpanded ? "Collapse Walkthrough" : "Read Full Walkthrough"}</button>` : ""}
         </div>
         <div class="insp-narrative-section insp-buyer-grid">
           <div>
-            <div class="insp-section-k">TARGET BUYER</div>
+            <div class="insp-section-k">Target Buyer</div>
             <p class="atlas-insp-meta-text">${buyerHtml}</p>
           </div>
           <div>
-            <div class="insp-section-k">REPLACES</div>
+            <div class="insp-section-k">What It Replaces</div>
             <p class="atlas-insp-meta-text">${ctx.escapeHtml(replacesText)}</p>
           </div>
         </div>
@@ -1079,47 +1173,60 @@
           <div class="atlas-insp-analytics-meta">
             <div class="chip-grid">
               <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(ev.verdict.label)}</span>
-              <span class="mono-tag">${ctx.escapeHtml((c.track || "General").toUpperCase())}</span>
-              ${ev.verdict.shopAction ? `<span class="mono-tag">${ctx.escapeHtml(ev.verdict.tier || "")} → ${ctx.escapeHtml(ev.verdict.shopAction)}</span>` : ""}
+              <span class="mono-tag">${ctx.escapeHtml(c.track || "General")}</span>
+              ${ev.verdict.shopAction ? `<span class="mono-tag">${ctx.escapeHtml(humanizeToken(ev.verdict.tier || ""))} → ${ctx.escapeHtml(humanizeToken(ev.verdict.shopAction))}</span>` : ""}
             </div>
             <div class="atlas-insp-metrics mono mt-8">
-              <span>RAW ${ev.rawScore}/100</span>
+              <span>Score ${ev.rawScore}/100</span>
               <span>GM ${m.grossMarginPct}%</span>
               <span>TTC ${m.timeToCashDays}d</span>
-              <span>SRC ${m.sourcesCount}</span>
-              <span>LINKS ${m.linksCount} · NOTES ${m.notesCount}</span>
+              <span>Sources ${m.sourcesCount}</span>
+              <span>Links ${m.linksCount} · Notes ${m.notesCount}</span>
             </div>
           </div>
           ${renderRadarSvg(m, colorStroke)}
         </div>
-        <div class="insp-cons-box mono">
-          <div>TARGET (${m.econ.targetMonthlyUnits || 0}u/mo): <strong>${ctx.escapeHtml(m.calc.defaultAliveStatus)}</strong> (${ctx.formatCurrency(m.calc.monthlySurplus)}/mo · OP ${m.calc.breakEvenUnitsMo ?? "—"}u / LIV ${m.calc.livingBreakEvenUnitsMo ?? "—"}u)</div>
-          <div>CONSERVATIVE (${cons.conservativeUnits ?? "—"}u/mo): <span class="mono-tag ${consTone}">${ctx.escapeHtml(cons.conservativeAlive || "—")}</span> (${ctx.formatCurrency(cons.conservativeMonthlySurplus ?? 0)}/mo)</div>
-        </div>
-        ${inspExpenseHtml}
-        ${
-          heurBarsHtml
-            ? `<div class="heur-mini-grid">
-                <div class="heur-mini-head mono">
-                  <span>9-CRITERION SCORE (BAR=STORED · TICK=HEURISTIC)</span>
-                  <button type="button" class="link-help-btn mono" data-open-help="rubric" title="Open Glossary explanation for all 9 scoring criteria">? WHAT ARE THESE</button>
-                </div>
-                ${heurBarsHtml}
-              </div>`
-            : ""
-        }
-        ${inspTagsHtml}
-        ${warnsHtml}
-        ${
-          peers.length
-            ? `<div class="atlas-peers mono-dim">COMMONALITY: ${peers
-                .map((p) => `${ctx.escapeHtml(p.other.candidate.name.split("·")[0].trim())} (${p.shared} shared)`)
-                .join(" · ")}</div>`
-            : ""
-        }
-        <div class="atlas-insp-kbd-hint mono">J/K NAV · S SHORTLIST · X DISMISS · C COMPARE · ENTER DOSSIER</div>
+        <details class="atlas-insp-more" id="atlasInspMoreDetails" ${localState.inspMoreOpen ? "open" : ""}>
+          <summary>
+            <span>9-Criterion Breakdown, Unit Econ &amp; Correlations</span>
+            <span class="micro-meta">${heur.breakdown?.length || 9} criteria${inspCorrs.length ? ` · ${inspCorrs.length} correlated` : ""}</span>
+          </summary>
+          <div class="atlas-insp-more-body">
+            <div class="insp-cons-box mono">
+              <div>Target (${m.econ.targetMonthlyUnits || 0}u/mo): <strong>${ctx.escapeHtml(humanizeToken(m.calc.defaultAliveStatus))}</strong> (${ctx.formatCurrency(m.calc.monthlySurplus)}/mo · OP ${m.calc.breakEvenUnitsMo ?? "—"}u / LIV ${m.calc.livingBreakEvenUnitsMo ?? "—"}u)</div>
+              <div>Conservative (${cons.conservativeUnits ?? "—"}u/mo): <span class="mono-tag ${consTone}">${ctx.escapeHtml(humanizeToken(cons.conservativeAlive || "—"))}</span> (${ctx.formatCurrency(cons.conservativeMonthlySurplus ?? 0)}/mo)</div>
+            </div>
+            ${inspExpenseHtml}
+            ${
+              heurBarsHtml
+                ? `<div class="heur-mini-grid">
+                    <div class="heur-mini-head mono">
+                      <span>9-Criterion Score (Bar = Stored · Tick = Audit)</span>
+                      <button type="button" class="link-help-btn mono" data-open-help="rubric" title="Open Glossary explanation for all 9 scoring criteria">? Glossary</button>
+                    </div>
+                    ${heurBarsHtml}
+                  </div>`
+                : ""
+            }
+            ${inspCorrsHtml}
+            ${inspTagsHtml}
+            ${warnsHtml}
+            ${
+              peers.length
+                ? `<div class="atlas-peers mono-dim">Shared Ecosystem: ${peers
+                    .map((p) => `${ctx.escapeHtml(p.other.candidate.name.split("·")[0].trim())} (${p.shared} shared)`)
+                    .join(" · ")}</div>`
+                : ""
+            }
+          </div>
+        </details>
+        <div class="atlas-insp-kbd-hint mono">J/K Navigate · S Shortlist · X Dismiss · C Compare · Enter Dossier</div>
       </div>
     `;
+
+    el.querySelector("#atlasInspMoreDetails")?.addEventListener("toggle", (e) => {
+      localState.inspMoreOpen = Boolean(e.currentTarget.open);
+    });
 
     el.querySelector('[data-insp-act="shortlist"]')?.addEventListener("click", () => toggleShortlistActive(c.id));
     el.querySelector('[data-insp-act="compare"]')?.addEventListener("click", () => toggleCompareActive(c.id));
@@ -1960,15 +2067,15 @@
     const el = document.getElementById("candPresetPills");
     if (!el) return;
     const presets = [
-      { key: "all", label: "ALL_PRESETS" },
-      { key: "top_contenders", label: "TOP_CONTENDERS" },
-      { key: "fast_cash_30d", label: "FAST_CASH_<=30D" },
-      { key: "low_tech_cad", label: "LOW_TECH_CAD" },
-      { key: "low_capex", label: "LOW_CAPEX" },
-      { key: "global_exw_g1", label: "GLOBAL_EXW (G1)" },
-      { key: "needs_l1_proof", label: "NEEDS_L1_PROOF" }
+      { key: "all", label: "All Ideas" },
+      { key: "top_contenders", label: "Top Contenders" },
+      { key: "fast_cash_30d", label: "Fast Cash <=30d" },
+      { key: "low_tech_cad", label: "Low-Tech CAD" },
+      { key: "low_capex", label: "Low CapEx" },
+      { key: "global_exw_g1", label: "Global EXW (G1)" },
+      { key: "needs_l1_proof", label: "Needs L1 Proof" }
     ];
-    el.innerHTML = `<span class="mono-dim" style="font-size:10px">SHOP_PRESETS:</span>` + presets
+    el.innerHTML = `<span class="micro-meta">Presets:</span>` + presets
       .map((p) => {
         const cnt = p.key === "all" ? baseItems.length : baseItems.filter((it) => matchesShoppingPreset(it, p.key)).length;
         const act = localState.activePreset === p.key;
@@ -2012,7 +2119,7 @@
       .join("");
 
     const clearBtn = localState.selectedTags.size
-      ? `<button type="button" class="btn btn-sm btn-ghost mono" id="atlasClearTagsBtn">CLEAR_TAGS (${localState.selectedTags.size})</button>`
+      ? `<button type="button" class="btn btn-sm btn-ghost mono" id="atlasClearTagsBtn">Clear Tags (${localState.selectedTags.size})</button>`
       : "";
 
     const tagChips = sortedTags
@@ -2022,7 +2129,7 @@
       })
       .join("");
 
-    el.innerHTML = `<span class="mono-dim" style="font-size:10px">TAGS:</span>${catBtns}${clearBtn}${tagChips}`;
+    el.innerHTML = `<span class="micro-meta">Tags:</span>${catBtns}${clearBtn}${tagChips}`;
     el.querySelectorAll("[data-tag-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
         localState.tagCategory = btn.dataset.tagCat;
@@ -2064,7 +2171,7 @@
             <h2>Idea Comparator (1/3 Selected)</h2>
             <p class="panel-sub">Selected: <strong>${ctx.escapeHtml(only.candidate.name)}</strong> — tick <code>CMP</code> on 1 or 2 more idea cards below for head-to-head comparison.</p>
           </div>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="ideaClearCmpBtn">CLEAR_COMPARE</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="ideaClearCmpBtn">Clear Compare</button>
         </div>
       `;
       document.getElementById("ideaClearCmpBtn")?.addEventListener("click", () => {
@@ -2119,28 +2226,28 @@
 
         return `<article class="idea-cmp-card">
           <div class="audit-top">
-            <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(ev.verdict.tier || ev.verdict.code)}</span>
+            <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(humanizeToken(ev.verdict.tier || ev.verdict.code))}</span>
             <span class="mono-pill tag-cyan">${ev.rawScore}/100</span>
           </div>
-          <h3 style="margin:2px 0;font-size:13.5px"><a href="#/ideas/${encodeURIComponent(c.id)}" style="color:var(--ink);text-decoration:none">${ctx.escapeHtml(c.name)}</a></h3>
-          <div class="mono-dim" style="font-size:10.5px">${ctx.escapeHtml(c.parametricCell || c.track)} · Action: ${ctx.escapeHtml(ev.verdict.shopAction || "—")}</div>
+          <h3 style="margin:2px 0;font-size:var(--text-md)"><a href="#/ideas/${encodeURIComponent(c.id)}" class="atlas-card-title-link">${ctx.escapeHtml(c.name)}</a></h3>
+          <div class="micro-meta">${ctx.escapeHtml(c.parametricCell || c.track)} · Action: ${ctx.escapeHtml(ev.verdict.shopAction || "—")}</div>
           <div class="cmp-metrics mono">
-            <span>PRICE ${ctx.formatCurrency(m.econ.sellPrice)}</span>
+            <span>Price ${ctx.formatCurrency(m.econ.sellPrice)}</span>
             <span>GM ${m.grossMarginPct}%</span>
             <span>TTC ${m.timeToCashDays}d</span>
-            <span>SRC ${m.sourcesCount}</span>
+            <span>Sources ${m.sourcesCount}</span>
           </div>
           <div class="insp-cons-box mono">
-            <div>3-TIER BE: OP ${m.calc.breakEvenUnitsMo ?? "—"}u / LIV ${m.calc.livingBreakEvenUnitsMo ?? "—"}u / TGT ${m.calc.targetIncomeUnitsMo ?? "—"}u</div>
-            <div>CONS (${cons.conservativeUnits ?? "—"}u): <strong>${ctx.escapeHtml(cons.conservativeAlive || "—")}</strong> · ${ctx.formatCurrency(cons.conservativeMonthlySurplus ?? 0)}/mo</div>
-            <div>MAX LOSS: <strong style="color:var(--crimson)">${ctx.formatCurrency(m.maxUnrecoverableLoss)}</strong> · CAR ${ctx.formatCurrency(m.calc.totalCapitalAtRisk)}</div>
-            <div>CAPEX ${ctx.formatCurrency(m.expenseBreakdown?.oneTimeCapex?.effectiveTotal ?? m.econ.capex ?? 0)} · UNIT BoM ${ctx.formatCurrency(m.expenseBreakdown?.recurringPerUnit?.isItemized ? m.expenseBreakdown.recurringPerUnit.itemizedBomTotal : (m.econ.landedBom ?? 0))}/u · WC ${ctx.formatCurrency(m.expenseBreakdown?.workingCapital?.isItemized ? m.expenseBreakdown.workingCapital.itemizedTotal : (m.econ.initialInventory ?? 0))} (${m.expenseBreakdown?.isLegacyFallback ? "LEGACY" : "ITEMIZED"})</div>
+            <div>3-Tier BE: OP ${m.calc.breakEvenUnitsMo ?? "—"}u / LIV ${m.calc.livingBreakEvenUnitsMo ?? "—"}u / TGT ${m.calc.targetIncomeUnitsMo ?? "—"}u</div>
+            <div>Conservative (${cons.conservativeUnits ?? "—"}u): <strong>${ctx.escapeHtml(humanizeToken(cons.conservativeAlive || "—"))}</strong> · ${ctx.formatCurrency(cons.conservativeMonthlySurplus ?? 0)}/mo</div>
+            <div>Max Loss: <strong style="color:var(--crimson)">${ctx.formatCurrency(m.maxUnrecoverableLoss)}</strong> · CAR ${ctx.formatCurrency(m.calc.totalCapitalAtRisk)}</div>
+            <div>CapEx ${ctx.formatCurrency(m.expenseBreakdown?.oneTimeCapex?.effectiveTotal ?? m.econ.capex ?? 0)} · ${(root.VentureEngine?.getTrackEconomicsSchema?.(c)?.bomShort || "Unit BoM")} ${ctx.formatCurrency(m.expenseBreakdown?.recurringPerUnit?.isItemized ? m.expenseBreakdown.recurringPerUnit.itemizedBomTotal : (m.econ.landedBom ?? 0))}/${(root.VentureEngine?.getTrackEconomicsSchema?.(c)?.unitShort || "u")} · Reserve ${ctx.formatCurrency(m.expenseBreakdown?.workingCapital?.isItemized ? m.expenseBreakdown.workingCapital.itemizedTotal : (m.econ.initialInventory ?? 0))} (${m.expenseBreakdown?.isLegacyFallback ? "Aggregate" : "Itemized"})</div>
           </div>
           <div class="heur-mini-grid">${barsHtml}</div>
-          <div class="mono-dim" style="font-size:10.5px">SHARED ENTITIES (${uniqShared.length}): ${uniqShared.length ? ctx.escapeHtml(uniqShared.slice(0, 4).join(", ")) : "None with other picked ideas"}</div>
+          <div class="micro-meta">Shared Entities (${uniqShared.length}): ${uniqShared.length ? ctx.escapeHtml(uniqShared.slice(0, 4).join(", ")) : "None with other picked ideas"}</div>
           <div class="head-actions">
-            <a class="btn btn-sm btn-primary mono" href="#/ideas/${encodeURIComponent(c.id)}">WORKSPACE →</a>
-            <button type="button" class="btn btn-sm btn-ghost mono" data-idea-uncmp="${ctx.escapeHtml(c.id)}">REMOVE</button>
+            <a class="btn btn-sm btn-primary" href="#/ideas/${encodeURIComponent(c.id)}">Open Dossier →</a>
+            <button type="button" class="btn btn-sm btn-ghost" data-idea-uncmp="${ctx.escapeHtml(c.id)}">Remove</button>
           </div>
         </article>`;
       })
@@ -2153,14 +2260,14 @@
           <p class="panel-sub">${sharedEntityNames.length ? `Shared Ecosystem Entities: <strong>${ctx.escapeHtml(sharedEntityNames.slice(0, 4).join(" · "))}</strong>` : "Comparing 9-criterion scores, break-even, conservative surplus, and downside loss."}</p>
         </div>
         <div class="head-actions">
-          <button type="button" class="btn btn-sm btn-ghost mono" id="cmpHelpBtn">? GLOSSARY</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="ideaClearCmpBtn">CLEAR_COMPARE</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="cmpHelpBtn">? Glossary</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="ideaClearCmpBtn">Clear Compare</button>
         </div>
       </div>
       <details class="view-guide mt-8">
         <summary>
-          <span class="view-guide-title">COMPARATOR_GUIDE // How to Read Head-to-Head Metrics &amp; Bars</span>
-          <span class="mono-dim">HOW TO USE</span>
+          <span class="view-guide-title">Comparator Guide · How to Read Head-to-Head Metrics &amp; Bars</span>
+          <span class="mono-dim">Guide</span>
         </summary>
         <div class="view-guide-body">
           <div class="guide-grid">
@@ -2194,8 +2301,8 @@
     const hIdx = ctx.hygieneIndex;
     if (!hIdx || !hIdx.available || !Array.isArray(hIdx.wedges) || !hIdx.wedges.length) {
       gridEl.innerHTML = `<div class="panel" style="grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-        <p class="mono-dim" style="margin:0">GEMMA_WEDGES_NOT_GENERATED // Run local Ollama Gemma correlation to discover Buyer-Problem Wedges &amp; semantic correlations.</p>
-        <button type="button" class="btn btn-sm btn-primary mono" id="wedgesOpenGemmaBtn">✦ RUN GEMMA CORRELATION</button>
+        <p class="mono-dim" style="margin:0">Gemma Wedges not generated yet — run local Ollama Gemma correlation to discover Buyer-Problem Wedges &amp; semantic correlations.</p>
+        <button type="button" class="btn btn-sm btn-primary btn-ai mono" id="wedgesOpenGemmaBtn">${ico("sparkle", 13)} Run Gemma Correlation</button>
       </div>`;
       gridEl.querySelector("#wedgesOpenGemmaBtn")?.addEventListener("click", () => {
         if (typeof ctx.openGemmaDialog === "function") ctx.openGemmaDialog();
@@ -2232,10 +2339,10 @@
       return `
         <a class="wedge-pick-chip" href="#/ideas/${encodeURIComponent(pick.ideaId)}" data-wedge-pick-link="1" title="Open ${ctx.escapeHtml(pick.name)} Kill-Sheet">
           <div class="wedge-pick-head">
-            <span class="mono-tag ${roleLabel === "CHAMPION" ? "tag-emerald" : "tag-cyan"}">${roleLabel === "CHAMPION" ? "★ CHAMPION" : "▸ RUNNER-UP"}</span>
+            <span class="mono-tag ${roleLabel === "CHAMPION" ? "tag-emerald" : "tag-cyan"}">${roleLabel === "CHAMPION" ? `${ico("star", 12)} Champion` : "▸ Runner-Up"}</span>
             <span class="chip-grid">
               <span class="mono-tag provenance-badge ${provBadge.tone}" title="${ctx.escapeHtml(provBadge.tooltip || "")}">${ctx.escapeHtml(provBadge.label)}</span>
-              ${susp ? `<span class="mono-tag tag-amber">⚠ ${ctx.escapeHtml((susp.failedKnockouts || ["K?"]).join("/"))}</span>` : ""}
+              ${susp ? `<span class="mono-tag tag-amber">${ico("alert", 12)} ${ctx.escapeHtml((susp.failedKnockouts || ["K?"]).join("/"))}</span>` : ""}
             </span>
           </div>
           <div class="wedge-pick-name">${ctx.escapeHtml(liveCand?.name || pick.name)}</div>
@@ -2256,18 +2363,18 @@
           <article class="wedge-card ${isAct ? "is-active" : ""}" data-wedge-select="${ctx.escapeHtml(w.wedgeId)}" tabindex="0" role="button" aria-pressed="${String(isAct)}" aria-label="Filter IDEAS workspace to ${ctx.escapeHtml(w.wedgeName)}">
             <div class="wedge-card-top">
               <span class="mono-tag ${isAct ? "tag-emerald" : "tag-cyan"}">${ctx.escapeHtml(wCode.toUpperCase())}</span>
-              <span class="mono-dim" style="font-size:10.5px"><strong>${w.ideaCount}</strong> IDEAS · <strong>${w.inLimitsCount}</strong> IN_LIMITS</span>
+              <span class="micro-meta"><strong>${w.ideaCount}</strong> Ideas · <strong>${w.inLimitsCount}</strong> In Limits</span>
             </div>
             <h3 class="wedge-card-title">${ctx.escapeHtml(w.wedgeName)}</h3>
-            <div class="wedge-persona mono" title="${ctx.escapeHtml(w.buyerPersona || "")}">BUYER: ${ctx.escapeHtml(w.buyerPersona || "Industrial B2B Buyer")}</div>
+            <div class="wedge-persona mono" title="${ctx.escapeHtml(w.buyerPersona || "")}">Buyer: ${ctx.escapeHtml(w.buyerPersona || "Industrial B2B Buyer")}</div>
             <p class="wedge-pain" title="${ctx.escapeHtml(w.sharedPain || "")}">${ctx.escapeHtml(w.sharedPain || "")}</p>
             <div class="wedge-picks">
               ${renderPickChip(w.champion, "CHAMPION")}
               ${renderPickChip(w.runnerUp, "RUNNER-UP")}
             </div>
             <div class="wedge-card-foot mono">
-              <span>${isAct ? "ACTIVE WEDGE FILTER" : "CLICK CARD TO FILTER WORKSPACE"}</span>
-              <span>${isAct ? "✓ FILTERED" : "OPEN WEDGE →"}</span>
+              <span>${isAct ? "Active Wedge Filter" : "Click to filter workspace"}</span>
+              <span>${isAct ? `${ico("check", 12)} Filtered` : "Open Wedge →"}</span>
             </div>
           </article>
         `;
@@ -2308,7 +2415,13 @@
   function renderActiveChipsBar(ctx, activeWedge, suspectTotal, brushKeys) {
     const bar = document.getElementById("atlasActiveChips");
     const filterBadge = document.getElementById("atlasActiveFilterBadge");
-    const extraCount = (localState.activePreset !== "all" ? 1 : 0) + localState.selectedTags.size;
+    const drawerCandCount = ["automation", "lowtech", "meta"].includes(ctx?.candFilter) ? 1 : 0;
+    const extraCount =
+      drawerCandCount +
+      (localState.activePreset !== "all" ? 1 : 0) +
+      localState.selectedTags.size +
+      (localState.suspectFilterMode !== "all" ? 1 : 0) +
+      (localState.includeGraveyard && ctx?.candFilter !== "killed" ? 1 : 0);
     if (filterBadge) {
       filterBadge.textContent = extraCount > 0 ? `(${extraCount})` : "";
     }
@@ -2321,28 +2434,28 @@
           <span>WEDGE: ${ctx.escapeHtml(activeWedge.wedgeName)} (${activeWedge.ideaCount})</span>
           <button type="button" class="active-chip-x" id="clearActiveWedgeBtn" aria-label="Remove wedge filter" title="Clear wedge filter">×</button>
         </span>
-        <button type="button" class="btn btn-sm btn-ghost mono" id="backToWedgesBtn">← GEMMA WEDGES</button>
+        <button type="button" class="btn btn-sm btn-ghost mono" id="backToWedgesBtn">← Gemma Wedges</button>
       `);
     }
     if (localState.suspectFilterMode === "hide") {
       chips.push(`
         <span class="active-filter-chip is-amber mono">
-          <span>GEMMA4 SUSPECTS HIDDEN (${suspectTotal})</span>
-          <button type="button" class="active-chip-x" id="clearSuspectFilterBtn" aria-label="Show Gemma 4 suspects" title="Show all ideas">×</button>
+          <span>Suspects Hidden (${suspectTotal})</span>
+          <button type="button" class="active-chip-x" id="clearSuspectFilterBtn" aria-label="Show suspects" title="Show all ideas">×</button>
         </span>
       `);
     } else if (localState.suspectFilterMode === "only") {
       chips.push(`
         <span class="active-filter-chip is-crimson mono">
-          <span>ISOLATING GEMMA4 SUSPECTS ONLY (${suspectTotal})</span>
-          <button type="button" class="active-chip-x" id="clearSuspectFilterBtn" aria-label="Show all ideas" title="Show all ideas">×</button>
+          <span>Suspects Only (${suspectTotal})</span>
+          <button type="button" class="active-chip-x" id="clearSuspectFilterBtn" aria-label="Show suspects" title="Show all ideas">×</button>
         </span>
       `);
     }
     if (localState.viewMode === "parallel" && localState.triageBrushedQueue && brushKeys.length) {
       chips.push(`
         <span class="active-filter-chip mono">
-          <span>6D BRUSHED TRIAGE QUEUE ACTIVE</span>
+          <span>6D Brushed Triage Queue</span>
           <button type="button" class="active-chip-x" id="clearBrushedQueueChipBtn" aria-label="Exit flat brushed queue" title="Return to clustered cards">×</button>
         </span>
       `);
@@ -2396,12 +2509,15 @@
     if (wipBanner) {
       if (wip.overLimit) {
         wipBanner.classList.remove("hidden");
-        wipBanner.innerHTML = `<span class="mono-tag tag-amber">WIP_CAP_EXCEEDED</span> Shortlist is <strong>${wip.shortlistedCount} / ${wip.maxWip}</strong>. Demote one candidate before shortlisting another.`;
+        wipBanner.innerHTML = `<span class="mono-tag tag-amber">WIP Cap Exceeded</span> Shortlist is <strong>${wip.shortlistedCount} / ${wip.maxWip}</strong>. Demote one candidate before shortlisting another.`;
       } else {
         wipBanner.classList.add("hidden");
         wipBanner.textContent = "";
       }
     }
+
+    document.querySelector('#atlasModeToggle [data-atlas-mode="wedges"]')?.classList.add("btn-ai");
+    document.getElementById("runGemmaCorrelateDrawerBtn")?.classList.add("btn-ai");
 
     const allEvaluated = ctx.evaluated.map((x) => ({ ...x, metrics: extractMetrics(x, ctx) }));
     const isSuspectItem = (x) => Boolean(typeof ctx.getHygieneSuspect === "function" && ctx.getHygieneSuspect(x.candidate));
@@ -2409,15 +2525,15 @@
     const suspBtn = document.getElementById("atlasSuspectFilterBtn");
     if (suspBtn) {
       if (localState.suspectFilterMode === "hide") {
-        suspBtn.textContent = `✓ SUSPECTS HIDDEN (${suspectTotal})`;
+        suspBtn.innerHTML = `${ico("check", 13)} Suspects Hidden (${suspectTotal})`;
         suspBtn.className = "btn btn-sm btn-ghost btn-spotlight-active mono";
         suspBtn.setAttribute("aria-pressed", "true");
       } else if (localState.suspectFilterMode === "only") {
-        suspBtn.textContent = `⚠ ONLY SUSPECTS (${suspectTotal})`;
+        suspBtn.innerHTML = `${ico("alert", 13)} Only Suspects (${suspectTotal})`;
         suspBtn.className = "btn btn-sm btn-danger mono";
         suspBtn.setAttribute("aria-pressed", "true");
       } else {
-        suspBtn.textContent = `⚠ HIDE SUSPECTS (${suspectTotal})`;
+        suspBtn.innerHTML = `${ico("alert", 13)} Hide Suspects (${suspectTotal})`;
         suspBtn.className = "btn btn-sm btn-ghost mono";
         suspBtn.setAttribute("aria-pressed", "false");
       }
@@ -2522,8 +2638,8 @@
       const visibleIdeasCount = clustered.filter((p) => !localState.excludedClusters.has(p.clusterKey)).length;
 
       const ctrlBtns = `
-        <button type="button" class="legend-ctrl-btn mono" id="atlasClusterAll" title="Show all clusters">${exclCount === 0 ? `ALL (${clustered.length})` : `SHOW ALL (${includedCount}/${totalClusters})`}</button>
-        <span class="mono-dim" style="font-size:10px">${visibleIdeasCount}/${clustered.length} SHOWN</span>
+        <button type="button" class="legend-ctrl-btn mono" id="atlasClusterAll" title="Show all clusters">${exclCount === 0 ? `All (${clustered.length})` : `Show All (${includedCount}/${totalClusters})`}</button>
+        <span class="micro-meta">${visibleIdeasCount}/${clustered.length} shown</span>
       `;
 
       const pills = Array.from(clusterGroups.values())
@@ -2533,7 +2649,7 @@
           const isHighlighted = !isExcluded && exclCount > 0;
           return `<button type="button" class="legend-pill mono ${isHighlighted ? "active" : ""} ${isExcluded ? "excluded" : ""}" data-legend-cluster="${ctx.escapeHtml(grp.key)}" aria-pressed="${String(!isExcluded)}" style="border-color:${isExcluded ? "var(--border)" : isHighlighted ? col.stroke : "var(--border-strong)"};color:${isExcluded ? "var(--muted)" : col.text}" title="Click to ${localState.tagClickMode === "exclude" ? "exclude/restore" : "isolate/toggle"} · Right-click or Alt+Click to exclude">
             <i class="led" style="background:${isExcluded ? "transparent" : col.stroke};border:1px solid ${col.stroke}"></i>
-            <span class="legend-pill-text">${ctx.escapeHtml(grp.label)} (${grp.items.length})</span>
+            <span class="legend-pill-text">${ctx.escapeHtml(cleanClusterLabel(grp.label))} (${grp.items.length})</span>
             ${isExcluded ? `<span aria-hidden="true">⊘</span>` : ""}
           </button>`;
         })
@@ -2587,10 +2703,10 @@
     const viewDynEl = document.getElementById("atlasViewOptionsDynamic");
     if (viewDynEl) {
       viewDynEl.innerHTML = `
-        <button type="button" class="btn btn-sm btn-ghost mono" id="atlasScaleBtn" title="Toggle Focus scale (clips extreme outliers cleanly) vs Full Range">${localState.parallelScale === "focus" ? "SCALE: FOCUS" : "SCALE: FULL"}</button>
-        <button type="button" class="btn btn-sm btn-ghost mono" id="atlasSpreadBtn" title="Toggle slight vertical fan-out to separate coincident curves">${localState.parallelSpread ? "SPREAD: ON" : "SPREAD: OFF"}</button>
-        <button type="button" class="btn btn-sm btn-ghost mono" id="atlasClusterInvert" title="${localState.excludedClusters.size > 0 ? "Invert selected ↔ excluded clusters" : "Switch click mode to Exclude and invert filtering"}">⇄ INVERT</button>
-        <button type="button" class="btn btn-sm ${localState.tagClickMode === "exclude" ? "btn-primary" : "btn-ghost"} mono" id="atlasClusterModeBtn" title="Toggle click behavior between Isolate/Include vs Exclude">${localState.tagClickMode === "exclude" ? "CLICK: EXCLUDE" : "CLICK: INCLUDE"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="atlasScaleBtn" title="Toggle Focus scale (clips extreme outliers cleanly) vs Full Range">${localState.parallelScale === "focus" ? "Scale: Focus" : "Scale: Full"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="atlasSpreadBtn" title="Toggle slight vertical fan-out to separate coincident curves">${localState.parallelSpread ? "Spread: On" : "Spread: Off"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="atlasClusterInvert" title="${localState.excludedClusters.size > 0 ? "Invert selected ↔ excluded clusters" : "Switch click mode to Exclude and invert filtering"}">⇄ Invert</button>
+        <button type="button" class="btn btn-sm ${localState.tagClickMode === "exclude" ? "btn-primary" : "btn-ghost"}" id="atlasClusterModeBtn" title="Toggle click behavior between Isolate/Include vs Exclude">${localState.tagClickMode === "exclude" ? "Click: Exclude" : "Click: Include"}</button>
       `;
       document.getElementById("atlasScaleBtn")?.addEventListener("click", () => {
         localState.parallelScale = localState.parallelScale === "focus" ? "full" : "focus";
@@ -2730,7 +2846,8 @@
           localState.selectedParallelAxisKey = dynamicAxes[0]?.key || "rawScore";
         }
         const selAxisMeta = dynamicAxes.find((a) => a.key === localState.selectedParallelAxisKey) || dynamicAxes[0];
-        const axX = dynamicAxes.map((_, i) => 78 + (i / Math.max(1, dynamicAxes.length - 1)) * (SVG_W - 156));
+        const marginX = 86;
+        const axX = dynamicAxes.map((_, i) => marginX + (i / Math.max(1, dynamicAxes.length - 1)) * (SVG_W - marginX * 2));
         const topY = 58;
         const botY = SVG_H - 72;
         latestParallelMeta = { dynamicAxes, axX, topY, botY, dims: { w: SVG_W, h: SVG_H }, matched: latestNavigableList };
@@ -2778,14 +2895,14 @@
           const midVal = ax.fmt(ax.mid);
           const botVal = (ax.invert ? ax.fmt(ax.dMax) : ax.fmt(ax.dMin)) + (ax.invert && ax.hasClippedAbove ? "+" : !ax.invert && ax.hasClippedBelow ? "-" : "");
           const midY = ((topY + botY) / 2).toFixed(1);
-          const leftArrow = i > 0 ? `<text x="${(x - 50).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:-1" title="Move axis left">‹</text>` : "";
-          const rightArrow = i < dynamicAxes.length - 1 ? `<text x="${(x + 50).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:1" title="Move axis right">›</text>` : "";
+          const leftArrow = i > 0 ? `<text x="${(x - 64).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:-1" title="Move axis left">‹</text>` : "";
+          const rightArrow = i < dynamicAxes.length - 1 ? `<text x="${(x + 64).toFixed(1)}" y="20" text-anchor="middle" class="p-axis-swap" data-axis-swap="${ctx.escapeHtml(ax.key)}:1" title="Move axis right">›</text>` : "";
           const isSelAx = selAxisMeta && ax.key === selAxisMeta.key;
 
           return `
             ${leftArrow}${rightArrow}
             <g class="ov-axis-head ${isSelAx ? "is-selected" : ""}" data-axis-select="${ctx.escapeHtml(ax.key)}" tabindex="0" role="button" aria-label="Select ${ctx.escapeHtml(ax.label)} for left/right arrow cycling">
-              <rect x="${(x - 42).toFixed(1)}" y="5" width="84" height="34" rx="5" fill="${isSelAx ? "var(--cyan-soft)" : "transparent"}" stroke="${isSelAx ? "var(--cyan)" : "transparent"}" stroke-width="1" />
+              <rect x="${(x - 59).toFixed(1)}" y="5" width="118" height="34" rx="5" fill="${isSelAx ? "var(--cyan-soft)" : "transparent"}" stroke="${isSelAx ? "var(--cyan)" : "transparent"}" stroke-width="1" />
               <text x="${xStr}" y="20" text-anchor="middle" class="matrix-axis-title ${isSelAx ? "ov-axis-title-selected" : ""}">${isSelAx ? "▼ " : ""}${ctx.escapeHtml(ax.label)}</text>
               <text x="${xStr}" y="34" text-anchor="middle" class="matrix-axis-hint">[${ctx.escapeHtml(ax.unit)}]</text>
             </g>
@@ -2793,9 +2910,9 @@
             <line x1="${(x - 5).toFixed(1)}" y1="${topY}" x2="${(x + 5).toFixed(1)}" y2="${topY}" stroke="var(--chart-axis)" />
             <line x1="${(x - 3).toFixed(1)}" y1="${midY}" x2="${(x + 3).toFixed(1)}" y2="${midY}" stroke="var(--chart-axis)" />
             <line x1="${(x - 5).toFixed(1)}" y1="${botY}" x2="${(x + 5).toFixed(1)}" y2="${botY}" stroke="var(--chart-axis)" />
-            <text x="${(x + 7).toFixed(1)}" y="${(topY + 4).toFixed(1)}" class="matrix-tick">${ctx.escapeHtml(topVal)}</text>
-            <text x="${(x + 7).toFixed(1)}" y="${midY}" class="matrix-tick">${ctx.escapeHtml(midVal)}</text>
-            <text x="${(x + 7).toFixed(1)}" y="${(botY + 3).toFixed(1)}" class="matrix-tick">${ctx.escapeHtml(botVal)}</text>
+            <text x="${(x + 9).toFixed(1)}" y="${(topY + 4).toFixed(1)}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3" stroke-linejoin="round" class="matrix-tick">${ctx.escapeHtml(topVal)}</text>
+            <text x="${(x + 9).toFixed(1)}" y="${midY}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3" stroke-linejoin="round" class="matrix-tick">${ctx.escapeHtml(midVal)}</text>
+            <text x="${(x + 9).toFixed(1)}" y="${(botY + 3).toFixed(1)}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3" stroke-linejoin="round" class="matrix-tick">${ctx.escapeHtml(botVal)}</text>
             <text x="${xStr}" y="${botY + 22}" text-anchor="middle" class="matrix-axis-hint">${ctx.escapeHtml(ax.hint)}</text>
           `;
         }).join("") + `
@@ -2843,7 +2960,7 @@
             }));
             const splineFn = root.VentureSpline?.monotoneCubicSplineToSvgPath || root.VentureSpline?.naturalCubicSplineToSvgPath;
             const dPath = typeof splineFn === "function"
-              ? splineFn(pts)
+              ? splineFn(pts, { bounds: { minY: topY, maxY: botY } })
               : "M " + pts.map((pt) => `${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(" L ");
 
             const strokeOp = !isMatched ? 0.045 : isHi ? 1 : (localState.paretoSpotlight && !inSpot) ? 0.075 : hasFocusStrand ? 0.24 : (localState.paretoSpotlight && inSpot) ? 0.92 : 0.72;
@@ -2851,10 +2968,25 @@
             const dotsAndCallouts = isHi
               ? pts
                   .map((pt, idx) => {
-                    const calloutY = pt.y < topY + 24 ? Math.max(pt.y + 18, topY + 21) : pt.y - 7;
+                    const prevY = idx > 0 ? pts[idx - 1].y : pt.y;
+                    const nextY = idx < pts.length - 1 ? pts[idx + 1].y : pt.y;
+                    const neighborAvgY = idx > 0 && idx < pts.length - 1
+                      ? (prevY + nextY) / 2
+                      : idx > 0 ? prevY : nextY;
+                    let calloutY;
+                    if (pt.y < topY + 22) {
+                      calloutY = Math.max(pt.y + 18, topY + 22);
+                    } else if (pt.y > botY - 22) {
+                      calloutY = pt.y - 12;
+                    } else if (neighborAvgY < pt.y - 6) {
+                      calloutY = pt.y + 17;
+                    } else {
+                      calloutY = pt.y - 12;
+                    }
+                    const calloutX = idx === dynamicAxes.length - 1 ? pt.x - 8 : pt.x + 8;
                     return `
                   <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4.5" fill="${col.stroke}" stroke="var(--chart-node-stroke)" stroke-width="1.4" />
-                  <text x="${(idx === dynamicAxes.length - 1 ? pt.x - 8 : pt.x + 8).toFixed(1)}" y="${calloutY.toFixed(1)}" text-anchor="${idx === dynamicAxes.length - 1 ? "end" : "start"}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="p-val-callout">${ctx.escapeHtml(pt.valText)}</text>
+                  <text x="${calloutX.toFixed(1)}" y="${calloutY.toFixed(1)}" text-anchor="${idx === dynamicAxes.length - 1 ? "end" : "start"}" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="3.5" stroke-linejoin="round" class="p-val-callout">${ctx.escapeHtml(pt.valText)}</text>
                 `;
                   })
                   .join("")
@@ -2960,7 +3092,7 @@
           const axesCfgPopover = localState.showParallelAxesPopover ? `
             <div class="ov-axes-popover atlas-axes-popover" id="atlasAxesPopover">
               <div class="ov-axes-presets">
-                <span class="mono-dim" style="font-size:10.5px">PRESETS:</span>
+                <span class="micro-meta">Presets:</span>
                 ${atlasPresets.map((pr) => `<button type="button" class="btn btn-sm ${pr.keys.join(",") === activeAxisKeyStr ? "btn-primary" : "btn-ghost"} mono" data-atlas-ax-preset="${ctx.escapeHtml(pr.id)}">${ctx.escapeHtml(pr.label)}</button>`).join("")}
               </div>
               <div class="ov-axes-list">
@@ -2981,15 +3113,15 @@
           ` : "";
 
           parallelBarEl.innerHTML = `
-            <label class="select-field mono" style="font-size:10.5px" title="Axis sorted and cycled via ← / →"><span>CYCLE AXIS</span>
+            <label class="select-field mono" title="Axis sorted and cycled via ← / →"><span>Cycle Axis</span>
               <select id="atlasCycleAxisSel" class="select-compact mono">
                 ${dynamicAxes.map((ax) => `<option value="${ctx.escapeHtml(ax.key)}" ${ax.key === selAxisMeta?.key ? "selected" : ""}>${ctx.escapeHtml(ax.label)}</option>`).join("")}
               </select>
             </label>
-            <button type="button" class="btn btn-sm ${localState.showParallelAxesPopover ? "btn-primary" : "btn-ghost"} mono" id="atlasAxesConfigBtn">⚙ AXES (${dynamicAxes.length})</button>
-            ${brushPills || `<span class="mono-dim" style="font-size:10.5px">DRAG AXIS TO BRUSH · CLICK AXIS HEADER + ←/→ TO CYCLE</span>`}
-            ${brushKeys.length ? `<button type="button" class="btn btn-sm btn-ghost mono" id="atlasClearBrushesBtn">CLEAR BRUSHES (${brushKeys.length})</button>` : ""}
-            <button type="button" class="btn btn-sm ${localState.showGapDrawer ? "btn-primary" : "btn-ghost"} mono" id="atlasGapBriefBtn" style="margin-left:auto">✦ GEMINI GAP BRIEF${brushKeys.length ? ` (${brushKeys.length})` : ""}</button>
+            <button type="button" class="btn btn-sm ${localState.showParallelAxesPopover ? "btn-primary" : "btn-ghost"}" id="atlasAxesConfigBtn">${ico("sliders", 13)} Axes (${dynamicAxes.length})</button>
+            ${brushPills || `<span class="micro-meta">Drag any rail to filter</span>`}
+            ${brushKeys.length ? `<button type="button" class="btn btn-sm btn-ghost" id="atlasClearBrushesBtn">Clear (${brushKeys.length})</button>` : ""}
+            <button type="button" class="btn btn-sm ${localState.showGapDrawer ? "btn-primary" : "btn-ghost"} btn-ai" id="atlasGapBriefBtn" style="margin-left:auto">${ico("sparkle", 13)} Gemini Gap Brief${brushKeys.length ? ` (${brushKeys.length})` : ""}</button>
             ${axesCfgPopover}
           `;
 
@@ -3088,20 +3220,20 @@
                 })
                 .join("") +
               (hiddenStrandCount > 0
-                ? `<button type="button" class="btn btn-sm btn-ghost mono" id="strandShowMoreBtn">SHOW MORE (+${Math.min(80, hiddenStrandCount)} OF ${hiddenStrandCount})</button>`
+                ? `<button type="button" class="btn btn-sm btn-ghost" id="strandShowMoreBtn">Show More (+${Math.min(80, hiddenStrandCount)} of ${hiddenStrandCount})</button>`
                 : localState.strandChipLimit > 80 && matchedItems.length > 80
-                  ? `<button type="button" class="btn btn-sm btn-ghost mono" id="strandCollapseBtn">COLLAPSE CHIPS (80)</button>`
+                  ? `<button type="button" class="btn btn-sm btn-ghost" id="strandCollapseBtn">Collapse (80)</button>`
                   : "")
-            : `<span class="mono-dim" style="font-size:10.5px">0 STRANDS IN CURRENT THRESHOLD WINDOW — OPEN GEMINI GAP BRIEF TO FILL THIS GAP.</span>`;
+            : `<span class="micro-meta">0 strands in current window — open Gemini Gap Brief to explore this gap.</span>`;
 
           strandDockEl.innerHTML = `
             <div class="strand-dock-head">
-              <span class="mono" style="font-size:10.5px">MATCHED STRANDS: <strong>${matchedItems.length}</strong> / ${plotted.length}${brushKeys.length ? " · THRESHOLD ACTIVE" : ""}${hiddenStrandCount > 0 ? ` · SHOWING ${visibleStrands.length}` : ""}</span>
+              <span class="micro-meta">Matched Strands: <strong>${matchedItems.length}</strong> / ${plotted.length}${brushKeys.length ? " · Filtered" : ""}${hiddenStrandCount > 0 ? ` · Showing ${visibleStrands.length}` : ""}</span>
               <div class="zoom-group mono">
-                <button type="button" class="btn btn-sm btn-primary mono" id="strandTriageMatchedBtn" ${matchedItems.length ? "" : "disabled"} title="Filter triage cards below to these exact matched strands and scroll into view">TRIAGE MATCHED (${matchedItems.length})</button>
-                <button type="button" class="btn btn-sm btn-ghost mono" id="strandPrevBtn" ${matchedItems.length ? "" : "disabled"} title="Previous strand (← / K)">◀ PREV</button>
-                <button type="button" class="btn btn-sm btn-ghost mono" id="strandNextBtn" ${matchedItems.length ? "" : "disabled"} title="Next strand (→ / J)">NEXT ▶</button>
-                ${localState.pinnedId ? `<button type="button" class="btn btn-sm btn-ghost mono" id="strandUnpinBtn" title="Clear pin">UNPIN</button>` : ""}
+                <button type="button" class="btn btn-sm btn-primary" id="strandTriageMatchedBtn" ${matchedItems.length ? "" : "disabled"} title="Filter triage cards below to these exact matched strands and scroll into view">Triage Matched (${matchedItems.length})</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="strandPrevBtn" ${matchedItems.length ? "" : "disabled"} title="Previous strand (← / K)">← Prev</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="strandNextBtn" ${matchedItems.length ? "" : "disabled"} title="Next strand (→ / J)">Next →</button>
+                ${localState.pinnedId ? `<button type="button" class="btn btn-sm btn-ghost" id="strandUnpinBtn" title="Clear pin">Unpin</button>` : ""}
               </div>
             </div>
             <div class="strand-chips">${chipsHtml}</div>
@@ -3161,13 +3293,13 @@
           gapDrawerEl.innerHTML = `
             <div class="gap-brief-head">
               <div>
-                <strong class="mono" style="font-size:11px;color:var(--cyan)">✦ GEMINI 6D THRESHOLD &amp; GAP RESEARCH BRIEF</strong>
-                <div class="mono-dim" style="font-size:10px">Click a detected sparse band below to snap a brush, copy the brief, or automate via <code>GET /api/gaps?count=40&amp;shards=8</code>.</div>
+                <strong class="mono-dim" style="color:var(--cyan)">${ico("sparkle", 13)} Gemini 6D Threshold &amp; Gap Research Brief</strong>
+                <div class="micro-meta">Click a sparse band below to apply a range filter, copy the brief, or automate via <code>GET /api/gaps?count=40&amp;shards=8</code>.</div>
               </div>
               <div class="zoom-group mono">
-                <span class="mono-dim" id="gapCopyMsg" style="font-size:10px;margin-right:6px">${ctx.escapeHtml(localState.gapCopyStatus)}</span>
-                <button type="button" class="btn btn-sm btn-primary mono" id="gapCopyBtn">COPY BRIEF</button>
-                <button type="button" class="btn btn-sm btn-ghost mono" id="gapCloseBtn">CLOSE</button>
+                <span class="micro-meta" id="gapCopyMsg" style="margin-right:6px">${ctx.escapeHtml(localState.gapCopyStatus)}</span>
+                <button type="button" class="btn btn-sm btn-primary" id="gapCopyBtn">Copy Brief</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="gapCloseBtn">Close</button>
               </div>
             </div>
             <div class="gap-bands-row">${gapPillsHtml}</div>
@@ -3197,7 +3329,7 @@
               localState.gapCopyStatus = "COPIED TO CLIPBOARD";
             } catch (_) {
               ta.select();
-              localState.gapCopyStatus = "SELECTED FOR COPY (⌘C)";
+              localState.gapCopyStatus = "Selected for copy (Cmd/Ctrl+C)";
             }
             const msg = document.getElementById("gapCopyMsg");
             if (msg) msg.textContent = localState.gapCopyStatus;
@@ -3215,7 +3347,7 @@
           if (env.path) {
             hullSvg += `
               <path d="${env.path}" fill="${col.fill}" stroke="${col.stroke}" stroke-width="1" stroke-dasharray="4 3" opacity="${isExcluded ? 0.08 : 0.85}"></path>
-              ${showHullLabels && !isExcluded ? `<text x="${env.lx.toFixed(1)}" y="${env.ly.toFixed(1)}" text-anchor="middle" fill="${col.text}" opacity="0.95" class="atlas-cluster-tag">${ctx.escapeHtml(grp.label.replace("CLUSTER // ", "").replace("ECO // ", "").replace("CHANNEL // ", ""))} (${grp.items.length})</text>` : ""}
+              ${showHullLabels && !isExcluded ? `<text x="${env.lx.toFixed(1)}" y="${env.ly.toFixed(1)}" text-anchor="middle" fill="${col.text}" opacity="0.95" class="atlas-cluster-tag">${ctx.escapeHtml(cleanClusterLabel(grp.label))} (${grp.items.length})</text>` : ""}
             `;
           }
         }
@@ -3414,7 +3546,7 @@
     const gridEl = document.getElementById("atlasClusterCards");
     if (!gridEl) return;
     if (!plotted.length) {
-      gridEl.innerHTML = `<div class="panel mt-12"><p class="mono-dim">NO_IDEAS_MATCH_FILTER // ADJUST SEARCH, PRESETS, TAGS OR FILTER PILLS</p></div>`;
+      gridEl.innerHTML = `<div class="panel mt-12"><p class="mono-dim">No ideas match current filters — adjust search, presets, tags, or filter pills.</p></div>`;
       return;
     }
 
@@ -3434,23 +3566,23 @@
       const solExcerpt = solSrc && solSrc !== probSrc ? excerptText(solSrc, 145) : "";
       const cardSuspect = typeof ctx.getHygieneSuspect === "function" ? ctx.getHygieneSuspect(c) : null;
       const cardSuspectHtml = cardSuspect
-        ? `<span class="mono-tag suspect-badge ${cardSuspect.confidence === "high" ? "tag-crimson" : "tag-amber"}" title="${ctx.escapeHtml(cardSuspect.reason || "")}">⚠ GEMMA4 ${ctx.escapeHtml((cardSuspect.failedKnockouts || ["K?"]).join("/"))}</span>`
+        ? `<span class="mono-tag suspect-badge ${cardSuspect.confidence === "high" ? "tag-crimson" : "tag-amber"}" title="${ctx.escapeHtml(cardSuspect.reason || "")}">${ico("alert", 12)} Flagged · ${ctx.escapeHtml((cardSuspect.failedKnockouts || ["K?"]).join("/"))}</span>`
         : "";
 
       return `
         <article class="idea-tile ${!ev.allKnockoutsPass ? "tile-killed" : ""} ${isMeta ? "tile-meta" : ""}">
           <div class="idea-tile-top">
             <div class="chip-grid">
-              <span class="mono-tag ${rTone}">${ctx.escapeHtml(rStatus.toUpperCase())}</span>
+              <span class="mono-tag ${rTone}">${ctx.escapeHtml(humanizeToken(rStatus.toUpperCase()))}</span>
               ${cardSuspectHtml}
-              ${isMeta ? `<span class="mono-tag tag-meta">META</span>` : ""}
-              ${isOol ? `<span class="mono-tag tag-crimson">OUT_OF_LIMITS</span>` : ""}
-              <span class="mono-tag">${ctx.escapeHtml((c.track || "General").toUpperCase())}</span>
+              ${isMeta ? `<span class="mono-tag tag-meta">Meta</span>` : ""}
+              ${isOol ? `<span class="mono-tag tag-crimson">Out of Limits</span>` : ""}
+              <span class="mono-tag">${ctx.escapeHtml(c.track || "General")}</span>
             </div>
-            <label class="cmp-check-pill"><input type="checkbox" data-idea-cmp="${ctx.escapeHtml(c.id)}" ${isCmpChecked ? "checked" : ""} aria-label="Compare ${ctx.escapeHtml(c.name)}" /><span>CMP</span></label>
+            <label class="cmp-check-pill"><input type="checkbox" data-idea-cmp="${ctx.escapeHtml(c.id)}" ${isCmpChecked ? "checked" : ""} aria-label="Compare ${ctx.escapeHtml(c.name)}" /><span>Compare</span></label>
           </div>
           <h3 class="idea-tile-title">
-            <a href="#/ideas/${encodeURIComponent(c.id)}">${ctx.escapeHtml(c.name)}</a>
+            <a href="#/ideas/${encodeURIComponent(c.id)}" class="atlas-card-title-link">${ctx.escapeHtml(c.name)}</a>
           </h3>
           <div class="idea-tile-narrative">
             ${probExcerpt ? `<p class="idea-tile-prob"><strong>Problem:</strong> ${ctx.escapeHtml(probExcerpt)}</p>` : ""}
@@ -3458,20 +3590,20 @@
           </div>
           ${cardTags.length ? `<div class="chip-grid">${cardTags.map((t) => `<button type="button" class="tag-filter-chip ${localState.selectedTags.has(t) ? "active" : ""}" data-card-tag="${ctx.escapeHtml(t)}">#${ctx.escapeHtml(t)}</button>`).join("")}</div>` : ""}
           <div class="idea-tile-stats mono">
-            <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(ev.verdict.tier || ev.evidence.code)}</span>
-            <span>RAW ${ev.rawScore}/100</span>
+            <span class="mono-tag tone-${ev.verdict.tone}">${ctx.escapeHtml(humanizeToken(ev.verdict.tier || ev.evidence.code))}</span>
+            <span>Score ${ev.rawScore}/100</span>
             <span>GM ${m.grossMarginPct}%</span>
-            <span>CONS ${ctx.escapeHtml(m.conservativeAlive || "—")}</span>
+            <span>${ctx.escapeHtml(humanizeToken(m.conservativeAlive || "—"))}</span>
             <span>TTC ${m.timeToCashDays}d</span>
-            <span>CAPEX ${ctx.formatCurrency(m.expenseBreakdown?.oneTimeCapex?.effectiveTotal ?? m.econ.capex ?? 0)} · BoM ${ctx.formatCurrency(m.expenseBreakdown?.recurringPerUnit?.isItemized ? m.expenseBreakdown.recurringPerUnit.itemizedBomTotal : (m.econ.landedBom ?? 0))}/u · WC ${ctx.formatCurrency(m.expenseBreakdown?.workingCapital?.isItemized ? m.expenseBreakdown.workingCapital.itemizedTotal : (m.econ.initialInventory ?? 0))}</span>
-            <span class="mono-tag ${m.expenseBreakdown?.isLegacyFallback ? "" : "tag-emerald"}">${m.expenseBreakdown?.isLegacyFallback ? "LEGACY_ECON" : `ITEMIZED (${m.expenseBreakdown?.totalItemCount || 0})`}</span>
-            <span>${supCount} SUP · ${buyCount} BUY · ${m.notesCount} NOTES</span>
+            <span>CapEx ${ctx.formatCurrency(m.expenseBreakdown?.oneTimeCapex?.effectiveTotal ?? m.econ.capex ?? 0)} · ${(root.VentureEngine?.getTrackEconomicsSchema?.(c)?.bomShort || "BoM")} ${ctx.formatCurrency(m.expenseBreakdown?.recurringPerUnit?.isItemized ? m.expenseBreakdown.recurringPerUnit.itemizedBomTotal : (m.econ.landedBom ?? 0))}/${(root.VentureEngine?.getTrackEconomicsSchema?.(c)?.unitShort || "u")} · Reserve ${ctx.formatCurrency(m.expenseBreakdown?.workingCapital?.isItemized ? m.expenseBreakdown.workingCapital.itemizedTotal : (m.econ.initialInventory ?? 0))}</span>
+            <span class="mono-tag ${m.expenseBreakdown?.isLegacyFallback ? "" : "tag-emerald"}">${m.expenseBreakdown?.isLegacyFallback ? "Aggregate Econ" : `Itemized (${m.expenseBreakdown?.totalItemCount || 0})`}</span>
+            <span>${supCount} Sup · ${buyCount} Buy · ${m.notesCount} Notes</span>
           </div>
           <div class="idea-tile-actions">
-            <a class="btn btn-sm btn-primary mono" href="#/ideas/${encodeURIComponent(c.id)}">WORKSPACE →</a>
-            <button class="btn btn-sm ${rStatus === "shortlisted" ? "btn-primary" : "btn-ghost"} mono" type="button" data-atlas-triage="${ctx.escapeHtml(c.id)}" data-val="shortlisted">SHORTLIST</button>
-            <button class="btn btn-sm btn-ghost mono" type="button" data-atlas-triage="${ctx.escapeHtml(c.id)}" data-val="inbox">INBOX</button>
-            <button class="btn btn-sm btn-ghost mono" type="button" data-atlas-triage="${ctx.escapeHtml(c.id)}" data-val="dismissed">DISMISS</button>
+            <a class="btn btn-sm btn-primary" href="#/ideas/${encodeURIComponent(c.id)}">Open Dossier →</a>
+            <button class="btn btn-sm ${rStatus === "shortlisted" ? "btn-primary" : "btn-ghost"}" type="button" data-atlas-triage="${ctx.escapeHtml(c.id)}" data-val="shortlisted">Shortlist</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-atlas-triage="${ctx.escapeHtml(c.id)}" data-val="inbox">Inbox</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-atlas-triage="${ctx.escapeHtml(c.id)}" data-val="dismissed">Dismiss</button>
           </div>
         </article>
       `;
@@ -3479,6 +3611,15 @@
 
     const CLUSTER_CARD_CAP = 24;
     const groupedHtml = [];
+    const sortLabelMap = {
+      effective: "Effective Readiness",
+      fit: "Best Decision Fit",
+      conservative_surplus: "Conservative Monthly Surplus",
+      capital_safety: "Lowest Capital at Risk",
+      raw: "Feasibility Score",
+      speed: "Fastest Time to Cash",
+      evidence: "Highest Evidence Level"
+    };
 
     if (isParallel && localState.triageBrushedQueue && latestNavigableList.length) {
       const cap = localState.brushedQueueCap || 60;
@@ -3487,13 +3628,13 @@
       groupedHtml.push(`
         <section class="cluster-section mt-16">
           <div class="brushed-queue-banner">
-            <div class="mono" style="font-size:11.5px">
-              <strong>6D BRUSHED TRIAGE QUEUE</strong> · <strong>${latestNavigableList.length}</strong> MATCHED STRANDS (SORTED BY ${ctx.escapeHtml(String(ctx.candSort || "effective").toUpperCase())}) · USE <code>J/K/S/X/C</code> TO TRIAGE
+            <div class="mono-dim">
+              <strong>6D Filtered Queue</strong> · <strong>${latestNavigableList.length}</strong> matched strands (Sorted by ${ctx.escapeHtml(sortLabelMap[ctx.candSort] || humanizeToken(ctx.candSort || "effective"))}) · Use <code>J/K/S/X/C</code> to triage
             </div>
             <div class="zoom-group mono">
-              ${moreLeft > 0 ? `<button type="button" class="btn btn-sm btn-ghost mono" id="brushedShowMoreBtn">SHOW MORE (+${Math.min(60, moreLeft)})</button>` : ""}
-              <button type="button" class="btn btn-sm btn-ghost mono" id="brushedExitFlatBtn">GROUPED VIEW</button>
-              ${brushKeys.length ? `<button type="button" class="btn btn-sm btn-ghost mono" id="brushedClearAllBtn">CLEAR BRUSHES</button>` : ""}
+              ${moreLeft > 0 ? `<button type="button" class="btn btn-sm btn-ghost" id="brushedShowMoreBtn">Show More (+${Math.min(60, moreLeft)})</button>` : ""}
+              <button type="button" class="btn btn-sm btn-ghost" id="brushedExitFlatBtn">Grouped View</button>
+              ${brushKeys.length ? `<button type="button" class="btn btn-sm btn-ghost" id="brushedClearAllBtn">Clear Filters</button>` : ""}
             </div>
           </div>
           <div class="cluster-card-grid mt-12">${visibleFlat.map(renderIdeaCard).join("")}</div>
@@ -3510,15 +3651,16 @@
         const cardsHtml = visibleGroup.map(renderIdeaCard).join("");
 
         const toggleClusterBtn = sortedGroup.length > CLUSTER_CARD_CAP
-          ? `<button type="button" class="btn btn-sm btn-ghost mono" data-toggle-cluster="${ctx.escapeHtml(grp.key)}">${isExpanded ? `SHOW TOP ${CLUSTER_CARD_CAP}` : `SHOW ALL ${sortedGroup.length} CARDS`}</button>`
+          ? `<button type="button" class="btn btn-sm btn-ghost" data-toggle-cluster="${ctx.escapeHtml(grp.key)}">${isExpanded ? `Show Top ${CLUSTER_CARD_CAP}` : `Show All ${sortedGroup.length}`}</button>`
           : "";
 
+        const cleanGrpLabel = String(grp.label || "").replace(/^(CLUSTER|ECO|CHANNEL|VERDICT|LENS)\s*\/\/\s*/i, "");
         groupedHtml.push(`
           <section class="cluster-section mt-16">
             <div class="cluster-section-head mono">
-              <span>${ctx.escapeHtml(grp.label)}</span>
+              <span>${ctx.escapeHtml(cleanGrpLabel)}</span>
               <div class="zoom-group mono">
-                <span class="mono-dim">${visibleGroup.length}/${sortedGroup.length} IDEAS</span>
+                <span class="mono-dim">${visibleGroup.length}/${sortedGroup.length} ideas</span>
                 ${toggleClusterBtn}
               </div>
             </div>
@@ -3530,10 +3672,10 @@
 
     if (!groupedHtml.length && isParallel && brushKeys.length) {
       gridEl.innerHTML = `<div class="panel mt-12" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-        <p class="mono-dim">0 IDEAS MATCH CURRENT 6D BRUSH THRESHOLDS — HIGH-OPPORTUNITY RESEARCH GAP DETECTED.</p>
+        <p class="mono-dim">0 ideas match current 6D brush thresholds — potential research gap detected.</p>
         <div class="zoom-group mono">
-          <button type="button" class="btn btn-sm btn-primary mono" id="emptyGapBriefBtn">✦ OPEN GEMINI GAP BRIEF</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="emptyClearBrushesBtn">CLEAR BRUSHES</button>
+          <button type="button" class="btn btn-sm btn-primary btn-ai mono" id="emptyGapBriefBtn">${ico("sparkle", 13)} Open Gemini Gap Brief</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="emptyClearBrushesBtn">Clear Brushes</button>
         </div>
       </div>`;
       document.getElementById("emptyGapBriefBtn")?.addEventListener("click", () => {

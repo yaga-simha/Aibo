@@ -2033,6 +2033,122 @@ def is_mom_test_verified(buyer: dict[str, Any] | None, meta: dict[str, Any] | No
     return sum(1 for k in proof_keys if bool(mt.get(k))) >= req
 
 
+def classify_buyer_outreach(buyer: dict[str, Any] | None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    status = str((buyer or {}).get("status") or "Not Sent").strip()
+    mt_ok = is_mom_test_verified(buyer, meta)
+    claims_high = status in ("Pain Confirmed", "Spec & Price Confirmed")
+    is_soft = claims_high and not mt_ok
+    if not status or status == "Not Sent":
+        return {
+            "bucket": "not_sent",
+            "isVerified": False,
+            "mtVerified": False,
+            "isSoftCompliment": False,
+            "badgeLabel": "Not Sent",
+            "status": "Not Sent",
+        }
+    if status == "Pilot / LOI" or mt_ok:
+        return {
+            "bucket": "verified",
+            "isVerified": True,
+            "mtVerified": mt_ok,
+            "isSoftCompliment": False,
+            "badgeLabel": "LOI" if status == "Pilot / LOI" else "Mom Test Verified",
+            "status": status,
+        }
+    return {
+        "bucket": "contacted",
+        "isVerified": False,
+        "mtVerified": False,
+        "isSoftCompliment": is_soft,
+        "badgeLabel": "Unverified Praise" if is_soft else status,
+        "status": status,
+    }
+
+
+def compute_capital_ceiling(
+    raw_score: float,
+    evidence_level: int,
+    baseline_cap_override: float | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    m = meta or load_meta_bundle()
+    curve = m.get("founderConstraints", {}).get("capitalBreachCurve", {})
+    if baseline_cap_override is not None and float(baseline_cap_override) > 0:
+        baseline_cap = float(baseline_cap_override)
+    else:
+        baseline_cap = float(curve.get("baselineCap", 25000))
+    threshold = float(curve.get("rawScoreThreshold", 85))
+    max_score = float(curve.get("maxScore", 100))
+    mult = float(curve.get("multiplier", 1.5))
+    exp = float(curve.get("exponent", 2.2))
+    req_level = int(curve.get("requiredEvidenceLevel", 4))
+    req_code = str(curve.get("requiredEvidenceCode") or "L4")
+
+    s = min(max_score, max(0.0, float(raw_score or 0)))
+    theoretical = baseline_cap
+    if s > threshold and max_score > threshold:
+        ratio = (s - threshold) / (max_score - threshold)
+        theoretical = float(round(baseline_cap * (1.0 + mult * (ratio ** exp))))
+    unlocked = theoretical if int(evidence_level or 0) >= req_level else baseline_cap
+    return {
+        "baselineCap": int(baseline_cap) if baseline_cap.is_integer() else baseline_cap,
+        "theoreticalCeiling": int(theoretical) if theoretical.is_integer() else theoretical,
+        "unlockedCeiling": int(unlocked) if unlocked.is_integer() else unlocked,
+        "breachAllowed": unlocked > baseline_cap,
+        "requiresLevel": req_code,
+    }
+
+
+def get_capital_step_size(
+    total_cap: float,
+    scale_divisor: float | None = None,
+    meta: dict[str, Any] | None = None,
+) -> int:
+    m = meta or load_meta_bundle()
+    cur = m.get("founderConstraints", {}).get("currency", {})
+    div = float(scale_divisor if scale_divisor is not None else cur.get("scaleDivisor", 1000))
+    cfg_min = int(cur.get("minCapitalStep") or 0)
+    if scale_divisor is not None:
+        min_step = max(500, int(round(div / 2.0)))
+    else:
+        min_step = cfg_min if cfg_min > 0 else max(500, int(round(div / 2.0)))
+    cap = max(0.0, float(total_cap or 0))
+    prop_step = int(math.floor((cap / 50.0) / min_step + 0.5)) * min_step
+    return max(min_step, prop_step)
+
+
+def scale_budget_tranches(
+    total_cap: float,
+    tranche_defs: list[dict[str, Any]] | None = None,
+    scale_divisor: float | None = None,
+    meta: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    m = meta or load_meta_bundle()
+    defs = tranche_defs if tranche_defs else m.get("founderConstraints", {}).get("budgetTranches", [])
+    if not defs:
+        return []
+    cap = max(0.0, float(total_cap or 0))
+    base_sum = sum(max(0.0, float(tr.get("cap") or 0)) for tr in defs)
+    if base_sum <= 0 or round(cap) == round(base_sum):
+        return [{**tr, "cap": int(max(0, round(float(tr.get("cap") or 0))))} for tr in defs]
+    step = get_capital_step_size(cap, scale_divisor=scale_divisor, meta=m)
+    remaining = cap
+    out: list[dict[str, Any]] = []
+    for idx, tr in enumerate(defs):
+        if idx == len(defs) - 1:
+            out.append({**tr, "cap": max(0, int(round(remaining)))})
+        else:
+            raw = cap * (max(0.0, float(tr.get("cap") or 0)) / base_sum)
+            scaled = int(math.floor(raw / step + 0.5)) * step
+            if raw > 0 and scaled < step and cap >= step * len(defs):
+                scaled = step
+            scaled = int(min(remaining, max(0, scaled)))
+            remaining -= scaled
+            out.append({**tr, "cap": scaled})
+    return out
+
+
 def _tier_lookup(val: float, tiers: list[list[float]], fallback: int) -> int:
     for thresh, pts in tiers:
         if val >= float(thresh):

@@ -113,24 +113,32 @@
    * Converts a sequence of {x, y} points into a Fritsch-Carlson monotone C1 cubic Hermite
    * spline SVG path. Curves strictly respect adjacent endpoint min/max bounds (zero overshoot).
    */
-  function monotoneCubicSplineToSvgPath(points) {
+  function monotoneCubicSplineToSvgPath(points, opts = null) {
     if (!points || points.length === 0) return "";
+    const bounds = opts && typeof opts === "object" ? opts.bounds : null;
+    const hasBounds = Boolean(
+      bounds && Number.isFinite(Number(bounds.minY)) && Number.isFinite(Number(bounds.maxY))
+    );
+    const bMinY = hasBounds ? Math.min(Number(bounds.minY), Number(bounds.maxY)) : -Infinity;
+    const bMaxY = hasBounds ? Math.max(Number(bounds.minY), Number(bounds.maxY)) : Infinity;
+    const clampY = (y) => (hasBounds ? Math.max(bMinY, Math.min(bMaxY, y)) : y);
+
     if (points.length === 1) {
       const x0 = Number.isFinite(Number(points[0].x)) ? Number(points[0].x) : 0;
-      const y0 = Number.isFinite(Number(points[0].y)) ? Number(points[0].y) : 0;
+      const y0 = clampY(Number.isFinite(Number(points[0].y)) ? Number(points[0].y) : 0);
       return `M ${x0.toFixed(2)} ${y0.toFixed(2)}`;
     }
     if (points.length === 2) {
       const x0 = Number.isFinite(Number(points[0].x)) ? Number(points[0].x) : 0;
-      const y0 = Number.isFinite(Number(points[0].y)) ? Number(points[0].y) : 0;
+      const y0 = clampY(Number.isFinite(Number(points[0].y)) ? Number(points[0].y) : 0);
       const x1 = Number.isFinite(Number(points[1].x)) ? Number(points[1].x) : 0;
-      const y1 = Number.isFinite(Number(points[1].y)) ? Number(points[1].y) : 0;
+      const y1 = clampY(Number.isFinite(Number(points[1].y)) ? Number(points[1].y) : 0);
       return `M ${x0.toFixed(2)} ${y0.toFixed(2)} L ${x1.toFixed(2)} ${y1.toFixed(2)}`;
     }
 
     const n = points.length;
     const xs = points.map((p) => (Number.isFinite(Number(p.x)) ? Number(p.x) : 0));
-    const ys = points.map((p) => (Number.isFinite(Number(p.y)) ? Number(p.y) : 0));
+    const ys = points.map((p) => clampY(Number.isFinite(Number(p.y)) ? Number(p.y) : 0));
 
     const h = new Array(n - 1);
     const deltas = new Array(n - 1);
@@ -171,10 +179,12 @@
     let d = `M ${xs[0].toFixed(2)} ${ys[0].toFixed(2)}`;
     for (let i = 0; i < n - 1; i++) {
       const hi = h[i];
+      const segMinY = Math.min(ys[i], ys[i + 1]);
+      const segMaxY = Math.max(ys[i], ys[i + 1]);
       const cx1 = xs[i] + hi / 3;
-      const cy1 = ys[i] + (hi / 3) * m[i];
+      const cy1 = clampY(Math.max(segMinY, Math.min(segMaxY, ys[i] + (hi / 3) * m[i])));
       const cx2 = xs[i + 1] - hi / 3;
-      const cy2 = ys[i + 1] - (hi / 3) * m[i + 1];
+      const cy2 = clampY(Math.max(segMinY, Math.min(segMaxY, ys[i + 1] - (hi / 3) * m[i + 1])));
       d += ` C ${cx1.toFixed(2)} ${cy1.toFixed(2)}, ${cx2.toFixed(2)} ${cy2.toFixed(2)}, ${xs[i + 1].toFixed(2)} ${ys[i + 1].toFixed(2)}`;
     }
     return d;

@@ -1,0 +1,167 @@
+html {
+  font-size: clamp(14px, 0.84rem + 0.18vw, 17px);
+  accent-color: var(--cyan);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* ATMOSPHERIC EXECUTIVE STUDIO CANVAS */
+body {
+  font-family: var(--font-body);
+  background-color: var(--bg);
+  background-image: radial-gradient(ellipse 80% 42% at 50% -8%, var(--aurora-primary), var(--aurora-secondary) 46%, transparent 72%);
+  background-repeat: no-repeat;
+  color: var(--ink);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono,
+code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.mono-dim {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.aibo-ico {
+  display: inline-block;
+  vertical-align: -0.15em;
+  flex-shrink: 0;
+}
+
+.dialog-sub {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.micro-meta {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.input-num-sm {
+  width: 5.5rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-control);
+  background: var(--elevated);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  line-height: 1.3;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.hidden { display: none !important; }
+.ml-auto { margin-left: auto; }
+.ml-8 { margin-left: 8px; }
+.mt-8 { margin-top: 8px; }
+.mb-8 { margin-bottom: 8px; }
+.mt-12 { margin-top: 12px; }
+.mt-16 { margin-top: 16px; }
+.mt-20 { margin-top: 20px; }
+
+.alert-banner {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--cyan);
+  background: var(--cyan-soft);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.alert-banner.alert-amber {
+  border-color: color-mix(in oklab, var(--amber) 48%, var(--border));
+  border-left: 3px solid var(--amber);
+  background: var(--amber-soft);
+  color: var(--ink);
+}
+
+/* GLOBAL VISITED LINK GUARD (prevents browser purple in Light Mode) */
+.console-main a:not(.btn):visited,
+#taskOutreachWorkbench a:visited,
+.prep-head a:visited,
+.panel a:not(.btn):visited {
+  color: var(--cyan);
+}
+
+/* FOCUS RINGS (HIGH-CONTRAST 2px KEYBOARD FOCUS) */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex="0"]:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+h1[tabindex="-1"]:focus:not(:focus-visible),
+[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Typography Optical Polish & Line Measure */
+h1, h2, h3, th {
+  text-wrap: balance;
+}
+
+p,
+.panel-sub,
+.guide-item,
+.narrative-prose,
+.exec-brief-prose,
+.wiki-prose p,
+.wiki-p {
+  text-wrap: pretty;
+}
+
+/* Subtle Scrollbar Polish */
+html,
+.table-wrapper,
+.atlas-inspector,
+.wiki-sidebar,
+dialog,
+.modal-form {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}

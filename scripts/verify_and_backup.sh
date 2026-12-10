@@ -41,7 +41,7 @@ for rel in files:
 PY
 
 if command -v node >/dev/null 2>&1; then
-  for js in engine.js cache.js spline.js seed_data.js atlas.js ecosystem.js idea_detail.js resources.js decision_ui.js knowledge_ui.js queue_ui.js demo_tour.js app.js; do
+  for js in engine.js cache.js spline.js seed_data.js atlas.js ecosystem.js idea_detail.js resources.js decision_ui.js knowledge_ui.js queue_ui.js wiki_ui.js demo_tour.js app.js; do
     if [[ -f "$js" ]]; then
       node --check "$js"
       echo "  [node --check OK] $js"

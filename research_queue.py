@@ -3,9 +3,9 @@
 Aibo — Dual-Lane Autonomous Research Queue, Outbox Mirror & Auto-Pilot Engine
 
 SQLite (`research_jobs`, `research_job_events`, `worker_heartbeats`) is the atomic
-source of truth. Queued jobs automatically mirror to `./outbox/` (`pending/`, `running/`,
+source of truth. Queued jobs automatically mirror to `./research_bridge/outbox/` (`pending/`, `running/`,
 `done/`, `failed/` + `QUEUE_INDEX.md`) so BOTH:
-  - Gemini Mac App (Primary lane `gemini_app`, via Connected Folders on `outbox/` + `inbox/`)
+  - Gemini Mac App (Primary lane `gemini_app`, via a single Connected Folder on `research_bridge/` containing `outbox/` + `inbox/`)
   - Antigravity Scheduled Automation & `agy -p` CLI (Secondary lane `antigravity` / `any`, via MCP)
 share the exact same queue with zero duplicate work and strict Antigravity quota caps.
 """
@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import Any
 
 APP_DIR = Path(__file__).resolve().parent
-OUTBOX_DIR = APP_DIR / "outbox"
+BRIDGE_DIR = APP_DIR / "research_bridge"
+OUTBOX_DIR = BRIDGE_DIR / "outbox"
 
 for sub in (APP_DIR, APP_DIR / "research", APP_DIR / "scripts"):
     if str(sub) not in sys.path:
@@ -255,7 +256,7 @@ def build_gemini_app_batch_prompt(max_jobs: int = 3) -> str:
         target_block = "Check `outbox/QUEUE_INDEX.md` and `outbox/pending/` for any pending `.md` research prompts."
 
     return (
-        "You are Aibo's Adversarial Venture Research Copilot running in Gemini Desktop App with `outbox/` and `inbox/` connected folders.\n\n"
+        "You are Aibo's Adversarial Venture Research Copilot running in Gemini Desktop App with the `research_bridge/` folder mounted (containing `outbox/` and `inbox/`).\n\n"
         f"{target_block}\n\n"
         "For each pending prompt file (up to "
         f"{max(1, min(10, int(max_jobs or 3)))} job(s)):\n"

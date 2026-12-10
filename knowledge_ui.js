@@ -9,6 +9,7 @@
   const thoughtUiState = {
     statusFilter: "all",
     kindFilter: "all",
+    composerMoreOpen: false,
     selectedIds: new Set()
   };
 
@@ -20,7 +21,38 @@
   };
 
   const patternUiState = {
-    constellationShowAll: false
+    constellationShowAll: false,
+    layoutMode: "cluster",       // "cluster" | "quadrants"
+    clusterBy: "connectedness",  // "connectedness" | "theme" | "thought" | "track" | "feasibility"
+    nodeFilter: "all",           // "all" | "ideas" | "thoughts" | "ideas_thoughts"
+    xAxis: "personal_edge",      // "personal_edge" | "market_pull" | "interest_fit" | "confidence" | "feasibility" | "convergence"
+    yAxis: "market_pull",        // "market_pull" | "personal_edge" | "interest_fit" | "confidence" | "feasibility" | "convergence"
+    colorBy: "type",             // "type" | "feasibility" | "confidence" | "interest_fit"
+    sizeBy: "degree",            // "degree" | "convergence" | "confidence" | "market_pull"
+    minStrength: 1,              // 1 | 3 | 4
+    showThemes: true,
+    showKilled: true,
+    optionsOpen: false,
+    legendOpen: false,
+    openSections: {
+      sweetSpots: false,
+      themes: false,
+      leverage: false,
+      blindSpots: false,
+      linksLedger: false
+    },
+    zoom: 1,
+    panX: 0,
+    panY: 0
+  };
+
+  const KG_METRICS = {
+    personal_edge: { label: "Personal Edge", short: "Edge" },
+    market_pull: { label: "Market Pull", short: "Pull" },
+    interest_fit: { label: "Interest Fit", short: "Interest" },
+    confidence: { label: "Evidence Confidence", short: "Confidence" },
+    feasibility: { label: "Feasibility Score", short: "Feasibility" },
+    convergence: { label: "Convergence", short: "Convergence" }
   };
 
   const REL_COLORS = {
@@ -41,6 +73,72 @@
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
+  }
+
+  function _ico(name, size = 14, className = "") {
+    const icons = root.AiboIcons || (typeof window !== "undefined" ? window.AiboIcons : null);
+    if (icons && typeof icons.svg === "function") {
+      return icons.svg(name, className ? { size, className } : { size });
+    }
+    return "";
+  }
+
+  const _HUMAN_LABELS = {
+    buyer_access: "Buyer Access",
+    pricing: "Pricing",
+    demand: "Demand",
+    regulatory: "Regulatory",
+    competition: "Competition",
+    technical: "Technical",
+    unit_econ: "Unit Economics",
+    channel: "Channel",
+    inspired_by: "Inspired By",
+    shared_buyer: "Shared Buyer",
+    shared_tech: "Shared Tech",
+    builds_on: "Builds On",
+    variant_of: "Variant Of",
+    conflicts_with: "Conflicts With",
+    synergizes_with: "Synergizes With",
+    synergy: "Synergy",
+    prerequisite: "Prerequisite",
+    shared_theme: "Shared Theme",
+    gemma_correlate: "Gemma Synergy",
+    manual: "Manual",
+    auto_promote: "Promoted",
+    spark: "Spark",
+    observation: "Buyer Observation",
+    market_note: "Market Note",
+    interest: "Personal Interest",
+    question: "Open Question",
+    gemini_snippet: "Gemini Snippet",
+    cmd: "Action",
+    wiki: "Wiki",
+    queue: "Queue",
+    idea: "Idea",
+    thought: "Thought",
+    evidence: "Evidence",
+    graveyard: "Graveyard",
+    bet: "Bet",
+    entity: "Buyer",
+    resource: "Resource"
+  };
+
+  function _humanizeLabel(raw) {
+    const str = String(raw || "").trim();
+    if (!str) return "";
+    const low = str.toLowerCase();
+    if (_HUMAN_LABELS[low]) return _HUMAN_LABELS[low];
+    return str
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(" ")
+      .map((w) => (/^(AI|API|SLA|MCP|MOQ|ROI|B2B|CNC|IP|OK)$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+      .join(" ");
+  }
+
+  function _normTitle(str) {
+    return String(str || "").trim().toLowerCase().replace(/\s+/g, " ");
   }
 
   function _resolveItemTitle(ctx, type, id, extraTitles) {
@@ -287,7 +385,7 @@
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "Prompt generation failed");
       ta.value = data.promptText || "";
-      if (status) status.textContent = `Ready · Schema v${data.schemaVersion || "1.1"} — Copy into Gemini, then click PASTE GEMINI RESPONSE.`;
+      if (status) status.textContent = `Ready · Schema v${data.schemaVersion || "1.1"} — Copy into Gemini, then click Paste Gemini Response.`;
     } catch (err) {
       if (status) status.textContent = `Error: ${err.message}`;
     }
@@ -367,8 +465,8 @@
           <p class="panel-sub">Capture fleeting sparks, market observations &amp; Gemini snippets fast — then connect, promote, or synthesize them into structured ideas.</p>
         </div>
         <div class="head-actions">
-          <button type="button" class="btn btn-sm btn-primary" id="thSynthesizeBtn" title="1-click enqueue into Research Queue">✦ Synthesize ${selectedCnt ? `${selectedCnt} Selected ` : ""}with Gemini</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="thInspectPromptBtn" title="Inspect or copy prompt manually">👁 Prompt</button>
+          <button type="button" class="btn btn-sm btn-ai" id="thSynthesizeBtn" title="1-click enqueue into Research Queue">${_ico("sparkle", 14)} Synthesize ${selectedCnt ? `${selectedCnt} Selected ` : ""}with Gemini</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="thInspectPromptBtn" title="Inspect or copy prompt manually">${_ico("eye", 14)} Prompt</button>
           <button type="button" class="btn btn-sm btn-ghost" id="thOpenPatternsBtn">Patterns &amp; Graph →</button>
         </div>
       </div>
@@ -386,24 +484,27 @@
               <option value="gemini_snippet">Gemini Snippet</option>
             </select>
             <select id="thEnergySelect" aria-label="Excitement level">
-              <option value="5">⚡ 5/5</option>
-              <option value="4" selected>⚡ 4/5</option>
-              <option value="3">⚡ 3/5</option>
-              <option value="2">⚡ 2/5</option>
-              <option value="1">⚡ 1/5</option>
+              <option value="5">Energy 5/5</option>
+              <option value="4" selected>Energy 4/5</option>
+              <option value="3">Energy 3/5</option>
+              <option value="2">Energy 2/5</option>
+              <option value="1">Energy 1/5</option>
             </select>
             <button type="submit" class="btn btn-sm btn-primary">+ Save Thought</button>
           </div>
-          <div class="thought-composer-sub">
-            <textarea id="thBodyInput" rows="2" placeholder="Details, why it matters, quote, or link context (optional)…"></textarea>
-            <div class="thought-composer-meta">
-              <input type="text" id="thTagsInput" placeholder="Tags (comma-separated, e.g., ai, compliance, healthcare)" aria-label="Thought tags" />
-              <select id="thLinkIdeaSelect" aria-label="Optional linked idea">
-                <option value="">Link to existing Idea (optional)</option>
-                ${cands.map((c) => `<option value="${_esc(ctx, c.id)}">${_esc(ctx, c.name)}</option>`).join("")}
-              </select>
+          <details class="thought-composer-more" id="thoughtComposerMore"${thoughtUiState.composerMoreOpen ? " open" : ""}>
+            <summary class="mono">+ Add Details, Tags &amp; Link</summary>
+            <div class="thought-composer-sub mt-8">
+              <textarea id="thBodyInput" rows="2" placeholder="Details, why it matters, quote, or link context (optional)…"></textarea>
+              <div class="thought-composer-meta">
+                <input type="text" id="thTagsInput" placeholder="Tags (comma-separated, e.g., ai, compliance, healthcare)" aria-label="Thought tags" />
+                <select id="thLinkIdeaSelect" aria-label="Optional linked idea">
+                  <option value="">Link to existing Idea (optional)</option>
+                  ${cands.map((c) => `<option value="${_esc(ctx, c.id)}">${_esc(ctx, c.name)}</option>`).join("")}
+                </select>
+              </div>
             </div>
-          </div>
+          </details>
         </form>
       </section>
 
@@ -415,7 +516,7 @@
         </div>
         <select id="thKindFilterSelect" aria-label="Filter by kind">
           <option value="all">All kinds</option>
-          ${["spark", "observation", "market_note", "interest", "question", "gemini_snippet"].map((k) => `<option value="${k}" ${thoughtUiState.kindFilter === k ? "selected" : ""}>${k}</option>`).join("")}
+          ${["spark", "observation", "market_note", "interest", "question", "gemini_snippet"].map((k) => `<option value="${k}" ${thoughtUiState.kindFilter === k ? "selected" : ""}>${_esc(ctx, _humanizeLabel(k))}</option>`).join("")}
         </select>
       </div>
 
@@ -425,34 +526,54 @@
           const linksForTh = allLinks.filter((l) => (l.sourceType === "thought" && l.sourceId === th.id) || (l.targetType === "thought" && l.targetId === th.id));
           const linkedIdeaIds = Array.from(new Set([...(th.linkedIdeaIds || []), ...(th.promotedIdeaId ? [th.promotedIdeaId] : [])]));
           const stTone = th.status === "promoted" ? "tag-emerald" : th.status === "incubating" ? "tag-cyan" : th.status === "archived" ? "" : "tag-amber";
+          const thTitleNorm = _normTitle(th.title);
+          const hasPromotedPill = th.status === "promoted" && linkedIdeaIds.length > 0;
+          const dedupedLinks = linksForTh.filter((lk) => {
+            const otherIsSrc = !(lk.sourceType === "thought" && lk.sourceId === th.id);
+            const oType = otherIsSrc ? lk.sourceType : lk.targetType;
+            const oId = otherIsSrc ? lk.sourceId : lk.targetId;
+            if (oType === "idea" && linkedIdeaIds.includes(oId)) {
+              const oTitleNorm = _normTitle(_resolveItemTitle(ctx, oType, oId));
+              if (oTitleNorm === thTitleNorm || oId === th.promotedIdeaId) return false;
+            }
+            return true;
+          });
           return `
             <article class="panel thought-card ${isSel ? "is-selected" : ""}">
               <div class="thought-card-top">
                 <label class="thought-select-check">
                   <input type="checkbox" data-th-check="${_esc(ctx, th.id)}" ${isSel ? "checked" : ""} />
-                  <span class="mono-tag ${stTone}">${_esc(ctx, th.status.toUpperCase())}</span>
-                  <span class="mono-tag">${_esc(ctx, th.kind)}</span>
-                  <span class="mono-tag tag-cyan">⚡ ${th.energyScore}/5</span>
+                  ${hasPromotedPill ? "" : `<span class="mono-tag ${stTone}">${_esc(ctx, _humanizeLabel(th.status))}</span>`}
+                  <span class="mono-tag">${_esc(ctx, _humanizeLabel(th.kind))}</span>
+                  <span class="mono-tag tag-cyan">${_ico("bolt", 12)} ${th.energyScore}/5</span>
                 </label>
                 <div class="head-actions">
-                  ${th.status !== "promoted" ? `<button type="button" class="btn btn-sm btn-primary" data-th-promote="${_esc(ctx, th.id)}">↗ Promote</button>` : ""}
-                  <button type="button" class="btn btn-sm btn-ghost" data-th-link="${_esc(ctx, th.id)}">🔗 Link</button>
-                  <button type="button" class="btn btn-sm btn-ghost" data-th-del="${_esc(ctx, th.id)}" title="Delete thought">✕</button>
+                  ${th.status !== "promoted" ? `<button type="button" class="btn btn-sm btn-primary" data-th-promote="${_esc(ctx, th.id)}">${_ico("arrow-right", 13)} Promote</button>` : ""}
+                  <button type="button" class="btn btn-sm btn-ghost" data-th-link="${_esc(ctx, th.id)}">${_ico("link", 13)} Link</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-th-del="${_esc(ctx, th.id)}" title="Delete thought" aria-label="Delete thought">${_ico("x", 13)}</button>
                 </div>
               </div>
               <h3 class="thought-title">${_esc(ctx, th.title)}</h3>
               ${th.body ? `<p class="thought-body">${_esc(ctx, th.body)}</p>` : ""}
               <div class="chip-grid mt-8">
                 ${(th.tags || []).map((tg) => `<span class="mono-tag">#${_esc(ctx, tg)}</span>`).join("")}
-                ${linkedIdeaIds.map((iid) => `
-                  <button type="button" class="btn btn-sm btn-ghost mono" data-th-open-idea="${_esc(ctx, iid)}">
-                    💡 ${_esc(ctx, _resolveItemTitle(ctx, "idea", iid))}
-                  </button>`).join("")}
-                ${linksForTh.map((lk) => {
+                ${linkedIdeaIds.map((iid, idx) => {
+                  const ideaTitle = _resolveItemTitle(ctx, "idea", iid);
+                  const isPromotedTarget = (th.promotedIdeaId && th.promotedIdeaId === iid) || (th.status === "promoted" && idx === 0);
+                  const sameTitle = _normTitle(ideaTitle) === thTitleNorm;
+                  const pillLabel = isPromotedTarget
+                    ? "Promoted → Idea"
+                    : (sameTitle ? "Linked → Idea" : ideaTitle);
+                  return `
+                  <button type="button" class="btn btn-sm btn-ghost mono ${isPromotedTarget || sameTitle ? "thought-promoted-pill" : ""}" data-th-open-idea="${_esc(ctx, iid)}" title="${_esc(ctx, ideaTitle)}">
+                    ${_ico("lightbulb", 13)} ${_esc(ctx, pillLabel)}
+                  </button>`;
+                }).join("")}
+                ${dedupedLinks.map((lk) => {
                   const otherIsSrc = !(lk.sourceType === "thought" && lk.sourceId === th.id);
                   const oType = otherIsSrc ? lk.sourceType : lk.targetType;
                   const oId = otherIsSrc ? lk.sourceId : lk.targetId;
-                  return `<span class="mono-tag tag-cyan">${_esc(ctx, lk.relation)} → ${_esc(ctx, _resolveItemTitle(ctx, oType, oId))}</span>`;
+                  return `<span class="mono-tag tag-cyan">${_esc(ctx, _humanizeLabel(lk.relation))} → ${_esc(ctx, _resolveItemTitle(ctx, oType, oId))}</span>`;
                 }).join("")}
               </div>
             </article>
@@ -462,6 +583,10 @@
         `}
       </div>
     `;
+
+    document.getElementById("thoughtComposerMore")?.addEventListener("toggle", (ev) => {
+      thoughtUiState.composerMoreOpen = Boolean(ev.currentTarget.open);
+    });
 
     document.getElementById("thOpenPatternsBtn")?.addEventListener("click", () => {
       root.VentureAppHooks?.().switchTab("patterns");
@@ -611,102 +736,1590 @@
     };
   }
 
-  function _renderConstellationSvg(ctx, graph) {
+  function _hashUnit(str) {
+    let h = 2166136261;
+    const s = String(str || "");
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return ((h >>> 0) % 10000) / 10000;
+  }
+
+  function _constellationRestLength(edge) {
+    if (edge.relation === "conflicts_with") return 188;
+    const s = Math.max(1, Math.min(5, Number(edge.strength || 3)));
+    if (edge.implicit) {
+      return Math.round(146 - (s - 1) * 14);
+    }
+    // Shorter edge = stronger closeness (5 -> 68px, 4 -> 100px, 3 -> 132px, 2 -> 164px, 1 -> 196px)
+    return Math.round(196 - (s - 1) * 32);
+  }
+
+  function _enrichConstellationMetrics(ctx, layoutNodes, layoutEdges) {
+    const state = ctx?.state || {};
+    const Engine = root.VentureEngine;
+    const candMap = new Map((state.candidates || []).map((c) => [c.id, c]));
+    const thMap = new Map((state.thoughts || []).map((t) => [t.id, t]));
+    const dsOppMap = new Map((ctx?.decisionState?.opportunities || []).map((o) => [o.id, o]));
+    const sg = state.selfGraph || {};
+    const evs = state.evidenceLedger || [];
+
+    const clamp = (v, lo = 4, hi = 96) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+
+    layoutNodes.forEach((n) => {
+      if (n.type === "idea") {
+        const c = candMap.get(n.id);
+        const dsO = dsOppMap.get(n.id);
+        const mcda = dsO?.scores
+          || (c && Engine?.computeOpportunityMcda
+            ? Engine.computeOpportunityMcda(c, sg, evs, state.validationBets, state.profile, state.buyers, state.experiments)
+            : null)
+          || { market_pull: 50, personal_edge: 50, interest_fit: 50, confidence: 25 };
+        const ce = dsO?.constraints
+          || (c && Engine?.evaluateSelfGraphConstraints
+            ? Engine.evaluateSelfGraphConstraints(c, sg, state.profile)
+            : { passes: n.passesConstraints !== false, advisories: [] });
+        const pull = clamp(mcda.market_pull ?? 50);
+        const edge = clamp(mcda.personal_edge ?? 50);
+        const interest = clamp(mcda.interest_fit ?? 50);
+        const conf = clamp(mcda.confidence ?? 25);
+        const conv = clamp(0.35 * pull + 0.35 * edge + 0.30 * interest);
+        const passes = ce.passes !== false;
+        const advCount = (ce.advisories || []).length;
+        const isDead = n.status === "killed";
+        const feas = isDead
+          ? 8
+          : clamp((passes ? 62 : 24) + edge * 0.22 + conf * 0.16 - advCount * 6, 8, 96);
+        n.passesConstraints = passes;
+        n.advisoriesCount = advCount;
+        n.track = String(c?.track || dsO?.track || "Unassigned Track").trim() || "Unassigned Track";
+        n.tags = Array.isArray(c?.leverageTags)
+          ? c.leverageTags.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean)
+          : [];
+        n.metrics = {
+          market_pull: pull,
+          personal_edge: edge,
+          interest_fit: interest,
+          confidence: conf,
+          convergence: conv,
+          feasibility: feas
+        };
+      } else if (n.type === "thought") {
+        const th = thMap.get(n.id);
+        const energy = clamp((Number(th?.energyScore || 4)) * 20, 20, 96);
+        n.tags = Array.isArray(th?.tags)
+          ? th.tags.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean)
+          : [];
+        n.linkedIdeaIds = Array.from(new Set([
+          ...(Array.isArray(th?.linkedIdeaIds) ? th.linkedIdeaIds : []),
+          ...(th?.promotedIdeaId ? [th.promotedIdeaId] : [])
+        ]));
+        n.metrics = {
+          market_pull: 50,
+          personal_edge: 50,
+          interest_fit: energy,
+          confidence: 35,
+          convergence: Math.round(energy * 0.65 + 18),
+          feasibility: 56
+        };
+      } else {
+        n.tags = [String(n.id || "").trim().toLowerCase()].filter(Boolean);
+        n.metrics = {
+          market_pull: 50,
+          personal_edge: 50,
+          interest_fit: 60,
+          confidence: 50,
+          convergence: 55,
+          feasibility: 60
+        };
+      }
+    });
+
+    // Propagate linked Idea metrics to connected Thoughts & Theme stars so they sit naturally in Quadrants
+    const byKey = new Map(layoutNodes.map((n) => [n.nodeKey, n]));
+    const adjIdeas = new Map();
+    layoutEdges.forEach((e) => {
+      const a = byKey.get(e.sourceKey);
+      const b = byKey.get(e.targetKey);
+      if (!a || !b) return;
+      if (a.type === "idea" && b.type !== "idea") {
+        if (!adjIdeas.has(b.nodeKey)) adjIdeas.set(b.nodeKey, []);
+        adjIdeas.get(b.nodeKey).push(a);
+      } else if (b.type === "idea" && a.type !== "idea") {
+        if (!adjIdeas.has(a.nodeKey)) adjIdeas.set(a.nodeKey, []);
+        adjIdeas.get(a.nodeKey).push(b);
+      }
+    });
+    layoutNodes.forEach((n) => {
+      if (n.type === "idea") return;
+      const peers = adjIdeas.get(n.nodeKey) || [];
+      if (!peers.length) return;
+      const avg = (k) => Math.round(peers.reduce((s, p) => s + (p.metrics?.[k] ?? 50), 0) / peers.length);
+      n.metrics.market_pull = avg("market_pull");
+      n.metrics.personal_edge = avg("personal_edge");
+      n.metrics.confidence = avg("confidence");
+      n.metrics.feasibility = avg("feasibility");
+      n.metrics.convergence = avg("convergence");
+      if (n.type === "theme") {
+        n.metrics.interest_fit = avg("interest_fit");
+      }
+    });
+  }
+
+  function _kgNodeColor(n) {
+    const isDead = n.status === "killed";
+    const m = n.metrics || {};
+    if (patternUiState.colorBy === "feasibility") {
+      if (isDead || n.passesConstraints === false) return "var(--crimson)";
+      if (n.type === "theme") return "var(--cyan)";
+      if (n.type === "thought") return "var(--amber)";
+      if ((n.advisoriesCount || 0) > 0 || (m.feasibility ?? 50) < 55) return "var(--amber)";
+      return "var(--emerald)";
+    }
+    if (patternUiState.colorBy === "confidence") {
+      if (isDead) return "var(--crimson)";
+      const c = m.confidence ?? 35;
+      if (c >= 65) return "var(--emerald)";
+      if (c >= 40) return "var(--cyan)";
+      if (c >= 20) return "var(--amber)";
+      return "var(--crimson)";
+    }
+    if (patternUiState.colorBy === "interest_fit") {
+      if (isDead) return "var(--crimson)";
+      const v = m.interest_fit ?? 50;
+      if (v >= 72) return "var(--emerald)";
+      if (v >= 48) return "var(--amber)";
+      return "var(--muted)";
+    }
+    // Default: type & status
+    if (isDead) return "var(--crimson)";
+    if (n.type === "theme") return "var(--emerald)";
+    if (n.type === "thought") return "var(--amber)";
+    return n.passesConstraints ? "var(--cyan)" : "var(--muted)";
+  }
+
+  function _kgNodeRadius(n) {
+    const isDead = n.status === "killed";
+    if (isDead) return 8;
+    const m = n.metrics || {};
+    if (patternUiState.sizeBy === "convergence") {
+      return Math.max(7.5, Math.min(15, 7 + ((m.convergence ?? 50) / 100) * 7.5));
+    }
+    if (patternUiState.sizeBy === "confidence") {
+      return Math.max(7.5, Math.min(15, 7 + ((m.confidence ?? 35) / 100) * 7.5));
+    }
+    if (patternUiState.sizeBy === "market_pull") {
+      return Math.max(7.5, Math.min(15, 7 + ((m.market_pull ?? 50) / 100) * 7.5));
+    }
+    const deg = n.degree || 0;
+    return n.type === "thought"
+      ? Math.min(11.5, 8 + deg * 0.65)
+      : Math.min(14, 9 + deg * 0.9);
+  }
+
+  function _buildConstellationLayout(ctx, nodes, rawEdges, pat, W, H) {
+    const isQuadrants = patternUiState.layoutMode === "quadrants";
+    const padX = isQuadrants ? 76 : 92;
+    const padY = isQuadrants ? 70 : 76;
+    const plotLeft = 74;
+    const plotRight = W - 46;
+    const plotTop = 66;
+    const plotBot = H - 78;
+    const plotW = plotRight - plotLeft;
+    const plotH = plotBot - plotTop;
+
+    const nodeFilter = patternUiState.nodeFilter || "all";
+    const filteredNodes = nodes.filter((n) => {
+      if (!patternUiState.showKilled && n.status === "killed") return false;
+      if (nodeFilter === "ideas" && n.type !== "idea") return false;
+      if (nodeFilter === "thoughts" && n.type !== "thought") return false;
+      return true;
+    });
+
+    const nodeMap = new Map();
+    const layoutNodes = filteredNodes.map((n) => {
+      const item = { ...n, degree: 0 };
+      nodeMap.set(n.nodeKey, item);
+      return item;
+    });
+
+    const layoutEdges = [];
+    const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+    const seenPairs = new Map();
+
+    rawEdges.forEach((e) => {
+      const strength = Math.max(1, Math.min(5, Number(e.strength || 3)));
+      if (strength < (patternUiState.minStrength || 1)) return;
+      if (!nodeMap.has(e.sourceKey) || !nodeMap.has(e.targetKey) || e.sourceKey === e.targetKey) return;
+      const pk = pairKey(e.sourceKey, e.targetKey);
+      const count = seenPairs.get(pk) || 0;
+      seenPairs.set(pk, count + 1);
+      layoutEdges.push({
+        ...e,
+        strength,
+        implicit: false,
+        parallelIdx: count
+      });
+      nodeMap.get(e.sourceKey).degree += 1;
+      nodeMap.get(e.targetKey).degree += 1;
+    });
+
+    // Add recurring theme stars ("everything else in between") when enabled, showing all node types, and bridging >= 2 visible nodes
+    if (patternUiState.showThemes !== false && nodeFilter === "all") {
+      const themes = (pat?.recurringThemes || []).slice(0, 6);
+      themes.forEach((th) => {
+        const memberKeys = [
+          ...(th.ideaIds || []).map((id) => `idea:${id}`),
+          ...(th.thoughtIds || []).map((id) => `thought:${id}`)
+        ].filter((k) => nodeMap.has(k));
+        const uniqueMembers = [...new Set(memberKeys)];
+        if (uniqueMembers.length < 2) return;
+        const tKey = `theme:${th.theme}`;
+        if (nodeMap.has(tKey)) return;
+        const themeNode = {
+          nodeKey: tKey,
+          type: "theme",
+          id: th.theme,
+          label: `#${th.theme}`,
+          status: "theme",
+          passesConstraints: true,
+          degree: uniqueMembers.length
+        };
+        nodeMap.set(tKey, themeNode);
+        layoutNodes.push(themeNode);
+        uniqueMembers.forEach((mk) => {
+          layoutEdges.push({
+            id: `th-edge-${th.theme}-${mk}`,
+            sourceKey: tKey,
+            targetKey: mk,
+            relation: "shared_theme",
+            note: `Shared theme #${th.theme}`,
+            strength: Math.min(4, Math.max(2, Math.round(uniqueMembers.length / 2) + 1)),
+            implicit: true,
+            parallelIdx: 0
+          });
+          nodeMap.get(mk).degree += 1;
+        });
+      });
+    }
+
+    _enrichConstellationMetrics(ctx, layoutNodes, layoutEdges);
+
+    // Discover connected components (constellations)
+    const adj = new Map();
+    layoutNodes.forEach((n) => adj.set(n.nodeKey, []));
+    layoutEdges.forEach((e) => {
+      adj.get(e.sourceKey)?.push(e.targetKey);
+      adj.get(e.targetKey)?.push(e.sourceKey);
+    });
+    const compOf = new Map();
+    const components = [];
+    layoutNodes.forEach((n) => {
+      if (compOf.has(n.nodeKey)) return;
+      const compIdx = components.length;
+      const members = [];
+      const queue = [n.nodeKey];
+      compOf.set(n.nodeKey, compIdx);
+      while (queue.length) {
+        const cur = queue.shift();
+        members.push(cur);
+        for (const nxt of adj.get(cur) || []) {
+          if (!compOf.has(nxt)) {
+            compOf.set(nxt, compIdx);
+            queue.push(nxt);
+          }
+        }
+      }
+      components.push(members);
+    });
+
+    const cx = W / 2;
+    const cy = H / 2;
+    const multiComps = components
+      .map((members, idx) => ({ idx, members }))
+      .filter((c) => c.members.length >= 2)
+      .sort((a, b) => b.members.length - a.members.length);
+    const singleComps = components
+      .map((members, idx) => ({ idx, members }))
+      .filter((c) => c.members.length === 1);
+
+    const pos = new Map();
+
+    if (isQuadrants) {
+      const xKey = patternUiState.xAxis || "personal_edge";
+      const yKey = patternUiState.yAxis || "market_pull";
+      const toX = (v) => plotLeft + (Math.max(4, Math.min(96, Number(v) || 50)) / 100) * plotW;
+      const toY = (v) => plotBot - (Math.max(4, Math.min(96, Number(v) || 50)) / 100) * plotH;
+
+      layoutNodes.forEach((n) => {
+        const ax = toX(n.metrics?.[xKey] ?? 50);
+        const ay = toY(n.metrics?.[yKey] ?? 50);
+        const jitterX = (_hashUnit(`${n.nodeKey}:jx`) - 0.5) * 14;
+        const jitterY = (_hashUnit(`${n.nodeKey}:jy`) - 0.5) * 14;
+        pos.set(n.nodeKey, {
+          x: ax + jitterX,
+          y: ay + jitterY,
+          ax,
+          ay,
+          vx: 0,
+          vy: 0,
+          comp: compOf.get(n.nodeKey) ?? 0,
+          isolated: (adj.get(n.nodeKey)?.length || 0) === 0,
+          n
+        });
+      });
+
+      // Guided force-field: Ideas anchor tightly to (X, Y) quadrant coords; Thoughts/Themes tether via springs
+      const pts = [...pos.values()];
+      for (let iter = 0; iter < 110; iter += 1) {
+        const t = 1 - iter / 110;
+        const step = 0.08 + 0.25 * t;
+        pts.forEach((p) => { p.fx = 0; p.fy = 0; });
+
+        // Anchor pull to quadrant metric coordinates
+        pts.forEach((p) => {
+          const kAnchor = p.n.type === "idea" ? 0.28 : 0.07;
+          p.fx += (p.ax - p.x) * kAnchor;
+          p.fy += (p.ay - p.y) * kAnchor;
+        });
+
+        // Soft spring tether for connected thoughts/themes/ideas
+        layoutEdges.forEach((e) => {
+          const a = pos.get(e.sourceKey);
+          const b = pos.get(e.targetKey);
+          if (!a || !b) return;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.max(1, Math.hypot(dx, dy));
+          const target = Math.min(110, _constellationRestLength(e) * 0.72);
+          const kSpring = (a.n.type !== "idea" || b.n.type !== "idea") ? 0.065 : 0.012;
+          const force = (dist - target) * kSpring;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          a.fx += ux * force;
+          a.fy += uy * force;
+          b.fx -= ux * force;
+          b.fy -= uy * force;
+        });
+
+        // Collision avoidance so overlapping scores separate cleanly
+        for (let i = 0; i < pts.length; i += 1) {
+          for (let j = i + 1; j < pts.length; j += 1) {
+            const a = pts[i];
+            const b = pts[j];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let d = Math.hypot(dx, dy);
+            if (d < 1) { dx = 1; dy = 0.3; d = 1.04; }
+            const minSep = 36;
+            if (d < minSep) {
+              const push = (minSep - d) * 0.34;
+              const ux = dx / d;
+              const uy = dy / d;
+              a.fx -= ux * push;
+              a.fy -= uy * push;
+              b.fx += ux * push;
+              b.fy += uy * push;
+            }
+          }
+        }
+
+        pts.forEach((p) => {
+          p.vx = (p.vx + p.fx * step) * 0.70;
+          p.vy = (p.vy + p.fy * step) * 0.70;
+          p.x = Math.max(plotLeft + 14, Math.min(plotRight - 14, p.x + p.vx));
+          p.y = Math.max(plotTop + 14, Math.min(plotBot - 14, p.y + p.vy));
+        });
+      }
+    } else {
+      const clusterBy = patternUiState.clusterBy || "connectedness";
+      const isSemanticCluster = clusterBy !== "connectedness";
+      let semanticGroups = [];
+
+      if (isSemanticCluster) {
+        // Assign ergonomic semantic cluster groups (theme / thought / track / feasibility)
+        const tagFreq = new Map();
+        layoutNodes.forEach((n) => {
+          (n.tags || []).forEach((tg) => tagFreq.set(tg, (tagFreq.get(tg) || 0) + 1));
+        });
+
+        const thoughtsList = layoutNodes.filter((n) => n.type === "thought");
+        const ideaToThought = new Map();
+        // 1) Explicit edge links between thought and idea
+        layoutEdges.forEach((e) => {
+          const a = nodeMap.get(e.sourceKey);
+          const b = nodeMap.get(e.targetKey);
+          if (!a || !b) return;
+          if (a.type === "thought" && b.type === "idea") {
+            const prev = ideaToThought.get(b.nodeKey);
+            if (!prev || e.strength > prev.strength) ideaToThought.set(b.nodeKey, { thKey: a.nodeKey, strength: e.strength });
+          } else if (b.type === "thought" && a.type === "idea") {
+            const prev = ideaToThought.get(a.nodeKey);
+            if (!prev || e.strength > prev.strength) ideaToThought.set(a.nodeKey, { thKey: b.nodeKey, strength: e.strength });
+          }
+        });
+        // 2) Fallback: thought.linkedIdeaIds / promotedIdeaId
+        thoughtsList.forEach((th) => {
+          (th.linkedIdeaIds || []).forEach((iid) => {
+            const ik = `idea:${iid}`;
+            if (nodeMap.has(ik) && !ideaToThought.has(ik)) {
+              ideaToThought.set(ik, { thKey: th.nodeKey, strength: 3 });
+            }
+          });
+        });
+
+        const groupMap = new Map();
+        const addToGroup = (gKey, gLabel, node, isHub = false) => {
+          if (!groupMap.has(gKey)) groupMap.set(gKey, { key: gKey, label: gLabel, members: [], hubKey: null });
+          const g = groupMap.get(gKey);
+          g.members.push(node.nodeKey);
+          if (isHub) g.hubKey = node.nodeKey;
+        };
+
+        layoutNodes.forEach((n) => {
+          if (clusterBy === "theme") {
+            const tags = n.tags || [];
+            if (tags.length) {
+              // Prefer the tag shared by the most visible nodes
+              const best = [...tags].sort((a, b) => (tagFreq.get(b) || 0) - (tagFreq.get(a) || 0) || a.localeCompare(b))[0];
+              addToGroup(`theme:${best}`, `#${best}`, n, n.type === "theme");
+            } else {
+              addToGroup("theme:__untagged", "Untagged", n);
+            }
+          } else if (clusterBy === "thought") {
+            if (n.type === "thought") {
+              const shortTh = n.label.length > 22 ? `${n.label.slice(0, 20)}…` : n.label;
+              addToGroup(n.nodeKey, `Spark: ${shortTh}`, n, true);
+            } else if (n.type === "idea") {
+              const match = ideaToThought.get(n.nodeKey);
+              if (match && nodeMap.has(match.thKey)) {
+                const th = nodeMap.get(match.thKey);
+                const shortTh = th.label.length > 22 ? `${th.label.slice(0, 20)}…` : th.label;
+                addToGroup(th.nodeKey, `Spark: ${shortTh}`, n);
+              } else {
+                addToGroup("thought:__independent", "Independent Ideas", n);
+              }
+            } else {
+              addToGroup("thought:__themes", "Shared Themes", n);
+            }
+          } else if (clusterBy === "track") {
+            if (n.type === "idea") {
+              const trk = n.track || "Unassigned Track";
+              addToGroup(`track:${trk}`, trk, n);
+            } else {
+              // Inherit track from strongest linked idea if any
+              const linked = (adj.get(n.nodeKey) || []).map((k) => nodeMap.get(k)).find((p) => p?.type === "idea");
+              const trk = linked?.track || "Unassigned / Sparks";
+              addToGroup(`track:${trk}`, trk, n);
+            }
+          } else if (clusterBy === "feasibility") {
+            if (n.status === "killed") {
+              addToGroup("feas:killed", "Graveyard", n);
+            } else if (n.type === "idea") {
+              if (n.passesConstraints === false) addToGroup("feas:over", "Over Limit", n);
+              else addToGroup("feas:ok", "Feasible", n);
+            } else {
+              const linked = (adj.get(n.nodeKey) || []).map((k) => nodeMap.get(k)).find((p) => p?.type === "idea");
+              if (linked && linked.status === "killed") addToGroup("feas:killed", "Graveyard", n);
+              else if (linked && linked.passesConstraints === false) addToGroup("feas:over", "Over Limit", n);
+              else if (linked) addToGroup("feas:ok", "Feasible", n);
+              else addToGroup("feas:sparks", "Unlinked Sparks", n);
+            }
+          }
+        });
+
+        semanticGroups = [...groupMap.values()].sort((a, b) => b.members.length - a.members.length);
+        const gCount = Math.max(1, semanticGroups.length);
+        const cols = gCount <= 2 ? gCount : (gCount <= 4 ? 2 : 3);
+        const rows = Math.ceil(gCount / cols);
+        const cellW = (W - padX * 2) / cols;
+        const cellH = (H - padY * 2) / rows;
+
+        semanticGroups.forEach((grp, gi) => {
+          const col = gi % cols;
+          const row = Math.floor(gi / cols);
+          grp.ax = padX + (col + 0.5) * cellW;
+          grp.ay = padY + (row + 0.5) * cellH;
+          grp.members.forEach((k, mi) => {
+            const isHub = grp.hubKey === k;
+            const a = (mi / Math.max(1, grp.members.length)) * Math.PI * 2 + _hashUnit(k) * 0.5;
+            const r = isHub ? 0 : (32 + (mi % 3) * 16);
+            pos.set(k, {
+              x: grp.ax + Math.cos(a) * r,
+              y: grp.ay + Math.sin(a) * r,
+              ax: grp.ax,
+              ay: grp.ay,
+              isHub,
+              vx: 0,
+              vy: 0,
+              comp: gi,
+              isolated: false,
+              n: nodeMap.get(k)
+            });
+          });
+        });
+
+        // Semantic force-directed physics: group attractors + weighted edge closeness + separation
+        const pts = [...pos.values()];
+        const iterations = 150;
+        for (let iter = 0; iter < iterations; iter += 1) {
+          const t = 1 - iter / iterations;
+          const step = 0.06 + 0.30 * t;
+          pts.forEach((p) => { p.fx = 0; p.fy = 0; });
+
+          // Pull toward semantic cluster centroid (hubs anchor strongly at center)
+          pts.forEach((p) => {
+            const kPull = p.isHub ? 0.24 : 0.095;
+            p.fx += (p.ax - p.x) * kPull;
+            p.fy += (p.ay - p.y) * kPull;
+          });
+
+          // Pairwise repulsion (keeps cluster members readable and separates groups)
+          for (let i = 0; i < pts.length; i += 1) {
+            const a = pts[i];
+            for (let j = i + 1; j < pts.length; j += 1) {
+              const b = pts[j];
+              let dx = b.x - a.x;
+              let dy = b.y - a.y;
+              let distSq = dx * dx + dy * dy;
+              if (distSq < 1) {
+                dx = Math.cos(i + j + 0.5);
+                dy = Math.sin(i + j + 0.5);
+                distSq = 1;
+              }
+              const dist = Math.sqrt(distSq);
+              const sameComp = a.comp === b.comp;
+              const kRep = sameComp ? 1600 : 3200;
+              let force = kRep / (distSq + (sameComp ? 320 : 500));
+              const minSep = sameComp ? 58 : 86;
+              if (dist < minSep) force += (minSep - dist) * 0.28;
+              const ux = dx / dist;
+              const uy = dy / dist;
+              a.fx -= ux * force;
+              a.fy -= uy * force;
+              b.fx += ux * force;
+              b.fy += uy * force;
+            }
+          }
+
+          // Weighted edge springs still express closeness inside & across clusters
+          layoutEdges.forEach((e) => {
+            const a = pos.get(e.sourceKey);
+            const b = pos.get(e.targetKey);
+            if (!a || !b) return;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.max(1, Math.hypot(dx, dy));
+            const target = _constellationRestLength(e);
+            const sameCluster = a.comp === b.comp;
+            const stiffness = sameCluster
+              ? (e.implicit ? 0.06 : 0.075 + (e.strength - 1) * 0.025)
+              : 0.018;
+            const force = (dist - target) * stiffness;
+            const ux = dx / dist;
+            const uy = dy / dist;
+            a.fx += ux * force;
+            a.fy += uy * force;
+            b.fx -= ux * force;
+            b.fy -= uy * force;
+          });
+
+          pts.forEach((p) => {
+            p.vx = (p.vx + p.fx * step) * 0.72;
+            p.vy = (p.vy + p.fy * step) * 0.72;
+            const mag = Math.hypot(p.vx, p.vy);
+            const maxMove = 16 * t + 2;
+            if (mag > maxMove) {
+              p.vx = (p.vx / mag) * maxMove;
+              p.vy = (p.vy / mag) * maxMove;
+            }
+            p.x += p.vx;
+            p.y += p.vy;
+          });
+        }
+      } else {
+        // Default: Connectedness clustering (seed by connected component sector + balanced outer orbital arcs)
+        multiComps.forEach((comp, ci) => {
+          const sectorAngle = multiComps.length === 1 ? 0 : (ci / multiComps.length) * Math.PI * 2 - Math.PI / 6;
+          const sectorDist = multiComps.length === 1 ? 0 : Math.min(W, H) * 0.22;
+          const scx = cx + Math.cos(sectorAngle) * sectorDist * 1.25;
+          const scy = cy + Math.sin(sectorAngle) * sectorDist * 0.78;
+          comp.members.forEach((k, mi) => {
+            const a = (mi / comp.members.length) * Math.PI * 2 + _hashUnit(k) * 0.55;
+            const r = 44 + (mi % 3) * 20;
+            pos.set(k, {
+              x: scx + Math.cos(a) * r,
+              y: scy + Math.sin(a) * r,
+              vx: 0,
+              vy: 0,
+              comp: comp.idx,
+              isolated: false,
+              n: nodeMap.get(k)
+            });
+          });
+        });
+
+        const orbitRx = multiComps.length ? W * 0.34 : W * 0.28;
+        const orbitRy = multiComps.length ? H * 0.26 : H * 0.24;
+        singleComps.forEach((comp, si) => {
+          const k = comp.members[0];
+          const count = singleComps.length;
+          // Distribute singletons along balanced outer orbital arcs so a lone outlier never crushes clusters
+          const a = count === 1
+            ? -Math.PI / 5
+            : -Math.PI * 0.75 + (si / count) * Math.PI * 2;
+          const rx = count === 1 && multiComps.length ? W * 0.30 : orbitRx;
+          const ry = count === 1 && multiComps.length ? H * 0.22 : orbitRy;
+          pos.set(k, {
+            x: cx + Math.cos(a) * rx,
+            y: cy + Math.sin(a) * ry,
+            orbitAngle: a,
+            orbitRx: rx,
+            orbitRy: ry,
+            vx: 0,
+            vy: 0,
+            comp: comp.idx,
+            isolated: true,
+            n: nodeMap.get(k)
+          });
+        });
+
+        // Weighted force-directed physics solver (edge rest length = closeness, minSep >= 56px)
+        const pts = [...pos.values()];
+        const iterations = 200;
+        for (let iter = 0; iter < iterations; iter += 1) {
+          const t = 1 - iter / iterations;
+          const step = 0.06 + 0.34 * t;
+
+          for (let i = 0; i < pts.length; i += 1) {
+            pts[i].fx = 0;
+            pts[i].fy = 0;
+          }
+
+          // 1. Pairwise repulsion (minSep >= 56px; moderated between isolated and connected nodes)
+          for (let i = 0; i < pts.length; i += 1) {
+            const a = pts[i];
+            for (let j = i + 1; j < pts.length; j += 1) {
+              const b = pts[j];
+              let dx = b.x - a.x;
+              let dy = b.y - a.y;
+              let distSq = dx * dx + dy * dy;
+              if (distSq < 1) {
+                const ang = (_hashUnit(a.n.nodeKey) - _hashUnit(b.n.nodeKey)) * Math.PI * 2 + 0.37;
+                dx = Math.cos(ang);
+                dy = Math.sin(ang);
+                distSq = 1;
+              }
+              const dist = Math.sqrt(distSq);
+              const sameComp = a.comp === b.comp;
+              const mixedIso = a.isolated !== b.isolated;
+              const kRep = sameComp ? 2400 : (mixedIso ? 1800 : 3800);
+              let force = kRep / (distSq + (sameComp ? 360 : 540));
+              const minSep = sameComp ? 60 : (mixedIso ? 74 : 88);
+              if (dist < minSep) {
+                force += (minSep - dist) * 0.30;
+              }
+              const ux = dx / dist;
+              const uy = dy / dist;
+              a.fx -= ux * force;
+              a.fy -= uy * force;
+              b.fx += ux * force;
+              b.fy += uy * force;
+            }
+          }
+
+          // 2. Weighted spring attraction/push toward closeness rest length (preserves strongDist < weakDist)
+          for (let ei = 0; ei < layoutEdges.length; ei += 1) {
+            const e = layoutEdges[ei];
+            const a = pos.get(e.sourceKey);
+            const b = pos.get(e.targetKey);
+            if (!a || !b) continue;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.max(1, Math.hypot(dx, dy));
+            const target = _constellationRestLength(e);
+            const stiffness = e.implicit
+              ? 0.08
+              : (0.11 + (e.strength - 1) * 0.048);
+            const disp = dist - target;
+            const force = disp * stiffness;
+            const ux = dx / dist;
+            const uy = dy / dist;
+            a.fx += ux * force;
+            a.fy += uy * force;
+            b.fx -= ux * force;
+            b.fy -= uy * force;
+          }
+
+          // 3. Centering gravity (landscape-aware for clusters; balanced elliptical orbit tether for singletons)
+          for (let i = 0; i < pts.length; i += 1) {
+            const p = pts[i];
+            if (p.isolated && multiComps.length > 0) {
+              const targetX = cx + Math.cos(p.orbitAngle || 0) * (p.orbitRx || orbitRx);
+              const targetY = cy + Math.sin(p.orbitAngle || 0) * (p.orbitRy || orbitRy);
+              p.fx += (targetX - p.x) * 0.075;
+              p.fy += (targetY - p.y) * 0.075;
+            } else {
+              p.fx += (cx - p.x) * 0.015;
+              p.fy += (cy - p.y) * 0.024;
+            }
+          }
+
+          // 4. Integrate with damping
+          for (let i = 0; i < pts.length; i += 1) {
+            const p = pts[i];
+            p.vx = (p.vx + p.fx * step) * 0.72;
+            p.vy = (p.vy + p.fy * step) * 0.72;
+            const mag = Math.hypot(p.vx, p.vy);
+            const maxMove = 18 * t + 2;
+            if (mag > maxMove) {
+              p.vx = (p.vx / mag) * maxMove;
+              p.vy = (p.vy / mag) * maxMove;
+            }
+            p.x += p.vx;
+            p.y += p.vy;
+          }
+        }
+      }
+
+      // Post-simulation bounding-box normalization into [10%..88%] W and [14%..82%] H
+      // Uniform scaling strictly preserves relative edge distance ordering (strongDist < weakDist)
+      const ptsFit = [...pos.values()];
+      if (ptsFit.length > 0) {
+        const minTargetX = W * 0.10;
+        const maxTargetX = W * 0.88;
+        const minTargetY = H * 0.14;
+        const maxTargetY = H * 0.82;
+        const availW = maxTargetX - minTargetX;
+        const availH = maxTargetY - minTargetY;
+        const targetCx = (minTargetX + maxTargetX) / 2;
+        const targetCy = (minTargetY + maxTargetY) / 2;
+
+        if (ptsFit.length === 1) {
+          ptsFit[0].x = targetCx;
+          ptsFit[0].y = targetCy;
+        } else {
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          ptsFit.forEach((p) => {
+            if (p.x < minX) minX = p.x;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.y > maxY) maxY = p.y;
+          });
+          const spanX = Math.max(1, maxX - minX);
+          const spanY = Math.max(1, maxY - minY);
+          const maxExpand = ptsFit.length <= 4 ? 1.25 : 1.55;
+          const scale = Math.min(maxExpand, availW / spanX, availH / spanY);
+          const midX = (minX + maxX) / 2;
+          const midY = (minY + maxY) / 2;
+          ptsFit.forEach((p) => {
+            p.x = Math.max(minTargetX, Math.min(maxTargetX, targetCx + (p.x - midX) * scale));
+            p.y = Math.max(minTargetY, Math.min(maxTargetY, targetCy + (p.y - midY) * scale));
+          });
+        }
+      }
+
+      // Build cluster halo metadata
+      if (isSemanticCluster) {
+        semanticGroups.forEach((grp, idx) => {
+          const members = grp.members.map((k) => pos.get(k)).filter(Boolean);
+          if (!members.length) return;
+          const meanX = members.reduce((s, p) => s + p.x, 0) / members.length;
+          const meanY = members.reduce((s, p) => s + p.y, 0) / members.length;
+          let maxRx = 48;
+          let maxRy = 40;
+          members.forEach((p) => {
+            maxRx = Math.max(maxRx, Math.abs(p.x - meanX) + 38);
+            maxRy = Math.max(maxRy, Math.abs(p.y - meanY) + 32);
+          });
+          grp._halo = { idx, cx: meanX, cy: meanY, rx: maxRx, ry: maxRy, label: `${grp.label} (${members.length})` };
+        });
+      }
+      pos._semanticHalos = isSemanticCluster
+        ? semanticGroups.map((g) => g._halo).filter(Boolean)
+        : null;
+    }
+
+    // Build cluster halo metadata for connected components of size >= 2 (cluster mode)
+    const clusters = isQuadrants
+      ? []
+      : (pos._semanticHalos || multiComps.map((comp, idx) => {
+        const members = comp.members.map((k) => pos.get(k)).filter(Boolean);
+        const meanX = members.reduce((s, p) => s + p.x, 0) / members.length;
+        const meanY = members.reduce((s, p) => s + p.y, 0) / members.length;
+        let maxRx = 42;
+        let maxRy = 36;
+        members.forEach((p) => {
+          maxRx = Math.max(maxRx, Math.abs(p.x - meanX) + 34);
+          maxRy = Math.max(maxRy, Math.abs(p.y - meanY) + 30);
+        });
+        const themeNode = members.find((p) => p.n.type === "theme");
+        return {
+          idx,
+          cx: meanX,
+          cy: meanY,
+          rx: maxRx,
+          ry: maxRy,
+          label: themeNode ? themeNode.n.label : "",
+          themeNodeKey: themeNode ? themeNode.n.nodeKey : ""
+        };
+      }));
+
+    // Track cluster halo theme keys so cluster halos never duplicate an inner visible theme label
+    const haloThemeKeys = new Set(clusters.map((cl) => cl.themeNodeKey).filter(Boolean));
+
+    // Precompute edge segments for edge-crossing penalty in greedy label placement
+    const edgeSegs = layoutEdges
+      .map((e) => {
+        const a = pos.get(e.sourceKey);
+        const b = pos.get(e.targetKey);
+        return a && b ? { x1: a.x, y1: a.y, x2: b.x, y2: b.y } : null;
+      })
+      .filter(Boolean);
+
+    const segCrossesBox = (seg, box) => {
+      const minX = Math.min(seg.x1, seg.x2);
+      const maxX = Math.max(seg.x1, seg.x2);
+      const minY = Math.min(seg.y1, seg.y2);
+      const maxY = Math.max(seg.y1, seg.y2);
+      if (maxX < box.left || minX > box.right || maxY < box.top || minY > box.bottom) return false;
+      for (let t = 0.15; t <= 0.85; t += 0.175) {
+        const sx = seg.x1 + (seg.x2 - seg.x1) * t;
+        const sy = seg.y1 + (seg.y2 - seg.y1) * t;
+        if (sx >= box.left && sx <= box.right && sy >= box.top && sy <= box.bottom) return true;
+      }
+      return false;
+    };
+
+    const countEdgeCrossings = (box) => {
+      let hits = 0;
+      for (let i = 0; i < edgeSegs.length; i += 1) {
+        if (segCrossesBox(edgeSegs[i], box)) hits += 1;
+      }
+      return hits;
+    };
+
+    // Greedy 2D Label Collision Solver for visible node & #theme labels
+    const ptsAll = [...pos.values()];
+    const nodePriority = (p) => (p.n.type === "idea" ? 0 : (p.n.type === "thought" ? 1 : 2));
+    const orderedPts = [...ptsAll].sort(
+      (a, b) => nodePriority(a) - nodePriority(b)
+        || (b.n.degree || 0) - (a.n.degree || 0)
+        || String(a.n.nodeKey).localeCompare(String(b.n.nodeKey))
+    );
+    const nodeDots = ptsAll.map((p) => ({
+      key: p.n.nodeKey,
+      x: p.x,
+      y: p.y,
+      r: (p.n.type === "theme" ? 8 : _kgNodeRadius(p.n)) + 3
+    }));
+
+    const boxesOverlap = (a, b, pad = 3) => !(
+      a.right + pad <= b.left ||
+      a.left - pad >= b.right ||
+      a.bottom + pad <= b.top ||
+      a.top - pad >= b.bottom
+    );
+
+    const makeLabelBox = (x, y, w, h, anchor) => {
+      const left = anchor === "start" ? x : (anchor === "end" ? x - w : x - w / 2);
+      const right = left + w;
+      const top = y - 12;
+      const bottom = top + h;
+      return { left, right, top, bottom };
+    };
+
+    const clampCandidate = (cand, w, h) => {
+      let { x, y, anchor } = cand;
+      const minX = 8;
+      const maxX = W - 8;
+      const minY = 18;
+      const maxY = H - 10;
+      if (anchor === "start") {
+        x = Math.max(minX, Math.min(maxX - w, x));
+      } else if (anchor === "end") {
+        x = Math.max(minX + w, Math.min(maxX, x));
+      } else {
+        x = Math.max(minX + w / 2, Math.min(maxX - w / 2, x));
+      }
+      y = Math.max(minY, Math.min(maxY, y));
+      return { x, y, anchor, box: makeLabelBox(x, y, w, h, anchor) };
+    };
+
+    const countDotOverlaps = (box, selfKey) => {
+      let hits = 0;
+      for (let i = 0; i < nodeDots.length; i += 1) {
+        const d = nodeDots[i];
+        if (d.key === selfKey) continue;
+        const dBox = { left: d.x - d.r, right: d.x + d.r, top: d.y - d.r, bottom: d.y + d.r };
+        if (boxesOverlap(box, dBox, 1)) hits += 1;
+      }
+      return hits;
+    };
+
+    const placedBoxes = [];
+    const labelMap = new Map();
+
+    orderedPts.forEach((p) => {
+      const isTheme = p.n.type === "theme";
+      const maxChars = isTheme ? 20 : 24;
+      const shortLbl = p.n.label.length > maxChars ? `${p.n.label.slice(0, maxChars - 1)}…` : p.n.label;
+      const w = Math.max(48, shortLbl.length * 6.4 + 12);
+      const h = 16;
+      const r = (isTheme ? 9 : _kgNodeRadius(p.n)) + 4;
+
+      const rawCandidates = [
+        { x: p.x, y: p.y + r + 11, anchor: "middle" },               // below
+        { x: p.x, y: p.y - r - 4, anchor: "middle" },                // above
+        { x: p.x + r + 4, y: p.y + 4, anchor: "start" },             // right
+        { x: p.x - r - 4, y: p.y + 4, anchor: "end" },               // left
+        { x: p.x + r + 2, y: p.y + r + 10, anchor: "start" },        // bottom-right
+        { x: p.x - r - 2, y: p.y + r + 10, anchor: "end" },          // bottom-left
+        { x: p.x + r + 2, y: p.y - r - 3, anchor: "start" },         // top-right
+        { x: p.x - r - 2, y: p.y - r - 3, anchor: "end" },           // top-left
+        { x: p.x, y: p.y + r + 27, anchor: "middle" },               // far below
+        { x: p.x, y: p.y - r - 20, anchor: "middle" },               // far above
+        { x: p.x + r + 18, y: p.y + 4, anchor: "start" },            // far right
+        { x: p.x - r - 18, y: p.y + 4, anchor: "end" }               // far left
+      ];
+
+      if (isTheme) {
+        // Defer #theme labels until hover/focus or zoom-in (matches Guided Tour Step 4 & prevents #saas halo duplication)
+        const themeCand = clampCandidate(rawCandidates[0], w, h);
+        labelMap.set(p.n.nodeKey, {
+          key: p.n.nodeKey,
+          shortLbl,
+          w,
+          h,
+          x: themeCand.x,
+          y: themeCand.y,
+          anchor: themeCand.anchor,
+          box: themeCand.box,
+          deferred: true,
+          ownedByHalo: haloThemeKeys.has(p.n.nodeKey)
+        });
+        return;
+      }
+
+      let best = null;
+      let bestScore = Infinity;
+      for (let ci = 0; ci < rawCandidates.length; ci += 1) {
+        const cand = clampCandidate(rawCandidates[ci], w, h);
+        let collides = false;
+        for (let bi = 0; bi < placedBoxes.length; bi += 1) {
+          if (boxesOverlap(cand.box, placedBoxes[bi], 3)) {
+            collides = true;
+            break;
+          }
+        }
+        if (collides) continue;
+        const dotHits = countDotOverlaps(cand.box, p.n.nodeKey);
+        const edgeHits = countEdgeCrossings(cand.box);
+        const score = dotHits * 10 + edgeHits * 2 + ci * 0.25;
+        if (score < bestScore) {
+          best = cand;
+          bestScore = score;
+          if (dotHits === 0 && edgeHits === 0) break;
+        }
+      }
+
+      if (best) {
+        placedBoxes.push(best.box);
+        labelMap.set(p.n.nodeKey, {
+          key: p.n.nodeKey,
+          shortLbl,
+          w,
+          h,
+          x: best.x,
+          y: best.y,
+          anchor: best.anchor,
+          box: best.box,
+          deferred: false
+        });
+      } else {
+        const fallback = clampCandidate(rawCandidates[0], w, h);
+        labelMap.set(p.n.nodeKey, {
+          key: p.n.nodeKey,
+          shortLbl,
+          w,
+          h,
+          x: fallback.x,
+          y: fallback.y,
+          anchor: fallback.anchor,
+          box: fallback.box,
+          deferred: true
+        });
+      }
+    });
+
+    // Place cluster halo labels without colliding against visible node labels
+    clusters.forEach((cl) => {
+      if (!cl.label) return;
+      const w = Math.max(48, cl.label.length * 6.4 + 12);
+      const h = 16;
+      const haloCandidates = [
+        { x: cl.cx, y: cl.cy - cl.ry + 13, anchor: "middle" },
+        { x: cl.cx, y: cl.cy - cl.ry - 4, anchor: "middle" },
+        { x: cl.cx, y: cl.cy + cl.ry + 14, anchor: "middle" }
+      ];
+      let placed = null;
+      for (let i = 0; i < haloCandidates.length; i += 1) {
+        const cand = clampCandidate(haloCandidates[i], w, h);
+        let collides = false;
+        for (let bi = 0; bi < placedBoxes.length; bi += 1) {
+          if (boxesOverlap(cand.box, placedBoxes[bi], 3)) {
+            collides = true;
+            break;
+          }
+        }
+        if (!collides) {
+          placed = cand;
+          break;
+        }
+      }
+      if (placed) {
+        placedBoxes.push(placed.box);
+        cl.lblX = placed.x;
+        cl.lblY = placed.y;
+        cl.labelDeferred = false;
+      } else {
+        const fb = clampCandidate(haloCandidates[0], w, h);
+        cl.lblX = fb.x;
+        cl.lblY = fb.y;
+        cl.labelDeferred = true;
+      }
+    });
+
+    return { pos, layoutEdges, clusters, labelMap, plotBounds: { plotLeft, plotRight, plotTop, plotBot, plotW, plotH } };
+  }
+
+  function _renderConstellationLegendHtml() {
+    const colorScales = {
+      type: [
+        { col: "var(--cyan)", lbl: "Idea (Fits)" },
+        { col: "var(--muted)", lbl: "Idea (Over Limit)" },
+        { col: "var(--amber)", lbl: "Thought" },
+        { col: "var(--emerald)", lbl: "Theme" },
+        { col: "var(--crimson)", lbl: "Killed" }
+      ],
+      feasibility: [
+        { col: "var(--emerald)", lbl: "Feasible" },
+        { col: "var(--amber)", lbl: "Advisory / Thought" },
+        { col: "var(--crimson)", lbl: "Over Limit / Killed" },
+        { col: "var(--cyan)", lbl: "Theme" }
+      ],
+      confidence: [
+        { col: "var(--emerald)", lbl: "≥65% Verified" },
+        { col: "var(--cyan)", lbl: "40–64%" },
+        { col: "var(--amber)", lbl: "20–39%" },
+        { col: "var(--crimson)", lbl: "<20% Unknown" }
+      ],
+      interest_fit: [
+        { col: "var(--emerald)", lbl: "≥72% High" },
+        { col: "var(--amber)", lbl: "48–71% Mid" },
+        { col: "var(--muted)", lbl: "<48% Low" }
+      ]
+    };
+    const scaleItems = colorScales[patternUiState.colorBy] || colorScales.type;
+    const scaleTitle = {
+      type: "Color: Type",
+      feasibility: "Color: Feasibility",
+      confidence: "Color: Confidence",
+      interest_fit: "Color: Interest"
+    }[patternUiState.colorBy] || "Color";
+
+    return `
+      <div class="kg-hud-legend" aria-label="Graph legend">
+        <div class="kg-legend-row">
+          <span class="kg-legend-title">Shapes</span>
+          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--cyan)" /></svg>Idea</span>
+          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><polygon points="6,1 11,6 6,11 1,6" fill="var(--amber)" /></svg>Thought</span>
+          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><polygon points="6,1 7.6,4.4 11,6 7.6,7.6 6,11 4.4,7.6 1,6 4.4,4.4" fill="var(--emerald)" /></svg>Theme</span>
+          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="2 1.5" /></svg>Over Limit</span>
+        </div>
+        <div class="kg-legend-row">
+          <span class="kg-legend-title">${scaleTitle}</span>
+          ${scaleItems.map((it) => `<span class="kg-leg-item"><span class="kg-leg-swatch" style="background:${it.col}"></span>${it.lbl}</span>`).join("")}
+        </div>
+        <div class="kg-legend-row">
+          <span class="kg-legend-title">Edges</span>
+          <span class="kg-leg-item"><svg width="18" height="8" viewBox="0 0 18 8"><line x1="1" y1="4" x2="17" y2="4" stroke="var(--cyan)" stroke-width="2" /></svg>Shorter = Closer</span>
+          <span class="kg-leg-item"><svg width="18" height="8" viewBox="0 0 18 8"><line x1="1" y1="4" x2="17" y2="4" stroke="var(--emerald)" stroke-width="1.3" stroke-dasharray="2 3" /></svg>Shared Theme</span>
+          <span class="kg-leg-item"><svg width="18" height="8" viewBox="0 0 18 8"><line x1="1" y1="4" x2="17" y2="4" stroke="var(--crimson)" stroke-width="1.6" stroke-dasharray="4 3" /></svg>Conflict</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function _renderConstellationSvg(ctx, graph, pat) {
     const { nodes, edges } = _filterConstellationGraph(graph);
     if (!nodes.length) {
       return `<div class="mono-dim" style="padding:28px;text-align:center">Add thoughts or ideas to see your interlinked Constellation Graph.</div>`;
     }
-    const thoughts = nodes.filter((n) => n.type === "thought");
-    const ideas = nodes.filter((n) => n.type === "idea");
-    const maxCol = Math.max(thoughts.length, ideas.length, 1);
-    const W = 860;
-    const padTop = 44;
-    const padBot = 28;
-    const H = Math.max(300, Math.min(540, padTop + padBot + maxCol * 42));
-    const plotH = H - padTop - padBot;
-    const leftX = 236;
-    const rightX = W - 236;
+    const isQuadrants = patternUiState.layoutMode === "quadrants";
+    const W = 960;
+    const H = 560;
+    const { pos, layoutEdges, clusters, labelMap, plotBounds } = _buildConstellationLayout(ctx, nodes, edges, pat, W, H);
 
-    const pos = new Map();
-    const layoutColumn = (list, xPos, side) => {
-      const nCount = list.length;
-      if (!nCount) return;
-      const step = plotH / nCount;
-      list.forEach((n, i) => {
-        const y = nCount === 1 ? padTop + plotH / 2 : padTop + (i + 0.5) * step;
-        pos.set(n.nodeKey, { x: xPos, y, side, n });
-      });
-    };
-    layoutColumn(thoughts, leftX, "left");
-    layoutColumn(ideas, rightX, "right");
+    // Subtle deterministic background starfield
+    const starDots = Array.from({ length: 38 }, (_, i) => {
+      const sx = Math.round((_hashUnit(`sx-${i}`) * (W - 24) + 12) * 10) / 10;
+      const sy = Math.round((_hashUnit(`sy-${i}`) * (H - 24) + 12) * 10) / 10;
+      const sr = (0.7 + _hashUnit(`sr-${i}`) * 0.9).toFixed(1);
+      const op = (0.09 + _hashUnit(`so-${i}`) * 0.20).toFixed(2);
+      return `<circle cx="${sx}" cy="${sy}" r="${sr}" fill="var(--ink)" opacity="${op}" class="kg-star-dot" />`;
+    }).join("");
 
-    let sameColIdx = 0;
-    const svgEdges = edges.map((e) => {
+    // Spatial reference grid (pans & zooms with the viewport)
+    const spatialGridSvg = isQuadrants ? "" : `
+      <g class="kg-spatial-grid" aria-hidden="true">
+        <rect x="-1200" y="-1200" width="3400" height="3000" fill="url(#kgSpatialGrid)" />
+        <line x1="${W / 2}" y1="-1200" x2="${W / 2}" y2="1800" stroke="var(--border)" stroke-opacity="0.45" stroke-dasharray="4 6" />
+        <line x1="-1200" y1="${H / 2}" x2="2200" y2="${H / 2}" stroke="var(--border)" stroke-opacity="0.45" stroke-dasharray="4 6" />
+      </g>
+    `;
+
+    // Feasibility Quadrants backdrop + coordinate grid (when in Quadrants mode)
+    let quadrantsSvg = "";
+    if (isQuadrants) {
+      const { plotLeft, plotRight, plotTop, plotBot, plotW, plotH } = plotBounds;
+      const midX = plotLeft + plotW / 2;
+      const midY = plotTop + plotH / 2;
+      const xMeta = KG_METRICS[patternUiState.xAxis] || KG_METRICS.personal_edge;
+      const yMeta = KG_METRICS[patternUiState.yAxis] || KG_METRICS.market_pull;
+      const majorTicks = [0, 25, 50, 75, 100];
+      const minorTicks = [12.5, 37.5, 62.5, 87.5];
+      const gridLinesSvg = [
+        ...minorTicks.map((tk) => {
+          const tx = (plotLeft + (tk / 100) * plotW).toFixed(1);
+          const ty = (plotBot - (tk / 100) * plotH).toFixed(1);
+          return `
+            <line x1="${tx}" y1="${plotTop}" x2="${tx}" y2="${plotBot}" stroke="var(--border)" stroke-opacity="0.32" stroke-width="0.75" />
+            <line x1="${plotLeft}" y1="${ty}" x2="${plotRight}" y2="${ty}" stroke="var(--border)" stroke-opacity="0.32" stroke-width="0.75" />
+          `;
+        }),
+        ...majorTicks.filter((tk) => tk > 0 && tk < 100 && tk !== 50).map((tk) => {
+          const tx = (plotLeft + (tk / 100) * plotW).toFixed(1);
+          const ty = (plotBot - (tk / 100) * plotH).toFixed(1);
+          return `
+            <line x1="${tx}" y1="${plotTop}" x2="${tx}" y2="${plotBot}" stroke="var(--border)" stroke-opacity="0.65" stroke-width="1" />
+            <line x1="${plotLeft}" y1="${ty}" x2="${plotRight}" y2="${ty}" stroke="var(--border)" stroke-opacity="0.65" stroke-width="1" />
+          `;
+        })
+      ].join("");
+
+      quadrantsSvg = `
+        <g class="kg-quadrants" aria-hidden="true">
+          <rect x="${midX}" y="${plotTop}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--emerald)" fill-opacity="0.065" />
+          <rect x="${plotLeft}" y="${plotTop}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--amber)" fill-opacity="0.045" />
+          <rect x="${midX}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--cyan)" fill-opacity="0.045" />
+          <rect x="${plotLeft}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--crimson)" fill-opacity="0.04" />
+
+          ${gridLinesSvg}
+          <rect x="${plotLeft}" y="${plotTop}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border-strong)" stroke-width="1" />
+          <line x1="${midX}" y1="${plotTop}" x2="${midX}" y2="${plotBot}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="4 4" />
+          <line x1="${plotLeft}" y1="${midY}" x2="${plotRight}" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="4 4" />
+
+          <text x="${plotRight - 10}" y="${plotTop + 18}" text-anchor="end" class="kg-quad-lbl kg-quad-sweet">FEASIBLE SWEET SPOT</text>
+          <text x="${plotLeft + 10}" y="${plotTop + 18}" text-anchor="start" class="kg-quad-lbl kg-quad-amber">HIGH ${yMeta.short.toUpperCase()} · BUILD ${xMeta.short.toUpperCase()}</text>
+          <text x="${plotRight - 10}" y="${plotBot - 10}" text-anchor="end" class="kg-quad-lbl kg-quad-cyan">HIGH ${xMeta.short.toUpperCase()} · VALIDATE ${yMeta.short.toUpperCase()}</text>
+          <text x="${plotLeft + 10}" y="${plotBot - 10}" text-anchor="start" class="kg-quad-lbl kg-quad-low">LOW FEASIBILITY / DEFER</text>
+
+          ${majorTicks.map((tk) => {
+            const tx = plotLeft + (tk / 100) * plotW;
+            const ty = plotBot - (tk / 100) * plotH;
+            return `
+              <text x="${tx.toFixed(1)}" y="${(plotBot + 15).toFixed(1)}" text-anchor="middle" class="kg-axis-tick">${tk}</text>
+              <text x="${(plotLeft - 8).toFixed(1)}" y="${(ty + 3.5).toFixed(1)}" text-anchor="end" class="kg-axis-tick">${tk}</text>
+            `;
+          }).join("")}
+
+          <text x="${midX}" y="${(plotBot + 31).toFixed(1)}" text-anchor="middle" class="kg-axis-title">${_esc(ctx, xMeta.label.toUpperCase())} →</text>
+          <text x="18" y="${midY}" text-anchor="middle" transform="rotate(-90 18 ${midY})" class="kg-axis-title">${_esc(ctx, yMeta.label.toUpperCase())} →</text>
+        </g>
+      `;
+    }
+
+    // Soft cluster nebula halos (cluster mode)
+    const haloPalette = ["var(--cyan)", "var(--emerald)", "var(--amber)", "var(--violet)"];
+    const clusterHalosSvg = clusters.map((cl, i) => {
+      const col = haloPalette[i % haloPalette.length];
+      const clX = (cl.lblX ?? cl.cx).toFixed(1);
+      const clY = (cl.lblY ?? (cl.cy - cl.ry + 13)).toFixed(1);
+      return `
+        <g class="kg-cluster-halo">
+          <ellipse cx="${cl.cx.toFixed(1)}" cy="${cl.cy.toFixed(1)}" rx="${cl.rx.toFixed(1)}" ry="${cl.ry.toFixed(1)}"
+            fill="${col}" fill-opacity="0.05" stroke="${col}" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="3 5" />
+          ${cl.label ? `<text x="${clX}" y="${clY}" text-anchor="middle" class="kg-cluster-lbl ${cl.labelDeferred ? "kg-lbl-deferred" : ""}">${_esc(ctx, cl.label)}</text>` : ""}
+        </g>
+      `;
+    }).join("");
+
+    // Edges: length encodes closeness, width & opacity reinforce strength
+    const svgEdges = layoutEdges.map((e, ei) => {
       const a = pos.get(e.sourceKey);
       const b = pos.get(e.targetKey);
       if (!a || !b) return "";
-      const col = REL_COLORS[e.relation] || "var(--cyan)";
-      const tip = `${e.relation}${e.note ? `: ${e.note}` : ""}`;
-      const dash = e.relation === "conflicts_with" ? 'stroke-dasharray="5 4"' : "";
-      const sw = Math.max(1.4, (e.strength || 3) * 0.65);
+      const col = e.implicit ? "var(--emerald)" : (REL_COLORS[e.relation] || "var(--cyan)");
+      const tip = e.implicit
+        ? `${e.note || "Shared theme"} (affinity ${e.strength}/5)`
+        : `${_humanizeLabel(e.relation)} · closeness ${e.strength}/5${e.note ? ` — ${e.note}` : ""}`;
+      const dash = e.relation === "conflicts_with"
+        ? 'stroke-dasharray="5 4"'
+        : (e.implicit ? 'stroke-dasharray="2 4"' : "");
+      const sw = e.implicit ? 1.15 : Math.max(1.2, 0.8 + e.strength * 0.55);
+      const op = e.implicit ? 0.30 : (0.36 + e.strength * 0.11).toFixed(2);
 
       let pathD = "";
       let mx = (a.x + b.x) / 2;
       let my = (a.y + b.y) / 2;
-      if (Math.abs(a.x - b.x) > 1) {
-        const dx = (b.x - a.x) * 0.44;
-        pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+      if (e.parallelIdx > 0 || e.relation === "conflicts_with") {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const bend = (e.parallelIdx > 0 ? 22 * e.parallelIdx : 18) * (ei % 2 === 0 ? 1 : -1);
+        const cxCtrl = mx - (dy / len) * bend;
+        const cyCtrl = my + (dx / len) * bend;
+        pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cxCtrl.toFixed(1)} ${cyCtrl.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+        mx = 0.25 * a.x + 0.5 * cxCtrl + 0.25 * b.x;
+        my = 0.25 * a.y + 0.5 * cyCtrl + 0.25 * b.y;
       } else {
-        const arcDir = a.side === "left" ? 1 : -1;
-        const arcOffset = (62 + (sameColIdx % 3) * 24) * arcDir;
-        sameColIdx += 1;
-        const ctrlX = a.x + arcOffset;
-        pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-        mx = 0.25 * a.x + 0.5 * ctrlX + 0.25 * b.x;
+        pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+      }
+      const lblText = e.implicit ? (e.note || "Shared theme") : `${_humanizeLabel(e.relation)} (${e.strength}/5)`;
+
+      return `
+        <g class="kg-edge ${e.implicit ? "is-implicit" : ""}" data-kg-src="${_esc(ctx, e.sourceKey)}" data-kg-tgt="${_esc(ctx, e.targetKey)}" data-kg-strength="${e.strength}">
+          <title>${_esc(ctx, tip)}</title>
+          <path class="kg-edge-hit" d="${pathD}" fill="none" stroke="transparent" stroke-width="12" />
+          <path class="kg-edge-line" d="${pathD}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-opacity="${op}" ${dash} />
+          <text x="${mx.toFixed(1)}" y="${(my - 5).toFixed(1)}" text-anchor="middle" class="kg-edge-lbl">${_esc(ctx, lblText)}</text>
+        </g>
+      `;
+    }).join("");
+
+    // Nodes: Ideas (circles), Thoughts (diamonds), Shared Themes (4-point stars)
+    const svgNodes = [...pos.values()].map(({ x, y, n }) => {
+      const isThought = n.type === "thought";
+      const isTheme = n.type === "theme";
+      const isDead = n.status === "killed";
+      const deg = n.degree || 0;
+      const m = n.metrics || {};
+      const fill = _kgNodeColor(n);
+      const rNode = _kgNodeRadius(n);
+      const lbl = labelMap.get(n.nodeKey) || { shortLbl: n.label, x, y: y + 20 };
+
+      const feasRing = (n.type === "idea" && !isDead && n.passesConstraints === false)
+        ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(rNode + 4.5).toFixed(1)}" fill="none" stroke="var(--crimson)" stroke-opacity="0.72" stroke-width="1.3" stroke-dasharray="3 2" class="kg-node-halo" />`
+        : ((!isDead && deg >= 2)
+          ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(isTheme ? 12 : rNode + 5.5).toFixed(1)}" fill="${fill}" fill-opacity="0.14" stroke="${fill}" stroke-opacity="0.32" stroke-width="1" class="kg-node-halo" />`
+          : "");
+
+      let shape = "";
+      if (isTheme) {
+        const R = 7.5;
+        const rIn = 3;
+        const ptsStar = [
+          [x, y - R], [x + rIn, y - rIn], [x + R, y], [x + rIn, y + rIn],
+          [x, y + R], [x - rIn, y + rIn], [x - R, y], [x - rIn, y - rIn]
+        ].map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
+        shape = `<polygon points="${ptsStar}" fill="${fill}" fill-opacity="0.88" stroke="var(--bg)" stroke-width="1.5" />`;
+      } else if (isThought) {
+        shape = `<polygon points="${x.toFixed(1)},${(y - rNode).toFixed(1)} ${(x + rNode).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + rNode).toFixed(1)} ${(x - rNode).toFixed(1)},${y.toFixed(1)}" fill="${fill}" stroke="var(--bg)" stroke-width="2" />`;
+      } else {
+        shape = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rNode.toFixed(1)}" fill="${fill}" fill-opacity="${isDead ? 0.55 : 0.92}" stroke="var(--bg)" stroke-width="2" />`;
       }
 
-      return `
-        <g class="kg-edge">
-          <title>${_esc(ctx, tip)}</title>
-          <path d="${pathD}" fill="none" stroke="transparent" stroke-width="12" />
-          <path d="${pathD}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-opacity="0.72" ${dash} />
-          <text x="${mx.toFixed(1)}" y="${(my - 4).toFixed(1)}" text-anchor="middle" class="kg-edge-lbl">${_esc(ctx, e.relation)}</text>
-        </g>
-      `;
-    }).join("");
+      const feasLabel = isDead ? "Killed" : (n.passesConstraints === false ? "Over Limit" : "Feasible");
+      const metaSummary = n.type === "idea"
+        ? `${feasLabel} · Pull ${m.market_pull ?? 50} · Edge ${m.personal_edge ?? 50} · Interest ${m.interest_fit ?? 50} · Conf ${m.confidence ?? 25}% · ${deg} links`
+        : `${_humanizeLabel(n.type)} (${_humanizeLabel(n.status)}) · Interest ${m.interest_fit ?? 50} · ${deg} links`;
 
-    const svgNodes = [...pos.values()].map(({ x, y, side, n }) => {
-      const isThought = n.type === "thought";
-      const isDead = n.status === "killed";
-      const fill = isDead ? "var(--crimson)" : isThought ? "var(--amber)" : (n.passesConstraints ? "var(--cyan)" : "var(--muted)");
-      const shortLbl = n.label.length > 30 ? `${n.label.slice(0, 28)}…` : n.label;
-      const lblX = side === "left" ? x - 16 : x + 18;
-      const lblAnchor = side === "left" ? "end" : "start";
-      const shape = isThought
-        ? `<polygon points="${x},${y - 9} ${x + 9},${y} ${x},${y + 9} ${x - 9},${y}" fill="${fill}" stroke="var(--bg)" stroke-width="2" />`
-        : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isDead ? 8 : 10.5}" fill="${fill}" fill-opacity="${isDead ? 0.55 : 0.92}" stroke="var(--bg)" stroke-width="2" />`;
+      const pillBox = lbl.box || makeLabelBox(lbl.x, lbl.y, lbl.w || Math.max(48, String(lbl.shortLbl || "").length * 6.4 + 12), lbl.h || 16, lbl.anchor || "middle");
+      const showNodeLbl = !(isTheme && lbl.ownedByHalo && patternUiState.layout === "cluster");
+      const lblPillSvg = showNodeLbl
+        ? `<rect x="${(pillBox.left - 2).toFixed(1)}" y="${(pillBox.top + 1).toFixed(1)}" width="${(pillBox.right - pillBox.left + 4).toFixed(1)}" height="${(pillBox.bottom - pillBox.top).toFixed(1)}" rx="4" class="kg-lbl-pill ${lbl.deferred ? "kg-lbl-deferred" : ""}" />`
+        : "";
+
       return `
-        <g class="kg-node" data-kg-type="${_esc(ctx, n.type)}" data-kg-id="${_esc(ctx, n.id)}">
-          <title>${_esc(ctx, n.label)} (${_esc(ctx, n.status)})</title>
+        <g class="kg-node ${isTheme ? "is-theme-node" : ""}" tabindex="0" data-kg-key="${_esc(ctx, n.nodeKey)}" data-kg-type="${_esc(ctx, n.type)}" data-kg-id="${_esc(ctx, n.id)}" data-kg-x="${x.toFixed(1)}" data-kg-y="${y.toFixed(1)}" data-kg-label="${_esc(ctx, n.label)}" data-kg-meta="${_esc(ctx, metaSummary)}">
+          <title>${_esc(ctx, n.label)} — ${_esc(ctx, metaSummary)}</title>
+          ${feasRing}
           ${shape}
-          <text x="${lblX.toFixed(1)}" y="${(y + 3.5).toFixed(1)}" text-anchor="${lblAnchor}" class="kg-node-lbl">${_esc(ctx, shortLbl)}</text>
+          ${lblPillSvg}
+          ${showNodeLbl ? `<text x="${lbl.x.toFixed(1)}" y="${lbl.y.toFixed(1)}" text-anchor="${lbl.anchor || "middle"}" class="kg-node-lbl ${isTheme ? "kg-theme-lbl" : ""} ${lbl.deferred ? "kg-lbl-deferred" : ""}">${_esc(ctx, lbl.shortLbl)}</text>` : ""}
         </g>
       `;
     }).join("");
 
-    const headersSvg = `
-      <text x="${leftX}" y="22" text-anchor="middle" class="matrix-axis-hint">THOUGHTS (${thoughts.length})</text>
-      <text x="${rightX}" y="22" text-anchor="middle" class="matrix-axis-hint">IDEAS (${ideas.length})</text>
-      <line x1="${W / 2}" y1="${padTop - 10}" x2="${W / 2}" y2="${H - padBot + 8}" stroke="var(--border)" stroke-dasharray="3 4" opacity="0.45" />
-    `;
-
+    const vpTransform = `translate(${patternUiState.panX.toFixed(1)}, ${patternUiState.panY.toFixed(1)}) scale(${patternUiState.zoom.toFixed(3)})`;
     return `
-      <svg class="kg-svg" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cross-Linked Ideas and Thoughts Constellation">
-        ${headersSvg}
-        ${svgEdges}
-        ${svgNodes}
+      <svg class="kg-svg ${patternUiState.zoom >= 1.35 ? "is-zoomed-in" : ""}" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cross-Linked Ideas and Thoughts Constellation">
+        <defs>
+          <pattern id="kgSpatialGrid" width="44" height="44" patternUnits="userSpaceOnUse">
+            <path d="M 44 0 L 0 0 0 44" fill="none" stroke="var(--border)" stroke-opacity="0.38" stroke-width="0.75" />
+          </pattern>
+        </defs>
+        <g class="kg-starfield" aria-hidden="true">${starDots}</g>
+        <g class="kg-viewport" transform="${vpTransform}">
+          ${spatialGridSvg}
+          ${quadrantsSvg}
+          <g class="kg-clusters" aria-hidden="true">${clusterHalosSvg}</g>
+          <g class="kg-edges">${svgEdges}</g>
+          <g class="kg-nodes">${svgNodes}</g>
+        </g>
       </svg>
     `;
+  }
+
+  function _bindConstellationInteractions(host, ctx, callbacks) {
+    const svg = host.querySelector("svg.kg-svg");
+    if (!svg) return;
+    const viewport = svg.querySelector("g.kg-viewport");
+    const zoomLbl = host.querySelector("#kgZoomLabel");
+    const inspectorBar = host.querySelector("#kgInspectorBar");
+    const defaultInspectorHtml = inspectorBar ? inspectorBar.innerHTML : "";
+    const nodeEls = [...svg.querySelectorAll(".kg-node")];
+    const edgeEls = [...svg.querySelectorAll(".kg-edge")];
+
+    const applyViewport = () => {
+      if (viewport) {
+        viewport.setAttribute(
+          "transform",
+          `translate(${patternUiState.panX.toFixed(1)}, ${patternUiState.panY.toFixed(1)}) scale(${patternUiState.zoom.toFixed(3)})`
+        );
+      }
+      if (zoomLbl) {
+        zoomLbl.textContent = `${Math.round(patternUiState.zoom * 100)}%`;
+      }
+      svg.classList.toggle("is-zoomed-in", patternUiState.zoom >= 1.35);
+    };
+
+    const zoomAround = (newZoom, pivotX, pivotY) => {
+      const clamped = Math.max(0.45, Math.min(3.2, newZoom));
+      const ratio = clamped / patternUiState.zoom;
+      patternUiState.panX = pivotX - (pivotX - patternUiState.panX) * ratio;
+      patternUiState.panY = pivotY - (pivotY - patternUiState.panY) * ratio;
+      patternUiState.zoom = clamped;
+      applyViewport();
+    };
+
+    const getSvgPoint = (ev) => {
+      if (!svg.getScreenCTM) return { x: 450, y: 230 };
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return { x: 450, y: 230 };
+      return {
+        x: (ev.clientX - ctm.e) / ctm.a,
+        y: (ev.clientY - ctm.f) / ctm.d
+      };
+    };
+
+    // Live node search / focus filter inside the chart HUD
+    const searchInput = host.querySelector("#kgSearchInput");
+    searchInput?.addEventListener("input", () => {
+      const q = String(searchInput.value || "").trim().toLowerCase();
+      if (!q) {
+        nodeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
+        edgeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
+        return;
+      }
+      const matched = new Set();
+      nodeEls.forEach((el) => {
+        const hay = `${el.dataset.kgLabel || ""} ${el.dataset.kgMeta || ""}`.toLowerCase();
+        if (hay.includes(q)) matched.add(el.dataset.kgKey);
+      });
+      edgeEls.forEach((el) => {
+        const hit = matched.has(el.dataset.kgSrc) || matched.has(el.dataset.kgTgt);
+        el.classList.toggle("is-highlighted", hit);
+        el.classList.toggle("is-dimmed", !hit);
+      });
+      nodeEls.forEach((el) => {
+        const hit = matched.has(el.dataset.kgKey);
+        el.classList.toggle("is-highlighted", hit);
+        el.classList.toggle("is-dimmed", !hit);
+      });
+    });
+
+    // Zoom toolbar buttons
+    host.querySelector("#kgZoomInBtn")?.addEventListener("click", () => {
+      zoomAround(patternUiState.zoom * 1.22, 480, 280);
+    });
+    host.querySelector("#kgZoomOutBtn")?.addEventListener("click", () => {
+      zoomAround(patternUiState.zoom / 1.22, 480, 280);
+    });
+    host.querySelector("#kgZoomResetBtn")?.addEventListener("click", () => {
+      patternUiState.zoom = 1;
+      patternUiState.panX = 0;
+      patternUiState.panY = 0;
+      applyViewport();
+    });
+
+    // Wheel zoom centered on cursor
+    svg.addEventListener("wheel", (ev) => {
+      ev.preventDefault();
+      const pt = getSvgPoint(ev);
+      const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+      zoomAround(patternUiState.zoom * factor, pt.x, pt.y);
+    }, { passive: false });
+
+    // Double-click empty canvas resets pan & zoom
+    svg.addEventListener("dblclick", (ev) => {
+      if (ev.target?.closest?.(".kg-node")) return;
+      patternUiState.zoom = 1;
+      patternUiState.panX = 0;
+      patternUiState.panY = 0;
+      applyViewport();
+    });
+
+    // Canvas pan on empty background drag
+    let panning = false;
+    let panStart = null;
+    let panOrigX = 0;
+    let panOrigY = 0;
+    svg.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || ev.target?.closest?.(".kg-node")) return;
+      panning = true;
+      panStart = getSvgPoint(ev);
+      panOrigX = patternUiState.panX;
+      panOrigY = patternUiState.panY;
+      svg.classList.add("is-panning");
+      svg.setPointerCapture?.(ev.pointerId);
+    });
+    svg.addEventListener("pointermove", (ev) => {
+      if (!panning || !panStart) return;
+      const cur = getSvgPoint(ev);
+      patternUiState.panX = panOrigX + (cur.x - panStart.x);
+      patternUiState.panY = panOrigY + (cur.y - panStart.y);
+      applyViewport();
+    });
+    const endPan = () => {
+      if (!panning) return;
+      panning = false;
+      svg.classList.remove("is-panning");
+    };
+    svg.addEventListener("pointerup", endPan);
+    svg.addEventListener("pointercancel", endPan);
+
+    const setHighlight = (activeKey, nodeEl) => {
+      if (!activeKey) {
+        nodeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
+        edgeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
+        if (inspectorBar) inspectorBar.innerHTML = defaultInspectorHtml;
+        return;
+      }
+      if (inspectorBar && nodeEl) {
+        const lbl = nodeEl.dataset.kgLabel || activeKey;
+        const meta = nodeEl.dataset.kgMeta || "";
+        inspectorBar.innerHTML = `<strong>${_esc(ctx, lbl)}</strong> <span class="mono-dim">· ${_esc(ctx, meta)}</span>`;
+      }
+      const neighbors = new Set([activeKey]);
+      edgeEls.forEach((el) => {
+        const s = el.dataset.kgSrc;
+        const t = el.dataset.kgTgt;
+        if (s === activeKey || t === activeKey) {
+          neighbors.add(s);
+          neighbors.add(t);
+          el.classList.add("is-highlighted");
+          el.classList.remove("is-dimmed");
+        } else {
+          el.classList.add("is-dimmed");
+          el.classList.remove("is-highlighted");
+        }
+      });
+      nodeEls.forEach((el) => {
+        if (neighbors.has(el.dataset.kgKey)) {
+          el.classList.add("is-highlighted");
+          el.classList.remove("is-dimmed");
+        } else {
+          el.classList.add("is-dimmed");
+          el.classList.remove("is-highlighted");
+        }
+      });
+    };
+
+    const nodeCoords = new Map();
+    nodeEls.forEach((el) => {
+      nodeCoords.set(el.dataset.kgKey, {
+        x: Number(el.dataset.kgX || 0),
+        y: Number(el.dataset.kgY || 0),
+        dx: 0,
+        dy: 0
+      });
+    });
+
+    const updateEdgesForNode = (movedKey) => {
+      edgeEls.forEach((edgeEl) => {
+        if (edgeEl.dataset.kgSrc !== movedKey && edgeEl.dataset.kgTgt !== movedKey) return;
+        const a = nodeCoords.get(edgeEl.dataset.kgSrc);
+        const b = nodeCoords.get(edgeEl.dataset.kgTgt);
+        if (!a || !b) return;
+        const ax = a.x + a.dx;
+        const ay = a.y + a.dy;
+        const bx = b.x + b.dx;
+        const by = b.y + b.dy;
+        const d = `M ${ax.toFixed(1)} ${ay.toFixed(1)} L ${bx.toFixed(1)} ${by.toFixed(1)}`;
+        edgeEl.querySelectorAll("path").forEach((p) => p.setAttribute("d", d));
+        const lbl = edgeEl.querySelector(".kg-edge-lbl");
+        if (lbl) {
+          lbl.setAttribute("x", ((ax + bx) / 2).toFixed(1));
+          lbl.setAttribute("y", ((ay + by) / 2 - 5).toFixed(1));
+        }
+      });
+    };
+
+    nodeEls.forEach((el) => {
+      const key = el.dataset.kgKey;
+      el.addEventListener("mouseenter", () => setHighlight(key, el));
+      el.addEventListener("mouseleave", () => setHighlight(null, null));
+
+      let dragging = false;
+      let moved = false;
+      let startPt = null;
+      let startDx = 0;
+      let startDy = 0;
+
+      el.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        dragging = true;
+        moved = false;
+        startPt = getSvgPoint(ev);
+        const rec = nodeCoords.get(key) || { x: 0, y: 0, dx: 0, dy: 0 };
+        startDx = rec.dx;
+        startDy = rec.dy;
+        el.setPointerCapture?.(ev.pointerId);
+        ev.stopPropagation();
+        ev.preventDefault();
+      });
+
+      el.addEventListener("pointermove", (ev) => {
+        if (!dragging || !startPt) return;
+        const cur = getSvgPoint(ev);
+        const ddx = (cur.x - startPt.x) / (patternUiState.zoom || 1);
+        const ddy = (cur.y - startPt.y) / (patternUiState.zoom || 1);
+        if (Math.hypot(ddx, ddy) > 4) moved = true;
+        const rec = nodeCoords.get(key);
+        if (!rec) return;
+        rec.dx = startDx + ddx;
+        rec.dy = startDy + ddy;
+        el.setAttribute("transform", `translate(${rec.dx.toFixed(1)}, ${rec.dy.toFixed(1)})`);
+        updateEdgesForNode(key);
+      });
+
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        if (moved) {
+          el.dataset.kgJustDragged = "1";
+          setTimeout(() => { delete el.dataset.kgJustDragged; }, 80);
+        }
+      };
+      el.addEventListener("pointerup", endDrag);
+      el.addEventListener("pointercancel", endDrag);
+    });
   }
 
   function renderPatternsView(ctx, callbacks) {
@@ -805,8 +2418,8 @@
       const attr = type === "thought"
         ? `data-pat-open-thought="${_esc(ctx, id)}"`
         : `data-pat-open-idea="${_esc(ctx, id)}"`;
-      const prefix = type === "thought" ? "⚡ " : "💡 ";
-      return `<button type="button" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;text-align:left" ${attr}>${prefix}${_esc(ctx, lbl)}</button>`;
+      const prefix = type === "thought" ? `${_ico("bolt", 12)} ` : `${_ico("lightbulb", 12)} `;
+      return `<button type="button" class="btn btn-sm btn-ghost pat-ref-chip" ${attr}>${prefix}${_esc(ctx, lbl)}</button>`;
     };
 
     host.innerHTML = `
@@ -816,10 +2429,10 @@
           <p class="panel-sub">Spot recurring themes across thoughts &amp; ideas, find Interest × Edge × Market sweet spots, and cross-link compounding wedges.</p>
         </div>
         <div class="head-actions">
-          <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">↻ Import Gemma Synergies</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">${_ico("refresh", 13)} Import Gemma Synergies</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patNewLinkBtn">+ Cross-Link</button>
-          <button type="button" class="btn btn-sm btn-primary" id="patAskGeminiBtn" title="1-click enqueue into Research Queue">✦ Analyze Patterns with Gemini</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="patInspectPromptBtn" title="Inspect or copy prompt manually">👁 Prompt</button>
+          <button type="button" class="btn btn-sm btn-ai" id="patAskGeminiBtn" title="1-click enqueue into Research Queue">${_ico("sparkle", 14)} Analyze Patterns with Gemini</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="patInspectPromptBtn" title="Inspect or copy prompt manually">${_ico("eye", 14)} Prompt</button>
         </div>
       </div>
 
@@ -827,107 +2440,255 @@
         <div class="panel-head">
           <div>
             <h2>Constellation Graph</h2>
-            <p class="panel-sub">Circles = Ideas · Diamonds = Thoughts · Red = Killed/Conflict · Click any node to open it.</p>
+            <p class="panel-sub">Explore idea &amp; thought clusters or project them onto Feasibility Quadrants. Scroll to zoom, drag background to pan, drag nodes to rearrange, click to open.</p>
           </div>
           <div class="chip-grid">
-            ${totalGraphNodes > 14 ? `<button type="button" class="btn btn-sm ${patternUiState.constellationShowAll ? "btn-primary" : "btn-ghost"} mono" id="patConstellationToggleBtn">${patternUiState.constellationShowAll ? `ALL (${totalGraphNodes})` : `LINKED & TOP (${graphPreview.nodes.length}/${totalGraphNodes})`}</button>` : ""}
-            <span class="mono-tag tag-cyan">${totalGraphNodes} NODES</span>
-            <span class="mono-tag tag-emerald">${totalGraphEdges} CROSS-LINKS</span>
+            ${totalGraphNodes > 14 ? `<button type="button" class="btn btn-sm ${patternUiState.constellationShowAll ? "btn-primary" : "btn-ghost"} mono" id="patConstellationToggleBtn">${patternUiState.constellationShowAll ? `All (${totalGraphNodes})` : `Linked &amp; Top (${graphPreview.nodes.length}/${totalGraphNodes})`}</button>` : ""}
+            <span class="mono-tag tag-cyan">${totalGraphNodes} Nodes</span>
+            <span class="mono-tag tag-emerald">${totalGraphEdges} Cross-Links</span>
           </div>
         </div>
-        ${_renderConstellationSvg(ctx, pat.graph)}
+
+        <div class="kg-bar-top" role="toolbar" aria-label="Constellation multi-dimensional controls">
+          <div class="kg-ctrl-group">
+            <button type="button" class="btn btn-sm ${patternUiState.layoutMode === "cluster" ? "btn-primary" : "btn-ghost"} mono" id="kgModeClusterBtn" title="Force-directed clusters">${_ico("sparkle", 13)} Clusters</button>
+            <button type="button" class="btn btn-sm ${patternUiState.layoutMode === "quadrants" ? "btn-primary" : "btn-ghost"} mono" id="kgModeQuadBtn" title="4-quadrant feasibility coordinate map">${_ico("target", 13)} Quadrants</button>
+          </div>
+
+          ${patternUiState.layoutMode === "quadrants" ? `
+            <div class="kg-ctrl-group">
+              <label class="kg-ctrl-select"><span>X</span>
+                <select id="kgXAxisSelect" aria-label="Horizontal quadrant axis">
+                  ${Object.entries(KG_METRICS).map(([k, v]) => `<option value="${k}" ${patternUiState.xAxis === k ? "selected" : ""}>${_esc(ctx, v.label)}</option>`).join("")}
+                </select>
+              </label>
+              <label class="kg-ctrl-select"><span>Y</span>
+                <select id="kgYAxisSelect" aria-label="Vertical quadrant axis">
+                  ${Object.entries(KG_METRICS).map(([k, v]) => `<option value="${k}" ${patternUiState.yAxis === k ? "selected" : ""}>${_esc(ctx, v.label)}</option>`).join("")}
+                </select>
+              </label>
+            </div>
+          ` : `
+            <div class="kg-ctrl-group">
+              <label class="kg-ctrl-select"><span>Cluster By</span>
+                <select id="kgClusterBySelect" aria-label="Cluster nodes by dimension">
+                  <option value="connectedness" ${patternUiState.clusterBy === "connectedness" ? "selected" : ""}>Connectedness</option>
+                  <option value="theme" ${patternUiState.clusterBy === "theme" ? "selected" : ""}>Theme (#tags)</option>
+                  <option value="thought" ${patternUiState.clusterBy === "thought" ? "selected" : ""}>Thought (sparks)</option>
+                  <option value="track" ${patternUiState.clusterBy === "track" ? "selected" : ""}>Track</option>
+                  <option value="feasibility" ${patternUiState.clusterBy === "feasibility" ? "selected" : ""}>Feasibility</option>
+                </select>
+              </label>
+            </div>
+          `}
+
+          <div class="kg-ctrl-group">
+            <input type="search" id="kgSearchInput" class="kg-hud-search" placeholder="Find node…" aria-label="Highlight node in graph" />
+            <details class="kg-options-popover" id="kgOptionsPopover"${patternUiState.optionsOpen ? " open" : ""}>
+              <summary class="btn btn-sm btn-ghost mono">${_ico("sliders", 13)} Graph Options</summary>
+              <div class="kg-options-panel">
+                <label class="kg-ctrl-select"><span>Show</span>
+                  <select id="kgNodeFilterSelect" aria-label="Filter visible node types">
+                    <option value="all" ${patternUiState.nodeFilter === "all" ? "selected" : ""}>All</option>
+                    <option value="ideas" ${patternUiState.nodeFilter === "ideas" ? "selected" : ""}>Ideas</option>
+                    <option value="thoughts" ${patternUiState.nodeFilter === "thoughts" ? "selected" : ""}>Thoughts</option>
+                    <option value="ideas_thoughts" ${patternUiState.nodeFilter === "ideas_thoughts" ? "selected" : ""}>Ideas + Thoughts</option>
+                  </select>
+                </label>
+                <label class="kg-ctrl-select"><span>Color</span>
+                  <select id="kgColorBySelect" aria-label="Color nodes by dimension">
+                    <option value="type" ${patternUiState.colorBy === "type" ? "selected" : ""}>Type</option>
+                    <option value="feasibility" ${patternUiState.colorBy === "feasibility" ? "selected" : ""}>Feasibility</option>
+                    <option value="confidence" ${patternUiState.colorBy === "confidence" ? "selected" : ""}>Confidence</option>
+                    <option value="interest_fit" ${patternUiState.colorBy === "interest_fit" ? "selected" : ""}>Interest</option>
+                  </select>
+                </label>
+                <label class="kg-ctrl-select"><span>Size</span>
+                  <select id="kgSizeBySelect" aria-label="Size nodes by dimension">
+                    <option value="degree" ${patternUiState.sizeBy === "degree" ? "selected" : ""}>Links</option>
+                    <option value="convergence" ${patternUiState.sizeBy === "convergence" ? "selected" : ""}>Convergence</option>
+                    <option value="confidence" ${patternUiState.sizeBy === "confidence" ? "selected" : ""}>Confidence</option>
+                    <option value="market_pull" ${patternUiState.sizeBy === "market_pull" ? "selected" : ""}>Pull</option>
+                  </select>
+                </label>
+                <label class="kg-ctrl-select"><span>Min Link</span>
+                  <select id="kgMinStrengthSelect" aria-label="Minimum link closeness">
+                    <option value="1" ${patternUiState.minStrength === 1 ? "selected" : ""}>≥1/5</option>
+                    <option value="3" ${patternUiState.minStrength === 3 ? "selected" : ""}>≥3/5</option>
+                    <option value="4" ${patternUiState.minStrength === 4 ? "selected" : ""}>≥4/5</option>
+                  </select>
+                </label>
+                <div class="kg-ctrl-group">
+                  <button type="button" class="btn btn-sm ${patternUiState.showThemes ? "btn-primary" : "btn-ghost"} mono" id="kgToggleThemesBtn" title="Toggle shared theme star hubs">#Themes</button>
+                  <button type="button" class="btn btn-sm ${patternUiState.showKilled ? "btn-primary" : "btn-ghost"} mono" id="kgToggleKilledBtn" title="Toggle killed graveyard ideas">Graveyard</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="kg-canvas-stage">
+          ${_renderConstellationSvg(ctx, pat.graph, pat)}
+
+          <details class="kg-legend-chip" id="kgLegendDrawer"${patternUiState.legendOpen ? " open" : ""}>
+            <summary class="mono" aria-label="Toggle graph legend">
+              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--cyan)" /></svg>Idea</span>
+              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 11,6 6,11 1,6" fill="var(--amber)" /></svg>Thought</span>
+              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 7.6,4.4 11,6 7.6,7.6 6,11 4.4,7.6 1,6 4.4,4.4" fill="var(--emerald)" /></svg>Theme</span>
+              <span class="mono-tag">Legend</span>
+            </summary>
+            ${_renderConstellationLegendHtml()}
+          </details>
+
+          <div class="kg-hud-inspector" id="kgInspectorBar">
+            <span class="mono-dim">Hover a node to inspect feasibility &amp; metrics</span>
+          </div>
+
+          <div class="kg-hud-zoom" aria-label="Zoom controls">
+            <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomOutBtn" title="Zoom out">−</button>
+            <span class="mono-dim kg-zoom-readout" id="kgZoomLabel">${Math.round(patternUiState.zoom * 100)}%</span>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomInBtn" title="Zoom in">+</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomResetBtn" title="Reset zoom & pan (or double-click canvas)" aria-label="Reset zoom">${_ico("refresh", 13)}</button>
+          </div>
+        </div>
       </section>
 
       <div class="patterns-4-grid mt-16">
-        <section class="panel">
-          <h3>Sweet-Spot Convergence (Interest × Edge × Pull)</h3>
-          <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
-            ${(pat.convergenceSweetSpots || []).slice(0, 6).map((s, idx) => `
-              <button type="button" class="kv-box pat-row-btn" data-pat-open-idea="${_esc(ctx, s.id)}">
-                <div class="chip-grid">
-                  <span class="mono-tag tag-cyan">#${idx + 1} SCORE ${s.convergenceScore}</span>
-                  <span class="mono-tag ${s.passesConstraints ? "tag-emerald" : "tag-crimson"}">${s.passesConstraints ? "FITS LIMITS" : "OVER LIMIT"}</span>
-                  ${(s.antiGoalWarnings || []).length ? `<span class="mono-tag tag-amber">⚠ ANTI-GOAL</span>` : ""}
+        <details class="accordion-panel patterns-drawer" data-pat-section="sweetSpots"${patternUiState.openSections.sweetSpots ? " open" : ""}>
+          <summary class="accordion-head">
+            <div>
+              <strong>Sweet-Spot Convergence (Interest × Edge × Pull)</strong>
+            </div>
+            <span class="mono-tag tag-cyan">${(pat.convergenceSweetSpots || []).length} Ranked</span>
+          </summary>
+          <div class="accordion-body">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${(pat.convergenceSweetSpots || []).slice(0, 6).map((s, idx) => `
+                <button type="button" class="kv-box pat-row-btn" data-pat-open-idea="${_esc(ctx, s.id)}">
+                  <div class="chip-grid">
+                    <span class="mono-tag tag-cyan">#${idx + 1} Score ${s.convergenceScore}</span>
+                    <span class="mono-tag ${s.passesConstraints ? "tag-emerald" : "tag-crimson"}">${s.passesConstraints ? "Fits Limits" : "Over Limit"}</span>
+                    ${(s.antiGoalWarnings || []).length ? `<span class="mono-tag tag-amber">${_ico("alert", 12)} Anti-Goal</span>` : ""}
+                  </div>
+                  <strong>${_esc(ctx, s.title)}</strong>
+                  <div class="mono-dim pat-meta-line">Pull ${s.market_pull} · Edge ${s.personal_edge} · Interest Fit ${s.interest_fit}%</div>
+                </button>
+              `).join("") || `<div class="mono-dim">Add active opportunities to rank convergence.</div>`}
+            </div>
+          </div>
+        </details>
+
+        <details class="accordion-panel patterns-drawer" data-pat-section="themes"${patternUiState.openSections.themes ? " open" : ""}>
+          <summary class="accordion-head">
+            <div>
+              <strong>Recurring Themes Across Thoughts &amp; Ideas</strong>
+            </div>
+            <span class="mono-tag tag-emerald">${(pat.recurringThemes || []).length} Themes</span>
+          </summary>
+          <div class="accordion-body">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${(pat.recurringThemes || []).map((th) => {
+                const ideaChips = (th.ideaIds || []).map((iid) => formatRefLink("idea", iid));
+                const thChips = (th.thoughtIds || []).map((tid) => formatRefLink("thought", tid));
+                return `
+                <div class="kv-box">
+                  <span class="kv-k">#${_esc(ctx, th.theme)} · ${th.ideaIds.length} ideas, ${th.thoughtIds.length} thoughts</span>
+                  <div class="chip-grid mt-8">${ideaChips.concat(thChips).join("") || _esc(ctx, (th.titles || []).join(" · "))}</div>
+                </div>`;
+              }).join("") || `<div class="mono-dim">Add overlapping tags across thoughts &amp; ideas to reveal themes.</div>`}
+            </div>
+          </div>
+        </details>
+
+        <details class="accordion-panel patterns-drawer" data-pat-section="leverage"${patternUiState.openSections.leverage ? " open" : ""}>
+          <summary class="accordion-head">
+            <div>
+              <strong>Shared Leverage &amp; Reusable Assets</strong>
+            </div>
+            <span class="mono-tag">${(pat.sharedLeverage || []).length} Shared</span>
+          </summary>
+          <div class="accordion-body">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${(pat.sharedLeverage || []).map((lv) => `
+                <div class="kv-box">
+                  <span class="kv-k">${_esc(ctx, _humanizeLabel(lv.type))} · Reused by ${lv.count} ideas</span>
+                  <strong>${_esc(ctx, lv.label)}</strong>
                 </div>
-                <strong>${_esc(ctx, s.title)}</strong>
-                <div class="mono-dim" style="font-size:11px">Pull ${s.market_pull} · Edge ${s.personal_edge} · Interest Fit ${s.interest_fit}%</div>
-              </button>
-            `).join("") || `<div class="mono-dim">Add active opportunities to rank convergence.</div>`}
+              `).join("") || `<div class="mono-dim">Populate skills, interests &amp; itemized resources to spot shared leverage.</div>`}
+            </div>
           </div>
-        </section>
+        </details>
 
-        <section class="panel">
-          <h3>Recurring Themes Across Thoughts &amp; Ideas</h3>
-          <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
-            ${(pat.recurringThemes || []).map((th) => {
-              const ideaChips = (th.ideaIds || []).map((iid) => formatRefLink("idea", iid));
-              const thChips = (th.thoughtIds || []).map((tid) => formatRefLink("thought", tid));
-              return `
-              <div class="kv-box">
-                <span class="kv-k">#${_esc(ctx, th.theme)} · ${th.ideaIds.length} ideas, ${th.thoughtIds.length} thoughts</span>
-                <div class="chip-grid mt-8">${ideaChips.concat(thChips).join("") || _esc(ctx, (th.titles || []).join(" · "))}</div>
-              </div>`;
-            }).join("") || `<div class="mono-dim">Add overlapping tags across thoughts &amp; ideas to reveal themes.</div>`}
+        <details class="accordion-panel patterns-drawer" data-pat-section="blindSpots"${patternUiState.openSections.blindSpots ? " open" : ""}>
+          <summary class="accordion-head">
+            <div>
+              <strong>Blind Spots &amp; Bottleneck Patterns</strong>
+            </div>
+            <span class="mono-tag ${(pat.blindSpotPatterns || []).length ? "tag-crimson" : ""}">${(pat.blindSpotPatterns || []).length} Patterns</span>
+          </summary>
+          <div class="accordion-body">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${(pat.blindSpotPatterns || []).map((bs) => {
+                const bsLinks = (bs.ideaIds || []).map((oid) => formatRefLink("idea", oid)).join("");
+                return `
+                <div class="kv-box">
+                  <span class="kv-k" style="color:var(--crimson)">${_esc(ctx, _humanizeLabel(bs.category))} · ${bs.gapCount} high-risk gaps (${bs.contradictions} conflicts)</span>
+                  <div class="task-sub">Affects ${(bs.ideaIds || []).length} idea(s):</div>
+                  ${bsLinks ? `<div class="chip-grid mt-8">${bsLinks}</div>` : ""}
+                </div>`;
+              }).join("") || `<div class="mono-dim">No repeated high-risk blind spots detected yet.</div>`}
+            </div>
           </div>
-        </section>
-
-        <section class="panel">
-          <h3>Shared Leverage &amp; Reusable Assets</h3>
-          <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
-            ${(pat.sharedLeverage || []).map((lv) => `
-              <div class="kv-box">
-                <span class="kv-k">${_esc(ctx, String(lv.type || "").toUpperCase())} · REUSED BY ${lv.count} IDEAS</span>
-                <strong>${_esc(ctx, lv.label)}</strong>
-              </div>
-            `).join("") || `<div class="mono-dim">Populate skills, interests &amp; itemized resources to spot shared leverage.</div>`}
-          </div>
-        </section>
-
-        <section class="panel">
-          <h3>Blind Spots &amp; Bottleneck Patterns</h3>
-          <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
-            ${(pat.blindSpotPatterns || []).map((bs) => {
-              const bsLinks = (bs.ideaIds || []).map((oid) => formatRefLink("idea", oid)).join("");
-              return `
-              <div class="kv-box">
-                <span class="kv-k" style="color:var(--crimson)">${_esc(ctx, String(bs.category || "").toUpperCase())} · ${bs.gapCount} HIGH-RISK GAPS (${bs.contradictions} CONFLICTS)</span>
-                <div class="task-sub">Affects ${(bs.ideaIds || []).length} idea(s):</div>
-                ${bsLinks ? `<div class="chip-grid mt-8">${bsLinks}</div>` : ""}
-              </div>`;
-            }).join("") || `<div class="mono-dim">No repeated high-risk blind spots detected yet.</div>`}
-          </div>
-        </section>
+        </details>
       </div>
 
-      <section class="panel mt-16">
-        <div class="panel-head">
+      <details class="accordion-panel patterns-drawer mt-16" data-pat-section="linksLedger"${patternUiState.openSections.linksLedger ? " open" : ""}>
+        <summary class="accordion-head">
           <div>
-            <h2>Cross-Reference Links Ledger (${links.length})</h2>
-            <p class="panel-sub">Explicit relationships connecting ideas and thoughts.</p>
+            <strong>Cross-Reference Links Ledger (${links.length})</strong>
+            <div class="panel-sub">Explicit relationships connecting ideas and thoughts.</div>
+          </div>
+          <span class="mono-tag tag-cyan">${links.length} Links</span>
+        </summary>
+        <div class="accordion-body">
+          <div style="display:flex;flex-direction:column;gap:8px">
+            ${links.length ? links.map((lk) => `
+              <div class="kv-box link-ledger-row">
+                <div>
+                  <div class="chip-grid">
+                    <span class="mono-tag tag-cyan">${_esc(ctx, _humanizeLabel(lk.relation))}</span>
+                    <span class="mono-tag">Strength ${lk.strength}/5</span>
+                    <span class="mono-tag">${_esc(ctx, _humanizeLabel(lk.origin))}</span>
+                  </div>
+                  <div class="mt-8">
+                    <strong>${_esc(ctx, _resolveItemTitle(ctx, lk.sourceType, lk.sourceId))}</strong>
+                    <span class="mono-dim"> → </span>
+                    <strong>${_esc(ctx, _resolveItemTitle(ctx, lk.targetType, lk.targetId))}</strong>
+                  </div>
+                  ${lk.note ? `<div class="mono-dim pat-ledger-note">${_esc(ctx, lk.note)}</div>` : ""}
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost" data-lk-del="${_esc(ctx, lk.id)}" title="Delete cross-link" aria-label="Delete cross-link">${_ico("x", 13)}</button>
+              </div>
+            `).join("") : `<div class="mono-dim">No cross-links yet. Click <strong>+ Cross-Link</strong> above.</div>`}
           </div>
         </div>
-        <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
-          ${links.length ? links.map((lk) => `
-            <div class="kv-box link-ledger-row">
-              <div>
-                <div class="chip-grid">
-                  <span class="mono-tag tag-cyan">${_esc(ctx, lk.relation)}</span>
-                  <span class="mono-tag">STRENGTH ${lk.strength}/5</span>
-                  <span class="mono-tag">${_esc(ctx, lk.origin)}</span>
-                </div>
-                <div class="mt-8">
-                  <strong>${_esc(ctx, _resolveItemTitle(ctx, lk.sourceType, lk.sourceId))}</strong>
-                  <span class="mono-dim"> → </span>
-                  <strong>${_esc(ctx, _resolveItemTitle(ctx, lk.targetType, lk.targetId))}</strong>
-                </div>
-                ${lk.note ? `<div class="mono-dim" style="font-size:11.5px;margin-top:4px">${_esc(ctx, lk.note)}</div>` : ""}
-              </div>
-              <button type="button" class="btn btn-sm btn-ghost" data-lk-del="${_esc(ctx, lk.id)}" title="Delete cross-link">✕</button>
-            </div>
-          `).join("") : `<div class="mono-dim">No cross-links yet. Click <strong>+ Cross-Link</strong> above.</div>`}
-        </div>
-      </section>
+      </details>
     `;
+
+    document.getElementById("kgOptionsPopover")?.addEventListener("toggle", (ev) => {
+      patternUiState.optionsOpen = Boolean(ev.currentTarget.open);
+    });
+    document.getElementById("kgLegendDrawer")?.addEventListener("toggle", (ev) => {
+      patternUiState.legendOpen = Boolean(ev.currentTarget.open);
+    });
+    host.querySelectorAll("[data-pat-section]").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        const key = det.dataset.patSection;
+        if (key && Object.prototype.hasOwnProperty.call(patternUiState.openSections, key)) {
+          patternUiState.openSections[key] = Boolean(det.open);
+        }
+      });
+    });
 
     document.getElementById("patNewLinkBtn")?.addEventListener("click", () => openIdeaLinkModal(ctx, {}, callbacks));
     document.getElementById("patAskGeminiBtn")?.addEventListener("click", () => {
@@ -957,6 +2718,58 @@
       patternUiState.constellationShowAll = !patternUiState.constellationShowAll;
       renderPatternsView(ctx, callbacks);
     });
+    document.getElementById("kgModeClusterBtn")?.addEventListener("click", () => {
+      if (patternUiState.layoutMode === "cluster") return;
+      patternUiState.layoutMode = "cluster";
+      patternUiState.zoom = 1;
+      patternUiState.panX = 0;
+      patternUiState.panY = 0;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgModeQuadBtn")?.addEventListener("click", () => {
+      if (patternUiState.layoutMode === "quadrants") return;
+      patternUiState.layoutMode = "quadrants";
+      patternUiState.zoom = 1;
+      patternUiState.panX = 0;
+      patternUiState.panY = 0;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgNodeFilterSelect")?.addEventListener("change", (ev) => {
+      patternUiState.nodeFilter = ev.target.value;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgClusterBySelect")?.addEventListener("change", (ev) => {
+      patternUiState.clusterBy = ev.target.value;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgXAxisSelect")?.addEventListener("change", (ev) => {
+      patternUiState.xAxis = ev.target.value;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgYAxisSelect")?.addEventListener("change", (ev) => {
+      patternUiState.yAxis = ev.target.value;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgColorBySelect")?.addEventListener("change", (ev) => {
+      patternUiState.colorBy = ev.target.value;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgSizeBySelect")?.addEventListener("change", (ev) => {
+      patternUiState.sizeBy = ev.target.value;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgMinStrengthSelect")?.addEventListener("change", (ev) => {
+      patternUiState.minStrength = Number(ev.target.value) || 1;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgToggleThemesBtn")?.addEventListener("click", () => {
+      patternUiState.showThemes = !patternUiState.showThemes;
+      renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgToggleKilledBtn")?.addEventListener("click", () => {
+      patternUiState.showKilled = !patternUiState.showKilled;
+      renderPatternsView(ctx, callbacks);
+    });
     document.getElementById("patSyncGemmaBtn")?.addEventListener("click", async () => {
       const res = await fetch("/api/links/sync-gemma", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const out = await res.json();
@@ -967,14 +2780,20 @@
       if (callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
     });
 
+    _bindConstellationInteractions(host, ctx, callbacks);
+
     host.querySelectorAll("[data-kg-type='idea'], [data-pat-open-idea]").forEach((el) => {
       el.addEventListener("click", () => {
+        if (el.dataset.kgJustDragged) return;
         const oid = el.dataset.kgId || el.dataset.patOpenIdea;
         if (oid) _openOppDrawer(ctx, oid, callbacks);
       });
     });
     host.querySelectorAll("[data-kg-type='thought'], [data-pat-open-thought]").forEach((el) => {
-      el.addEventListener("click", () => root.VentureAppHooks?.().switchTab("thoughts"));
+      el.addEventListener("click", () => {
+        if (el.dataset.kgJustDragged) return;
+        root.VentureAppHooks?.().switchTab("thoughts");
+      });
     });
     host.querySelectorAll("[data-lk-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -993,8 +2812,8 @@
     if (!dlg) return;
     const state = ctx.state || {};
     const options = [
-      ...(state.candidates || []).map((c) => ({ key: `idea:${c.id}`, label: `💡 Idea: ${c.name}` })),
-      ...(state.thoughts || []).map((t) => ({ key: `thought:${t.id}`, label: `⚡ Thought: ${t.title}` }))
+      ...(state.candidates || []).map((c) => ({ key: `idea:${c.id}`, label: `Idea: ${c.name}` })),
+      ...(state.thoughts || []).map((t) => ({ key: `thought:${t.id}`, label: `Thought: ${t.title}` }))
     ];
     const srcSel = document.getElementById("lkSourceSelect");
     const tgtSel = document.getElementById("lkTargetSelect");
@@ -1067,7 +2886,7 @@
       if (typeFilter !== "all" && typeFilter !== tp) return;
       const hay = `${c.name} ${c.whatItIs} ${c.buyer} ${(c.leverageTags || []).join(" ")} ${c.killReason || ""}`.toLowerCase();
       if (!terms.length || terms.every((t) => hay.includes(t))) {
-        out.push({ type: tp, id: c.id, title: c.name, snippet: c.whatItIs || c.buyer, badge: dead ? "KILLED" : (c.track || "Idea"), opportunityId: c.id });
+        out.push({ type: tp, id: c.id, title: c.name, snippet: c.whatItIs || c.buyer, badge: dead ? "Killed" : (c.track || "Idea"), opportunityId: c.id });
       }
     });
     if (want("evidence")) {
@@ -1132,8 +2951,9 @@
     ];
 
     const quickCommands = [
-      { type: "cmd", id: "cmd-queue", title: "Open Research Queue & Auto-Pilot", snippet: "Manage Gemini App outbox jobs, Antigravity MCP lane, alerts & Auto-Pilot.", badge: "QUEUE", run: () => root.VentureAppHooks?.().switchTab("queue") },
-      { type: "cmd", id: "cmd-gemini-batch", title: "Copy Gemini Mac App Batch Prompt", snippet: "Copy instructions for Gemini Mac App to process outbox/pending/ into inbox/.", badge: "GEMINI APP", run: async () => {
+      { type: "cmd", id: "cmd-wiki", title: "Open In-App Documentation Wiki", snippet: "Browse the complete 12-chapter Reference Manual, API, 20 MCP tools & playbooks.", badge: "Wiki", run: () => root.VentureAppHooks?.().switchTab("wiki") },
+      { type: "cmd", id: "cmd-queue", title: "Open Research Queue & Auto-Pilot", snippet: "Manage Gemini App outbox jobs, Antigravity MCP lane, alerts & Auto-Pilot.", badge: "Queue", run: () => root.VentureAppHooks?.().switchTab("queue") },
+      { type: "cmd", id: "cmd-gemini-batch", title: "Copy Gemini Mac App Batch Prompt", snippet: "Copy instructions for Gemini Mac App to process outbox/pending/ into inbox/.", badge: "Gemini App", run: async () => {
         try {
           const res = await fetch("/api/research/queue?limit=20", { cache: "no-store" });
           const data = await res.json();
@@ -1147,10 +2967,10 @@
           root.VentureAppHooks?.().switchTab("queue");
         }
       } },
-      { type: "cmd", id: "cmd-thought", title: "Capture a Quick Thought", snippet: "Jump to Thought Inbox to jot down a spark or observation.", badge: "ACTION", run: () => root.VentureAppHooks?.().switchTab("thoughts") },
-      { type: "cmd", id: "cmd-patterns", title: "View Patterns & Cross-Link Graph", snippet: "See converging themes, Interest × Edge sweet spots, and links.", badge: "VIEW", run: () => root.VentureAppHooks?.().switchTab("patterns") },
-      { type: "cmd", id: "cmd-sg", title: "Edit Ground Realities, Interests & Anti-Goals", snippet: "Configure your budget, hours, skills, passions & dealbreakers.", badge: "LIMITS", run: () => root.VentureDecisionUI?.openSelfGraphModal(ctx, callbacks) },
-      { type: "cmd", id: "cmd-ingest", title: "Paste Gemini Research JSON", snippet: "Extract, check contradictions, and commit structured Gemini output.", badge: "GEMINI", run: () => root.VentureDecisionUI?.openGeminiIngestModal(ctx, "", callbacks) }
+      { type: "cmd", id: "cmd-thought", title: "Capture a Quick Thought", snippet: "Jump to Thought Inbox to jot down a spark or observation.", badge: "Action", run: () => root.VentureAppHooks?.().switchTab("thoughts") },
+      { type: "cmd", id: "cmd-patterns", title: "View Patterns & Cross-Link Graph", snippet: "See converging themes, Interest × Edge sweet spots, and links.", badge: "View", run: () => root.VentureAppHooks?.().switchTab("patterns") },
+      { type: "cmd", id: "cmd-sg", title: "Edit Ground Realities, Interests & Anti-Goals", snippet: "Configure your budget, hours, skills, passions & dealbreakers.", badge: "Limits", run: () => root.VentureDecisionUI?.openSelfGraphModal(ctx, callbacks) },
+      { type: "cmd", id: "cmd-ingest", title: "Paste Gemini Research JSON", snippet: "Extract, check contradictions, and commit structured Gemini output.", badge: "Gemini", run: () => root.VentureDecisionUI?.openGeminiIngestModal(ctx, "", callbacks) }
     ];
 
     const renderList = (items) => {
@@ -1165,7 +2985,7 @@
         return `
         <button type="button" class="search-hit-row ${idx === searchUiState.activeIndex ? "is-active" : ""}" data-sr-idx="${idx}">
           <div class="search-hit-top">
-            <span class="mono-tag ${it.type === "graveyard" ? "tag-crimson" : it.type === "thought" ? "tag-amber" : it.type === "idea" ? "tag-emerald" : "tag-cyan"}">${_esc(ctx, it.type.toUpperCase())}</span>
+            <span class="mono-tag ${it.type === "graveyard" ? "tag-crimson" : it.type === "thought" ? "tag-amber" : it.type === "idea" ? "tag-emerald" : "tag-cyan"}">${_esc(ctx, _humanizeLabel(it.type))}</span>
             <span class="mono-tag">${_esc(ctx, it.badge || "")}</span>
           </div>
           <div class="search-hit-title">${_esc(ctx, it.title)}</div>

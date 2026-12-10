@@ -108,6 +108,11 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         db.save_full_state(state)
 
     def test_01_queue_dedup_dual_lane_concurrency_and_outbox(self):
+        # Verify single mountable research_bridge/ layout defaults
+        self.assertEqual(research_queue.BRIDGE_DIR.name, "research_bridge")
+        self.assertEqual(self._orig_outbox, research_queue.BRIDGE_DIR / "outbox")
+        self.assertEqual(ingest_research.DEFAULT_INBOX_DIR, research_queue.BRIDGE_DIR / "inbox")
+
         # Default lane is gemini_app
         r1 = research_queue.enqueue_job(
             job_type="research_gap",
@@ -505,6 +510,125 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertEqual(r2["processedCount"], 1)
         self.assertEqual(r2["processed"][0]["commitPath"], "stdout_fallback")
         self.assertEqual(db.get_research_job(e2["job"]["id"])["status"], "completed")
+
+    def test_07_docs_wiki_api_and_path_traversal_guard(self):
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/docs", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                cat = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(cat["ok"])
+                slugs = [d["slug"] for d in cat["docs"]]
+                self.assertIn("wiki", slugs)
+                self.assertIn("api", slugs)
+
+            with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/docs/wiki", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                doc_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(doc_res["ok"])
+                self.assertIn("Aibo", doc_res["doc"]["markdown"])
+                self.assertEqual(doc_res["doc"]["path"], "WIKI.md")
+
+            with self.assertRaises(HTTPError) as ctx_err:
+                NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/docs/..%2Fserver.py", timeout=5)
+            self.assertEqual(ctx_err.exception.code, 404)
+            ctx_err.exception.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_08_http_post_queue_autopilot_and_static_no_cache(self):
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1) POST /api/research/queue creates a real job with non-null job.id (no shadowed do_GET)
+            import time
+            import urllib.request
+            req_enq = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/research/queue",
+                data=json.dumps({
+                    "jobType": "research_gap",
+                    "opportunityId": "opp-alpha",
+                    "evidenceId": "ev-alpha-1",
+                    "targetRunner": "antigravity",
+                    "runNow": False,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Aibo-Actor": "founder"},
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_enq, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                out = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(out["ok"])
+                self.assertIn("job", out)
+                jid = out["job"]["id"]
+                self.assertTrue(isinstance(jid, str) and jid.startswith("job-"), f"Expected job-* job id, got {jid!r}")
+
+            # 2) GET /api/research/queue sees the persisted job
+            with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/research/queue", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                q_out = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(any(j["id"] == jid for j in q_out["jobs"]))
+
+            # 3) POST /api/research/queue with runNow=True & cliRunner=mock drains cleanly (0 Antigravity quota)
+            req_run = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/research/queue",
+                data=json.dumps({
+                    "jobType": "custom",
+                    "opportunityId": "opp-alpha",
+                    "customBrief": "HTTP mock runner smoke test",
+                    "targetRunner": "antigravity",
+                    "runNow": True,
+                    "cliRunner": "mock",
+                    "params": {"mockMode": "mcp_submit"},
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Aibo-Actor": "founder"},
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_run, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                run_out = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(run_out["ok"])
+                run_jid = run_out["job"]["id"]
+                self.assertTrue(run_out.get("workerTrigger", {}).get("ok"))
+
+            deadline = time.time() + 5.0
+            final_status = None
+            while time.time() < deadline:
+                job_row = db.get_research_job(run_jid)
+                if job_row and job_row["status"] == "completed":
+                    final_status = "completed"
+                    break
+                time.sleep(0.1)
+            self.assertEqual(final_status, "completed", "Mock runner triggered via HTTP POST must complete job")
+
+            # 4) POST /api/research/autopilot updates config (no shadowed do_GET)
+            req_ap = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/research/autopilot",
+                data=json.dumps({"enabled": True, "maxJobsPerDay": 7}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Aibo-Actor": "founder"},
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_ap, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                ap_out = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ap_out["ok"])
+                self.assertEqual(ap_out["autopilotConfig"]["maxJobsPerDay"], 7)
+
+            # 5) Static JS & CSS assets return Cache-Control: no-cache
+            for static_path in ("/spline.js", "/styles/shell.css", "/index.html"):
+                with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}{static_path}", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    cc = str(resp.headers.get("Cache-Control") or "")
+                    self.assertIn("no-cache", cc.lower(), f"{static_path} must return Cache-Control: no-cache, got {cc!r}")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,252 @@
+/* ==========================================================================
+   AIBO // EXECUTIVE ENTREPRENEUR STUDIO — Obsidian & Alabaster Daylight
+   Modern CSS Baseline: native light-dark(), interpolate-size, oklab mixes.
+   ========================================================================== */
+
+:root {
+  interpolate-size: allow-keywords;
+  color-scheme: dark;
+
+  /* Obsidian Studio Primitives (Dark) */
+  --bg-dark: #090B11;
+  --surface-dark: #0F131C;
+  --elevated-dark: #151B28;
+  --surface-hover-dark: #1B2335;
+  --border-dark: rgba(255, 255, 255, 0.08);
+  --border-strong-dark: rgba(255, 255, 255, 0.16);
+  --border-control-dark: rgba(255, 255, 255, 0.36);
+  --grid-minor-dark: rgba(255, 255, 255, 0.03);
+  --grid-major-dark: rgba(255, 255, 255, 0.06);
+  --ink-dark: #ECF1F8;
+  --muted-dark: #94A0B2;
+  --cyan-dark: #60A5FA;
+  --cyan-ink-dark: #06101F;
+  --cyan-soft-dark: rgba(96, 165, 250, 0.11);
+  --cyan-border-dark: rgba(96, 165, 250, 0.34);
+  --emerald-dark: #34D399;
+  --emerald-soft-dark: rgba(52, 211, 153, 0.11);
+  --emerald-border-dark: rgba(52, 211, 153, 0.34);
+  --amber-dark: #FBBF24;
+  --amber-soft-dark: rgba(251, 191, 36, 0.11);
+  --amber-border-dark: rgba(251, 191, 36, 0.36);
+  --crimson-dark: #FB7185;
+  --crimson-soft-dark: rgba(251, 113, 133, 0.11);
+  --crimson-border-dark: rgba(251, 113, 133, 0.36);
+  --danger-bg-dark: #DC2626;
+  --violet-dark: #A78BFA;
+  --violet-soft-dark: rgba(167, 139, 250, 0.12);
+  --violet-border-dark: rgba(167, 139, 250, 0.36);
+  --shadow-color-sm-dark: rgba(0, 0, 0, 0.32);
+  --shadow-color-md-dark: rgba(0, 0, 0, 0.48);
+  --shadow-color-lg-dark: rgba(0, 0, 0, 0.62);
+  --chart-axis-dark: rgba(236, 241, 248, 0.28);
+  --chart-grid-dark: rgba(236, 241, 248, 0.08);
+  --chart-grid-major-dark: rgba(236, 241, 248, 0.16);
+  --chart-text-dark: #ECF1F8;
+  --chart-text-muted-dark: #9BA7B8;
+  --chart-node-stroke-dark: #090B11;
+  --chart-node-active-dark: #FFFFFF;
+  --chart-halo-dark: #090B11;
+  --backdrop-scrim-dark: rgba(4, 6, 12, 0.78);
+  --cl-0-dark: #60A5FA; --cl-0-fill-dark: rgba(96, 165, 250, 0.09); --cl-0-ink-dark: #93C5FD;
+  --cl-1-dark: #34D399; --cl-1-fill-dark: rgba(52, 211, 153, 0.09); --cl-1-ink-dark: #6EE7B7;
+  --cl-2-dark: #FBBF24; --cl-2-fill-dark: rgba(251, 191, 36, 0.09); --cl-2-ink-dark: #FCD34D;
+  --cl-3-dark: #A78BFA; --cl-3-fill-dark: rgba(167, 139, 250, 0.09); --cl-3-ink-dark: #C4B5FD;
+  --cl-4-dark: #F472B6; --cl-4-fill-dark: rgba(244, 114, 182, 0.09); --cl-4-ink-dark: #F9A8D4;
+  --cl-5-dark: #38BDF8; --cl-5-fill-dark: rgba(56, 189, 248, 0.09); --cl-5-ink-dark: #7DD3FC;
+  --cl-6-dark: #FB7185; --cl-6-fill-dark: rgba(251, 113, 133, 0.08); --cl-6-ink-dark: #FDA4AF;
+  --cl-7-dark: #A3E635; --cl-7-fill-dark: rgba(163, 230, 53, 0.09); --cl-7-ink-dark: #BEF264;
+  --cl-8-dark: #FB923C; --cl-8-fill-dark: rgba(251, 146, 60, 0.09); --cl-8-ink-dark: #FDBA74;
+  --cl-9-dark: #818CF8; --cl-9-fill-dark: rgba(129, 140, 248, 0.09); --cl-9-ink-dark: #A5B4FC;
+
+  /* Alabaster Daylight Studio Primitives (Light) */
+  --bg-light: #F4F6FA;
+  --surface-light: #FFFFFF;
+  --elevated-light: #EEF2F8;
+  --surface-hover-light: #E4E9F4;
+  --border-light: rgba(15, 23, 42, 0.12);
+  --border-strong-light: rgba(15, 23, 42, 0.22);
+  --border-control-light: rgba(15, 23, 42, 0.48);
+  --grid-minor-light: rgba(15, 23, 42, 0.035);
+  --grid-major-light: rgba(15, 23, 42, 0.07);
+  --ink-light: #0F172A;
+  --muted-light: #4B586B;
+  --cyan-light: #1D4ED8;
+  --cyan-ink-light: #FFFFFF;
+  --cyan-soft-light: rgba(29, 78, 216, 0.08);
+  --cyan-border-light: rgba(29, 78, 216, 0.30);
+  --emerald-light: #065F46;
+  --emerald-soft-light: rgba(6, 95, 70, 0.08);
+  --emerald-border-light: rgba(6, 95, 70, 0.32);
+  --amber-light: #92400E;
+  --amber-soft-light: rgba(146, 64, 14, 0.09);
+  --amber-border-light: rgba(146, 64, 14, 0.34);
+  --crimson-light: #B91C1C;
+  --crimson-soft-light: rgba(185, 28, 28, 0.08);
+  --crimson-border-light: rgba(185, 28, 28, 0.34);
+  --danger-bg-light: #B91C1C;
+  --violet-light: #5B21B6;
+  --violet-soft-light: rgba(91, 33, 182, 0.08);
+  --violet-border-light: rgba(91, 33, 182, 0.32);
+  --shadow-color-sm-light: rgba(15, 23, 42, 0.08);
+  --shadow-color-md-light: rgba(15, 23, 42, 0.13);
+  --shadow-color-lg-light: rgba(15, 23, 42, 0.20);
+  --chart-axis-light: rgba(15, 23, 42, 0.34);
+  --chart-grid-light: rgba(15, 23, 42, 0.09);
+  --chart-grid-major-light: rgba(15, 23, 42, 0.16);
+  --chart-text-light: #0F172A;
+  --chart-text-muted-light: #475569;
+  --chart-node-stroke-light: #FFFFFF;
+  --chart-node-active-light: #0F172A;
+  --chart-halo-light: #F4F6FA;
+  --backdrop-scrim-light: rgba(15, 23, 42, 0.42);
+  --cl-0-light: #2563EB; --cl-0-fill-light: rgba(37, 99, 235, 0.08); --cl-0-ink-light: #1D4ED8;
+  --cl-1-light: #059669; --cl-1-fill-light: rgba(5, 150, 105, 0.08); --cl-1-ink-light: #065F46;
+  --cl-2-light: #D97706; --cl-2-fill-light: rgba(217, 119, 6, 0.08); --cl-2-ink-light: #92400E;
+  --cl-3-light: #6D28D9; --cl-3-fill-light: rgba(109, 40, 217, 0.08); --cl-3-ink-light: #5B21B6;
+  --cl-4-light: #DB2777; --cl-4-fill-light: rgba(219, 39, 119, 0.08); --cl-4-ink-light: #BE185D;
+  --cl-5-light: #0284C7; --cl-5-fill-light: rgba(2, 132, 199, 0.08); --cl-5-ink-light: #0369A1;
+  --cl-6-light: #DC2626; --cl-6-fill-light: rgba(220, 38, 38, 0.08); --cl-6-ink-light: #B91C1C;
+  --cl-7-light: #4D7C0F; --cl-7-fill-light: rgba(77, 124, 15, 0.08); --cl-7-ink-light: #3F6212;
+  --cl-8-light: #C2410C; --cl-8-fill-light: rgba(194, 65, 12, 0.08); --cl-8-ink-light: #9A3412;
+  --cl-9-light: #4F46E5; --cl-9-fill-light: rgba(79, 70, 229, 0.08); --cl-9-ink-light: #4338CA;
+
+  /* Native light-dark() Semantic Tokens */
+  --bg: light-dark(var(--bg-light), var(--bg-dark));
+  --surface: light-dark(var(--surface-light), var(--surface-dark));
+  --elevated: light-dark(var(--elevated-light), var(--elevated-dark));
+  --surface-hover: light-dark(var(--surface-hover-light), var(--surface-hover-dark));
+  --border: light-dark(var(--border-light), var(--border-dark));
+  --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+  --border-control: light-dark(var(--border-control-light), var(--border-control-dark));
+  --grid-minor: light-dark(var(--grid-minor-light), var(--grid-minor-dark));
+  --grid-major: light-dark(var(--grid-major-light), var(--grid-major-dark));
+  --ink: light-dark(var(--ink-light), var(--ink-dark));
+  --muted: light-dark(var(--muted-light), var(--muted-dark));
+  --cyan: light-dark(var(--cyan-light), var(--cyan-dark));
+  --cyan-ink: light-dark(var(--cyan-ink-light), var(--cyan-ink-dark));
+  --cyan-soft: light-dark(var(--cyan-soft-light), var(--cyan-soft-dark));
+  --cyan-border: light-dark(var(--cyan-border-light), var(--cyan-border-dark));
+  --emerald: light-dark(var(--emerald-light), var(--emerald-dark));
+  --emerald-soft: light-dark(var(--emerald-soft-light), var(--emerald-soft-dark));
+  --emerald-border: light-dark(var(--emerald-border-light), var(--emerald-border-dark));
+  --amber: light-dark(var(--amber-light), var(--amber-dark));
+  --amber-soft: light-dark(var(--amber-soft-light), var(--amber-soft-dark));
+  --amber-border: light-dark(var(--amber-border-light), var(--amber-border-dark));
+  --crimson: light-dark(var(--crimson-light), var(--crimson-dark));
+  --crimson-soft: light-dark(var(--crimson-soft-light), var(--crimson-soft-dark));
+  --crimson-border: light-dark(var(--crimson-border-light), var(--crimson-border-dark));
+  --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
+  --danger-ink: #FFFFFF;
+  --violet: light-dark(var(--violet-light), var(--violet-dark));
+  --violet-soft: light-dark(var(--violet-soft-light), var(--violet-soft-dark));
+  --violet-border: light-dark(var(--violet-border-light), var(--violet-border-dark));
+
+  /* AI Copilot Semantic Tokens (distinct from Human Decision indigo-blue) */
+  --ai-accent: light-dark(#5B21B6, #A78BFA);
+  --ai-ink: light-dark(#FFFFFF, #0D071A);
+  --ai-soft: light-dark(color-mix(in oklab, #5B21B6 8%, transparent), color-mix(in oklab, #A78BFA 12%, transparent));
+  --ai-border: light-dark(color-mix(in oklab, #5B21B6 34%, transparent), color-mix(in oklab, #A78BFA 38%, transparent));
+
+  /* Studio Gradients & Atmospheric Tokens */
+  --brand-grad: linear-gradient(135deg, #1D4ED8 0%, #2563EB 100%);
+  --brand-grad-ink: #FFFFFF;
+  --ai-grad: linear-gradient(135deg, #5B21B6 0%, #4338CA 100%);
+  --ai-grad-ink: #FFFFFF;
+  --aurora-primary: light-dark(rgba(37, 99, 235, 0.065), rgba(79, 70, 229, 0.15));
+  --aurora-secondary: light-dark(rgba(29, 78, 216, 0.03), rgba(96, 165, 250, 0.05));
+  --bg-aurora: radial-gradient(ellipse 80% 42% at 50% -8%, var(--aurora-primary), var(--aurora-secondary) 46%, transparent 72%);
+  --surface-sheen-top: light-dark(rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.045));
+  --surface-sheen: linear-gradient(180deg, var(--surface-sheen-top), transparent 28%);
+  --shimmer-color: light-dark(rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.18));
+  --brand-glow-color: light-dark(rgba(29, 78, 216, 0.22), rgba(37, 99, 235, 0.36));
+  --ai-glow-color: light-dark(rgba(91, 33, 182, 0.22), rgba(139, 92, 246, 0.34));
+  --live-pulse-color: light-dark(rgba(6, 95, 70, 0.32), rgba(52, 211, 153, 0.42));
+  --chart-bloom-color: light-dark(rgba(29, 78, 216, 0.35), rgba(96, 165, 250, 0.52));
+
+  /* Elevation Shadows */
+  --shadow-color-sm: light-dark(var(--shadow-color-sm-light), var(--shadow-color-sm-dark));
+  --shadow-color-md: light-dark(var(--shadow-color-md-light), var(--shadow-color-md-dark));
+  --shadow-color-lg: light-dark(var(--shadow-color-lg-light), var(--shadow-color-lg-dark));
+  --shadow-sm: 0 1px 2px var(--shadow-color-sm), 0 4px 12px var(--shadow-color-sm);
+  --shadow-md: 0 12px 30px var(--shadow-color-md);
+  --shadow-lg: 0 18px 44px var(--shadow-color-lg);
+
+  /* Chart & Top-Layer Tokens */
+  --chart-axis: light-dark(var(--chart-axis-light), var(--chart-axis-dark));
+  --chart-grid: light-dark(var(--chart-grid-light), var(--chart-grid-dark));
+  --chart-grid-major: light-dark(var(--chart-grid-major-light), var(--chart-grid-major-dark));
+  --chart-text: light-dark(var(--chart-text-light), var(--chart-text-dark));
+  --chart-text-muted: light-dark(var(--chart-text-muted-light), var(--chart-text-muted-dark));
+  --chart-node-stroke: light-dark(var(--chart-node-stroke-light), var(--chart-node-stroke-dark));
+  --chart-node-active: light-dark(var(--chart-node-active-light), var(--chart-node-active-dark));
+  --chart-halo: light-dark(var(--chart-halo-light), var(--chart-halo-dark));
+  --backdrop-scrim: light-dark(var(--backdrop-scrim-light), var(--backdrop-scrim-dark));
+
+  /* Cluster Palette */
+  --cl-0: light-dark(var(--cl-0-light), var(--cl-0-dark));
+  --cl-0-fill: light-dark(var(--cl-0-fill-light), var(--cl-0-fill-dark));
+  --cl-0-ink: light-dark(var(--cl-0-ink-light), var(--cl-0-ink-dark));
+  --cl-1: light-dark(var(--cl-1-light), var(--cl-1-dark));
+  --cl-1-fill: light-dark(var(--cl-1-fill-light), var(--cl-1-fill-dark));
+  --cl-1-ink: light-dark(var(--cl-1-ink-light), var(--cl-1-ink-dark));
+  --cl-2: light-dark(var(--cl-2-light), var(--cl-2-dark));
+  --cl-2-fill: light-dark(var(--cl-2-fill-light), var(--cl-2-fill-dark));
+  --cl-2-ink: light-dark(var(--cl-2-ink-light), var(--cl-2-ink-dark));
+  --cl-3: light-dark(var(--cl-3-light), var(--cl-3-dark));
+  --cl-3-fill: light-dark(var(--cl-3-fill-light), var(--cl-3-fill-dark));
+  --cl-3-ink: light-dark(var(--cl-3-ink-light), var(--cl-3-ink-dark));
+  --cl-4: light-dark(var(--cl-4-light), var(--cl-4-dark));
+  --cl-4-fill: light-dark(var(--cl-4-fill-light), var(--cl-4-fill-dark));
+  --cl-4-ink: light-dark(var(--cl-4-ink-light), var(--cl-4-ink-dark));
+  --cl-5: light-dark(var(--cl-5-light), var(--cl-5-dark));
+  --cl-5-fill: light-dark(var(--cl-5-fill-light), var(--cl-5-fill-dark));
+  --cl-5-ink: light-dark(var(--cl-5-ink-light), var(--cl-5-ink-dark));
+  --cl-6: light-dark(var(--cl-6-light), var(--cl-6-dark));
+  --cl-6-fill: light-dark(var(--cl-6-fill-light), var(--cl-6-fill-dark));
+  --cl-6-ink: light-dark(var(--cl-6-ink-light), var(--cl-6-ink-dark));
+  --cl-7: light-dark(var(--cl-7-light), var(--cl-7-dark));
+  --cl-7-fill: light-dark(var(--cl-7-fill-light), var(--cl-7-fill-dark));
+  --cl-7-ink: light-dark(var(--cl-7-ink-light), var(--cl-7-ink-dark));
+  --cl-8: light-dark(var(--cl-8-light), var(--cl-8-dark));
+  --cl-8-fill: light-dark(var(--cl-8-fill-light), var(--cl-8-fill-dark));
+  --cl-8-ink: light-dark(var(--cl-8-ink-light), var(--cl-8-ink-dark));
+  --cl-9: light-dark(var(--cl-9-light), var(--cl-9-dark));
+  --cl-9-fill: light-dark(var(--cl-9-fill-light), var(--cl-9-fill-dark));
+  --cl-9-ink: light-dark(var(--cl-9-ink-light), var(--cl-9-ink-dark));
+
+  /* Geometry & Motion */
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+  --ease-g2: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 180ms;
+  --dur-med: 320ms;
+
+  /* Fluid Modular Type Scale */
+  --text-2xs: max(0.72rem, 11px);
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: clamp(1.25rem, 1.1rem + 0.55vw, 1.6rem);
+
+  /* Three-Tier Typography */
+  --font-display: "Space Grotesk", "Inter", system-ui, -apple-system, sans-serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme="dark"],
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"],
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light dark"]) {
+  color-scheme: light dark;
+}

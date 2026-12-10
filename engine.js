@@ -261,8 +261,16 @@
     };
   }
 
-  function computeCapitalCeiling(rawScore, evidenceLevel) {
-    const baselineCap = Number(CAPITAL_BREACH_CURVE.baselineCap ?? 25000);
+  function computeCapitalCeiling(rawScore, evidenceLevel, baselineCapOverride) {
+    const ovr =
+      baselineCapOverride !== undefined &&
+      baselineCapOverride !== null &&
+      baselineCapOverride !== "" &&
+      Number.isFinite(Number(baselineCapOverride)) &&
+      Number(baselineCapOverride) > 0
+        ? Number(baselineCapOverride)
+        : null;
+    const baselineCap = ovr !== null ? ovr : Number(CAPITAL_BREACH_CURVE.baselineCap ?? 25000);
     const threshold = Number(CAPITAL_BREACH_CURVE.rawScoreThreshold ?? 85);
     const maxScore = Number(CAPITAL_BREACH_CURVE.maxScore ?? 100);
     const mult = Number(CAPITAL_BREACH_CURVE.multiplier ?? 1.5);
@@ -284,6 +292,42 @@
       breachAllowed: unlockedCeiling > baselineCap,
       requiresLevel: reqCode
     };
+  }
+
+  function getCapitalStepSize(totalCap, scaleDivisorOverride) {
+    const div = Number(scaleDivisorOverride || CURRENCY_CONFIG.scaleDivisor || 1000);
+    const configuredMin = Number(CURRENCY_CONFIG.minCapitalStep || 0);
+    const minStep = scaleDivisorOverride
+      ? Math.max(500, Math.round(div / 2))
+      : (configuredMin > 0 ? configuredMin : Math.max(500, Math.round(div / 2)));
+    const cap = Math.max(0, Number(totalCap) || 0);
+    const propStep = Math.round((cap / 50) / minStep) * minStep;
+    return Math.max(minStep, propStep);
+  }
+
+  function scaleBudgetTranches(totalCap, trancheDefs, scaleDivisorOverride) {
+    const defs = Array.isArray(trancheDefs) && trancheDefs.length ? trancheDefs : BUDGET_TRANCHES;
+    if (!defs.length) return [];
+    const cap = Math.max(0, Number(totalCap) || 0);
+    const baseSum = defs.reduce((acc, tr) => acc + Math.max(0, Number(tr.cap) || 0), 0);
+    if (baseSum <= 0 || Math.round(cap) === Math.round(baseSum)) {
+      return defs.map((tr) => ({ ...tr, cap: Math.max(0, Number(tr.cap) || 0) }));
+    }
+    const step = getCapitalStepSize(cap, scaleDivisorOverride);
+    let remaining = cap;
+    return defs.map((tr, idx) => {
+      if (idx === defs.length - 1) {
+        return { ...tr, cap: Math.max(0, Math.round(remaining)) };
+      }
+      const raw = cap * (Math.max(0, Number(tr.cap) || 0) / baseSum);
+      let scaled = Math.round(raw / step) * step;
+      if (raw > 0 && scaled < step && cap >= step * defs.length) {
+        scaled = step;
+      }
+      scaled = Math.min(remaining, Math.max(0, scaled));
+      remaining -= scaled;
+      return { ...tr, cap: scaled };
+    });
   }
 
   function computeRawScore(candidate) {
@@ -1808,7 +1852,8 @@
     const rawScore = scoreBreakdown.total;
     const effectiveReadiness = allKnockoutsPass ? Math.min(rawScore, evidence.cap) : 0;
     const evidenceGap = allKnockoutsPass ? Math.max(0, rawScore - effectiveReadiness) : 0;
-    const capitalCeiling = computeCapitalCeiling(rawScore, evidence.level);
+    const effectiveCap = state?.selfGraph?.capitalCeiling ?? state?.selfGraph?.capital_ceiling ?? state?.profile?.hardCap;
+    const capitalCeiling = computeCapitalCeiling(rawScore, evidence.level, effectiveCap);
 
     const econ = (c.econ && typeof c.econ === "object") ? c.econ : {};
     const ue = computeUnitEconomics(econ, profile);
@@ -2101,7 +2146,8 @@
     const businessCap = totalPhase1Cap;
     const netBusinessBalance = Math.max(0, businessCap + pilotRevenue - totalBusinessOutflow);
 
-    const tranches = trancheDefs.map((tr) => {
+    const scaledTranches = scaleBudgetTranches(totalPhase1Cap, trancheDefs);
+    const tranches = scaledTranches.map((tr) => {
       const cap = Number(tr.cap || 0);
       const spent = spentByGate[tr.gate] || 0;
       return {
@@ -2118,11 +2164,215 @@
       hardCap: businessCap,
       totalPhase1Cap,
       businessCap,
+      stepSize: getCapitalStepSize(totalPhase1Cap),
       survivalReserve: Number(PROFILE_DEFAULTS.survivalReserve ?? 0),
       totalBusinessOutflow,
       pilotRevenue,
       netBusinessBalance,
       tranches
+    };
+  }
+
+  function classifyBuyerOutreach(buyer) {
+    const status = String((buyer && buyer.status) || "Not Sent").trim();
+    const mtVerified = isMomTestVerified(buyer);
+    const claimsHighStage = status === "Pain Confirmed" || status === "Spec & Price Confirmed";
+    const isSoftCompliment = claimsHighStage && !mtVerified;
+    if (!status || status === "Not Sent") {
+      return { bucket: "not_sent", isVerified: false, mtVerified: false, isSoftCompliment: false, badgeLabel: "Not Sent", status: "Not Sent" };
+    }
+    if (status === "Pilot / LOI" || mtVerified) {
+      return {
+        bucket: "verified",
+        isVerified: true,
+        mtVerified,
+        isSoftCompliment: false,
+        badgeLabel: status === "Pilot / LOI" ? "LOI" : "Mom Test Verified",
+        status
+      };
+    }
+    return {
+      bucket: "contacted",
+      isVerified: false,
+      mtVerified: false,
+      isSoftCompliment,
+      badgeLabel: isSoftCompliment ? "Unverified Praise" : status,
+      status
+    };
+  }
+
+  function classifyIdeaTrack(cand) {
+    if (!cand) return "hardware";
+    if (typeof cand === "string") {
+      const s = cand.trim().toLowerCase();
+      if (s === "saas" || s === "service" || s === "hardware") return s;
+    }
+    const track = String(cand.track || "").toLowerCase();
+    const text = `${cand.name || ""} ${cand.whatItIs || ""}`.toLowerCase();
+    const flags = cand.flags || {};
+    const hasHardwareFlags = Boolean(
+      flags.requiresColdFactory ||
+      flags.requiresCustomAnalog ||
+      flags.requiresCustomMechChem ||
+      flags.requiresHeavyBenchHardware ||
+      flags.requiresPhysicalHardwareOps
+    );
+    const hasExplicitHardwareCue = /\b(pcb|iot|sensor|enclosure|firmware|benchtop|hardware|mechatronics|cnc|spindle|machining|appliance)\b/i.test(`${track} ${text}`);
+    if (hasHardwareFlags || hasExplicitHardwareCue || /hardware|iot|device|manufacturing|sensor|robotics|mechatronics|physical|appliance|cnc|spindle|machining/i.test(track)) {
+      return "hardware";
+    }
+    if (flags.isSoftwareOrDigital) return "saas";
+    if (
+      /\b(saas|software|ai|automation|developer|data|cloud|api|compliance|workflow|copilot|webhook|clinic)\b/i.test(track) ||
+      /\b(saas|software|api|cloud|workflow|dashboard|compliance|ai agent|copilot|webhook)\b/i.test(text)
+    ) {
+      return "saas";
+    }
+    if (!hasExplicitHardwareCue && /\b(3pl|logistics|fulfillment|restock|supply|courier|freight|delivery|distribution|cold-chain|agency|service|marketplace|e-commerce)\b/i.test(`${track} ${text}`)) {
+      return "service";
+    }
+    if (/service|marketplace|distribution/i.test(track)) return "service";
+    return "hardware";
+  }
+
+  function getTrackEconomicsSchema(candOrTrack) {
+    const kind = classifyIdeaTrack(candOrTrack);
+    const sym = CURRENCY_CONFIG.symbol || "$";
+    if (kind === "saas") {
+      return {
+        trackKind: "saas",
+        unitNoun: "account",
+        unitPlural: "accounts",
+        unitShort: "acct",
+        formLabel: "Product Form & Architecture",
+        varCostLabel: "Variable Cost / Acct",
+        bomShort: "Infra/API",
+        mfgShort: "Onboarding",
+        pkgShort: "Payment/Delivery",
+        scrapLabel: "Churn / Refund (%)",
+        capexLabel: "Build & Launch CapEx",
+        inventoryLabel: "Working Reserve / Cloud Buffer",
+        recoveryLabel: "recoverable",
+        liquidationFieldLabel: "Capital Recovery",
+        costDrawerTitle: "Cost Breakdown (Build CapEx, Infra/API COGS & Reserve)",
+        capexCardTitle: "One-Time Build & Setup CapEx",
+        bomCardTitle: "Recurring Infra / API Cost per Account",
+        wcCardTitle: "Cloud & Runway Reserve",
+        sellPriceLabel: `Target Price / Acct (${sym})`,
+        bomInputLabel: `Infra / API Cost per Acct (${sym})`,
+        mfgInputLabel: `Onboarding / Support (${sym})`,
+        pkgInputLabel: `Payment / Delivery Fee (${sym})`,
+        unitsInputLabel: "Target Volume (Accts/mo)",
+        capexInputLabel: `Build & Launch CapEx (${sym})`,
+        inventoryInputLabel: `Working / Cloud Reserve (${sym})`,
+        moqLabel: "Scope / Seats",
+        leadLabel: "Cycle (d)"
+      };
+    }
+    if (kind === "service") {
+      return {
+        trackKind: "service",
+        unitNoun: "client",
+        unitPlural: "clients",
+        unitShort: "cli",
+        formLabel: "Delivery Model & Scope",
+        varCostLabel: "Delivery Cost / Client",
+        bomShort: "Direct Tools",
+        mfgShort: "Fulfillment",
+        pkgShort: "Ops/Travel",
+        scrapLabel: "Rework / Scope Creep (%)",
+        capexLabel: "Setup & Tooling CapEx",
+        inventoryLabel: "Working Capital Reserve",
+        recoveryLabel: "recoverable",
+        liquidationFieldLabel: "Capital Recovery",
+        costDrawerTitle: "Cost Breakdown (Setup CapEx, Delivery Cost & Reserve)",
+        capexCardTitle: "One-Time Setup & Tooling",
+        bomCardTitle: "Recurring Direct Delivery Cost",
+        wcCardTitle: "Working Capital Reserve",
+        sellPriceLabel: `Target Retainer / Deal (${sym})`,
+        bomInputLabel: `Direct Tools / Subs (${sym})`,
+        mfgInputLabel: `Fulfillment / Contractor (${sym})`,
+        pkgInputLabel: `Logistics / Ops (${sym})`,
+        unitsInputLabel: "Target Volume (Clients/mo)",
+        capexInputLabel: `Setup & Tooling CapEx (${sym})`,
+        inventoryInputLabel: `Working Capital Reserve (${sym})`,
+        moqLabel: "Scope / Commitment",
+        leadLabel: "Cycle (d)"
+      };
+    }
+    return {
+      trackKind: "hardware",
+      unitNoun: "unit",
+      unitPlural: "units",
+      unitShort: "unit",
+      formLabel: "Physical Form",
+      varCostLabel: "Variable Cost",
+      bomShort: "BoM",
+      mfgShort: "Mfg",
+      pkgShort: "Pkg",
+      scrapLabel: "Scrap / Warranty (%)",
+      capexLabel: "Gate 1–2 CapEx",
+      inventoryLabel: "Initial Inventory",
+      recoveryLabel: "3-mo resale",
+      liquidationFieldLabel: "Liquidation Recovery",
+      costDrawerTitle: "Cost Breakdown (CapEx, Unit BoM & Working Capital)",
+      capexCardTitle: "One-Time CapEx / Equipment",
+      bomCardTitle: "Recurring Unit Cost & Monthly BoM",
+      wcCardTitle: "Initial Inventory / Working Capital",
+      sellPriceLabel: `Target Sell Price (${sym})`,
+      bomInputLabel: `Landed OTS BOM (${sym})`,
+      mfgInputLabel: `Outsourced Mfg (${sym})`,
+      pkgInputLabel: `Packaging & Ship (${sym})`,
+      unitsInputLabel: "Target Volume (Units/mo)",
+      capexInputLabel: `Gate 1–2 CapEx (${sym})`,
+      inventoryInputLabel: `Initial Inventory (${sym})`,
+      moqLabel: "Ballpark MOQ",
+      leadLabel: "Lead (d)"
+    };
+  }
+
+  function describeParametricCell(code, metaArg) {
+    const raw = String(code || "").trim();
+    if (!raw) return { code: "", shortLabel: "", tooltip: "", parts: {} };
+    const tax = (metaArg && metaArg.taxonomy) || (loadedMeta && loadedMeta.taxonomy) || TAXONOMY || {};
+    const lenses = Array.isArray(tax.lenses) ? tax.lenses : [];
+    const archetypes = Array.isArray(tax.archetypes) ? tax.archetypes : [];
+    const geos = Array.isArray(tax.geos) ? tax.geos : [];
+
+    const lMatch = raw.match(/\b(L\d{1,2})\b/i);
+    const aMatch = raw.match(/\b(A\d{1,2})\b/i);
+    const gMatch = raw.match(/\b(G\d{1,2})\b/i);
+    const lCode = lMatch ? lMatch[1].toUpperCase() : "";
+    const aCode = aMatch ? aMatch[1].toUpperCase() : "";
+    const gCode = gMatch ? gMatch[1].toUpperCase() : "";
+
+    const lens = lenses.find((x) => String(x.code || "").toUpperCase() === lCode);
+    const arch = archetypes.find((x) => String(x.code || "").toUpperCase() === aCode);
+    const geo = geos.find((x) => String(x.code || "").toUpperCase() === gCode);
+
+    const cleanLensShort = lens
+      ? String(lens.shortName || lens.name || lCode).replace(/^L\d+\s*·\s*/i, "").trim()
+      : lCode;
+    const cleanArchShort = arch
+      ? String(arch.name || aCode).replace(/\s*\([^)]*\)/g, "").split("/")[0].trim()
+      : aCode;
+    const cleanGeoShort = geo
+      ? String(geo.name || gCode).split("/")[0].trim()
+      : gCode;
+
+    const shortParts = [cleanLensShort, cleanArchShort, cleanGeoShort].filter(Boolean);
+    const shortLabel = shortParts.length ? shortParts.join(" · ") : raw;
+    const tipParts = [
+      lens ? `${lCode}: ${lens.name}` : (lCode || ""),
+      arch ? `${aCode}: ${arch.name}` : (aCode || ""),
+      geo ? `${gCode}: ${geo.name}` : (gCode || "")
+    ].filter(Boolean);
+    const tooltip = tipParts.length ? `${raw} — ${tipParts.join(" | ")}` : raw;
+    return {
+      code: raw,
+      shortLabel,
+      tooltip,
+      parts: { lens: lens || null, archetype: arch || null, geo: geo || null }
     };
   }
 
@@ -2601,6 +2851,8 @@
     resolveEffectiveScores,
     computeEvidenceLevel,
     computeCapitalCeiling,
+    getCapitalStepSize,
+    scaleBudgetTranches,
     computeConservativeAlive,
     computeHeuristicDetails,
     computeHeuristicScores,
@@ -2612,6 +2864,10 @@
     parseGate0Cost,
     evaluateCandidate,
     isMomTestVerified,
+    classifyBuyerOutreach,
+    classifyIdeaTrack,
+    getTrackEconomicsSchema,
+    describeParametricCell,
     computeFocusMetrics,
     computeUnitEconomics,
     computeWipHealth,

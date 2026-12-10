@@ -33,6 +33,12 @@
     return String(v ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
   }
 
+  function _ico(name, size = 13) {
+    return root.AiboIcons && typeof root.AiboIcons.svg === "function"
+      ? root.AiboIcons.svg(name, { size })
+      : "";
+  }
+
   function _toast(msg, tone = "ok") {
     if (typeof root.VentureToast === "function") root.VentureToast(msg, tone);
   }
@@ -68,9 +74,45 @@
   }
 
   function _laneLabel(lane) {
-    if (lane === "antigravity") return "ANTIGRAVITY (MCP)";
-    if (lane === "any") return "ANY RUNNER";
+    if (lane === "antigravity") return "Antigravity (MCP)";
+    if (lane === "any") return "Any Runner";
     return "GEMINI APP (OUTBOX)";
+  }
+
+  const _QUEUE_TOKEN_MAP = {
+    research_gap: "Research Gap",
+    synthesize_thoughts: "Synthesize Thoughts",
+    analyze_patterns: "Analyze Patterns",
+    custom: "Custom Research",
+    verified_contradiction: "Verified Contradiction",
+    recommend_kill: "Recommend Kill",
+    mcp_consult: "MCP Consult",
+    dead_letter: "Dead Letter",
+    gemini_app: "Gemini App",
+    antigravity: "Antigravity",
+    autopilot: "Autopilot",
+    manual: "Manual",
+    queued: "Queued",
+    leased: "Leased",
+    running: "Running",
+    completed: "Completed",
+    failed: "Failed",
+    cancelled: "Cancelled",
+    committed: "Committed"
+  };
+
+  function _humanizeToken(raw) {
+    const str = String(raw || "").trim();
+    if (!str) return "";
+    const low = str.toLowerCase();
+    if (_QUEUE_TOKEN_MAP[low]) return _QUEUE_TOKEN_MAP[low];
+    return str
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(" ")
+      .map((w) => (/^(AI|API|MCP|SLA|OK|AGY)$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+      .join(" ");
   }
 
   async function enqueueResearchJob(ctx, payload, callbacks, opts = {}) {
@@ -85,18 +127,24 @@
         body: JSON.stringify(body),
       });
       const out = await res.json();
-      if (!res.ok || !out.ok) {
-        _toast(out.error || "Failed to enqueue research job.", "err");
-        return out;
+      if (!res.ok || !out.ok || !out.job || !out.job.id) {
+        _toast(out.error || "Failed to enqueue research job (server returned no job ID).", "err");
+        return { ok: false, error: out.error || "Missing job ID in enqueue response." };
       }
-      const job = out.job || {};
+      const job = out.job;
       const lane = job.targetRunner || "gemini_app";
       if (out.deduplicated) {
         _toast(`Already queued (${job.id}) in ${lane === "antigravity" ? "Antigravity" : "Gemini App outbox"}.`, "info");
       } else if (opts.runNow) {
-        _toast(`Queued ${job.id} & launched Antigravity runner.`, "ok");
+        const already = out.workerTrigger && out.workerTrigger.alreadyRunning;
+        _toast(
+          already
+            ? `Queued ${job.id} (Antigravity worker already running — will drain next).`
+            : `Queued ${job.id} & launched Antigravity runner.`,
+          "ok"
+        );
       } else if (lane === "gemini_app") {
-        _toast(`Queued ${job.id} -> outbox/pending/ (ready for Gemini App).`, "ok");
+        _toast(`Queued ${job.id} -> research_bridge/outbox/pending/ (ready for Gemini App).`, "ok");
       } else {
         _toast(`Queued ${job.id} for Antigravity MCP.`, "ok");
       }
@@ -184,7 +232,7 @@
       const alerts = j.alerts || [];
       if (titleEl) titleEl.textContent = `${j.title || j.id}`;
       if (metaEl) {
-        metaEl.textContent = `${j.id} · ${j.jobType} · ${_laneLabel(j.targetRunner)} · ${j.status.toUpperCase()} · Attempts ${j.attempts}/${j.maxAttempts}`;
+        metaEl.textContent = `${j.id} · ${_humanizeToken(j.jobType)} · ${_laneLabel(j.targetRunner)} · ${_humanizeToken(j.status)} · Attempts ${j.attempts}/${j.maxAttempts}`;
       }
 
       const beforeSc = cs.beforeScores || {};
@@ -193,21 +241,21 @@
 
       bodyEl.innerHTML = `
         <div class="chip-grid">
-          <span class="mono-tag ${_statusTone(j.status)}">${_esc(ctx, j.status.toUpperCase())}</span>
+          <span class="mono-tag ${_statusTone(j.status)}">${_esc(ctx, _humanizeToken(j.status))}</span>
           <span class="mono-tag">${_esc(ctx, _laneLabel(j.targetRunner))}</span>
-          <span class="mono-tag">SOURCE: ${_esc(ctx, (j.source || "manual").toUpperCase())}${j.chainDepth ? ` ↳ d${j.chainDepth}` : ""}</span>
+          <span class="mono-tag">Source: ${_esc(ctx, _humanizeToken(j.source || "manual"))}${j.chainDepth ? ` ↳ d${j.chainDepth}` : ""}</span>
           ${j.outboxRelPath ? `<span class="mono-tag tag-cyan">${_esc(ctx, j.outboxRelPath)}</span>` : ""}
-          ${j.claimedBy ? `<span class="mono-tag">WORKER: ${_esc(ctx, j.claimedBy)}</span>` : ""}
+          ${j.claimedBy ? `<span class="mono-tag">Worker: ${_esc(ctx, j.claimedBy)}</span>` : ""}
         </div>
 
-        ${j.errorMessage ? `<div class="kt-conflict-box mono mt-12">✕ ${_esc(ctx, j.errorMessage)}</div>` : ""}
+        ${j.errorMessage ? `<div class="kt-conflict-box mono mt-12">${_ico("x", 12)} ${_esc(ctx, j.errorMessage)}</div>` : ""}
 
         ${alerts.length ? `
           <div class="mt-12">
-            <div class="subhead mono">ALERTS (${alerts.length})</div>
+            <div class="subhead mono">Alerts (${alerts.length})</div>
             ${alerts.map((al) => `
               <div class="${al.severity === "high" ? "kt-conflict-box" : "alert-banner alert-amber"} mt-8">
-                <div><strong>${_esc(ctx, al.title || al.code)}</strong> ${al.acknowledged ? `<span class="mono-tag">ACK</span>` : `<span class="mono-tag tag-crimson">UNREAD</span>`}</div>
+                <div><strong>${_esc(ctx, al.title || _humanizeToken(al.code))}</strong> ${al.acknowledged ? `<span class="mono-tag">Acknowledged</span>` : `<span class="mono-tag tag-crimson">Unread</span>`}</div>
                 <div class="mt-4">${_esc(ctx, al.message || "")}</div>
               </div>
             `).join("")}
@@ -215,19 +263,19 @@
 
         ${hasScoreDelta ? `
           <div class="kt-score-strip mt-12">
-            <div class="kt-score-box"><span class="mono-dim">PULL</span><strong class="mono">${beforeSc.market_pull ?? "—"} &rarr; ${afterSc.market_pull ?? "—"}</strong></div>
-            <div class="kt-score-box"><span class="mono-dim">EDGE</span><strong class="mono">${beforeSc.personal_edge ?? "—"} &rarr; ${afterSc.personal_edge ?? "—"}</strong></div>
-            <div class="kt-score-box"><span class="mono-dim">CONFIDENCE</span><strong class="mono">${beforeSc.confidence ?? "—"}% &rarr; ${afterSc.confidence ?? "—"}%</strong></div>
-            <div class="kt-score-box"><span class="mono-dim">COMMITTED</span><strong class="mono">${cs.committedEvidenceCount ?? 0} atoms · ${cs.createdOpportunitiesCount ?? 0} ideas</strong></div>
+            <div class="kt-score-box"><span class="mono-dim">Market Pull</span><strong class="mono">${beforeSc.market_pull ?? "—"} &rarr; ${afterSc.market_pull ?? "—"}</strong></div>
+            <div class="kt-score-box"><span class="mono-dim">Personal Edge</span><strong class="mono">${beforeSc.personal_edge ?? "—"} &rarr; ${afterSc.personal_edge ?? "—"}</strong></div>
+            <div class="kt-score-box"><span class="mono-dim">Confidence</span><strong class="mono">${beforeSc.confidence ?? "—"}% &rarr; ${afterSc.confidence ?? "—"}%</strong></div>
+            <div class="kt-score-box"><span class="mono-dim">Committed</span><strong class="mono">${cs.committedEvidenceCount ?? 0} atoms · ${cs.createdOpportunitiesCount ?? 0} ideas</strong></div>
           </div>` : ""}
 
         <div class="mt-16">
-          <div class="subhead mono">EXECUTION &amp; MCP CONSULTATION TIMELINE (${events.length})</div>
+          <div class="subhead mono">Execution &amp; MCP Consultation Timeline (${events.length})</div>
           <div class="rq-trace-list mt-8">
             ${events.length ? events.map((ev) => `
               <div class="rq-trace-row ${ev.eventType === "mcp_consult" ? "is-consult" : ""}">
-                <span class="mono-tag ${ev.eventType === "mcp_consult" ? "tag-cyan" : (ev.eventType === "committed" ? "tag-emerald" : (ev.eventType === "failed" ? "tag-crimson" : ""))}">${_esc(ctx, ev.eventType.toUpperCase())}</span>
-                <span class="mono-dim" style="font-size:10.5px">${_esc(ctx, _shortTime(ev.createdAt))} · ${_esc(ctx, ev.actor)}</span>
+                <span class="mono-tag ${ev.eventType === "mcp_consult" ? "tag-cyan" : (ev.eventType === "committed" ? "tag-emerald" : (ev.eventType === "failed" ? "tag-crimson" : ""))}">${_esc(ctx, _humanizeToken(ev.eventType))}</span>
+                <span class="micro-meta">${_esc(ctx, _shortTime(ev.createdAt))} · ${_esc(ctx, ev.actor)}</span>
                 <div class="rq-trace-msg">${_esc(ctx, ev.message)}</div>
               </div>
             `).join("") : `<div class="mono-dim">No events logged yet.</div>`}
@@ -236,13 +284,13 @@
 
         ${j.resultRaw ? `
           <details class="mt-12" open>
-            <summary class="mono-dim" style="cursor:pointer;font-size:11px">Research Summary &amp; Output</summary>
+            <summary class="micro-meta" style="cursor:pointer">Research Summary &amp; Output</summary>
             <pre class="help-code-block mt-8" style="max-height:240px;overflow:auto">${_esc(ctx, j.resultRaw)}</pre>
           </details>` : ""}
 
         ${j.promptText ? `
           <details class="mt-12">
-            <summary class="mono-dim" style="cursor:pointer;font-size:11px">Compiled Prompt Sent</summary>
+            <summary class="micro-meta" style="cursor:pointer">Compiled Prompt Sent</summary>
             <pre class="help-code-block mt-8" style="max-height:240px;overflow:auto">${_esc(ctx, j.promptText)}</pre>
           </details>` : ""}
       `;
@@ -294,6 +342,60 @@
     const sidecarReady = Boolean(auto.sidecar?.installed);
     const agyReady = Boolean(auto.binaries?.agy);
 
+    const launchpadHtml = `
+      <section class="rq-launchpad ${filtered.length ? "mt-16" : ""}" aria-label="Dual-Lane Research Launchpad">
+        <div class="rq-launchpad-grid">
+          <article class="panel rq-lane-card rq-lane-gemini">
+            <div class="rq-lane-head">
+              <div class="chip-grid">
+                <span class="mono-tag tag-emerald">GEMINI APP (OUTBOX)</span>
+                <span class="mono-tag">Primary · Conserves Credits</span>
+              </div>
+            </div>
+            <h2 class="rq-lane-title">${_ico("copy", 15)} Gemini Mac App (Outbox)</h2>
+            <p class="panel-sub">Zero-credit batch research using your connected local bridge folder.</p>
+            <ol class="rq-lane-steps">
+              <li>Queue high-VoI gaps from any Idea card or add a custom research brief.</li>
+              <li>Copy the compiled batch prompt below and paste it into Gemini Mac App.</li>
+              <li>Drop the output file into Inbox — Aibo auto-ingests evidence and scores to SQLite.</li>
+            </ol>
+            <div class="rq-lane-actions">
+              <button type="button" class="btn btn-sm btn-primary mono" data-rq-copy-batch="1">${_ico("copy", 13)} Copy Gemini App Prompt</button>
+            </div>
+          </article>
+
+          <article class="panel rq-lane-card rq-lane-agy">
+            <div class="rq-lane-head">
+              <div class="chip-grid">
+                <span class="mono-tag tag-cyan">Antigravity (MCP)</span>
+                <span class="mono-tag">${summary.todayAntigravity ?? 0}/${cfg.maxAntigravityJobsPerDay ?? 3} Daily Cap</span>
+              </div>
+            </div>
+            <h2 class="rq-lane-title">${_ico("sparkle", 15)} Antigravity MCP Autopilot</h2>
+            <p class="panel-sub">High-leverage deep synthesis, contradiction checks, and live MCP tool execution.</p>
+            <ol class="rq-lane-steps">
+              <li>Use this lane for complex multi-idea synthesis and verification runs.</li>
+              <li>Trigger eligible queued jobs on demand via <code>agy -p</code> with full MCP trace logging.</li>
+              <li>Enforce daily quota caps in <strong>Rules</strong> to protect credits.</li>
+            </ol>
+            <div class="rq-lane-actions">
+              <button type="button" class="btn btn-sm btn-ai mono" data-rq-run-agy="1">${_ico("play", 12)} Run Antigravity Now</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-rq-custom-job="1">${_ico("plus", 12)} Custom Job</button>
+            </div>
+          </article>
+        </div>
+
+        <details class="rq-tech-paths mt-12">
+          <summary class="mono">Technical Bridge Paths</summary>
+          <div class="rq-tech-paths-body mono">
+            <div><span class="mono-dim">Pending Outbox:</span> <code>research_bridge/outbox/pending/</code></div>
+            <div><span class="mono-dim">Auto-Ingest Inbox:</span> <code>research_bridge/inbox/</code></div>
+            <div><span class="mono-dim">Batch Queue Index:</span> <code>research_bridge/outbox/QUEUE_INDEX.md</code></div>
+          </div>
+        </details>
+      </section>
+    `;
+
     host.innerHTML = `
       <div class="section-head section-head-compact">
         <div>
@@ -301,32 +403,30 @@
           <p class="panel-sub">Dual-lane autonomous loop — <strong>Gemini Mac App (Outbox/Inbox)</strong> is primary to conserve Antigravity credits; <strong>Antigravity MCP</strong> handles high-leverage deep runs.</p>
         </div>
         <div class="head-actions">
-          <button type="button" class="btn btn-sm btn-primary mono" id="rqCopyGeminiBatchBtn" title="Copy prompt for Gemini Mac App with outbox/ + inbox/ Connected Folders">📋 Copy Gemini App Prompt</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="rqRunAntigravityNowBtn" title="Run eligible Antigravity lane jobs now via agy -p">▶ Run Antigravity Now</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="rqCustomJobBtn">+ Custom Job</button>
-          <button type="button" class="btn btn-sm ${cfg.enabled ? "btn-primary" : "btn-ghost"} mono" id="rqAutopilotToggleBtn">✦ Autopilot: ${cfg.enabled ? "ON" : "OFF"}</button>
-          <button type="button" class="btn btn-sm btn-ghost mono" id="rqAutopilotSettingsBtn">⚙ Rules</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="rqCustomJobBtn">${_ico("plus", 12)} Custom Job</button>
+          <button type="button" class="btn btn-sm ${cfg.enabled ? "btn-primary" : "btn-ghost"} mono" id="rqAutopilotToggleBtn">${_ico("sparkle", 13)} Autopilot: ${cfg.enabled ? "On" : "Off"}</button>
+          <button type="button" class="btn btn-sm btn-ghost mono" id="rqAutopilotSettingsBtn">${_ico("sliders", 13)} Rules</button>
         </div>
       </div>
 
       <div class="rq-status-strip mt-12">
         <div class="rq-stat-pill">
-          <span class="mono-dim">GEMINI APP OUTBOX</span>
+          <span class="mono-dim">Gemini App Outbox</span>
           <strong class="mono">${summary.byRunner?.gemini_app ?? 0} pending</strong>
         </div>
         <div class="rq-stat-pill">
-          <span class="mono-dim">ANTIGRAVITY MCP LANE</span>
+          <span class="mono-dim">Antigravity MCP Lane</span>
           <strong class="mono">${(summary.byRunner?.antigravity ?? 0) + (summary.byRunner?.any ?? 0)} pending · ${summary.todayAntigravity ?? 0}/${cfg.maxAntigravityJobsPerDay ?? 3} today</strong>
         </div>
         <div class="rq-stat-pill">
-          <span class="mono-dim">DAILY BUDGET</span>
+          <span class="mono-dim">Daily Budget</span>
           <strong class="mono">${summary.todayTotal ?? 0}/${cfg.maxJobsPerDay ?? 12} jobs</strong>
         </div>
         <div class="rq-stat-pill">
-          <span class="mono-dim">RUNTIME READINESS</span>
+          <span class="mono-dim">Runtime Readiness</span>
           <div class="chip-grid" style="margin-top:2px">
-            <span class="mono-tag ${mcpReady ? "tag-emerald" : "tag-amber"}">MCP ${mcpReady ? "OK" : "SETUP"}</span>
-            <span class="mono-tag ${sidecarReady ? "tag-emerald" : "tag-amber"}">SIDECAR ${sidecarReady ? "INSTALLED" : "SETUP"}</span>
+            <span class="mono-tag ${mcpReady ? "tag-emerald" : "tag-amber"}">MCP ${mcpReady ? "OK" : "Setup"}</span>
+            <span class="mono-tag ${sidecarReady ? "tag-emerald" : "tag-amber"}">Sidecar ${sidecarReady ? "Installed" : "Setup"}</span>
             <span class="mono-tag ${agyReady ? "tag-emerald" : "tag-amber"}">AGY CLI ${agyReady ? "OK" : "N/A"}</span>
           </div>
         </div>
@@ -375,9 +475,9 @@
           </form>
           ${queueUiState.lastPlanPreview ? `
             <div class="mt-12 kv-box">
-              <div class="mono-dim" style="font-size:11px">AUTOPILOT DRY-RUN PREVIEW (${queueUiState.lastPlanPreview.plannedCount} picks · ${queueUiState.lastPlanPreview.headroom} daily headroom)</div>
+              <div class="micro-meta">Autopilot Dry-Run Preview (${queueUiState.lastPlanPreview.plannedCount} picks · ${queueUiState.lastPlanPreview.headroom} daily headroom)</div>
               <ul class="copilot-list mt-8">
-                ${(queueUiState.lastPlanPreview.planned || []).map((p) => `<li><span class="mono-tag">${_esc(ctx, p.jobType)}</span> <strong>${_esc(ctx, p.title)}</strong> — <span class="mono-dim">${_esc(ctx, p.reason || "")}</span></li>`).join("") || `<li class="mono-dim">No new autopilot jobs needed right now.</li>`}
+                ${(queueUiState.lastPlanPreview.planned || []).map((p) => `<li><span class="mono-tag">${_esc(ctx, _humanizeToken(p.jobType))}</span> <strong>${_esc(ctx, p.title)}</strong> — <span class="mono-dim">${_esc(ctx, p.reason || "")}</span></li>`).join("") || `<li class="mono-dim">No new autopilot jobs needed right now.</li>`}
               </ul>
             </div>` : ""}
         </section>` : ""}
@@ -386,7 +486,7 @@
         <section class="panel mt-12 rq-alerts-panel">
           <div class="panel-head">
             <div>
-              <h2>⚠ Unread Autonomous Research Alerts (${alerts.length})</h2>
+              <h2>${_ico("alert", 15)} Unread Autonomous Research Alerts (${alerts.length})</h2>
               <p class="panel-sub">Results auto-committed to SQLite. Review Verified collisions and kill recommendations below.</p>
             </div>
             <button type="button" class="btn btn-sm btn-ghost mono" id="rqAckAllAlertsBtn">Acknowledge All</button>
@@ -396,10 +496,10 @@
               <div class="${al.severity === "high" ? "kt-conflict-box" : "alert-banner alert-amber"} rq-alert-row">
                 <div style="flex:1">
                   <div class="chip-grid">
-                    <span class="mono-tag ${al.severity === "high" ? "tag-crimson" : "tag-amber"}">${_esc(ctx, al.code || "ALERT")}</span>
-                    <strong style="font-size:12.5px">${_esc(ctx, al.title || "")}</strong>
+                    <span class="mono-tag ${al.severity === "high" ? "tag-crimson" : "tag-amber"}">${_esc(ctx, _humanizeToken(al.code || "Alert"))}</span>
+                    <strong>${_esc(ctx, al.title || "")}</strong>
                   </div>
-                  <div class="mt-4" style="font-size:12px">${_esc(ctx, al.message || "")}</div>
+                  <div class="mt-4">${_esc(ctx, al.message || "")}</div>
                 </div>
                 <div class="head-actions">
                   ${al.opportunityId ? `<button type="button" class="btn btn-sm btn-ghost mono" data-rq-open-opp="${_esc(ctx, al.opportunityId)}">Open Idea</button>` : ""}
@@ -428,6 +528,8 @@
 
       <div class="rq-job-list mt-12">
         ${filtered.length ? filtered.map((j) => {
+          const oppMap = new Map((ctx?.state?.candidates || []).map((c) => [c.id, c.name || c.title || c.id]));
+          const oppLabel = j.opportunityId ? (oppMap.get(j.opportunityId) || j.opportunityId) : "";
           const cs = j.commitSummary || {};
           const isActive = ["queued", "leased", "running"].includes(j.status);
           const isFailed = ["failed", "dead_letter", "cancelled"].includes(j.status);
@@ -435,30 +537,30 @@
             <article class="panel rq-job-card">
               <div class="rq-job-head">
                 <div class="chip-grid" style="align-items:center">
-                  <span class="mono-tag ${_statusTone(j.status)}">${_esc(ctx, j.status.toUpperCase())}</span>
-                  <span class="mono-tag">${_esc(ctx, j.jobType)}</span>
+                  <span class="mono-tag ${_statusTone(j.status)}">${_esc(ctx, _humanizeToken(j.status))}</span>
+                  <span class="mono-tag">${_esc(ctx, _humanizeToken(j.jobType))}</span>
                   <span class="mono-tag ${j.targetRunner === "antigravity" ? "tag-cyan" : "tag-emerald"}">${_esc(ctx, _laneLabel(j.targetRunner))}</span>
-                  <span class="mono-tag">PRIO ${Number(j.priority || 0).toFixed(0)}</span>
-                  <span class="mono-tag">${_esc(ctx, (j.source || "manual").toUpperCase())}${j.chainDepth ? ` ↳ d${j.chainDepth}` : ""}</span>
-                  ${j.unreadAlertsCount ? `<span class="mono-tag tag-crimson">⚠ ${j.unreadAlertsCount} ALERT</span>` : ""}
+                  <span class="mono-tag">Priority ${Number(j.priority || 0).toFixed(0)}</span>
+                  <span class="mono-tag">${_esc(ctx, _humanizeToken(j.source || "manual"))}${j.chainDepth ? ` ↳ d${j.chainDepth}` : ""}</span>
+                  ${j.unreadAlertsCount ? `<span class="mono-tag tag-crimson">${_ico("alert", 12)} ${j.unreadAlertsCount} Alert${j.unreadAlertsCount === 1 ? "" : "s"}</span>` : ""}
                 </div>
                 <div class="head-actions">
                   ${j.status === "queued" ? `
                     <button type="button" class="btn btn-sm btn-ghost mono" data-rq-toggle-lane="${_esc(ctx, j.id)}" data-rq-next-lane="${j.targetRunner === "gemini_app" ? "antigravity" : "gemini_app"}">
-                      ⇄ ${j.targetRunner === "gemini_app" ? "Move to Antigravity" : "Move to Gemini App"}
+                      ${_ico("refresh", 12)} ${j.targetRunner === "gemini_app" ? "Move to Antigravity" : "Move to Gemini App"}
                     </button>
-                    <button type="button" class="btn btn-sm btn-primary mono" data-rq-run-job="${_esc(ctx, j.id)}" title="Run this job immediately with Antigravity (agy)">▶ Run w/ AGY</button>
+                    <button type="button" class="btn btn-sm btn-ai mono" data-rq-run-job="${_esc(ctx, j.id)}" title="Run this job immediately with Antigravity (agy)">${_ico("play", 12)} Run w/ AGY</button>
                   ` : ""}
                   ${isActive ? `<button type="button" class="btn btn-sm btn-ghost mono" data-rq-cancel="${_esc(ctx, j.id)}">Cancel</button>` : ""}
-                  ${isFailed ? `<button type="button" class="btn btn-sm btn-primary mono" data-rq-retry="${_esc(ctx, j.id)}">↻ Retry</button>` : ""}
+                  ${isFailed ? `<button type="button" class="btn btn-sm btn-primary mono" data-rq-retry="${_esc(ctx, j.id)}">${_ico("refresh", 12)} Retry</button>` : ""}
                   <button type="button" class="btn btn-sm btn-ghost mono" data-rq-trace="${_esc(ctx, j.id)}">Trace</button>
                 </div>
               </div>
               <div class="mt-8">
                 <strong class="rq-job-title">${_esc(ctx, j.title || j.id)}</strong>
-                ${j.opportunityId ? `<button type="button" class="btn-link mono" style="margin-left:8px" data-rq-open-opp="${_esc(ctx, j.opportunityId)}">${_esc(ctx, j.opportunityId)} ↗</button>` : ""}
+                ${j.opportunityId ? `<button type="button" class="btn-link mono" style="margin-left:8px" data-rq-open-opp="${_esc(ctx, j.opportunityId)}" title="Open ${_esc(ctx, oppLabel)} (${_esc(ctx, j.opportunityId)})">${_esc(ctx, oppLabel)} ↗</button>` : ""}
               </div>
-              <div class="mono-dim mt-4" style="font-size:11px">
+              <div class="micro-meta mt-4">
                 <code>${_esc(ctx, j.id)}</code> · Created ${_esc(ctx, _shortTime(j.createdAt))}
                 ${j.outboxRelPath ? ` · Outbox: <code>${_esc(ctx, j.outboxRelPath)}</code>` : ""}
                 ${j.status === "completed" ? ` · Committed: ${cs.committedEvidenceCount ?? 0} atoms, ${cs.createdOpportunitiesCount ?? 0} ideas, ${cs.contradictionsFlagged ?? 0} contradictions` : ""}
@@ -466,18 +568,17 @@
               </div>
             </article>
           `;
-        }).join("") : `
-          <div class="panel"><div class="mono-dim">No research jobs in this view yet. Click <strong>✦ RESEARCH THIS GAP</strong> on any idea or <strong>+ Custom Job</strong> above to queue work into <code>outbox/pending/</code> or Antigravity MCP.</div></div>
-        `}
+        }).join("") : ""}
       </div>
+      ${launchpadHtml}
     `;
 
     // Bind events
-    document.getElementById("rqCopyGeminiBatchBtn")?.addEventListener("click", async () => {
+    const handleCopyGeminiBatch = async () => {
       const ok = await _copyText(batchPrompt);
-      _toast(ok ? "Copied Gemini Mac App batch prompt (mount outbox/ + inbox/)." : "Could not copy — open Trace or outbox/QUEUE_INDEX.md.", ok ? "ok" : "warn");
-    });
-    document.getElementById("rqRunAntigravityNowBtn")?.addEventListener("click", async () => {
+      _toast(ok ? "Copied Gemini Mac App batch prompt (mount research_bridge/)." : "Could not copy — open Trace or research_bridge/outbox/QUEUE_INDEX.md.", ok ? "ok" : "warn");
+    };
+    const handleRunAntigravityNow = async () => {
       const res = await fetch("/api/research/queue/run-now", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -485,8 +586,12 @@
       });
       const out = await res.json();
       _toast(out.alreadyRunning ? "Antigravity worker is already running." : "Launched Antigravity worker on eligible MCP lane jobs.", "info");
-    });
+    };
+
     document.getElementById("rqCustomJobBtn")?.addEventListener("click", () => openCustomResearchModal(ctx, callbacks));
+    host.querySelectorAll("[data-rq-copy-batch]").forEach((btn) => btn.addEventListener("click", handleCopyGeminiBatch));
+    host.querySelectorAll("[data-rq-run-agy]").forEach((btn) => btn.addEventListener("click", handleRunAntigravityNow));
+    host.querySelectorAll("[data-rq-custom-job]").forEach((btn) => btn.addEventListener("click", () => openCustomResearchModal(ctx, callbacks)));
     document.getElementById("rqAutopilotToggleBtn")?.addEventListener("click", async () => {
       const res = await fetch("/api/research/autopilot", {
         method: "PUT",

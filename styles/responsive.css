@@ -1,0 +1,539 @@
+/* ==========================================================================
+   RESPONSIVE ARCHITECTURE — 4 Canonical Breakpoints + Container Tables
+   Targets:
+     >=1920px : 32" 2K/4K Monitors & 65–70" TVs
+     <=1120px : iPad Landscape / Compact Split Stack (14" Retina @125% = 1210px stays single-row!)
+     <=860px  : 8.3–11" iPad Portrait (Collapsible Limits Ribbon + Apple HIG Touch Targets)
+     <=540px  : Optional Single-Column Phone Fallback (0px Horizontal Overflow)
+   ========================================================================== */
+
+/* Universal Zero-Overflow Containment */
+.cfb-mobile-toggle {
+  display: none;
+}
+
+.panel,
+.panel-head,
+.panel-head > *,
+.toolbar,
+.head-actions,
+.select-field,
+.select-field select,
+.search-input:not(#atlasSearchInput),
+.matrix-wrap,
+.grid-main-side > *,
+.grid-two > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#atlasSearchInput {
+  max-width: 100%;
+}
+
+.more-menu-section-lbl,
+.kg-ctrl-select,
+.codename-sub,
+.phase-mini-head,
+.tab-count,
+.kpi-tag,
+.risk-chip {
+  font-size: var(--text-2xs);
+}
+
+/* Desktop Overview Single-Row Panel Head Defaults (reset at <=1120px) */
+#tab-dashboard .grid-main-side .panel-head {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+#tab-dashboard .grid-main-side .panel-head > div:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#tab-dashboard .grid-main-side .panel-head > .head-actions {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+/* Container-Based Mobile Stacking for Data Tables */
+@container (width < 520px) {
+  .data-table:not(#ledgerTable),
+  .data-table:not(#ledgerTable) thead,
+  .data-table:not(#ledgerTable) tbody,
+  .data-table:not(#ledgerTable) tr,
+  .data-table:not(#ledgerTable) th,
+  .data-table:not(#ledgerTable) td {
+    display: block;
+  }
+
+  .data-table:not(#ledgerTable) thead {
+    display: none;
+  }
+
+  .data-table:not(#ledgerTable) tr {
+    border-bottom: 1px solid var(--border-strong);
+    padding: 8px 10px;
+  }
+
+  .data-table:not(#ledgerTable) td {
+    border-bottom: 1px dashed var(--border);
+    padding: 5px 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .data-table:not(#ledgerTable) td::before {
+    content: attr(data-label);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--muted);
+  }
+
+  #taskMatrixTable {
+    min-width: 0;
+    table-layout: auto;
+  }
+
+  #taskMatrixTable td,
+  #taskMatrixTable td:nth-child(1),
+  #taskMatrixTable td:nth-child(2),
+  #taskMatrixTable td:nth-child(3),
+  #taskMatrixTable td:nth-child(4),
+  #taskMatrixTable td:nth-child(5),
+  #taskMatrixTable td:nth-child(6),
+  #taskMatrixTable td:nth-child(7),
+  #taskMatrixTable td:nth-child(8) {
+    width: 100%;
+    max-width: 100%;
+    text-align: left;
+    white-space: normal;
+    overflow: visible;
+    padding: 6px 2px;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  #taskMatrixTable td::before {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  #taskMatrixTable td:nth-child(5) > *,
+  #taskMatrixTable td:nth-child(7) > * {
+    white-space: normal;
+    overflow: visible;
+  }
+
+  #taskMatrixTable td:nth-child(8) {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+}
+
+/* #ledgerTable renders horizontally on desktop; mobile stacking ONLY < 480px */
+@container (width < 480px) {
+  #ledgerTable,
+  #ledgerTable thead,
+  #ledgerTable tbody,
+  #ledgerTable tr,
+  #ledgerTable th,
+  #ledgerTable td {
+    display: block;
+  }
+
+  #ledgerTable thead {
+    display: none;
+  }
+
+  #ledgerTable tr {
+    border-bottom: 1px solid var(--border-strong);
+    padding: 8px 10px;
+  }
+
+  #ledgerTable td {
+    border-bottom: 1px dashed var(--border);
+    padding: 5px 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  #ledgerTable td::before {
+    content: attr(data-label);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--muted);
+  }
+}
+
+/* ==================== BREAKPOINT 1: 4K MONITORS & 65–70" TVs (>= 1920px) ==================== */
+@media (min-width: 1920px) {
+  .console-main {
+    padding: 24px 32px 64px;
+  }
+
+  .telemetry-bar {
+    padding: 0 28px;
+  }
+
+  .constraint-filter-bar {
+    padding: 8px 28px;
+  }
+
+  .cluster-card-grid,
+  .wedges-grid-wrap,
+  .kpi-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+/* ==================== BREAKPOINT 2: iPAD LANDSCAPE / COMPACT SPLIT (<= 1120px) ==================== */
+@media (max-width: 1120px) {
+  .telemetry-bar {
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    row-gap: 6px;
+  }
+
+  .telemetry-bar .codename-sub,
+  .telemetry-bar .phase-mini,
+  .phase-mini {
+    display: none;
+  }
+
+  .view-tabs {
+    order: 3;
+    width: 100%;
+    height: 44px;
+    justify-content: center;
+    overflow-x: auto;
+    border-top: 1px solid var(--border);
+  }
+
+  .constraint-filter-bar {
+    padding: 7px 14px;
+  }
+
+  .cfb-inner {
+    gap: 8px 10px;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .cfb-slider input[type="range"],
+  .constraint-slider {
+    width: 96px;
+  }
+
+  .cfb-actions {
+    margin-left: auto;
+  }
+
+  #tab-dashboard .grid-main-side .panel-head {
+    flex-wrap: wrap;
+  }
+
+  #tab-dashboard .grid-main-side .panel-head > .head-actions {
+    flex-wrap: wrap;
+  }
+
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .phase-stepper,
+  .ballpark-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .wedges-grid-wrap {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid-main-side,
+  .grid-two,
+  .tasks-split-grid,
+  .atlas-split,
+  .cluster-card-grid,
+  .note-composer,
+  .scripts-grid,
+  .kill-grid,
+  .picture-grid,
+  .swot-grid,
+  .expense-reconcile-grid,
+  .qv-expense-grid,
+  .res-kpi-strip,
+  .stress-results-grid,
+  .copilot-grid,
+  .gemma-results-grid,
+  .wiki-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .atlas-svg-wrap,
+  .task-prep-workbench,
+  .wiki-sidebar {
+    position: static;
+  }
+
+  .atlas-inspector,
+  .task-prep-workbench {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .wiki-sidebar {
+    max-height: 220px;
+  }
+
+  .wiki-search-box,
+  #wikiSearchInput {
+    min-width: 0;
+    width: 100%;
+  }
+}
+
+/* ==================== BREAKPOINT 3: 8.3–11" iPAD PORTRAIT (<= 860px) ==================== */
+@media (max-width: 860px) {
+  .cfb-mobile-toggle {
+    display: inline-flex;
+    width: 100%;
+    min-block-size: 44px;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 14px;
+    border-radius: 0;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 88%, var(--bg));
+  }
+
+  .constraint-filter-bar {
+    display: none;
+    padding: 10px 14px;
+  }
+
+  .constraint-filter-bar.is-open,
+  .cfb-shell.is-open .constraint-filter-bar {
+    display: block;
+  }
+
+  .cfb-inner {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  /* Apple HIG Touch Targets: 40px baseline, 44px on primary buttons/tabs/inputs */
+  .btn,
+  .btn-sm,
+  .filter-btn,
+  .seg-btn,
+  .icon-close,
+  .more-menu-item {
+    min-block-size: 40px;
+  }
+
+  .btn-primary,
+  .btn-ai,
+  .view-tab,
+  #cfbMobileToggleBtn,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    min-block-size: 44px;
+  }
+
+  .icon-close {
+    min-inline-size: 40px;
+    display: inline-grid;
+    place-items: center;
+  }
+
+  .view-tabs {
+    justify-content: flex-start;
+  }
+
+  .telemetry-bar .bar-right {
+    flex-wrap: wrap;
+    max-width: 100%;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+
+  #atlasPanel.atlas-wide .atlas-inspector,
+  #atlasPanel.atlas-fullscreen .atlas-inspector,
+  .insp-buyer-grid,
+  .wedges-grid-wrap,
+  .dup-pair-row,
+  .thought-composer-row,
+  .thought-composer-sub {
+    grid-template-columns: 1fr;
+  }
+
+  .idea-cmp-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  #atlasPanel.atlas-wide .atlas-insp-analytics,
+  #atlasPanel.atlas-fullscreen .atlas-insp-analytics {
+    padding-left: 0;
+    border-left: 0;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .kt-score-strip,
+  .kt-score-strip-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kg-bar-top .btn-primary,
+  .kg-bar-top .filter-btn,
+  .kg-bar-top .btn-sm,
+  .kg-bar-top input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .kg-bar-top select {
+    min-block-size: 36px;
+  }
+
+  .kg-legend-chip,
+  .kg-hud-legend,
+  .kg-hud-inspector,
+  .kg-hud-zoom {
+    position: static;
+    max-width: none;
+    margin: 6px;
+  }
+
+  .kt-head-actions-stack {
+    align-items: flex-start;
+  }
+
+  .kt-head-actions-primary,
+  .kt-head-actions-secondary {
+    justify-content: flex-start;
+  }
+
+  .welcome-quickstart-bar.tone-example,
+  .welcome-quickstart-bar.tone-example .welcome-qs-copy,
+  .welcome-quickstart-bar.tone-example .welcome-qs-actions {
+    flex-wrap: wrap;
+  }
+}
+
+/* ==================== BREAKPOINT 4: OPTIONAL PHONE FALLBACK (<= 540px) ==================== */
+@media (max-width: 540px) {
+  html,
+  body,
+  .console-shell,
+  .console-main,
+  .tab-panel {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  .telemetry-bar {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .telemetry-bar .bar-left {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .telemetry-bar .bar-right {
+    flex: 1 1 100%;
+    width: 100%;
+    justify-content: space-between;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .telemetry-bar .bar-right .btn-sm {
+    padding: 4px 7px;
+    font-size: var(--text-2xs);
+  }
+
+  .telemetry-bar .status-chip {
+    max-width: 130px;
+  }
+
+  .header-overflow-menu {
+    position: static;
+  }
+
+  .header-more-dropdown {
+    right: 10px;
+    left: auto;
+    top: 100%;
+    width: min(260px, calc(100vw - 20px));
+    max-width: calc(100vw - 20px);
+  }
+
+  .console-main {
+    padding: 14px 12px 48px;
+  }
+
+  .kpi-strip,
+  .phase-stepper,
+  .ballpark-strip,
+  .gates-grid,
+  .rubric-grid,
+  .form-grid-2,
+  .form-grid-3,
+  .toggle-grid,
+  .rubric-inputs,
+  .data-actions-grid,
+  .harness-strip,
+  .risk-row {
+    grid-template-columns: 1fr;
+  }
+
+  .select-field {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .select-field select,
+  .search-input,
+  #simPresetSelect,
+  #ecoIdeaFilter,
+  #ecoSearchInput,
+  #taskCandFilter {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .head-actions,
+  .toolbar {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .chip-grid .mono-tag,
+  .chip-grid .mono-pill,
+  .constraint-filter-bar .mono-tag,
+  .constraint-filter-bar .mono-pill,
+  .cfb-avoid-chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+
+  #selfGraphDialog .modal-form {
+    padding-bottom: 20px;
+  }
+
+  .ingest-actions-row {
+    justify-content: stretch;
+  }
+
+  .ingest-actions-row .btn {
+    flex: 1 1 auto;
+  }
+}
