@@ -38,6 +38,8 @@
       validationBets: [],
       thoughts: [],
       ideaLinks: [],
+      circuitFlows: [],
+      canvasLayouts: {},
       safeguards: [],
       circuitBreakerQuestions: [],
       coherenceAudit: [],
@@ -809,6 +811,8 @@
       validationBets: Array.isArray(src.validationBets) ? src.validationBets : cloneDeep(seed.validationBets || []),
       thoughts: Array.isArray(src.thoughts) ? src.thoughts : cloneDeep(seed.thoughts || []),
       ideaLinks: Array.isArray(src.ideaLinks) ? src.ideaLinks : cloneDeep(seed.ideaLinks || []),
+      circuitFlows: Array.isArray(src.circuitFlows) ? src.circuitFlows : cloneDeep(seed.circuitFlows || []),
+      canvasLayouts: (src.canvasLayouts && typeof src.canvasLayouts === "object") ? src.canvasLayouts : cloneDeep(seed.canvasLayouts || {}),
       safeguards,
       circuitBreakerQuestions,
       outreachScripts,
@@ -3266,7 +3270,41 @@ Regards,
     dlg.showModal();
   }
 
-  function openEquivalenceClassModal(existingPool) {
+  function _collectIdeaDagEdges() {
+    const edges = [];
+    const seen = new Set();
+    const pushEdge = (u, v) => {
+      if (!u || !v || u === v) return;
+      const key = `${u}->${v}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      edges.push([u, v]);
+    };
+    const poolsById = new Map((state.equivalenceClasses || resourceGraph?.equivalenceClasses || []).map((p) => [p.id, p]));
+    for (const sa of state.stageAssignments || []) {
+      if (!sa || !sa.ideaId) continue;
+      if (sa.assigneeType === "idea" && sa.assigneeId) {
+        pushEdge(sa.assigneeId, sa.ideaId);
+      }
+      if (sa.equivalenceClassId && poolsById.has(sa.equivalenceClassId)) {
+        const pool = poolsById.get(sa.equivalenceClassId);
+        for (const subId of pool?.memberIdeaIds || []) {
+          pushEdge(subId, sa.ideaId);
+        }
+      }
+    }
+    for (const cf of state.circuitFlows || []) {
+      if (!cf) continue;
+      if (cf.fromNodeType === "idea" && cf.toNodeType === "idea") {
+        pushEdge(cf.fromNodeId, cf.toNodeId);
+      } else if (cf.fromNodeType === "idea" && cf.ideaId) {
+        pushEdge(cf.fromNodeId, cf.ideaId);
+      }
+    }
+    return edges;
+  }
+
+  function openEquivalenceClassModal(existingPool, opts = {}) {
     const dlg = document.getElementById("equivalenceClassDialog");
     if (!dlg) return;
     document.getElementById("equivalenceClassForm")?.reset();
@@ -3279,13 +3317,18 @@ Regards,
     document.getElementById("eqClassCriteria").value = pool?.switchingCriteria || "";
     const memBox = document.getElementById("eqClassMembersChecklist");
     if (memBox) {
-      const curSet = new Set((pool?.members || []).map((m) => `${m.memberType}:${m.memberId}`));
+      const curSet = new Set([
+        ...(pool?.members || []).map((m) => `${m.memberType}:${m.memberId}`),
+        ...(pool?.memberIdeaIds || []).map((id) => `idea:${id}`),
+        ...(Array.isArray(opts?.preselectedKeys) ? opts.preselectedKeys : [])
+      ]);
       const ents = (state.entities || []).map((e) => ({ key: `entity:${e.id}`, label: `${e.name} (${e.role})` }));
       const assets = (state.resources || []).filter((r) => r.isStandalone).map((r) => ({ key: `resource:${r.id}`, label: `Asset: ${r.name}` }));
-      const allMems = [...ents, ...assets];
+      const ideas = (state.candidates || []).filter((c) => c.oppStatus !== "killed").map((c) => ({ key: `idea:${c.id}`, label: `Sub-Idea: ${c.name}` }));
+      const allMems = [...ents, ...assets, ...ideas];
       memBox.innerHTML = allMems.length
-        ? allMems.slice(0, 80).map((m) => `<label class="toggle-pill"><input type="checkbox" name="eqMemberKey" value="${escapeHtml(m.key)}" ${curSet.has(m.key) ? "checked" : ""} /><span>${escapeHtml(m.label)}</span></label>`).join("")
-        : `<span class="mono-dim">Add participants or assets first to group them into a swap pool.</span>`;
+        ? allMems.slice(0, 120).map((m) => `<label class="toggle-pill"><input type="checkbox" name="eqMemberKey" value="${escapeHtml(m.key)}" ${curSet.has(m.key) ? "checked" : ""} /><span>${escapeHtml(m.label)}</span></label>`).join("")
+        : `<span class="mono-dim">Add participants, assets, or sub-ideas first to group them into a swap pool.</span>`;
     }
     dlg.showModal();
   }
@@ -3297,40 +3340,167 @@ Regards,
     const mode = opts.mode === "swap" ? "swap" : "reuse";
     document.getElementById("srMode").value = mode;
     document.getElementById("srAssignmentId").value = opts.assignmentId || "";
-    document.getElementById("srUnitType").value = opts.unitType || "entity";
-    document.getElementById("srUnitId").value = opts.unitId || "";
+    const initialUnitType = opts.unitType || "entity";
+    const initialUnitId = opts.unitId || "";
+    document.getElementById("srUnitType").value = initialUnitType;
+    document.getElementById("srUnitId").value = initialUnitId;
     document.getElementById("srCapabilityId").value = opts.capabilityId || "";
 
     const reuseFields = document.getElementById("srReuseFields");
-    const swapFields = document.getElementById("srSwapFields");
+    const swapFieldsWrap = document.getElementById("srSwapFieldsWrap");
     const detailFields = document.getElementById("srDetailFields");
     const eqField = document.getElementById("srEqClassField");
+    const unitPickerField = document.getElementById("srUnitPickerField");
+    const previewHost = document.getElementById("srSwapPreviewHost");
+    if (previewHost) previewHost.innerHTML = "";
+
     reuseFields?.classList.toggle("hidden", mode === "swap");
     detailFields?.classList.toggle("hidden", mode === "swap");
     eqField?.classList.toggle("hidden", mode === "swap");
-    swapFields?.classList.toggle("hidden", mode !== "swap");
+    swapFieldsWrap?.classList.toggle("hidden", mode !== "swap");
+    if (unitPickerField) unitPickerField.classList.toggle("hidden", mode === "swap" || Boolean(initialUnitId));
 
     const titleEl = document.getElementById("stageReuseDialogTitle");
     const subBtn = document.getElementById("srSubmitBtn");
     const sumEl = document.getElementById("srContextSummary");
+    const dagEdges = _collectIdeaDagEdges();
+
     if (mode === "swap") {
       if (titleEl) titleEl.textContent = "Swap Equivalent Member";
       if (subBtn) subBtn.textContent = "Execute Atomic Swap";
-      const pool = (resourceGraph?.correlations?.equivalenceSwapPools || []).find((p) => p.id === opts.equivalenceClassId);
-      const peers = (pool?.members || []).filter((m) => m.memberId !== opts.currentAssigneeId);
+      const pool = (resourceGraph?.correlations?.equivalenceSwapPools || []).find((p) => p.id === opts.equivalenceClassId)
+        || (state.equivalenceClasses || []).find((p) => p.id === opts.equivalenceClassId);
+      const saObj = (state.stageAssignments || []).find((sa) => sa.id === opts.assignmentId);
+      const targetIdeaId = opts.targetIdeaId || saObj?.ideaId || "";
+      const rawPeers = [
+        ...(pool?.members || []).map((m) => ({
+          memberType: m.memberType || "entity",
+          memberId: m.memberId,
+          name: m.name || m.memberId,
+          roleOrCategory: m.roleOrCategory || m.memberType
+        })),
+        ...(pool?.memberIdeaIds || []).map((id) => {
+          const cand = (state.candidates || []).find((c) => c.id === id);
+          return {
+            memberType: "idea",
+            memberId: id,
+            name: cand?.name || id,
+            roleOrCategory: "sub-idea"
+          };
+        })
+      ];
+      const peers = rawPeers.filter((m) => {
+        if (m.memberId === opts.currentAssigneeId) return false;
+        if (m.memberType === "idea" && targetIdeaId) {
+          if (m.memberId === targetIdeaId) return false;
+          if (Engine?.wouldCreateIdeaCycle && Engine.wouldCreateIdeaCycle(dagEdges, [m.memberId, targetIdeaId])) return false;
+        }
+        return true;
+      });
       const swapSel = document.getElementById("srSwapTarget");
       if (swapSel) {
-        swapSel.innerHTML = peers.map((m) => `<option value="${escapeHtml(`${m.memberType}:${m.memberId}`)}">${escapeHtml(m.name || m.memberId)} (${escapeHtml(m.roleOrCategory || m.memberType)})</option>`).join("");
+        swapSel.innerHTML = peers.length
+          ? peers.map((m) => `<option value="${escapeHtml(`${m.memberType}:${m.memberId}`)}">${escapeHtml(m.name || m.memberId)} (${escapeHtml(m.roleOrCategory || m.memberType)})</option>`).join("")
+          : `<option value="">No cycle-safe peers available in pool</option>`;
       }
-      if (sumEl) sumEl.textContent = pool ? `Swapping within pool "${pool.name}" (${peers.length} equivalent peer(s)).` : "Select equivalent replacement.";
+      if (sumEl) sumEl.textContent = pool ? `Swapping within pool "${pool.name}" (${peers.length} cycle-safe equivalent peer(s)).` : "Select equivalent replacement.";
+
+      const prevBtn = document.getElementById("srPreviewSwapBtn");
+      if (prevBtn) {
+        prevBtn.onclick = async () => {
+          if (!previewHost) return;
+          const saId = document.getElementById("srAssignmentId")?.value || "";
+          const rawVal = document.getElementById("srSwapTarget")?.value || "";
+          const [newType, ...rest] = rawVal.split(":");
+          const newId = rest.join(":");
+          const scope = document.getElementById("srCascadeScope")?.value || "single";
+          if (!saId || !newId) {
+            previewHost.innerHTML = `<span class="mono-dim">Pick an equivalent replacement first.</span>`;
+            return;
+          }
+          previewHost.innerHTML = `<span class="mono-dim">Computing circuit swap impact...</span>`;
+          const preview = await previewCircuitSwap(saId, newId, newType || "entity", scope);
+          if (!preview) {
+            previewHost.innerHTML = `<span class="mono-dim">Unable to preview swap right now.</span>`;
+            return;
+          }
+          const deltaVar = Number(preview.deltaVariableCost || 0);
+          const deltaCapex = Number(preview.deltaCapex || 0);
+          const deltaLead = Number(preview.deltaLeadTimeDays || 0);
+          previewHost.innerHTML = `
+            <div class="callout-card" style="padding:10px 12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>Swap Impact Preview (${Number(preview.affectedCount || 1)} assignment${Number(preview.affectedCount || 1) > 1 ? "s" : ""})</strong>
+                <span class="mono-tag ${preview.wouldCreateCycle ? "tag-red" : "tag-green"}">${preview.wouldCreateCycle ? "Cycle Blocked" : "Circuit Valid"}</span>
+              </div>
+              <div class="mono-dim" style="margin-top:6px;">
+                Variable Delta: ${deltaVar >= 0 ? "+" : ""}${formatCurrency(deltaVar)}/unit ·
+                Capex Delta: ${deltaCapex >= 0 ? "+" : ""}${formatCurrency(deltaCapex)} ·
+                Lead Delta: ${deltaLead >= 0 ? "+" : ""}${deltaLead.toFixed(1)}d
+              </div>
+              ${preview.wouldCreateCycle ? `<div class="mono-dim" style="margin-top:4px;color:var(--crimson);">Cycle detected: ${(preview.cyclePath || []).join(" -> ")}</div>` : ""}
+            </div>
+          `;
+        };
+      }
     } else {
       if (titleEl) titleEl.textContent = "Pick Up & Reuse Resource in Idea Stage";
       if (subBtn) subBtn.textContent = "Confirm Stage Assignment";
-      const ideaSel = document.getElementById("srTargetIdea");
-      if (ideaSel) {
-        const cands = (state.candidates || []).filter((c) => c.oppStatus !== "killed");
+
+      const renderTargetIdeaOptions = (unitType, unitId) => {
+        const ideaSel = document.getElementById("srTargetIdea");
+        if (!ideaSel) return;
+        const cands = (state.candidates || []).filter((c) => {
+          if (c.oppStatus === "killed") return false;
+          if (unitType === "idea" && unitId) {
+            if (c.id === unitId) return false;
+            if (Engine?.wouldCreateIdeaCycle && Engine.wouldCreateIdeaCycle(dagEdges, [unitId, c.id])) return false;
+          }
+          return true;
+        });
         ideaSel.innerHTML = cands.map((c) => `<option value="${escapeHtml(c.id)}" ${opts.targetIdeaId === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
+      };
+
+      const unitSel = document.getElementById("srUnitSelect");
+      if (unitSel) {
+        const unitOpts = [
+          ...(state.entities || []).map((e) => ({ key: `entity:${e.id}`, label: `Participant · ${e.name} (${e.role})` })),
+          ...(state.resources || []).filter((r) => r.isStandalone).map((r) => ({ key: `resource:${r.id}`, label: `Asset · ${r.name}` })),
+          ...(state.candidates || []).filter((c) => c.oppStatus !== "killed" && c.id !== opts.targetIdeaId).filter((c) => {
+            if (!opts.targetIdeaId || !Engine?.wouldCreateIdeaCycle) return true;
+            return !Engine.wouldCreateIdeaCycle(dagEdges, [c.id, opts.targetIdeaId]);
+          }).map((c) => ({ key: `idea:${c.id}`, label: `Sub-Idea · ${c.name}` }))
+        ];
+        unitSel.innerHTML = unitOpts.length
+          ? unitOpts.map((u) => `<option value="${escapeHtml(u.key)}" ${`${initialUnitType}:${initialUnitId}` === u.key ? "selected" : ""}>${escapeHtml(u.label)}</option>`).join("")
+          : `<option value="">No assignable resources or sub-ideas available</option>`;
+        if (!initialUnitId && unitOpts.length) {
+          const [uType, ...uRest] = unitOpts[0].key.split(":");
+          document.getElementById("srUnitType").value = uType;
+          document.getElementById("srUnitId").value = uRest.join(":");
+        }
+        unitSel.onchange = () => {
+          const [uType, ...uRest] = (unitSel.value || "entity:").split(":");
+          const uId = uRest.join(":");
+          document.getElementById("srUnitType").value = uType || "entity";
+          document.getElementById("srUnitId").value = uId;
+          renderTargetIdeaOptions(uType, uId);
+        };
       }
+
+      renderTargetIdeaOptions(
+        document.getElementById("srUnitType").value || initialUnitType,
+        document.getElementById("srUnitId").value || initialUnitId
+      );
+
+      const stageSel = document.getElementById("srStage");
+      if (stageSel) {
+        const normStage = Engine?.normalizeIdeaStage
+          ? Engine.normalizeIdeaStage(opts.stage || "sourcing", "sourcing")
+          : (opts.stage || "sourcing");
+        stageSel.value = normStage;
+      }
+
       const eqSel = document.getElementById("srEqClass");
       if (eqSel) {
         const pools = resourceGraph?.equivalenceClasses || state.equivalenceClasses || [];
@@ -3338,7 +3508,13 @@ Regards,
       }
       const roleIn = document.getElementById("srRoleInStage");
       if (roleIn && opts.roleInStage) roleIn.value = opts.roleInStage;
-      if (sumEl) sumEl.textContent = opts.unitId ? `Assigning ${opts.unitType || "entity"}:${opts.unitId} to a specific idea stage.` : "Pick a target idea and stage for this resource assignment.";
+      if (sumEl) {
+        const curType = document.getElementById("srUnitType").value || initialUnitType;
+        const curId = document.getElementById("srUnitId").value || initialUnitId;
+        sumEl.textContent = curId
+          ? `Assigning ${curType}:${curId} to a specific idea stage.`
+          : "Pick a unit, target idea, and canonical stage for this assignment.";
+      }
     }
     dlg.showModal();
   }
@@ -3374,6 +3550,274 @@ Regards,
       await syncStateFromDisk({ forceRefresh: true });
       showVentureToast("Removed capability atom.", "info");
     }
+  }
+
+  async function deriveIdeaFromNodes(opts = {}) {
+    const nodeKeys = Array.isArray(opts.nodeKeys) ? opts.nodeKeys.filter(Boolean) : [];
+    if (!nodeKeys.length) return null;
+    const stage = Engine?.normalizeIdeaStage ? Engine.normalizeIdeaStage(opts.stage || "build", "build") : (opts.stage || "build");
+    if (storageMode !== "local-disk") {
+      showVentureToast("Circuit idea derivation requires local-disk SQLite mode.", "warn");
+      return null;
+    }
+    const res = await fetch("/api/ideas/derive-from-nodes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        nodeKeys,
+        title: opts.title || "",
+        track: opts.track || "Hybrid Appliance",
+        targetBuyer: opts.targetBuyer || "",
+        problemStatement: opts.problemStatement || "",
+        stage,
+        flowType: opts.flowType || "material"
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to derive idea circuit.", "error");
+      return null;
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast(`Derived idea circuit "${out.idea?.name || "New Idea"}".`, "ok");
+    return { ok: true, ...out };
+  }
+
+  async function wireCircuitFlow(payload = {}) {
+    const stage = Engine?.normalizeIdeaStage ? Engine.normalizeIdeaStage(payload.stage || "build", "build") : (payload.stage || "build");
+    const body = { ...payload, stage };
+    if (storageMode !== "local-disk") {
+      mutateState(() => {
+        state.circuitFlows = state.circuitFlows || [];
+        if (body.id) {
+          const idx = state.circuitFlows.findIndex((f) => f.id === body.id);
+          if (idx >= 0) state.circuitFlows[idx] = { ...state.circuitFlows[idx], ...body };
+        } else {
+          state.circuitFlows.push({ id: "cf-" + Date.now(), ...body });
+        }
+      });
+      return { ok: true };
+    }
+    const isEdit = Boolean(body.id);
+    const res = await fetch(isEdit ? `/api/circuit-flows/${encodeURIComponent(body.id)}` : "/api/circuit-flows", {
+      method: isEdit ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to save circuit flow.", "error");
+      return { ok: false, error: out.error };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast(isEdit ? "Updated circuit flow." : "Wired circuit flow.", "ok");
+    return { ok: true, ...out };
+  }
+
+  async function deleteCircuitFlow(flowId) {
+    if (!flowId) return;
+    if (storageMode !== "local-disk") {
+      mutateState(() => {
+        state.circuitFlows = (state.circuitFlows || []).filter((f) => f.id !== flowId);
+      });
+      return;
+    }
+    const res = await fetch(`/api/circuit-flows/${encodeURIComponent(flowId)}`, { method: "DELETE" });
+    if (res.ok) {
+      await syncStateFromDisk({ forceRefresh: true });
+      showVentureToast("Deleted circuit flow.", "info");
+    }
+  }
+
+  async function saveCanvasLayout(viewKey, positions = [], reset = false) {
+    const key = viewKey || "circuit";
+    state.canvasLayouts = state.canvasLayouts && typeof state.canvasLayouts === "object" ? state.canvasLayouts : {};
+    if (reset) {
+      delete state.canvasLayouts[key];
+    } else if (Array.isArray(positions)) {
+      const nextMap = { ...(state.canvasLayouts[key] || {}) };
+      for (const p of positions) {
+        if (!p || !p.nodeKey) continue;
+        nextMap[p.nodeKey] = { x: Number(p.x) || 0, y: Number(p.y) || 0, pinned: p.pinned !== false };
+      }
+      state.canvasLayouts[key] = nextMap;
+    }
+    if (storageMode === "local-disk") {
+      const res = await fetch("/api/canvas-layout", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewKey: key, positions, reset: Boolean(reset) })
+      });
+      if (reset && res.ok) {
+        await syncStateFromDisk({ forceRefresh: true });
+        showVentureToast("Reset canvas layout positions.", "info");
+      }
+    } else if (reset) {
+      renderAll();
+    }
+  }
+
+  async function syncCircuitEcon(ideaId) {
+    if (!ideaId) return null;
+    if (storageMode !== "local-disk") {
+      showVentureToast("Circuit economics sync requires local-disk SQLite mode.", "warn");
+      return null;
+    }
+    const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/sync-circuit-econ`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Failed to sync circuit economics.", "error");
+      return null;
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast("Synced circuit economics into Idea baseline.", "ok");
+    return out;
+  }
+
+  async function previewCircuitSwap(assignmentId, newAssigneeId, newAssigneeType = "entity", cascadeScope = "single") {
+    if (!assignmentId || !newAssigneeId) return null;
+    if (storageMode === "local-disk") {
+      const res = await fetch(`/api/stage-assignments/${encodeURIComponent(assignmentId)}/swap/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newAssigneeType, newAssigneeId, cascadeScope })
+      });
+      const out = await res.json().catch(() => null);
+      if (res.ok && out) return out;
+    }
+    if (Engine?.simulateCircuitSwap) {
+      return Engine.simulateCircuitSwap(assignmentId, newAssigneeId, newAssigneeType, cascadeScope, {
+        candidates: state.candidates,
+        stageAssignments: state.stageAssignments,
+        circuitFlows: state.circuitFlows,
+        entities: state.entities,
+        resources: state.resources,
+        equivalenceClasses: state.equivalenceClasses,
+        meta: activeMeta
+      });
+    }
+    return null;
+  }
+
+  async function applyCircuitSwap(assignmentId, newAssigneeId, newAssigneeType = "entity", cascadeScope = "single", note = "") {
+    if (!assignmentId || !newAssigneeId || storageMode !== "local-disk") return null;
+    const res = await fetch(`/api/stage-assignments/${encodeURIComponent(assignmentId)}/swap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ newAssigneeType, newAssigneeId, cascadeScope, note })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Swap blocked by circuit constraint.", "error");
+      return null;
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast(`Swapped across ${out.swappedCount || 1} stage assignment(s).`, "ok");
+    return out;
+  }
+
+  async function investigateSubgraph(opts = {}) {
+    const focusNodeKey = opts.focusNodeKey || "";
+    const focusSubgraphKeys = Array.isArray(opts.focusSubgraphKeys) ? opts.focusSubgraphKeys : (focusNodeKey ? [focusNodeKey] : []);
+    if (!focusSubgraphKeys.length) return null;
+    if (storageMode !== "local-disk") {
+      showVentureToast("Queueing subgraph investigation requires local-disk SQLite mode.", "warn");
+      return null;
+    }
+    const res = await fetch("/api/research/queue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        targetRunner: "antigravity",
+        jobType: "opportunity_research",
+        opportunityId: opts.opportunityId || "",
+        focusNodeKey,
+        focusSubgraphKeys,
+        title: opts.title || `Subgraph Investigation (${focusSubgraphKeys.length} nodes)`,
+        prompt: `Investigate circuit subgraph around ${focusNodeKey || focusSubgraphKeys.join(", ")} and identify missing dependencies, buyers, suppliers, or cost benchmarks.`
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to queue subgraph investigation.", "error");
+      return null;
+    }
+    showVentureToast("Queued circuit subgraph investigation job.", "ok");
+    return out;
+  }
+
+  async function attachThoughtResources(thoughtId, linkedResourceKeys = []) {
+    if (!thoughtId) return null;
+    const existing = (state.thoughts || []).find((t) => t.id === thoughtId);
+    const cleaned = Array.from(new Set((linkedResourceKeys || []).filter(Boolean)));
+    if (storageMode !== "local-disk") {
+      mutateState(() => {
+        if (existing) existing.linkedResourceKeys = cleaned;
+      });
+      return existing || null;
+    }
+    const payload = existing
+      ? { ...existing, linkedResourceKeys: cleaned }
+      : { id: thoughtId, linkedResourceKeys: cleaned };
+    const res = await fetch("/api/thoughts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const out = await res.json().catch(() => ({}));
+    if (res.ok) {
+      await syncStateFromDisk({ forceRefresh: true });
+      showVentureToast("Updated thought resource links.", "ok");
+    } else {
+      showVentureToast(out.error || "Failed to update thought links.", "error");
+    }
+    return out;
+  }
+
+  async function saveIdeaOutputDecl(ideaId, decl = {}) {
+    if (!ideaId) return null;
+    const existing = (state.candidates || []).find((c) => c.id === ideaId);
+    if (!existing) return null;
+    const unitCostRaw = decl.outputUnitCost;
+    const outputUnitCost = (unitCostRaw === "" || unitCostRaw === null || unitCostRaw === undefined)
+      ? null
+      : Number(unitCostRaw);
+    const updated = {
+      ...existing,
+      outputCapability: String(decl.outputCapability || "").trim(),
+      outputDomain: String(decl.outputDomain || "software").trim() || "software",
+      outputUnitCost: Number.isFinite(outputUnitCost) ? outputUnitCost : null
+    };
+    if (storageMode !== "local-disk") {
+      mutateState(() => {
+        Object.assign(existing, updated);
+      });
+      return { ok: true, idea: existing };
+    }
+    const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updated)
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Failed to save output capability.", "error");
+      return null;
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast("Saved idea output declaration.", "ok");
+    return out;
+  }
+
+  function openIdeaCircuitFocus(ideaId) {
+    if (KnowledgeUI && typeof KnowledgeUI.setFocusIdea === "function") {
+      KnowledgeUI.setFocusIdea(ideaId || "");
+    }
+    switchTab("patterns");
   }
 
   function buildHygieneIndex(report) {
@@ -4153,6 +4597,17 @@ Regards,
       deleteEquivalenceClass,
       saveEntityCapability,
       deleteEntityCapability,
+      deriveIdeaFromNodes,
+      wireCircuitFlow,
+      deleteCircuitFlow,
+      saveCanvasLayout,
+      syncCircuitEcon,
+      previewCircuitSwap,
+      applyCircuitSwap,
+      investigateSubgraph,
+      attachThoughtResources,
+      saveIdeaOutputDecl,
+      openIdeaCircuitFocus,
       meta: activeMeta,
       hygieneReport,
       mergeAntiGoalAudit: (audit) => {
@@ -5108,6 +5563,12 @@ Regards,
     document.getElementById("candBlackbox").value = existing ? existing.blackbox : "";
     document.getElementById("candMoat").value = existing ? existing.moat : "";
     document.getElementById("candRisk").value = existing ? existing.riskCatch : "";
+    const outCapEl = document.getElementById("candOutputCapability");
+    const outDomEl = document.getElementById("candOutputDomain");
+    const outCostEl = document.getElementById("candOutputUnitCost");
+    if (outCapEl) outCapEl.value = existing?.outputCapability || "";
+    if (outDomEl) outDomEl.value = existing?.outputDomain || "software";
+    if (outCostEl) outCostEl.value = (existing?.outputUnitCost !== null && existing?.outputUnitCost !== undefined) ? String(existing.outputUnitCost) : "";
 
     document.getElementById("flagColdFactory").checked = Boolean(existing?.flags?.requiresColdFactory);
     document.getElementById("flagCustomAnalog").checked = Boolean(existing?.flags?.requiresCustomAnalog);
@@ -5547,6 +6008,14 @@ Regards,
         blackbox: document.getElementById("candBlackbox").value.trim(),
         moat: document.getElementById("candMoat").value.trim(),
         riskCatch: document.getElementById("candRisk").value.trim(),
+        outputCapability: document.getElementById("candOutputCapability")?.value.trim() || existing?.outputCapability || "",
+        outputDomain: document.getElementById("candOutputDomain")?.value || existing?.outputDomain || "software",
+        outputUnitCost: (() => {
+          const raw = document.getElementById("candOutputUnitCost")?.value;
+          if (raw === "" || raw === undefined || raw === null) return null;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : null;
+        })(),
         deskPriceVerified: document.getElementById("flagDeskVerified").checked,
         dataProvenance: existing?.dataProvenance || (document.getElementById("flagDeskVerified").checked ? "url_scraped" : "ai_ballpark"),
         outOfLimits: Boolean(existing?.outOfLimits),
@@ -5791,9 +6260,18 @@ Regards,
         return;
       }
       const ecId = document.getElementById("eqClassId").value.trim();
-      const members = Array.from(document.querySelectorAll('input[name="eqMemberKey"]:checked')).map((el, idx) => {
-        const [memberType, ...rest] = el.value.split(":");
-        return { memberType, memberId: rest.join(":"), rankOrder: idx + 1 };
+      const checkedKeys = Array.from(document.querySelectorAll('input[name="eqMemberKey"]:checked')).map((el) => el.value);
+      const members = [];
+      const memberIdeaIds = [];
+      checkedKeys.forEach((raw, idx) => {
+        const [memberType, ...rest] = raw.split(":");
+        const memberId = rest.join(":");
+        if (!memberId) return;
+        if (memberType === "idea") {
+          memberIdeaIds.push(memberId);
+        } else {
+          members.push({ memberType, memberId, rankOrder: idx + 1 });
+        }
       });
       const payload = {
         ...(ecId ? { id: ecId } : {}),
@@ -5801,7 +6279,8 @@ Regards,
         domainKind: document.getElementById("eqClassDomain").value,
         description: document.getElementById("eqClassDesc").value.trim(),
         switchingCriteria: document.getElementById("eqClassCriteria").value.trim(),
-        members
+        members,
+        memberIdeaIds
       };
       if (storageMode === "local-disk") {
         const res = await fetch(ecId ? `/api/equivalence-classes/${encodeURIComponent(ecId)}` : "/api/equivalence-classes", {
@@ -5809,7 +6288,12 @@ Regards,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
-        if (res.ok) await syncStateFromDisk({ forceRefresh: true });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showVentureToast(out.error || "Unable to save equivalence swap pool.", "error");
+          return;
+        }
+        await syncStateFromDisk({ forceRefresh: true });
       }
       document.getElementById("equivalenceClassDialog").close("save");
       showVentureToast("Saved equivalence swap pool.", "ok");
@@ -5823,30 +6307,53 @@ Regards,
         if (mode === "swap") {
           const saId = document.getElementById("srAssignmentId").value;
           const [newType, ...rest] = (document.getElementById("srSwapTarget").value || "entity:").split(":");
+          const newId = rest.join(":");
+          if (!newId) {
+            showVentureToast("Select an equivalent replacement.", "warn");
+            return;
+          }
           const res = await fetch(`/api/stage-assignments/${encodeURIComponent(saId)}/swap`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               newAssigneeType: newType,
-              newAssigneeId: rest.join(":"),
+              newAssigneeId: newId,
               cascadeScope: document.getElementById("srCascadeScope").value || "single",
               note: document.getElementById("srNote").value.trim()
             })
           });
-          if (res.ok) {
-            const out = await res.json();
-            await syncStateFromDisk({ forceRefresh: true });
-            showVentureToast(`Swapped across ${out.swappedCount || 1} stage assignment(s).`, "ok");
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showVentureToast(out.error || "Swap blocked by circuit constraint.", "error");
+            return;
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          showVentureToast(`Swapped across ${out.swappedCount || 1} stage assignment(s).`, "ok");
         } else {
+          let unitType = document.getElementById("srUnitType").value || "entity";
+          let unitId = document.getElementById("srUnitId").value || "";
+          if (!unitId) {
+            const picked = document.getElementById("srUnitSelect")?.value || "";
+            if (picked.includes(":")) {
+              const [pType, ...pRest] = picked.split(":");
+              unitType = pType || unitType;
+              unitId = pRest.join(":");
+            }
+          }
+          if (!unitId) {
+            showVentureToast("Pick a participant, asset, or sub-idea first.", "warn");
+            return;
+          }
+          const rawStage = document.getElementById("srStage").value || "sourcing";
+          const stage = Engine?.normalizeIdeaStage ? Engine.normalizeIdeaStage(rawStage, "sourcing") : rawStage;
           const res = await fetch("/api/resources/reuse", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              unitType: document.getElementById("srUnitType").value || "entity",
-              unitId: document.getElementById("srUnitId").value,
+              unitType,
+              unitId,
               targetIdeaId: document.getElementById("srTargetIdea").value,
-              stage: document.getElementById("srStage").value || "sourcing",
+              stage,
               sequenceStep: Number(document.getElementById("srSeqStep").value) || 2,
               roleInStage: document.getElementById("srRoleInStage").value.trim(),
               capabilityId: document.getElementById("srCapabilityId").value || "",
@@ -5855,10 +6362,13 @@ Regards,
               notes: document.getElementById("srNote").value.trim()
             })
           });
-          if (res.ok) {
-            await syncStateFromDisk({ forceRefresh: true });
-            showVentureToast("Assigned resource to idea stage.", "ok");
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showVentureToast(out.error || "Unable to assign resource to idea stage.", "error");
+            return;
           }
+          await syncStateFromDisk({ forceRefresh: true });
+          showVentureToast("Assigned resource to idea stage.", "ok");
         }
       }
       document.getElementById("stageReuseDialog").close("save");

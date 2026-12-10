@@ -10,6 +10,7 @@
     statusFilter: "all",
     kindFilter: "all",
     composerMoreOpen: false,
+    composerResourceKeys: new Set(),
     selectedIds: new Set()
   };
 
@@ -22,20 +23,32 @@
 
   const patternUiState = {
     constellationShowAll: false,
-    layoutMode: "cluster",       // "cluster" | "quadrants"
-    clusterBy: "connectedness",  // "connectedness" | "theme" | "thought" | "track" | "feasibility"
-    nodeFilter: "all",           // "all" | "ideas" | "thoughts" | "ideas_thoughts"
-    xAxis: "personal_edge",      // "personal_edge" | "market_pull" | "interest_fit" | "confidence" | "feasibility" | "convergence"
-    yAxis: "market_pull",        // "market_pull" | "personal_edge" | "interest_fit" | "confidence" | "feasibility" | "convergence"
-    colorBy: "type",             // "type" | "feasibility" | "confidence" | "interest_fit"
-    sizeBy: "degree",            // "degree" | "convergence" | "confidence" | "market_pull"
-    minStrength: 1,              // 1 | 3 | 4
+    layoutMode: "circuit",          // "circuit" | "constellation" | "quadrants" | "focus"
+    clusterBy: "equivalence_class", // "equivalence_class" | "connectedness" | "theme" | "thought" | "track" | "feasibility" | "resource_role" | "capability_need" | "idea_stage" | "reuse_tier"
+    focusIdeaId: "",
+    nodeFilter: "all",              // "all" | "ideas" | "thoughts" | "ideas_thoughts" | "resources"
+    xAxis: "personal_edge",
+    yAxis: "market_pull",
+    colorBy: "type",                // "type" | "feasibility" | "confidence" | "interest_fit"
+    sizeBy: "degree",               // "degree" | "convergence" | "confidence" | "market_pull"
+    minStrength: 1,
+    activeFlowTypes: new Set(),
     showThemes: true,
     showResources: true,
     showKilled: true,
     resourceClusterCat: "role_group",
     optionsOpen: false,
     legendOpen: false,
+    selectedNodeKeys: [],
+    activeNodeKey: null,
+    drawerOpen: false,
+    drawerQuickMode: "",            // "" | "thought" | "derive"
+    wiringSourceKey: null,
+    wiringTargetKey: null,
+    wirePopoverOpen: false,
+    editingFlowId: "",
+    collapsedCompounds: new Set(),
+    lastSwapPreview: null,
     openSections: {
       sweetSpots: false,
       themes: false,
@@ -47,6 +60,34 @@
     zoom: 1,
     panX: 0,
     panY: 0
+  };
+
+  const CANONICAL_STAGES = [
+    { key: "discovery", label: "Discovery & Validation" },
+    { key: "sourcing", label: "Sourcing & Procurement" },
+    { key: "prototype", label: "Prototyping & Tooling" },
+    { key: "build", label: "Core Build & Assembly" },
+    { key: "pilot", label: "Pilot & QA Verification" },
+    { key: "fulfillment", label: "Fulfillment & Supply Chain" },
+    { key: "distribution", label: "Distribution & Sales Channel" },
+    { key: "finance", label: "Capital, Credit & Billing" },
+    { key: "support", label: "Support & Retention" }
+  ];
+
+  const FLOW_TYPE_OPTIONS = [
+    { key: "material", label: "Material" },
+    { key: "agency", label: "Agency / Partner" },
+    { key: "data", label: "Data / Digital" },
+    { key: "capital", label: "Capital" },
+    { key: "revenue", label: "Revenue" }
+  ];
+
+  const CIRCUIT_VERDICT_META = {
+    CLOSED_PROFITABLE: { label: "Closed · Profitable", cssClass: "is-closed-profitable" },
+    CLOSED_FRAGILE: { label: "Closed · Fragile", cssClass: "is-closed-fragile" },
+    CASH_STALLED: { label: "Cash Stalled", cssClass: "is-cash-stalled" },
+    OPEN_NO_SUPPLY: { label: "Open · No Supply", cssClass: "is-open-no-supply" },
+    OPEN_NO_DEMAND: { label: "Open · No Demand", cssClass: "is-open-no-demand" }
   };
 
   const KG_METRICS = {
@@ -135,8 +176,26 @@
     evidence: "Evidence",
     graveyard: "Graveyard",
     bet: "Bet",
-    entity: "Buyer",
-    resource: "Resource"
+    entity: "Participant",
+    resource: "Resource",
+    equivalence_class: "Swap Pool",
+    about_resource: "About Resource",
+    composes_idea: "Composes Idea",
+    flows_into: "Flows Into",
+    discovery: "Discovery & Validation",
+    sourcing: "Sourcing & Procurement",
+    prototype: "Prototyping & Tooling",
+    build: "Core Build & Assembly",
+    pilot: "Pilot & QA Verification",
+    fulfillment: "Fulfillment & Supply Chain",
+    distribution: "Distribution & Sales Channel",
+    finance: "Capital, Credit & Billing",
+    support: "Support & Retention",
+    agency: "Agency",
+    material: "Material",
+    data: "Data",
+    capital: "Capital",
+    revenue: "Revenue"
   };
 
   function _humanizeLabel(raw) {
@@ -165,10 +224,63 @@
       if (extraTitles && extraTitles[id]) return extraTitles[id];
       return id;
     }
+    if (type === "entity") {
+      const e = (state.entities || []).find((x) => x.id === id);
+      if (e && e.name) return e.name;
+      return id;
+    }
+    if (type === "resource") {
+      const r = (state.resources || []).find((x) => x.id === id);
+      if (r && r.name) return r.name;
+      return id;
+    }
+    if (type === "equivalence_class") {
+      const ec = (state.equivalenceClasses || []).find((x) => x.id === id);
+      if (ec && ec.name) return ec.name;
+      return id;
+    }
     const c = (state.candidates || []).find((x) => x.id === id);
     if (c && (c.name || c.title)) return c.name || c.title;
     if (extraTitles && extraTitles[id]) return extraTitles[id];
     return id;
+  }
+
+  function _listAttachableResources(ctx) {
+    const state = ctx.state || {};
+    const out = [];
+    for (const e of state.entities || []) {
+      if (e?.id) out.push({ key: `entity:${e.id}`, type: "entity", id: e.id, label: `${e.name || e.id} (${e.role || "Entity"})` });
+    }
+    for (const r of state.resources || []) {
+      if (r?.id) out.push({ key: `resource:${r.id}`, type: "resource", id: r.id, label: `Asset: ${r.name || r.id}` });
+    }
+    for (const ec of state.equivalenceClasses || []) {
+      if (ec?.id) out.push({ key: `equivalence_class:${ec.id}`, type: "equivalence_class", id: ec.id, label: `Pool: ${ec.name || ec.id}` });
+    }
+    for (const c of state.candidates || []) {
+      if (c?.id && !_isKilledOpp(c)) out.push({ key: `idea:${c.id}`, type: "idea", id: c.id, label: `Idea: ${c.name || c.id}` });
+    }
+    return out;
+  }
+
+  function _resolveResourceKeyLabel(ctx, resKey) {
+    const raw = String(resKey || "").trim();
+    const idx = raw.indexOf(":");
+    if (idx <= 0) return raw;
+    const tp = raw.slice(0, idx);
+    const id = raw.slice(idx + 1);
+    return _resolveItemTitle(ctx, tp, id);
+  }
+
+  function _normStage(stage, fallback = "build") {
+    const Engine = root.VentureEngine;
+    if (Engine && typeof Engine.normalizeIdeaStage === "function") {
+      return Engine.normalizeIdeaStage(stage, fallback);
+    }
+    const raw = String(stage || fallback).trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (raw === "validation") return "pilot";
+    if (raw === "sales") return "distribution";
+    return CANONICAL_STAGES.some((s) => s.key === raw) ? raw : fallback;
   }
 
   function _cleanSearchSnippet(title, rawSnippet) {
@@ -472,6 +584,7 @@
     });
 
     const selectedCnt = [...thoughtUiState.selectedIds].filter((id) => allThoughts.some((t) => t.id === id)).length;
+    const attachableResources = _listAttachableResources(ctx);
 
     host.innerHTML = `
       <div class="section-head section-head-compact">
@@ -508,7 +621,7 @@
             <button type="submit" class="btn btn-sm btn-primary">+ Save Thought</button>
           </div>
           <details class="thought-composer-more" id="thoughtComposerMore"${thoughtUiState.composerMoreOpen ? " open" : ""}>
-            <summary class="mono">+ Add Details, Tags &amp; Link</summary>
+            <summary class="mono">+ Add Details, Tags &amp; Resource Links</summary>
             <div class="thought-composer-sub mt-8">
               <textarea id="thBodyInput" rows="2" placeholder="Details, why it matters, quote, or link context (optional)…"></textarea>
               <div class="thought-composer-meta">
@@ -519,6 +632,17 @@
                 </select>
               </div>
             </div>
+            ${attachableResources.length ? `
+              <div class="thought-res-chip-picker mt-8">
+                <span class="mono-dim micro-meta">Attach Resources / Swap Pools / Sub-Ideas (inherited on Promote)</span>
+                <div class="thought-res-chip-list">
+                  ${attachableResources.slice(0, 24).map((r) => {
+                    const active = thoughtUiState.composerResourceKeys.has(r.key);
+                    return `<button type="button" class="thought-res-chip ${active ? "is-selected" : ""}" data-th-composer-res="${_esc(ctx, r.key)}" aria-pressed="${active ? "true" : "false"}">${_esc(ctx, r.label)}</button>`;
+                  }).join("")}
+                </div>
+              </div>
+            ` : ""}
           </details>
         </form>
       </section>
@@ -590,7 +714,24 @@
                   const oId = otherIsSrc ? lk.sourceId : lk.targetId;
                   return `<span class="mono-tag tag-cyan">${_esc(ctx, _humanizeLabel(lk.relation))} → ${_esc(ctx, _resolveItemTitle(ctx, oType, oId))}</span>`;
                 }).join("")}
+                ${(th.linkedResourceKeys || []).map((rk) => `
+                  <span class="thought-res-chip is-selected">
+                    ${_ico("box", 11)} ${_esc(ctx, _resolveResourceKeyLabel(ctx, rk))}
+                    <button type="button" class="icon-close mono" data-th-detach-res="${_esc(ctx, `${th.id}|${rk}`)}" title="Detach resource" aria-label="Detach resource">${_ico("x", 11)}</button>
+                  </span>
+                `).join("")}
               </div>
+              ${attachableResources.length ? `
+                <div class="inline-add-bar mt-8">
+                  <select data-th-attach-select="${_esc(ctx, th.id)}" aria-label="Attach resource to thought">
+                    <option value="">+ Attach resource / entity / pool…</option>
+                    ${attachableResources.filter((r) => !(th.linkedResourceKeys || []).includes(r.key)).slice(0, 40).map((r) => `
+                      <option value="${_esc(ctx, r.key)}">${_esc(ctx, r.label)}</option>
+                    `).join("")}
+                  </select>
+                  <button type="button" class="btn btn-xs btn-ghost mono" data-th-attach-btn="${_esc(ctx, th.id)}">Attach</button>
+                </div>
+              ` : ""}
             </article>
           `;
         }).join("") : `
@@ -601,6 +742,18 @@
 
     document.getElementById("thoughtComposerMore")?.addEventListener("toggle", (ev) => {
       thoughtUiState.composerMoreOpen = Boolean(ev.currentTarget.open);
+    });
+
+    host.querySelectorAll("[data-th-composer-res]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rk = btn.dataset.thComposerRes;
+        if (!rk) return;
+        if (thoughtUiState.composerResourceKeys.has(rk)) thoughtUiState.composerResourceKeys.delete(rk);
+        else thoughtUiState.composerResourceKeys.add(rk);
+        const isSel = thoughtUiState.composerResourceKeys.has(rk);
+        btn.classList.toggle("is-selected", isSel);
+        btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+      });
     });
 
     document.getElementById("thOpenPatternsBtn")?.addEventListener("click", () => {
@@ -642,6 +795,7 @@
       const tagsRaw = document.getElementById("thTagsInput")?.value || "";
       const tags = tagsRaw.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
       const linkedIdea = document.getElementById("thLinkIdeaSelect")?.value || "";
+      const linkedResourceKeys = [...thoughtUiState.composerResourceKeys];
       if (!title) return;
       const res = await fetch("/api/thoughts", {
         method: "POST",
@@ -653,10 +807,12 @@
           energyScore,
           tags,
           status: linkedIdea ? "incubating" : "raw",
-          linkedIdeaIds: linkedIdea ? [linkedIdea] : []
+          linkedIdeaIds: linkedIdea ? [linkedIdea] : [],
+          linkedResourceKeys
         })
       });
       if (res.ok && callbacks?.onReloadDecisionState) {
+        thoughtUiState.composerResourceKeys.clear();
         await callbacks.onReloadDecisionState();
         root.VentureToast?.("Saved thought to Inbox.", "ok");
       }
@@ -700,6 +856,47 @@
       btn.addEventListener("click", () => _openOppDrawer(ctx, btn.dataset.thOpenIdea, callbacks));
     });
 
+    host.querySelectorAll("[data-th-detach-res]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const [tid, ...rkParts] = (btn.dataset.thDetachRes || "").split("|");
+        const rk = rkParts.join("|");
+        const th = allThoughts.find((x) => x.id === tid);
+        if (!th || !rk) return;
+        const nextKeys = (th.linkedResourceKeys || []).filter((k) => k !== rk);
+        if (typeof ctx.attachThoughtResources === "function") {
+          await ctx.attachThoughtResources(tid, nextKeys);
+        } else {
+          const res = await fetch("/api/thoughts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...th, linkedResourceKeys: nextKeys })
+          });
+          if (res.ok && callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-th-attach-btn]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tid = btn.dataset.thAttachBtn;
+        const sel = host.querySelector(`[data-th-attach-select="${tid}"]`);
+        const rk = sel?.value || "";
+        const th = allThoughts.find((x) => x.id === tid);
+        if (!th || !rk) return;
+        const nextKeys = Array.from(new Set([...(th.linkedResourceKeys || []), rk]));
+        if (typeof ctx.attachThoughtResources === "function") {
+          await ctx.attachThoughtResources(tid, nextKeys);
+        } else {
+          const res = await fetch("/api/thoughts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...th, linkedResourceKeys: nextKeys })
+          });
+          if (res.ok && callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
+        }
+      });
+    });
+
     host.querySelectorAll("[data-th-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const res = await fetch(`/api/thoughts/${encodeURIComponent(btn.dataset.thDel)}`, { method: "DELETE" });
@@ -712,1683 +909,680 @@
     });
   }
 
-  // ---------- 2. PATTERNS & KNOWLEDGE GRAPH (#/patterns) ----------
-  function _filterConstellationGraph(graph) {
-    const allNodes = graph?.nodes || [];
-    const allEdges = graph?.edges || [];
-    if (patternUiState.constellationShowAll || allNodes.length <= 14) {
-      return { nodes: allNodes, edges: allEdges, totalNodes: allNodes.length, totalEdges: allEdges.length, capped: false };
-    }
-    const linkedKeys = new Set();
-    allEdges.forEach((e) => {
-      linkedKeys.add(e.sourceKey);
-      linkedKeys.add(e.targetKey);
-    });
-    const picked = [];
-    const seen = new Set();
-    allNodes.forEach((n) => {
-      if (linkedKeys.has(n.nodeKey) && !seen.has(n.nodeKey)) {
-        seen.add(n.nodeKey);
-        picked.push(n);
+  // ---------- 2. PATTERNS & REVENUE CIRCUIT CANVAS (#/patterns) ----------
+  function _normalizeCanvasLayoutsList(rawLayouts) {
+    if (Array.isArray(rawLayouts)) return rawLayouts;
+    if (!rawLayouts || typeof rawLayouts !== "object") return [];
+    const out = [];
+    for (const [viewKey, nodesMap] of Object.entries(rawLayouts)) {
+      if (!nodesMap || typeof nodesMap !== "object") continue;
+      if (Array.isArray(nodesMap)) {
+        for (const item of nodesMap) {
+          if (item && item.nodeKey) out.push({ viewKey, ...item });
+        }
+      } else {
+        for (const [nodeKey, pos] of Object.entries(nodesMap)) {
+          if (pos && typeof pos === "object") {
+            out.push({ viewKey, nodeKey, x: pos.x, y: pos.y, pinned: pos.pinned !== false });
+          }
+        }
       }
-    });
-    const remaining = allNodes
-      .filter((n) => !seen.has(n.nodeKey))
-      .sort((a, b) => (b.score || 0) - (a.score || 0));
-    const cap = Math.max(14, picked.length);
-    for (const n of remaining) {
-      if (picked.length >= cap) break;
-      seen.add(n.nodeKey);
-      picked.push(n);
     }
-    const visibleEdges = allEdges.filter((e) => seen.has(e.sourceKey) && seen.has(e.targetKey));
-    return {
-      nodes: picked,
-      edges: visibleEdges,
-      totalNodes: allNodes.length,
-      totalEdges: allEdges.length,
-      capped: picked.length < allNodes.length
-    };
+    return out;
   }
 
-  function _hashUnit(str) {
-    let h = 2166136261;
-    const s = String(str || "");
-    for (let i = 0; i < s.length; i += 1) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return ((h >>> 0) % 10000) / 10000;
-  }
-
-  function _constellationRestLength(edge) {
-    if (edge.relation === "conflicts_with") return 188;
-    const s = Math.max(1, Math.min(5, Number(edge.strength || 3)));
-    if (edge.implicit) {
-      return Math.round(146 - (s - 1) * 14);
-    }
-    // Shorter edge = stronger closeness (5 -> 68px, 4 -> 100px, 3 -> 132px, 2 -> 164px, 1 -> 196px)
-    return Math.round(196 - (s - 1) * 32);
-  }
-
-  function _enrichConstellationMetrics(ctx, layoutNodes, layoutEdges) {
-    const state = ctx?.state || {};
+  function _computeClientPatternSummary(ctx) {
+    const state = ctx.state || {};
     const Engine = root.VentureEngine;
-    const candMap = new Map((state.candidates || []).map((c) => [c.id, c]));
-    const thMap = new Map((state.thoughts || []).map((t) => [t.id, t]));
-    const dsOppMap = new Map((ctx?.decisionState?.opportunities || []).map((o) => [o.id, o]));
-    const sg = state.selfGraph || {};
+    const cands = state.candidates || [];
+    const thoughts = state.thoughts || [];
+    const links = state.ideaLinks || [];
     const evs = state.evidenceLedger || [];
+    const sg = state.selfGraph || {};
+    const activeCands = cands.filter((c) => !_isKilledOpp(c));
+    const activeCandIds = new Set(activeCands.map((c) => c.id));
+    const themeMap = new Map();
+    const touch = (tg, kind, id) => {
+      const k = String(tg || "").trim().toLowerCase();
+      if (k.length < 2) return;
+      if (!themeMap.has(k)) themeMap.set(k, { theme: k, count: 0, ideaIds: [], thoughtIds: [] });
+      const b = themeMap.get(k);
+      b.count += 1;
+      const arr = kind === "idea" ? b.ideaIds : b.thoughtIds;
+      if (!arr.includes(id)) arr.push(id);
+    };
+    cands.forEach((c) => (c.leverageTags || []).forEach((tg) => touch(tg, "idea", c.id)));
+    thoughts.forEach((th) => (th.tags || []).forEach((tg) => touch(tg, "thought", th.id)));
+    const recurringThemes = [...themeMap.values()].filter((x) => x.ideaIds.length + x.thoughtIds.length >= 2).sort((a, b) => b.count - a.count);
 
-    const clamp = (v, lo = 4, hi = 96) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
-
-    layoutNodes.forEach((n) => {
-      if (n.type === "idea") {
-        const c = candMap.get(n.id);
-        const dsO = dsOppMap.get(n.id);
-        const mcda = dsO?.scores
-          || (c && Engine?.computeOpportunityMcda
-            ? Engine.computeOpportunityMcda(c, sg, evs, state.validationBets, state.profile, state.buyers, state.experiments)
-            : null)
-          || { market_pull: 50, personal_edge: 50, interest_fit: 50, confidence: 25 };
-        const ce = dsO?.constraints
-          || (c && Engine?.evaluateSelfGraphConstraints
-            ? Engine.evaluateSelfGraphConstraints(c, sg, state.profile)
-            : { passes: n.passesConstraints !== false, advisories: [] });
-        const pull = clamp(mcda.market_pull ?? 50);
-        const edge = clamp(mcda.personal_edge ?? 50);
-        const interest = clamp(mcda.interest_fit ?? 50);
-        const conf = clamp(mcda.confidence ?? 25);
-        const conv = clamp(0.35 * pull + 0.35 * edge + 0.30 * interest);
-        const passes = ce.passes !== false;
-        const advCount = (ce.advisories || []).length;
-        const isDead = n.status === "killed";
-        const feas = isDead
-          ? 8
-          : clamp((passes ? 62 : 24) + edge * 0.22 + conf * 0.16 - advCount * 6, 8, 96);
-        n.passesConstraints = passes;
-        n.advisoriesCount = advCount;
-        n.track = String(c?.track || dsO?.track || "Unassigned Track").trim() || "Unassigned Track";
-        n.tags = Array.isArray(c?.leverageTags)
-          ? c.leverageTags.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean)
-          : [];
-        n.metrics = {
-          market_pull: pull,
-          personal_edge: edge,
-          interest_fit: interest,
-          confidence: conf,
-          convergence: conv,
-          feasibility: feas
-        };
-      } else if (n.type === "thought") {
-        const th = thMap.get(n.id);
-        const energy = clamp((Number(th?.energyScore || 4)) * 20, 20, 96);
-        n.tags = Array.isArray(th?.tags)
-          ? th.tags.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean)
-          : [];
-        n.linkedIdeaIds = Array.from(new Set([
-          ...(Array.isArray(th?.linkedIdeaIds) ? th.linkedIdeaIds : []),
-          ...(th?.promotedIdeaId ? [th.promotedIdeaId] : [])
-        ]));
-        n.metrics = {
-          market_pull: 50,
-          personal_edge: 50,
-          interest_fit: energy,
-          confidence: 35,
-          convergence: Math.round(energy * 0.65 + 18),
-          feasibility: 56
-        };
-      } else {
-        n.tags = [String(n.id || "").trim().toLowerCase()].filter(Boolean);
-        n.metrics = {
-          market_pull: 50,
-          personal_edge: 50,
-          interest_fit: 60,
-          confidence: 50,
-          convergence: 55,
-          feasibility: 60
-        };
-      }
-    });
-
-    // Propagate linked Idea metrics to connected Thoughts & Theme stars so they sit naturally in Quadrants
-    const byKey = new Map(layoutNodes.map((n) => [n.nodeKey, n]));
-    const adjIdeas = new Map();
-    layoutEdges.forEach((e) => {
-      const a = byKey.get(e.sourceKey);
-      const b = byKey.get(e.targetKey);
-      if (!a || !b) return;
-      if (a.type === "idea" && b.type !== "idea") {
-        if (!adjIdeas.has(b.nodeKey)) adjIdeas.set(b.nodeKey, []);
-        adjIdeas.get(b.nodeKey).push(a);
-      } else if (b.type === "idea" && a.type !== "idea") {
-        if (!adjIdeas.has(a.nodeKey)) adjIdeas.set(a.nodeKey, []);
-        adjIdeas.get(a.nodeKey).push(b);
-      }
-    });
-    layoutNodes.forEach((n) => {
-      if (n.type === "idea") return;
-      const peers = adjIdeas.get(n.nodeKey) || [];
-      if (!peers.length) return;
-      const avg = (k) => Math.round(peers.reduce((s, p) => s + (p.metrics?.[k] ?? 50), 0) / peers.length);
-      n.metrics.market_pull = avg("market_pull");
-      n.metrics.personal_edge = avg("personal_edge");
-      n.metrics.confidence = avg("confidence");
-      n.metrics.feasibility = avg("feasibility");
-      n.metrics.convergence = avg("convergence");
-      if (n.type === "theme") {
-        n.metrics.interest_fit = avg("interest_fit");
-      }
-    });
-  }
-
-  function _kgNodeColor(n) {
-    const isDead = n.status === "killed";
-    const m = n.metrics || {};
-    if (patternUiState.colorBy === "feasibility") {
-      if (isDead || n.passesConstraints === false) return "var(--crimson)";
-      if (n.type === "theme") return "var(--cyan)";
-      if (n.type === "thought") return "var(--amber)";
-      if ((n.advisoriesCount || 0) > 0 || (m.feasibility ?? 50) < 55) return "var(--amber)";
-      return "var(--emerald)";
-    }
-    if (patternUiState.colorBy === "confidence") {
-      if (isDead) return "var(--crimson)";
-      const c = m.confidence ?? 35;
-      if (c >= 65) return "var(--emerald)";
-      if (c >= 40) return "var(--cyan)";
-      if (c >= 20) return "var(--amber)";
-      return "var(--crimson)";
-    }
-    if (patternUiState.colorBy === "interest_fit") {
-      if (isDead) return "var(--crimson)";
-      const v = m.interest_fit ?? 50;
-      if (v >= 72) return "var(--emerald)";
-      if (v >= 48) return "var(--amber)";
-      return "var(--muted)";
-    }
-    // Default: type & status
-    if (isDead) return "var(--crimson)";
-    if (n.type === "entity") {
-      if (n.roleGroup === "demand") return "var(--emerald)";
-      if (n.roleGroup === "finance") return "var(--amber)";
-      return "var(--violet)";
-    }
-    if (n.type === "resource") {
-      return n.resourceDomain === "financial" ? "var(--amber)" : "var(--cyan)";
-    }
-    if (n.type === "theme") return "var(--emerald)";
-    if (n.type === "thought") return "var(--amber)";
-    return n.passesConstraints ? "var(--cyan)" : "var(--muted)";
-  }
-
-  function _kgNodeRadius(n) {
-    const isDead = n.status === "killed";
-    if (isDead) return 8;
-    const m = n.metrics || {};
-    if (patternUiState.sizeBy === "convergence") {
-      return Math.max(7.5, Math.min(15, 7 + ((m.convergence ?? 50) / 100) * 7.5));
-    }
-    if (patternUiState.sizeBy === "confidence") {
-      return Math.max(7.5, Math.min(15, 7 + ((m.confidence ?? 35) / 100) * 7.5));
-    }
-    if (patternUiState.sizeBy === "market_pull") {
-      return Math.max(7.5, Math.min(15, 7 + ((m.market_pull ?? 50) / 100) * 7.5));
-    }
-    const deg = n.degree || 0;
-    return n.type === "thought"
-      ? Math.min(11.5, 8 + deg * 0.65)
-      : Math.min(14, 9 + deg * 0.9);
-  }
-
-  function _buildConstellationLayout(ctx, nodes, rawEdges, pat, W, H) {
-    const isQuadrants = patternUiState.layoutMode === "quadrants";
-    const padX = isQuadrants ? 76 : 92;
-    const padY = isQuadrants ? 70 : 76;
-    const plotLeft = 74;
-    const plotRight = W - 46;
-    const plotTop = 66;
-    const plotBot = H - 78;
-    const plotW = plotRight - plotLeft;
-    const plotH = plotBot - plotTop;
-
-    const nodeFilter = patternUiState.nodeFilter || "all";
-    const filteredNodes = nodes.filter((n) => {
-      if (!patternUiState.showKilled && n.status === "killed") return false;
-      if (patternUiState.showResources === false && (n.type === "entity" || n.type === "resource")) return false;
-      if (nodeFilter === "ideas" && n.type !== "idea") return false;
-      if (nodeFilter === "thoughts" && n.type !== "thought") return false;
-      if (nodeFilter === "ideas_thoughts" && n.type !== "idea" && n.type !== "thought") return false;
-      if (nodeFilter === "resources" && n.type !== "entity" && n.type !== "resource") return false;
-      return true;
-    });
-
-    const nodeMap = new Map();
-    const layoutNodes = filteredNodes.map((n) => {
-      const item = { ...n, degree: 0 };
-      nodeMap.set(n.nodeKey, item);
-      return item;
-    });
-
-    const layoutEdges = [];
-    const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
-    const seenPairs = new Map();
-
-    rawEdges.forEach((e) => {
-      const strength = Math.max(1, Math.min(5, Number(e.strength || 3)));
-      if (strength < (patternUiState.minStrength || 1)) return;
-      if (!nodeMap.has(e.sourceKey) || !nodeMap.has(e.targetKey) || e.sourceKey === e.targetKey) return;
-      const pk = pairKey(e.sourceKey, e.targetKey);
-      const count = seenPairs.get(pk) || 0;
-      seenPairs.set(pk, count + 1);
-      layoutEdges.push({
-        ...e,
-        strength,
-        implicit: false,
-        parallelIdx: count
-      });
-      nodeMap.get(e.sourceKey).degree += 1;
-      nodeMap.get(e.targetKey).degree += 1;
-    });
-
-    // Add recurring theme stars ("everything else in between") when enabled, showing all node types, and bridging >= 2 visible nodes
-    if (patternUiState.showThemes !== false && nodeFilter === "all") {
-      const themes = (pat?.recurringThemes || []).slice(0, 6);
-      themes.forEach((th) => {
-        const memberKeys = [
-          ...(th.ideaIds || []).map((id) => `idea:${id}`),
-          ...(th.thoughtIds || []).map((id) => `thought:${id}`)
-        ].filter((k) => nodeMap.has(k));
-        const uniqueMembers = [...new Set(memberKeys)];
-        if (uniqueMembers.length < 2) return;
-        const tKey = `theme:${th.theme}`;
-        if (nodeMap.has(tKey)) return;
-        const themeNode = {
-          nodeKey: tKey,
-          type: "theme",
-          id: th.theme,
-          label: `#${th.theme}`,
-          status: "theme",
-          passesConstraints: true,
-          degree: uniqueMembers.length
-        };
-        nodeMap.set(tKey, themeNode);
-        layoutNodes.push(themeNode);
-        uniqueMembers.forEach((mk) => {
-          layoutEdges.push({
-            id: `th-edge-${th.theme}-${mk}`,
-            sourceKey: tKey,
-            targetKey: mk,
-            relation: "shared_theme",
-            note: `Shared theme #${th.theme}`,
-            strength: Math.min(4, Math.max(2, Math.round(uniqueMembers.length / 2) + 1)),
-            implicit: true,
-            parallelIdx: 0
-          });
-          nodeMap.get(mk).degree += 1;
-        });
-      });
-    }
-
-    _enrichConstellationMetrics(ctx, layoutNodes, layoutEdges);
-
-    // Discover connected components (constellations)
-    const adj = new Map();
-    layoutNodes.forEach((n) => adj.set(n.nodeKey, []));
-    layoutEdges.forEach((e) => {
-      adj.get(e.sourceKey)?.push(e.targetKey);
-      adj.get(e.targetKey)?.push(e.sourceKey);
-    });
-    const compOf = new Map();
-    const components = [];
-    layoutNodes.forEach((n) => {
-      if (compOf.has(n.nodeKey)) return;
-      const compIdx = components.length;
-      const members = [];
-      const queue = [n.nodeKey];
-      compOf.set(n.nodeKey, compIdx);
-      while (queue.length) {
-        const cur = queue.shift();
-        members.push(cur);
-        for (const nxt of adj.get(cur) || []) {
-          if (!compOf.has(nxt)) {
-            compOf.set(nxt, compIdx);
-            queue.push(nxt);
-          }
-        }
-      }
-      components.push(members);
-    });
-
-    const cx = W / 2;
-    const cy = H / 2;
-    const multiComps = components
-      .map((members, idx) => ({ idx, members }))
-      .filter((c) => c.members.length >= 2)
-      .sort((a, b) => b.members.length - a.members.length);
-    const singleComps = components
-      .map((members, idx) => ({ idx, members }))
-      .filter((c) => c.members.length === 1);
-
-    const pos = new Map();
-
-    if (isQuadrants) {
-      const xKey = patternUiState.xAxis || "personal_edge";
-      const yKey = patternUiState.yAxis || "market_pull";
-      const toX = (v) => plotLeft + (Math.max(4, Math.min(96, Number(v) || 50)) / 100) * plotW;
-      const toY = (v) => plotBot - (Math.max(4, Math.min(96, Number(v) || 50)) / 100) * plotH;
-
-      layoutNodes.forEach((n) => {
-        const ax = toX(n.metrics?.[xKey] ?? 50);
-        const ay = toY(n.metrics?.[yKey] ?? 50);
-        const jitterX = (_hashUnit(`${n.nodeKey}:jx`) - 0.5) * 14;
-        const jitterY = (_hashUnit(`${n.nodeKey}:jy`) - 0.5) * 14;
-        pos.set(n.nodeKey, {
-          x: ax + jitterX,
-          y: ay + jitterY,
-          ax,
-          ay,
-          vx: 0,
-          vy: 0,
-          comp: compOf.get(n.nodeKey) ?? 0,
-          isolated: (adj.get(n.nodeKey)?.length || 0) === 0,
-          n
-        });
-      });
-
-      // Guided force-field: Ideas anchor tightly to (X, Y) quadrant coords; Thoughts/Themes tether via springs
-      const pts = [...pos.values()];
-      for (let iter = 0; iter < 110; iter += 1) {
-        const t = 1 - iter / 110;
-        const step = 0.08 + 0.25 * t;
-        pts.forEach((p) => { p.fx = 0; p.fy = 0; });
-
-        // Anchor pull to quadrant metric coordinates
-        pts.forEach((p) => {
-          const kAnchor = p.n.type === "idea" ? 0.28 : 0.07;
-          p.fx += (p.ax - p.x) * kAnchor;
-          p.fy += (p.ay - p.y) * kAnchor;
-        });
-
-        // Soft spring tether for connected thoughts/themes/ideas
-        layoutEdges.forEach((e) => {
-          const a = pos.get(e.sourceKey);
-          const b = pos.get(e.targetKey);
-          if (!a || !b) return;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.max(1, Math.hypot(dx, dy));
-          const target = Math.min(110, _constellationRestLength(e) * 0.72);
-          const kSpring = (a.n.type !== "idea" || b.n.type !== "idea") ? 0.065 : 0.012;
-          const force = (dist - target) * kSpring;
-          const ux = dx / dist;
-          const uy = dy / dist;
-          a.fx += ux * force;
-          a.fy += uy * force;
-          b.fx -= ux * force;
-          b.fy -= uy * force;
-        });
-
-        // Collision avoidance so overlapping scores separate cleanly
-        for (let i = 0; i < pts.length; i += 1) {
-          for (let j = i + 1; j < pts.length; j += 1) {
-            const a = pts[i];
-            const b = pts[j];
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let d = Math.hypot(dx, dy);
-            if (d < 1) { dx = 1; dy = 0.3; d = 1.04; }
-            const minSep = 36;
-            if (d < minSep) {
-              const push = (minSep - d) * 0.34;
-              const ux = dx / d;
-              const uy = dy / d;
-              a.fx -= ux * push;
-              a.fy -= uy * push;
-              b.fx += ux * push;
-              b.fy += uy * push;
-            }
-          }
-        }
-
-        pts.forEach((p) => {
-          p.vx = (p.vx + p.fx * step) * 0.70;
-          p.vy = (p.vy + p.fy * step) * 0.70;
-          p.x = Math.max(plotLeft + 14, Math.min(plotRight - 14, p.x + p.vx));
-          p.y = Math.max(plotTop + 14, Math.min(plotBot - 14, p.y + p.vy));
-        });
-      }
-    } else {
-      const clusterBy = patternUiState.clusterBy || "connectedness";
-      const isSemanticCluster = clusterBy !== "connectedness";
-      let semanticGroups = [];
-
-      if (isSemanticCluster) {
-        // Assign ergonomic semantic cluster groups (theme / thought / track / feasibility)
-        const tagFreq = new Map();
-        layoutNodes.forEach((n) => {
-          (n.tags || []).forEach((tg) => tagFreq.set(tg, (tagFreq.get(tg) || 0) + 1));
-        });
-
-        const thoughtsList = layoutNodes.filter((n) => n.type === "thought");
-        const ideaToThought = new Map();
-        // 1) Explicit edge links between thought and idea
-        layoutEdges.forEach((e) => {
-          const a = nodeMap.get(e.sourceKey);
-          const b = nodeMap.get(e.targetKey);
-          if (!a || !b) return;
-          if (a.type === "thought" && b.type === "idea") {
-            const prev = ideaToThought.get(b.nodeKey);
-            if (!prev || e.strength > prev.strength) ideaToThought.set(b.nodeKey, { thKey: a.nodeKey, strength: e.strength });
-          } else if (b.type === "thought" && a.type === "idea") {
-            const prev = ideaToThought.get(a.nodeKey);
-            if (!prev || e.strength > prev.strength) ideaToThought.set(a.nodeKey, { thKey: b.nodeKey, strength: e.strength });
-          }
-        });
-        // 2) Fallback: thought.linkedIdeaIds / promotedIdeaId
-        thoughtsList.forEach((th) => {
-          (th.linkedIdeaIds || []).forEach((iid) => {
-            const ik = `idea:${iid}`;
-            if (nodeMap.has(ik) && !ideaToThought.has(ik)) {
-              ideaToThought.set(ik, { thKey: th.nodeKey, strength: 3 });
-            }
-          });
-        });
-
-        const groupMap = new Map();
-        const addToGroup = (gKey, gLabel, node, isHub = false) => {
-          if (!groupMap.has(gKey)) groupMap.set(gKey, { key: gKey, label: gLabel, members: [], hubKey: null });
-          const g = groupMap.get(gKey);
-          g.members.push(node.nodeKey);
-          if (isHub) g.hubKey = node.nodeKey;
-        };
-
-        layoutNodes.forEach((n) => {
-          if (clusterBy === "theme") {
-            const tags = n.tags || [];
-            if (tags.length) {
-              // Prefer the tag shared by the most visible nodes
-              const best = tags.toSorted((a, b) => (tagFreq.get(b) || 0) - (tagFreq.get(a) || 0) || a.localeCompare(b))[0];
-              addToGroup(`theme:${best}`, `#${best}`, n, n.type === "theme");
-            } else {
-              addToGroup("theme:__untagged", "Untagged", n);
-            }
-          } else if (clusterBy === "thought") {
-            if (n.type === "thought") {
-              const shortTh = n.label.length > 22 ? `${n.label.slice(0, 20)}…` : n.label;
-              addToGroup(n.nodeKey, `Spark: ${shortTh}`, n, true);
-            } else if (n.type === "idea") {
-              const match = ideaToThought.get(n.nodeKey);
-              if (match && nodeMap.has(match.thKey)) {
-                const th = nodeMap.get(match.thKey);
-                const shortTh = th.label.length > 22 ? `${th.label.slice(0, 20)}…` : th.label;
-                addToGroup(th.nodeKey, `Spark: ${shortTh}`, n);
-              } else {
-                addToGroup("thought:__independent", "Independent Ideas", n);
-              }
-            } else {
-              addToGroup("thought:__themes", "Shared Themes", n);
-            }
-          } else if (clusterBy === "track") {
-            if (n.type === "idea") {
-              const trk = n.track || "Unassigned Track";
-              addToGroup(`track:${trk}`, trk, n);
-            } else {
-              // Inherit track from strongest linked idea if any
-              const linked = (adj.get(n.nodeKey) || []).map((k) => nodeMap.get(k)).find((p) => p?.type === "idea");
-              const trk = linked?.track || "Unassigned / Sparks";
-              addToGroup(`track:${trk}`, trk, n);
-            }
-          } else if (clusterBy === "feasibility") {
-            if (n.status === "killed") {
-              addToGroup("feas:killed", "Graveyard", n);
-            } else if (n.type === "idea") {
-              if (n.passesConstraints === false) addToGroup("feas:over", "Over Limit", n);
-              else addToGroup("feas:ok", "Feasible", n);
-            } else {
-              const linked = (adj.get(n.nodeKey) || []).map((k) => nodeMap.get(k)).find((p) => p?.type === "idea");
-              if (linked && linked.status === "killed") addToGroup("feas:killed", "Graveyard", n);
-              else if (linked && linked.passesConstraints === false) addToGroup("feas:over", "Over Limit", n);
-              else if (linked) addToGroup("feas:ok", "Feasible", n);
-              else addToGroup("feas:sparks", "Unlinked Sparks", n);
-            }
-          } else if (clusterBy === "resource_role") {
-            if (n.type === "entity" || n.type === "resource") {
-              const rg = n.roleGroup || (n.type === "resource" ? n.resourceDomain || "physical" : "supply");
-              const lblMap = { supply: "Supply & Fulfillment", demand: "Demand & Buyers", finance: "Finance & Capital", ops: "Ops & Partners", physical: "Physical Assets", digital: "Digital Assets" };
-              addToGroup(`rr:${rg}`, lblMap[rg] || _humanizeLabel(rg), n, n.type === "entity");
-            } else {
-              const linkedRes = (adj.get(n.nodeKey) || []).map((k) => nodeMap.get(k)).find((p) => p?.type === "entity" || p?.type === "resource");
-              const rg = linkedRes?.roleGroup || "ideas";
-              addToGroup(`rr:${rg}`, linkedRes ? _humanizeLabel(rg) : "Ideas & Sparks", n);
-            }
-          } else if (clusterBy === "equivalence_class") {
-            const ecs = n.equivalenceClassIds || [];
-            if (ecs.length) {
-              const firstEq = ecs[0];
-              const pool = (pat?.resourceIntelligence?.correlations?.equivalenceSwapPools || []).find((p) => p.id === firstEq);
-              addToGroup(`eq:${firstEq}`, pool ? pool.name : firstEq, n, n.type === "entity");
-            } else {
-              addToGroup("eq:__unassigned", "No Swap Pool", n);
-            }
-          } else if (clusterBy === "capability_need") {
-            const caps = n.capabilityCategories || [];
-            if (caps.length) addToGroup(`cap:${caps[0]}`, _humanizeLabel(caps[0]), n, n.type === "entity");
-            else if (n.type === "resource") addToGroup(`cap:${n.roleOrCategory || "asset"}`, _humanizeLabel(n.roleOrCategory || "Asset"), n);
-            else addToGroup("cap:__general", "General Ideas & Sparks", n);
-          } else if (clusterBy === "idea_stage") {
-            const st = (n.stages && n.stages[0]) || (n.type === "idea" ? "validation" : "discovery");
-            addToGroup(`st:${st}`, _humanizeLabel(st), n);
-          } else if (clusterBy === "reuse_tier") {
-            const rt = n.reuseTier || (n.degree >= 3 ? "hub" : (n.degree >= 2 ? "shared" : "single"));
-            const rtLabels = { hub: "Core Hub (3+)", shared: "Shared (2)", single: "Single-Idea", bench: "Ready on Bench" };
-            addToGroup(`rt:${rt}`, rtLabels[rt] || _humanizeLabel(rt), n);
-          }
-        });
-
-        semanticGroups = [...groupMap.values()].sort((a, b) => b.members.length - a.members.length);
-        const gCount = Math.max(1, semanticGroups.length);
-        const cols = gCount <= 2 ? gCount : (gCount <= 4 ? 2 : 3);
-        const rows = Math.ceil(gCount / cols);
-        const cellW = (W - padX * 2) / cols;
-        const cellH = (H - padY * 2) / rows;
-
-        semanticGroups.forEach((grp, gi) => {
-          const col = gi % cols;
-          const row = Math.floor(gi / cols);
-          grp.ax = padX + (col + 0.5) * cellW;
-          grp.ay = padY + (row + 0.5) * cellH;
-          grp.members.forEach((k, mi) => {
-            const isHub = grp.hubKey === k;
-            const a = (mi / Math.max(1, grp.members.length)) * Math.PI * 2 + _hashUnit(k) * 0.5;
-            const r = isHub ? 0 : (32 + (mi % 3) * 16);
-            pos.set(k, {
-              x: grp.ax + Math.cos(a) * r,
-              y: grp.ay + Math.sin(a) * r,
-              ax: grp.ax,
-              ay: grp.ay,
-              isHub,
-              vx: 0,
-              vy: 0,
-              comp: gi,
-              isolated: false,
-              n: nodeMap.get(k)
-            });
-          });
-        });
-
-        // Semantic force-directed physics: group attractors + weighted edge closeness + separation
-        const pts = [...pos.values()];
-        const iterations = 150;
-        for (let iter = 0; iter < iterations; iter += 1) {
-          const t = 1 - iter / iterations;
-          const step = 0.06 + 0.30 * t;
-          pts.forEach((p) => { p.fx = 0; p.fy = 0; });
-
-          // Pull toward semantic cluster centroid (hubs anchor strongly at center)
-          pts.forEach((p) => {
-            const kPull = p.isHub ? 0.24 : 0.095;
-            p.fx += (p.ax - p.x) * kPull;
-            p.fy += (p.ay - p.y) * kPull;
-          });
-
-          // Pairwise repulsion (keeps cluster members readable and separates groups)
-          for (let i = 0; i < pts.length; i += 1) {
-            const a = pts[i];
-            for (let j = i + 1; j < pts.length; j += 1) {
-              const b = pts[j];
-              let dx = b.x - a.x;
-              let dy = b.y - a.y;
-              let distSq = dx * dx + dy * dy;
-              if (distSq < 1) {
-                dx = Math.cos(i + j + 0.5);
-                dy = Math.sin(i + j + 0.5);
-                distSq = 1;
-              }
-              const dist = Math.sqrt(distSq);
-              const sameComp = a.comp === b.comp;
-              const kRep = sameComp ? 1600 : 3200;
-              let force = kRep / (distSq + (sameComp ? 320 : 500));
-              const minSep = sameComp ? 58 : 86;
-              if (dist < minSep) force += (minSep - dist) * 0.28;
-              const ux = dx / dist;
-              const uy = dy / dist;
-              a.fx -= ux * force;
-              a.fy -= uy * force;
-              b.fx += ux * force;
-              b.fy += uy * force;
-            }
-          }
-
-          // Weighted edge springs still express closeness inside & across clusters
-          layoutEdges.forEach((e) => {
-            const a = pos.get(e.sourceKey);
-            const b = pos.get(e.targetKey);
-            if (!a || !b) return;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const dist = Math.max(1, Math.hypot(dx, dy));
-            const target = _constellationRestLength(e);
-            const sameCluster = a.comp === b.comp;
-            const stiffness = sameCluster
-              ? (e.implicit ? 0.06 : 0.075 + (e.strength - 1) * 0.025)
-              : 0.018;
-            const force = (dist - target) * stiffness;
-            const ux = dx / dist;
-            const uy = dy / dist;
-            a.fx += ux * force;
-            a.fy += uy * force;
-            b.fx -= ux * force;
-            b.fy -= uy * force;
-          });
-
-          pts.forEach((p) => {
-            p.vx = (p.vx + p.fx * step) * 0.72;
-            p.vy = (p.vy + p.fy * step) * 0.72;
-            const mag = Math.hypot(p.vx, p.vy);
-            const maxMove = 16 * t + 2;
-            if (mag > maxMove) {
-              p.vx = (p.vx / mag) * maxMove;
-              p.vy = (p.vy / mag) * maxMove;
-            }
-            p.x += p.vx;
-            p.y += p.vy;
-          });
-        }
-      } else {
-        // Default: Connectedness clustering (seed by connected component sector + balanced outer orbital arcs)
-        multiComps.forEach((comp, ci) => {
-          const sectorAngle = multiComps.length === 1 ? 0 : (ci / multiComps.length) * Math.PI * 2 - Math.PI / 6;
-          const sectorDist = multiComps.length === 1 ? 0 : Math.min(W, H) * 0.22;
-          const scx = cx + Math.cos(sectorAngle) * sectorDist * 1.25;
-          const scy = cy + Math.sin(sectorAngle) * sectorDist * 0.78;
-          comp.members.forEach((k, mi) => {
-            const a = (mi / comp.members.length) * Math.PI * 2 + _hashUnit(k) * 0.55;
-            const r = 44 + (mi % 3) * 20;
-            pos.set(k, {
-              x: scx + Math.cos(a) * r,
-              y: scy + Math.sin(a) * r,
-              vx: 0,
-              vy: 0,
-              comp: comp.idx,
-              isolated: false,
-              n: nodeMap.get(k)
-            });
-          });
-        });
-
-        const orbitRx = multiComps.length ? W * 0.34 : W * 0.28;
-        const orbitRy = multiComps.length ? H * 0.26 : H * 0.24;
-        singleComps.forEach((comp, si) => {
-          const k = comp.members[0];
-          const count = singleComps.length;
-          // Distribute singletons along balanced outer orbital arcs so a lone outlier never crushes clusters
-          const a = count === 1
-            ? -Math.PI / 5
-            : -Math.PI * 0.75 + (si / count) * Math.PI * 2;
-          const rx = count === 1 && multiComps.length ? W * 0.30 : orbitRx;
-          const ry = count === 1 && multiComps.length ? H * 0.22 : orbitRy;
-          pos.set(k, {
-            x: cx + Math.cos(a) * rx,
-            y: cy + Math.sin(a) * ry,
-            orbitAngle: a,
-            orbitRx: rx,
-            orbitRy: ry,
-            vx: 0,
-            vy: 0,
-            comp: comp.idx,
-            isolated: true,
-            n: nodeMap.get(k)
-          });
-        });
-
-        // Weighted force-directed physics solver (edge rest length = closeness, minSep >= 56px)
-        const pts = [...pos.values()];
-        const iterations = 200;
-        for (let iter = 0; iter < iterations; iter += 1) {
-          const t = 1 - iter / iterations;
-          const step = 0.06 + 0.34 * t;
-
-          for (let i = 0; i < pts.length; i += 1) {
-            pts[i].fx = 0;
-            pts[i].fy = 0;
-          }
-
-          // 1. Pairwise repulsion (minSep >= 56px; moderated between isolated and connected nodes)
-          for (let i = 0; i < pts.length; i += 1) {
-            const a = pts[i];
-            for (let j = i + 1; j < pts.length; j += 1) {
-              const b = pts[j];
-              let dx = b.x - a.x;
-              let dy = b.y - a.y;
-              let distSq = dx * dx + dy * dy;
-              if (distSq < 1) {
-                const ang = (_hashUnit(a.n.nodeKey) - _hashUnit(b.n.nodeKey)) * Math.PI * 2 + 0.37;
-                dx = Math.cos(ang);
-                dy = Math.sin(ang);
-                distSq = 1;
-              }
-              const dist = Math.sqrt(distSq);
-              const sameComp = a.comp === b.comp;
-              const mixedIso = a.isolated !== b.isolated;
-              const kRep = sameComp ? 2400 : (mixedIso ? 1800 : 3800);
-              let force = kRep / (distSq + (sameComp ? 360 : 540));
-              const minSep = sameComp ? 60 : (mixedIso ? 74 : 88);
-              if (dist < minSep) {
-                force += (minSep - dist) * 0.30;
-              }
-              const ux = dx / dist;
-              const uy = dy / dist;
-              a.fx -= ux * force;
-              a.fy -= uy * force;
-              b.fx += ux * force;
-              b.fy += uy * force;
-            }
-          }
-
-          // 2. Weighted spring attraction/push toward closeness rest length (preserves strongDist < weakDist)
-          for (let ei = 0; ei < layoutEdges.length; ei += 1) {
-            const e = layoutEdges[ei];
-            const a = pos.get(e.sourceKey);
-            const b = pos.get(e.targetKey);
-            if (!a || !b) continue;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const dist = Math.max(1, Math.hypot(dx, dy));
-            const target = _constellationRestLength(e);
-            const stiffness = e.implicit
-              ? 0.08
-              : (0.11 + (e.strength - 1) * 0.048);
-            const disp = dist - target;
-            const force = disp * stiffness;
-            const ux = dx / dist;
-            const uy = dy / dist;
-            a.fx += ux * force;
-            a.fy += uy * force;
-            b.fx -= ux * force;
-            b.fy -= uy * force;
-          }
-
-          // 3. Centering gravity (landscape-aware for clusters; balanced elliptical orbit tether for singletons)
-          for (let i = 0; i < pts.length; i += 1) {
-            const p = pts[i];
-            if (p.isolated && multiComps.length > 0) {
-              const targetX = cx + Math.cos(p.orbitAngle || 0) * (p.orbitRx || orbitRx);
-              const targetY = cy + Math.sin(p.orbitAngle || 0) * (p.orbitRy || orbitRy);
-              p.fx += (targetX - p.x) * 0.075;
-              p.fy += (targetY - p.y) * 0.075;
-            } else {
-              p.fx += (cx - p.x) * 0.015;
-              p.fy += (cy - p.y) * 0.024;
-            }
-          }
-
-          // 4. Integrate with damping
-          for (let i = 0; i < pts.length; i += 1) {
-            const p = pts[i];
-            p.vx = (p.vx + p.fx * step) * 0.72;
-            p.vy = (p.vy + p.fy * step) * 0.72;
-            const mag = Math.hypot(p.vx, p.vy);
-            const maxMove = 18 * t + 2;
-            if (mag > maxMove) {
-              p.vx = (p.vx / mag) * maxMove;
-              p.vy = (p.vy / mag) * maxMove;
-            }
-            p.x += p.vx;
-            p.y += p.vy;
-          }
-        }
-      }
-
-      // Post-simulation bounding-box normalization into [10%..88%] W and [14%..82%] H
-      // Uniform scaling strictly preserves relative edge distance ordering (strongDist < weakDist)
-      const ptsFit = [...pos.values()];
-      if (ptsFit.length > 0) {
-        const minTargetX = W * 0.10;
-        const maxTargetX = W * 0.88;
-        const minTargetY = H * 0.14;
-        const maxTargetY = H * 0.82;
-        const availW = maxTargetX - minTargetX;
-        const availH = maxTargetY - minTargetY;
-        const targetCx = (minTargetX + maxTargetX) / 2;
-        const targetCy = (minTargetY + maxTargetY) / 2;
-
-        if (ptsFit.length === 1) {
-          ptsFit[0].x = targetCx;
-          ptsFit[0].y = targetCy;
-        } else {
-          let minX = Infinity;
-          let maxX = -Infinity;
-          let minY = Infinity;
-          let maxY = -Infinity;
-          ptsFit.forEach((p) => {
-            if (p.x < minX) minX = p.x;
-            if (p.x > maxX) maxX = p.x;
-            if (p.y < minY) minY = p.y;
-            if (p.y > maxY) maxY = p.y;
-          });
-          const spanX = Math.max(1, maxX - minX);
-          const spanY = Math.max(1, maxY - minY);
-          const maxExpand = ptsFit.length <= 4 ? 1.25 : 1.55;
-          const scale = Math.min(maxExpand, availW / spanX, availH / spanY);
-          const midX = (minX + maxX) / 2;
-          const midY = (minY + maxY) / 2;
-          ptsFit.forEach((p) => {
-            p.x = Math.max(minTargetX, Math.min(maxTargetX, targetCx + (p.x - midX) * scale));
-            p.y = Math.max(minTargetY, Math.min(maxTargetY, targetCy + (p.y - midY) * scale));
-          });
-        }
-      }
-
-      // Build cluster halo metadata
-      if (isSemanticCluster) {
-        semanticGroups.forEach((grp, idx) => {
-          const members = grp.members.map((k) => pos.get(k)).filter(Boolean);
-          if (!members.length) return;
-          const meanX = members.reduce((s, p) => s + p.x, 0) / members.length;
-          const meanY = members.reduce((s, p) => s + p.y, 0) / members.length;
-          let maxRx = 48;
-          let maxRy = 40;
-          members.forEach((p) => {
-            maxRx = Math.max(maxRx, Math.abs(p.x - meanX) + 38);
-            maxRy = Math.max(maxRy, Math.abs(p.y - meanY) + 32);
-          });
-          grp._halo = { idx, cx: meanX, cy: meanY, rx: maxRx, ry: maxRy, label: `${grp.label} (${members.length})` };
-        });
-      }
-      pos._semanticHalos = isSemanticCluster
-        ? semanticGroups.map((g) => g._halo).filter(Boolean)
-        : null;
-    }
-
-    // Build cluster halo metadata for connected components of size >= 2 (cluster mode)
-    const clusters = isQuadrants
-      ? []
-      : (pos._semanticHalos || multiComps.map((comp, idx) => {
-        const members = comp.members.map((k) => pos.get(k)).filter(Boolean);
-        const meanX = members.reduce((s, p) => s + p.x, 0) / members.length;
-        const meanY = members.reduce((s, p) => s + p.y, 0) / members.length;
-        let maxRx = 42;
-        let maxRy = 36;
-        members.forEach((p) => {
-          maxRx = Math.max(maxRx, Math.abs(p.x - meanX) + 34);
-          maxRy = Math.max(maxRy, Math.abs(p.y - meanY) + 30);
-        });
-        const themeNode = members.find((p) => p.n.type === "theme");
-        return {
-          idx,
-          cx: meanX,
-          cy: meanY,
-          rx: maxRx,
-          ry: maxRy,
-          label: themeNode ? themeNode.n.label : "",
-          themeNodeKey: themeNode ? themeNode.n.nodeKey : ""
-        };
-      }));
-
-    // Track cluster halo theme keys so cluster halos never duplicate an inner visible theme label
-    const haloThemeKeys = new Set(clusters.map((cl) => cl.themeNodeKey).filter(Boolean));
-
-    // Precompute edge segments for edge-crossing penalty in greedy label placement
-    const edgeSegs = layoutEdges
-      .map((e) => {
-        const a = pos.get(e.sourceKey);
-        const b = pos.get(e.targetKey);
-        return a && b ? { x1: a.x, y1: a.y, x2: b.x, y2: b.y } : null;
+    const convergenceSweetSpots = activeCands
+      .map((c) => {
+        const mcda = Engine?.computeOpportunityMcda ? Engine.computeOpportunityMcda(c, sg, evs, state.validationBets, state.profile, state.buyers, state.experiments) : { personal_edge: 50, market_pull: 50, interest_fit: 50, confidence: 20 };
+        const ce = Engine?.evaluateSelfGraphConstraints ? Engine.evaluateSelfGraphConstraints(c, sg, state.profile) : { passes: true, advisories: [] };
+        const conv = Math.round((0.35 * mcda.market_pull + 0.35 * mcda.personal_edge + 0.30 * (mcda.interest_fit ?? 50)) * 10) / 10;
+        return { id: c.id, title: c.name, status: c.oppStatus || "exploring", convergenceScore: conv, market_pull: mcda.market_pull, personal_edge: mcda.personal_edge, interest_fit: mcda.interest_fit ?? 50, passesConstraints: ce.passes, antiGoalWarnings: (ce.advisories || []).map((a) => a.detail) };
       })
-      .filter(Boolean);
+      .sort((a, b) => b.convergenceScore - a.convergenceScore);
 
-    const segCrossesBox = (seg, box) => {
-      const minX = Math.min(seg.x1, seg.x2);
-      const maxX = Math.max(seg.x1, seg.x2);
-      const minY = Math.min(seg.y1, seg.y2);
-      const maxY = Math.max(seg.y1, seg.y2);
-      if (maxX < box.left || minX > box.right || maxY < box.top || minY > box.bottom) return false;
-      for (let t = 0.15; t <= 0.85; t += 0.175) {
-        const sx = seg.x1 + (seg.x2 - seg.x1) * t;
-        const sy = seg.y1 + (seg.y2 - seg.y1) * t;
-        if (sx >= box.left && sx <= box.right && sy >= box.top && sy <= box.bottom) return true;
-      }
-      return false;
-    };
-
-    const countEdgeCrossings = (box) => {
-      let hits = 0;
-      for (let i = 0; i < edgeSegs.length; i += 1) {
-        if (segCrossesBox(edgeSegs[i], box)) hits += 1;
-      }
-      return hits;
-    };
-
-    // Greedy 2D Label Collision Solver for visible node & #theme labels
-    const ptsAll = [...pos.values()];
-    const nodePriority = (p) => (p.n.type === "idea" ? 0 : (p.n.type === "thought" ? 1 : 2));
-    const orderedPts = ptsAll.toSorted(
-      (a, b) => nodePriority(a) - nodePriority(b)
-        || (b.n.degree || 0) - (a.n.degree || 0)
-        || String(a.n.nodeKey).localeCompare(String(b.n.nodeKey))
-    );
-    const nodeDots = ptsAll.map((p) => ({
-      key: p.n.nodeKey,
-      x: p.x,
-      y: p.y,
-      r: (p.n.type === "theme" ? 8 : _kgNodeRadius(p.n)) + 3
-    }));
-
-    const boxesOverlap = (a, b, pad = 3) => !(
-      a.right + pad <= b.left ||
-      a.left - pad >= b.right ||
-      a.bottom + pad <= b.top ||
-      a.top - pad >= b.bottom
-    );
-
-    const makeLabelBox = (x, y, w, h, anchor) => {
-      const left = anchor === "start" ? x : (anchor === "end" ? x - w : x - w / 2);
-      const right = left + w;
-      const top = y - 12;
-      const bottom = top + h;
-      return { left, right, top, bottom };
-    };
-
-    const clampCandidate = (cand, w, h) => {
-      let { x, y, anchor } = cand;
-      const minX = 8;
-      const maxX = W - 8;
-      const minY = 18;
-      const maxY = H - 10;
-      if (anchor === "start") {
-        x = Math.max(minX, Math.min(maxX - w, x));
-      } else if (anchor === "end") {
-        x = Math.max(minX + w, Math.min(maxX, x));
-      } else {
-        x = Math.max(minX + w / 2, Math.min(maxX - w / 2, x));
-      }
-      y = Math.max(minY, Math.min(maxY, y));
-      return { x, y, anchor, box: _makeKgLabelBox(x, y, w, h, anchor) };
-    };
-
-    const countDotOverlaps = (box, selfKey) => {
-      let hits = 0;
-      for (let i = 0; i < nodeDots.length; i += 1) {
-        const d = nodeDots[i];
-        if (d.key === selfKey) continue;
-        const dBox = { left: d.x - d.r, right: d.x + d.r, top: d.y - d.r, bottom: d.y + d.r };
-        if (boxesOverlap(box, dBox, 1)) hits += 1;
-      }
-      return hits;
-    };
-
-    const placedBoxes = [];
-    const labelMap = new Map();
-
-    orderedPts.forEach((p) => {
-      const isTheme = p.n.type === "theme";
-      const maxChars = isTheme ? 20 : 24;
-      const shortLbl = p.n.label.length > maxChars ? `${p.n.label.slice(0, maxChars - 1)}…` : p.n.label;
-      const w = Math.max(48, shortLbl.length * 6.4 + 12);
-      const h = 16;
-      const r = (isTheme ? 9 : _kgNodeRadius(p.n)) + 4;
-
-      const rawCandidates = [
-        { x: p.x, y: p.y + r + 11, anchor: "middle" },               // below
-        { x: p.x, y: p.y - r - 4, anchor: "middle" },                // above
-        { x: p.x + r + 4, y: p.y + 4, anchor: "start" },             // right
-        { x: p.x - r - 4, y: p.y + 4, anchor: "end" },               // left
-        { x: p.x + r + 2, y: p.y + r + 10, anchor: "start" },        // bottom-right
-        { x: p.x - r - 2, y: p.y + r + 10, anchor: "end" },          // bottom-left
-        { x: p.x + r + 2, y: p.y - r - 3, anchor: "start" },         // top-right
-        { x: p.x - r - 2, y: p.y - r - 3, anchor: "end" },           // top-left
-        { x: p.x, y: p.y + r + 27, anchor: "middle" },               // far below
-        { x: p.x, y: p.y - r - 20, anchor: "middle" },               // far above
-        { x: p.x + r + 18, y: p.y + 4, anchor: "start" },            // far right
-        { x: p.x - r - 18, y: p.y + 4, anchor: "end" }               // far left
-      ];
-
-      if (isTheme) {
-        // Defer #theme labels until hover/focus or zoom-in (matches Guided Tour Step 4 & prevents #saas halo duplication)
-        const themeCand = clampCandidate(rawCandidates[0], w, h);
-        labelMap.set(p.n.nodeKey, {
-          key: p.n.nodeKey,
-          shortLbl,
-          w,
-          h,
-          x: themeCand.x,
-          y: themeCand.y,
-          anchor: themeCand.anchor,
-          box: themeCand.box,
-          deferred: true,
-          ownedByHalo: haloThemeKeys.has(p.n.nodeKey)
-        });
-        return;
-      }
-
-      let best = null;
-      let bestScore = Infinity;
-      for (let ci = 0; ci < rawCandidates.length; ci += 1) {
-        const cand = clampCandidate(rawCandidates[ci], w, h);
-        let collides = false;
-        for (let bi = 0; bi < placedBoxes.length; bi += 1) {
-          if (boxesOverlap(cand.box, placedBoxes[bi], 3)) {
-            collides = true;
-            break;
-          }
-        }
-        if (collides) continue;
-        const dotHits = countDotOverlaps(cand.box, p.n.nodeKey);
-        const edgeHits = countEdgeCrossings(cand.box);
-        const score = dotHits * 10 + edgeHits * 2 + ci * 0.25;
-        if (score < bestScore) {
-          best = cand;
-          bestScore = score;
-          if (dotHits === 0 && edgeHits === 0) break;
-        }
-      }
-
-      if (best) {
-        placedBoxes.push(best.box);
-        labelMap.set(p.n.nodeKey, {
-          key: p.n.nodeKey,
-          shortLbl,
-          w,
-          h,
-          x: best.x,
-          y: best.y,
-          anchor: best.anchor,
-          box: best.box,
-          deferred: false
-        });
-      } else {
-        const fallback = clampCandidate(rawCandidates[0], w, h);
-        labelMap.set(p.n.nodeKey, {
-          key: p.n.nodeKey,
-          shortLbl,
-          w,
-          h,
-          x: fallback.x,
-          y: fallback.y,
-          anchor: fallback.anchor,
-          box: fallback.box,
-          deferred: true
-        });
-      }
+    const catMap = new Map();
+    evs.filter((e) => e.confidence !== "Verified" && Number(e.riskWeight || 3) >= 4).forEach((e) => {
+      const rawIds = Array.isArray(e.opportunityIds) && e.opportunityIds.length
+        ? e.opportunityIds
+        : (e.opportunityId ? [e.opportunityId] : []);
+      const linkedActiveIds = rawIds.filter((oid) => activeCandIds.has(oid));
+      if (!linkedActiveIds.length) return;
+      if (!catMap.has(e.category)) catMap.set(e.category, { category: e.category, gapCount: 0, contradictions: 0, ideaIds: [] });
+      const b = catMap.get(e.category);
+      b.gapCount += 1;
+      if (e.confidence === "Contradicted") b.contradictions += 1;
+      linkedActiveIds.forEach((oid) => {
+        if (!b.ideaIds.includes(oid)) b.ideaIds.push(oid);
+      });
     });
 
-    // Place cluster halo labels without colliding against visible node labels
-    clusters.forEach((cl) => {
-      if (!cl.label) return;
-      const w = Math.max(48, cl.label.length * 6.4 + 12);
-      const h = 16;
-      const haloCandidates = [
-        { x: cl.cx, y: cl.cy - cl.ry + 13, anchor: "middle" },
-        { x: cl.cx, y: cl.cy - cl.ry - 4, anchor: "middle" },
-        { x: cl.cx, y: cl.cy + cl.ry + 14, anchor: "middle" }
-      ];
-      let placed = null;
-      for (let i = 0; i < haloCandidates.length; i += 1) {
-        const cand = clampCandidate(haloCandidates[i], w, h);
-        let collides = false;
-        for (let bi = 0; bi < placedBoxes.length; bi += 1) {
-          if (boxesOverlap(cand.box, placedBoxes[bi], 3)) {
-            collides = true;
-            break;
-          }
+    const sharedLeverage = [];
+    [
+      ["interest", sg.interests || []],
+      ["skill", sg.verifiableSkills || []],
+      ["asset", sg.ownedAssets || []],
+      ["network", sg.socialAgency || []]
+    ].forEach(([tp, pool]) => {
+      pool.forEach((item) => {
+        const lbl = typeof item === "object" ? (item.name || item.network || "") : String(item || "");
+        const toks = lbl.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+        const filteredToks = toks.filter((w) => !["and", "the", "for", "with"].includes(w));
+        if (!filteredToks.length) return;
+        const matched = activeCands
+          .filter((c) => {
+            const hay = `${c.name || ""} ${c.whatItIs || ""} ${(c.leverageTags || []).join(" ")}`.toLowerCase();
+            return filteredToks.some((t) => hay.includes(t));
+          })
+          .map((c) => c.id);
+        if (matched.length >= 2) {
+          sharedLeverage.push({ type: tp, label: lbl, ideaIds: matched, count: matched.length });
         }
-        if (!collides) {
-          placed = cand;
-          break;
-        }
-      }
-      if (placed) {
-        placedBoxes.push(placed.box);
-        cl.lblX = placed.x;
-        cl.lblY = placed.y;
-        cl.labelDeferred = false;
-      } else {
-        const fb = clampCandidate(haloCandidates[0], w, h);
-        cl.lblX = fb.x;
-        cl.lblY = fb.y;
-        cl.labelDeferred = true;
-      }
+      });
     });
 
-    return { pos, layoutEdges, clusters, labelMap, plotBounds: { plotLeft, plotRight, plotTop, plotBot, plotW, plotH } };
+    const resGraph = ctx.resourceGraph || null;
+    const circuitEvaluations = Engine && typeof Engine.evaluateAllCircuits === "function"
+      ? Engine.evaluateAllCircuits({
+          candidates: cands,
+          entities: state.entities || [],
+          resources: state.resources || [],
+          equivalenceClasses: state.equivalenceClasses || [],
+          stageAssignments: state.stageAssignments || [],
+          circuitFlows: state.circuitFlows || [],
+          profile: state.profile || {},
+          selfGraph: sg,
+          meta: ctx.meta || {}
+        })
+      : {};
+
+    return {
+      recurringThemes,
+      convergenceSweetSpots,
+      sharedLeverage,
+      blindSpotPatterns: [...catMap.values()],
+      resourceIntelligence: resGraph,
+      circuitFlows: state.circuitFlows || [],
+      canvasLayouts: _normalizeCanvasLayoutsList(state.canvasLayouts),
+      circuitEvaluations,
+      graph: { nodes: [], edges: [] }
+    };
   }
 
-  function _renderConstellationLegendHtml() {
-    const colorScales = {
-      type: [
-        { col: "var(--cyan)", lbl: "Idea (Fits)" },
-        { col: "var(--muted)", lbl: "Idea (Over Limit)" },
-        { col: "var(--amber)", lbl: "Thought" },
-        { col: "var(--emerald)", lbl: "Theme" },
-        { col: "var(--crimson)", lbl: "Killed" }
-      ],
-      feasibility: [
-        { col: "var(--emerald)", lbl: "Feasible" },
-        { col: "var(--amber)", lbl: "Advisory / Thought" },
-        { col: "var(--crimson)", lbl: "Over Limit / Killed" },
-        { col: "var(--cyan)", lbl: "Theme" }
-      ],
-      confidence: [
-        { col: "var(--emerald)", lbl: "≥65% Verified" },
-        { col: "var(--cyan)", lbl: "40–64%" },
-        { col: "var(--amber)", lbl: "20–39%" },
-        { col: "var(--crimson)", lbl: "<20% Unknown" }
-      ],
-      interest_fit: [
-        { col: "var(--emerald)", lbl: "≥72% High" },
-        { col: "var(--amber)", lbl: "48–71% Mid" },
-        { col: "var(--muted)", lbl: "<48% Low" }
-      ]
+  function _fallbackBuildCanvasModel(ctx, pat, uiState) {
+    const state = ctx.state || {};
+    const cands = state.candidates || [];
+    const thoughts = (state.thoughts || []).filter((t) => t.status !== "archived");
+    const entities = state.entities || [];
+    const resources = state.resources || [];
+    const eqClasses = state.equivalenceClasses || [];
+    const explicitFlows = state.circuitFlows || pat?.circuitFlows || [];
+    const mode = uiState.mode || "circuit";
+    const nodes = [
+      ...cands.map((c) => ({
+        nodeKey: `idea:${c.id}`,
+        type: "idea",
+        id: c.id,
+        label: c.name || c.id,
+        shortLabel: (c.name || c.id).slice(0, 24),
+        status: _isKilledOpp(c) ? "killed" : (c.oppStatus || "exploring"),
+        verdict: pat?.circuitEvaluations?.[c.id]?.verdict || "",
+        x: 420,
+        y: 220,
+        degree: 0
+      })),
+      ...thoughts.map((t) => ({
+        nodeKey: `thought:${t.id}`,
+        type: "thought",
+        id: t.id,
+        label: t.title || t.id,
+        shortLabel: (t.title || t.id).slice(0, 24),
+        status: t.status || "raw",
+        x: 160,
+        y: 140,
+        degree: 0
+      })),
+      ...entities.map((e) => ({
+        nodeKey: `entity:${e.id}`,
+        type: "entity",
+        id: e.id,
+        label: e.name || e.id,
+        shortLabel: (e.name || e.id).slice(0, 24),
+        status: e.status || "Active",
+        x: 160,
+        y: 280,
+        degree: 0
+      })),
+      ...resources.map((r) => ({
+        nodeKey: `resource:${r.id}`,
+        type: "resource",
+        id: r.id,
+        label: r.name || r.id,
+        shortLabel: (r.name || r.id).slice(0, 24),
+        status: r.status || "Standalone",
+        x: 160,
+        y: 360,
+        degree: 0
+      })),
+      ...eqClasses.map((ec) => ({
+        nodeKey: `equivalence_class:${ec.id}`,
+        type: "equivalence_class",
+        id: ec.id,
+        label: ec.name || ec.id,
+        shortLabel: (ec.name || ec.id).slice(0, 24),
+        status: (ec.members || []).length <= 1 ? "SPOF" : "Redundant",
+        x: 280,
+        y: 220,
+        degree: 0
+      }))
+    ];
+    const edges = explicitFlows.map((cf) => ({
+      id: cf.id,
+      ideaId: cf.ideaId,
+      sourceKey: `${cf.fromNodeType}:${cf.fromNodeId}`,
+      targetKey: `${cf.toNodeType}:${cf.toNodeId}`,
+      flowType: cf.flowType || "material",
+      relation: cf.flowType || "material",
+      stage: _normStage(cf.stage, "pilot"),
+      label: cf.label || _humanizeLabel(cf.flowType || "material"),
+      isCircuitFlow: true,
+      isInferred: false
+    }));
+    const firstActive = cands.find((c) => !_isKilledOpp(c)) || cands[0];
+    return {
+      mode,
+      focusIdeaId: uiState.focusIdeaId || firstActive?.id || "",
+      viewKey: mode === "focus" && (uiState.focusIdeaId || firstActive?.id) ? `focus:${uiState.focusIdeaId || firstActive?.id}` : mode,
+      nodes,
+      edges,
+      compounds: [],
+      quadrantBounds: { xAxis: uiState.xAxis || "personal_edge", yAxis: uiState.yAxis || "market_pull" },
+      circuitVerdictByIdea: pat?.circuitEvaluations || {},
+      metrics: { nodeCount: nodes.length, edgeCount: edges.length, compoundCount: 0, closedCount: 0, fragileCount: 0, stalledCount: 0, openCount: 0, pinnedCount: 0, explicitFlowCount: explicitFlows.length }
     };
-    const scaleItems = colorScales[patternUiState.colorBy] || colorScales.type;
-    const scaleTitle = {
-      type: "Color: Type",
-      feasibility: "Color: Feasibility",
-      confidence: "Color: Confidence",
-      interest_fit: "Color: Interest"
-    }[patternUiState.colorBy] || "Color";
+  }
 
+  function _fallbackMountCanvas(stageEl, model) {
+    if (!stageEl || !model) return null;
+    stageEl.setAttribute("data-kg-mode", model.mode);
+    stageEl.setAttribute("data-kg-node-count", String(model.nodes.length));
+    stageEl.setAttribute("data-kg-edge-count", String(model.edges.length));
+    const cyHost = stageEl.querySelector("#kgCyContainer");
+    if (cyHost) {
+      cyHost.setAttribute("data-kg-mode", model.mode);
+      cyHost.setAttribute("data-kg-node-count", String(model.nodes.length));
+      cyHost.setAttribute("data-kg-edge-count", String(model.edges.length));
+    }
+    const overlaySlot = stageEl.querySelector(".kg-canvas-overlays");
+    if (overlaySlot) {
+      overlaySlot.innerHTML = model.mode === "quadrants" ? `
+        <div class="kg-quad-backdrop" aria-hidden="true">
+          <div class="kg-quad-zone kg-quad-zone-amber"><span class="kg-quad-lbl kg-quad-amber">HIGH PULL · BUILD EDGE</span></div>
+          <div class="kg-quad-zone kg-quad-zone-sweet"><span class="kg-quad-lbl kg-quad-sweet">FEASIBLE SWEET SPOT</span></div>
+          <div class="kg-quad-zone kg-quad-zone-low"><span class="kg-quad-lbl kg-quad-low">LOW FEASIBILITY / DEFER</span></div>
+          <div class="kg-quad-zone kg-quad-zone-cyan"><span class="kg-quad-lbl kg-quad-cyan">HIGH EDGE · VALIDATE PULL</span></div>
+        </div>` : "";
+    }
+    const mirrorHost = stageEl.querySelector(".kg-semantic-mirror");
+    if (mirrorHost) {
+      mirrorHost.innerHTML = (model.nodes || []).map((n) => `
+        <div class="kg-node" data-kg-key="${_esc(null, n.nodeKey)}" data-kg-type="${_esc(null, n.type)}" data-kg-id="${_esc(null, n.id)}" data-kg-x="${Number(n.x || 0).toFixed(1)}" data-kg-y="${Number(n.y || 0).toFixed(1)}" data-kg-label="${_esc(null, n.label)}">${_esc(null, n.shortLabel)}</div>
+      `).join("");
+    }
+    return { setZoom: () => 1, zoomIn: () => 1, zoomOut: () => 1, resetZoom: () => 1, searchHighlight: () => {} };
+  }
+
+  function _renderCircuitLegendHtml() {
     return `
-      <div class="kg-hud-legend" aria-label="Graph legend">
+      <div class="kg-hud-legend" aria-label="Circuit graph legend">
         <div class="kg-legend-row">
-          <span class="kg-legend-title">Shapes</span>
-          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--cyan)" /></svg>Idea</span>
-          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><polygon points="6,1 11,6 6,11 1,6" fill="var(--amber)" /></svg>Thought</span>
-          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><polygon points="6,1 7.6,4.4 11,6 7.6,7.6 6,11 4.4,7.6 1,6 4.4,4.4" fill="var(--emerald)" /></svg>Theme</span>
-          <span class="kg-leg-item"><svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--crimson)" stroke-width="1.4" stroke-dasharray="2 1.5" /></svg>Over Limit</span>
+          <span class="kg-legend-title">Verdicts</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-closed-profitable)"></span>Closed · Profitable</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-closed-fragile)"></span>Closed · Fragile</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-cash-stalled)"></span>Cash Stalled / No Supply</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-open-demand)"></span>Open · No Demand</span>
         </div>
         <div class="kg-legend-row">
-          <span class="kg-legend-title">${scaleTitle}</span>
-          ${scaleItems.map((it) => `<span class="kg-leg-item"><span class="kg-leg-swatch" style="background:${it.col}"></span>${it.lbl}</span>`).join("")}
-        </div>
-        <div class="kg-legend-row">
-          <span class="kg-legend-title">Edges</span>
-          <span class="kg-leg-item"><svg width="18" height="8" viewBox="0 0 18 8"><line x1="1" y1="4" x2="17" y2="4" stroke="var(--cyan)" stroke-width="2" /></svg>Shorter = Closer</span>
-          <span class="kg-leg-item"><svg width="18" height="8" viewBox="0 0 18 8"><line x1="1" y1="4" x2="17" y2="4" stroke="var(--emerald)" stroke-width="1.3" stroke-dasharray="2 3" /></svg>Shared Theme</span>
-          <span class="kg-leg-item"><svg width="18" height="8" viewBox="0 0 18 8"><line x1="1" y1="4" x2="17" y2="4" stroke="var(--crimson)" stroke-width="1.6" stroke-dasharray="4 3" /></svg>Conflict</span>
+          <span class="kg-legend-title">Flows</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--flow-material)"></span>Material</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--flow-agency)"></span>Agency</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--flow-data)"></span>Data</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--flow-capital)"></span>Capital</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--flow-revenue)"></span>Revenue</span>
         </div>
       </div>
     `;
   }
 
-  function _renderConstellationSvg(ctx, graph, pat) {
-    const { nodes, edges } = _filterConstellationGraph(graph);
-    if (!nodes.length) {
-      return `<div class="mono-dim" style="padding:28px;text-align:center">Add thoughts or ideas to see your interlinked Constellation Graph.</div>`;
-    }
-    const isQuadrants = patternUiState.layoutMode === "quadrants";
-    const W = 960;
-    const H = 560;
-    const { pos, layoutEdges, clusters, labelMap, plotBounds } = _buildConstellationLayout(ctx, nodes, edges, pat, W, H);
+  function _findNodeInModelOrState(ctx, model, nodeKey) {
+    if (!nodeKey) return null;
+    const fromModel = (model?.nodes || []).find((n) => n.nodeKey === nodeKey);
+    if (fromModel) return fromModel;
+    const idx = nodeKey.indexOf(":");
+    if (idx <= 0) return null;
+    const type = nodeKey.slice(0, idx);
+    const id = nodeKey.slice(idx + 1);
+    return { nodeKey, type, id, label: _resolveItemTitle(ctx, type, id), shortLabel: _resolveItemTitle(ctx, type, id) };
+  }
 
-    // Subtle deterministic background starfield
-    const starDots = Array.from({ length: 38 }, (_, i) => {
-      const sx = Math.round((_hashUnit(`sx-${i}`) * (W - 24) + 12) * 10) / 10;
-      const sy = Math.round((_hashUnit(`sy-${i}`) * (H - 24) + 12) * 10) / 10;
-      const sr = (0.7 + _hashUnit(`sr-${i}`) * 0.9).toFixed(1);
-      const op = (0.09 + _hashUnit(`so-${i}`) * 0.20).toFixed(2);
-      return `<circle cx="${sx}" cy="${sy}" r="${sr}" fill="var(--ink)" opacity="${op}" class="kg-star-dot" />`;
-    }).join("");
-
-    // Spatial reference grid (pans & zooms with the viewport)
-    const spatialGridSvg = isQuadrants ? "" : `
-      <g class="kg-spatial-grid" aria-hidden="true">
-        <rect x="-1200" y="-1200" width="3400" height="3000" fill="url(#kgSpatialGrid)" />
-        <line x1="${W / 2}" y1="-1200" x2="${W / 2}" y2="1800" stroke="var(--border)" stroke-opacity="0.45" stroke-dasharray="4 6" />
-        <line x1="-1200" y1="${H / 2}" x2="2200" y2="${H / 2}" stroke="var(--border)" stroke-opacity="0.45" stroke-dasharray="4 6" />
-      </g>
-    `;
-
-    // Feasibility Quadrants backdrop + coordinate grid (when in Quadrants mode)
-    let quadrantsSvg = "";
-    if (isQuadrants) {
-      const { plotLeft, plotRight, plotTop, plotBot, plotW, plotH } = plotBounds;
-      const midX = plotLeft + plotW / 2;
-      const midY = plotTop + plotH / 2;
-      const xMeta = KG_METRICS[patternUiState.xAxis] || KG_METRICS.personal_edge;
-      const yMeta = KG_METRICS[patternUiState.yAxis] || KG_METRICS.market_pull;
-      const majorTicks = [0, 25, 50, 75, 100];
-      const minorTicks = [12.5, 37.5, 62.5, 87.5];
-      const gridLinesSvg = [
-        ...minorTicks.map((tk) => {
-          const tx = (plotLeft + (tk / 100) * plotW).toFixed(1);
-          const ty = (plotBot - (tk / 100) * plotH).toFixed(1);
-          return `
-            <line x1="${tx}" y1="${plotTop}" x2="${tx}" y2="${plotBot}" stroke="var(--border)" stroke-opacity="0.32" stroke-width="0.75" />
-            <line x1="${plotLeft}" y1="${ty}" x2="${plotRight}" y2="${ty}" stroke="var(--border)" stroke-opacity="0.32" stroke-width="0.75" />
-          `;
-        }),
-        ...majorTicks.filter((tk) => tk > 0 && tk < 100 && tk !== 50).map((tk) => {
-          const tx = (plotLeft + (tk / 100) * plotW).toFixed(1);
-          const ty = (plotBot - (tk / 100) * plotH).toFixed(1);
-          return `
-            <line x1="${tx}" y1="${plotTop}" x2="${tx}" y2="${plotBot}" stroke="var(--border)" stroke-opacity="0.65" stroke-width="1" />
-            <line x1="${plotLeft}" y1="${ty}" x2="${plotRight}" y2="${ty}" stroke="var(--border)" stroke-opacity="0.65" stroke-width="1" />
-          `;
-        })
-      ].join("");
-
-      quadrantsSvg = `
-        <g class="kg-quadrants" aria-hidden="true">
-          <rect x="${midX}" y="${plotTop}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--emerald)" fill-opacity="0.065" />
-          <rect x="${plotLeft}" y="${plotTop}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--amber)" fill-opacity="0.045" />
-          <rect x="${midX}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--cyan)" fill-opacity="0.045" />
-          <rect x="${plotLeft}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--crimson)" fill-opacity="0.04" />
-
-          ${gridLinesSvg}
-          <rect x="${plotLeft}" y="${plotTop}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border-strong)" stroke-width="1" />
-          <line x1="${midX}" y1="${plotTop}" x2="${midX}" y2="${plotBot}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="4 4" />
-          <line x1="${plotLeft}" y1="${midY}" x2="${plotRight}" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="4 4" />
-
-          <text x="${plotRight - 10}" y="${plotTop + 18}" text-anchor="end" class="kg-quad-lbl kg-quad-sweet">FEASIBLE SWEET SPOT</text>
-          <text x="${plotLeft + 10}" y="${plotTop + 18}" text-anchor="start" class="kg-quad-lbl kg-quad-amber">HIGH ${yMeta.short.toUpperCase()} · BUILD ${xMeta.short.toUpperCase()}</text>
-          <text x="${plotRight - 10}" y="${plotBot - 10}" text-anchor="end" class="kg-quad-lbl kg-quad-cyan">HIGH ${xMeta.short.toUpperCase()} · VALIDATE ${yMeta.short.toUpperCase()}</text>
-          <text x="${plotLeft + 10}" y="${plotBot - 10}" text-anchor="start" class="kg-quad-lbl kg-quad-low">LOW FEASIBILITY / DEFER</text>
-
-          ${majorTicks.map((tk) => {
-            const tx = plotLeft + (tk / 100) * plotW;
-            const ty = plotBot - (tk / 100) * plotH;
-            return `
-              <text x="${tx.toFixed(1)}" y="${(plotBot + 15).toFixed(1)}" text-anchor="middle" class="kg-axis-tick">${tk}</text>
-              <text x="${(plotLeft - 8).toFixed(1)}" y="${(ty + 3.5).toFixed(1)}" text-anchor="end" class="kg-axis-tick">${tk}</text>
-            `;
-          }).join("")}
-
-          <text x="${midX}" y="${(plotBot + 31).toFixed(1)}" text-anchor="middle" class="kg-axis-title">${_esc(ctx, xMeta.label.toUpperCase())} →</text>
-          <text x="18" y="${midY}" text-anchor="middle" transform="rotate(-90 18 ${midY})" class="kg-axis-title">${_esc(ctx, yMeta.label.toUpperCase())} →</text>
-        </g>
+  function _renderFloatingPillBarHtml(ctx, model) {
+    const keys = patternUiState.selectedNodeKeys || [];
+    if (!keys.length) return "";
+    if (keys.length >= 2) {
+      return `
+        <span class="kg-pill-selection-lbl">${keys.length} nodes selected</span>
+        <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="derive-from-selection">${_ico("layers", 12)} Derive Idea Circuit from Selection</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="group-swap-pool">${_ico("swap", 12)} Group into Swap Pool</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate-subgraph">${_ico("sparkle", 12)} Investigate Subgraph</button>
+        <button type="button" class="icon-close mono" data-kg-act="clear-selection" aria-label="Clear selection">${_ico("x", 12)}</button>
       `;
     }
-
-    // Soft cluster nebula halos (cluster mode)
-    const haloPalette = ["var(--cyan)", "var(--emerald)", "var(--amber)", "var(--violet)"];
-    const clusterHalosSvg = clusters.map((cl, i) => {
-      const col = haloPalette[i % haloPalette.length];
-      const clX = (cl.lblX ?? cl.cx).toFixed(1);
-      const clY = (cl.lblY ?? (cl.cy - cl.ry + 13)).toFixed(1);
-      return `
-        <g class="kg-cluster-halo">
-          <ellipse cx="${cl.cx.toFixed(1)}" cy="${cl.cy.toFixed(1)}" rx="${cl.rx.toFixed(1)}" ry="${cl.ry.toFixed(1)}"
-            fill="${col}" fill-opacity="0.05" stroke="${col}" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="3 5" />
-          ${cl.label ? `<text x="${clX}" y="${clY}" text-anchor="middle" class="kg-cluster-lbl ${cl.labelDeferred ? "kg-lbl-deferred" : ""}">${_esc(ctx, cl.label)}</text>` : ""}
-        </g>
+    const node = _findNodeInModelOrState(ctx, model, keys[0]);
+    if (!node) return "";
+    const lbl = node.shortLabel || node.label || node.id;
+    let btns = "";
+    if (node.type === "idea") {
+      btns = `
+        <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="open-circuit">${_ico("compass", 12)} Open Circuit</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="use-sub-idea">${_ico("layers", 12)} Use as Sub-Idea</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="derive-idea">${_ico("arrow-right", 12)} Derive Downstream Idea</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate Open Wire</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="add-thought">${_ico("plus", 12)} Thought</button>
       `;
-    }).join("");
-
-    // Edges: length encodes closeness, width & opacity reinforce strength
-    const svgEdges = layoutEdges.map((e, ei) => {
-      const a = pos.get(e.sourceKey);
-      const b = pos.get(e.targetKey);
-      if (!a || !b) return "";
-      const col = e.implicit ? "var(--emerald)" : (REL_COLORS[e.relation] || "var(--cyan)");
-      const tip = e.implicit
-        ? `${e.note || "Shared theme"} (affinity ${e.strength}/5)`
-        : `${_humanizeLabel(e.relation)} · closeness ${e.strength}/5${e.note ? ` — ${e.note}` : ""}`;
-      const dash = e.relation === "conflicts_with"
-        ? 'stroke-dasharray="5 4"'
-        : (e.implicit ? 'stroke-dasharray="2 4"' : "");
-      const sw = e.implicit ? 1.15 : Math.max(1.2, 0.8 + e.strength * 0.55);
-      const op = e.implicit ? 0.30 : (0.36 + e.strength * 0.11).toFixed(2);
-
-      let pathD = "";
-      let mx = (a.x + b.x) / 2;
-      let my = (a.y + b.y) / 2;
-      if (e.parallelIdx > 0 || e.relation === "conflicts_with") {
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const len = Math.max(1, Math.hypot(dx, dy));
-        const bend = (e.parallelIdx > 0 ? 22 * e.parallelIdx : 18) * (ei % 2 === 0 ? 1 : -1);
-        const cxCtrl = mx - (dy / len) * bend;
-        const cyCtrl = my + (dx / len) * bend;
-        pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cxCtrl.toFixed(1)} ${cyCtrl.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-        mx = 0.25 * a.x + 0.5 * cxCtrl + 0.25 * b.x;
-        my = 0.25 * a.y + 0.5 * cyCtrl + 0.25 * b.y;
-      } else {
-        pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-      }
-      const lblText = e.implicit ? (e.note || "Shared theme") : `${_humanizeLabel(e.relation)} (${e.strength}/5)`;
-
-      return `
-        <g class="kg-edge ${e.implicit ? "is-implicit" : ""}" data-kg-src="${_esc(ctx, e.sourceKey)}" data-kg-tgt="${_esc(ctx, e.targetKey)}" data-kg-strength="${e.strength}">
-          <title>${_esc(ctx, tip)}</title>
-          <path class="kg-edge-hit" d="${pathD}" fill="none" stroke="transparent" stroke-width="12" />
-          <path class="kg-edge-line" d="${pathD}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-opacity="${op}" ${dash} />
-          <text x="${mx.toFixed(1)}" y="${(my - 5).toFixed(1)}" text-anchor="middle" class="kg-edge-lbl">${_esc(ctx, lblText)}</text>
-        </g>
+    } else if (node.type === "thought") {
+      btns = `
+        <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="promote-thought">${_ico("arrow-right", 12)} Promote to Idea</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="attach-resource">${_ico("link", 12)} Attach to Resource</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate</button>
       `;
-    }).join("");
-
-    // Nodes: Ideas (circles), Thoughts (diamonds), Shared Themes (4-point stars)
-    const svgNodes = [...pos.values()].map(({ x, y, n }) => {
-      const isThought = n.type === "thought";
-      const isTheme = n.type === "theme";
-      const isDead = n.status === "killed";
-      const deg = n.degree || 0;
-      const m = n.metrics || {};
-      const fill = _kgNodeColor(n);
-      const rNode = _kgNodeRadius(n);
-      const lbl = labelMap.get(n.nodeKey) || { shortLbl: n.label, x, y: y + 20 };
-
-      const feasRing = (n.type === "idea" && !isDead && n.passesConstraints === false)
-        ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(rNode + 4.5).toFixed(1)}" fill="none" stroke="var(--crimson)" stroke-opacity="0.72" stroke-width="1.3" stroke-dasharray="3 2" class="kg-node-halo" />`
-        : ((!isDead && deg >= 2)
-          ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(isTheme ? 12 : rNode + 5.5).toFixed(1)}" fill="${fill}" fill-opacity="0.14" stroke="${fill}" stroke-opacity="0.32" stroke-width="1" class="kg-node-halo" />`
-          : "");
-
-      let shape = "";
-      if (isTheme) {
-        const R = 7.5;
-        const rIn = 3;
-        const ptsStar = [
-          [x, y - R], [x + rIn, y - rIn], [x + R, y], [x + rIn, y + rIn],
-          [x, y + R], [x - rIn, y + rIn], [x - R, y], [x - rIn, y - rIn]
-        ].map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
-        shape = `<polygon points="${ptsStar}" fill="${fill}" fill-opacity="0.88" stroke="var(--bg)" stroke-width="1.5" />`;
-      } else if (n.type === "entity") {
-        // First-party Participant node: Hexagon
-        const R = Math.max(7.5, rNode * 0.96);
-        const hexPts = Array.from({ length: 6 }, (_, idx) => {
-          const ang = (Math.PI / 3) * idx - Math.PI / 6;
-          return `${(x + R * Math.cos(ang)).toFixed(1)},${(y + R * Math.sin(ang)).toFixed(1)}`;
-        }).join(" ");
-        shape = `<polygon points="${hexPts}" fill="${fill}" fill-opacity="0.92" stroke="var(--bg)" stroke-width="1.8" />`;
-      } else if (n.type === "resource") {
-        // First-party Physical/Financial/Digital Asset node: Rounded Square
-        const sz = Math.max(12, rNode * 1.55);
-        shape = `<rect x="${(x - sz / 2).toFixed(1)}" y="${(y - sz / 2).toFixed(1)}" width="${sz.toFixed(1)}" height="${sz.toFixed(1)}" rx="3.2" fill="${fill}" fill-opacity="0.90" stroke="var(--bg)" stroke-width="1.8" />`;
-      } else if (isThought) {
-        shape = `<polygon points="${x.toFixed(1)},${(y - rNode).toFixed(1)} ${(x + rNode).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + rNode).toFixed(1)} ${(x - rNode).toFixed(1)},${y.toFixed(1)}" fill="${fill}" stroke="var(--bg)" stroke-width="2" />`;
-      } else {
-        shape = `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rNode.toFixed(1)}" fill="${fill}" fill-opacity="${isDead ? 0.55 : 0.92}" stroke="var(--bg)" stroke-width="2" />`;
-      }
-
-      const feasLabel = isDead ? "Killed" : (n.passesConstraints === false ? "Over Limit" : "Feasible");
-      const metaSummary = n.type === "idea"
-        ? `${feasLabel} · Pull ${m.market_pull ?? 50} · Edge ${m.personal_edge ?? 50} · Interest ${m.interest_fit ?? 50} · Conf ${m.confidence ?? 25}% · ${deg} links`
-        : `${_humanizeLabel(n.type)} (${_humanizeLabel(n.status)}) · Interest ${m.interest_fit ?? 50} · ${deg} links`;
-
-      const pillBox = lbl.box || _makeKgLabelBox(lbl.x, lbl.y, lbl.w || Math.max(48, String(lbl.shortLbl || "").length * 6.4 + 12), lbl.h || 16, lbl.anchor || "middle");
-      const showNodeLbl = !(isTheme && lbl.ownedByHalo && patternUiState.layout === "cluster");
-      const lblPillSvg = showNodeLbl
-        ? `<rect x="${(pillBox.left - 2).toFixed(1)}" y="${(pillBox.top + 1).toFixed(1)}" width="${(pillBox.right - pillBox.left + 4).toFixed(1)}" height="${(pillBox.bottom - pillBox.top).toFixed(1)}" rx="4" class="kg-lbl-pill ${lbl.deferred ? "kg-lbl-deferred" : ""}" />`
-        : "";
-
-      return `
-        <g class="kg-node ${isTheme ? "is-theme-node" : ""}" tabindex="0" data-kg-key="${_esc(ctx, n.nodeKey)}" data-kg-type="${_esc(ctx, n.type)}" data-kg-id="${_esc(ctx, n.id)}" data-kg-x="${x.toFixed(1)}" data-kg-y="${y.toFixed(1)}" data-kg-label="${_esc(ctx, n.label)}" data-kg-meta="${_esc(ctx, metaSummary)}">
-          <title>${_esc(ctx, n.label)} — ${_esc(ctx, metaSummary)}</title>
-          ${feasRing}
-          ${shape}
-          ${lblPillSvg}
-          ${showNodeLbl ? `<text x="${lbl.x.toFixed(1)}" y="${lbl.y.toFixed(1)}" text-anchor="${lbl.anchor || "middle"}" class="kg-node-lbl ${isTheme ? "kg-theme-lbl" : ""} ${lbl.deferred ? "kg-lbl-deferred" : ""}">${_esc(ctx, lbl.shortLbl)}</text>` : ""}
-        </g>
+    } else {
+      btns = `
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="add-thought">${_ico("plus", 12)} Thought</button>
+        <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="derive-idea">${_ico("lightbulb", 12)} Derive Idea</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="wire-flow">${_ico("arrow-right", 12)} Wire Flow -&gt;</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="swap-equiv">${_ico("swap", 12)} Swap Equivalent</button>
       `;
-    }).join("");
-
-    const vpTransform = `translate(${patternUiState.panX.toFixed(1)}, ${patternUiState.panY.toFixed(1)}) scale(${patternUiState.zoom.toFixed(3)})`;
+    }
     return `
-      <svg class="kg-svg ${patternUiState.zoom >= 1.35 ? "is-zoomed-in" : ""}" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cross-Linked Ideas and Thoughts Constellation">
-        <defs>
-          <pattern id="kgSpatialGrid" width="44" height="44" patternUnits="userSpaceOnUse">
-            <path d="M 44 0 L 0 0 0 44" fill="none" stroke="var(--border)" stroke-opacity="0.38" stroke-width="0.75" />
-          </pattern>
-        </defs>
-        <g class="kg-starfield" aria-hidden="true">${starDots}</g>
-        <g class="kg-viewport" transform="${vpTransform}">
-          ${spatialGridSvg}
-          ${quadrantsSvg}
-          <g class="kg-clusters" aria-hidden="true">${clusterHalosSvg}</g>
-          <g class="kg-edges">${svgEdges}</g>
-          <g class="kg-nodes">${svgNodes}</g>
-        </g>
-      </svg>
+      <span class="kg-pill-selection-lbl" title="${_esc(ctx, node.label)}">${_esc(ctx, lbl)}</span>
+      ${btns}
+      <button type="button" class="icon-close mono" data-kg-act="clear-selection" aria-label="Clear selection">${_ico("x", 12)}</button>
     `;
   }
 
-  function _bindConstellationInteractions(host, ctx, callbacks) {
-    const svg = host.querySelector("svg.kg-svg");
-    if (!svg) return;
-    const viewport = svg.querySelector("g.kg-viewport");
-    const zoomLbl = host.querySelector("#kgZoomLabel");
-    const inspectorBar = host.querySelector("#kgInspectorBar");
-    const defaultInspectorHtml = inspectorBar ? inspectorBar.innerHTML : "";
-    const nodeEls = [...svg.querySelectorAll(".kg-node")];
-    const edgeEls = [...svg.querySelectorAll(".kg-edge")];
+  function _renderWireFlowPopoverHtml(ctx, model) {
+    if (!patternUiState.wirePopoverOpen) return "";
+    const state = ctx.state || {};
+    const cands = (state.candidates || []).filter((c) => !_isKilledOpp(c));
+    const allNodes = model?.nodes || [];
+    const nodeChoices = allNodes.length
+      ? allNodes.map((n) => ({ key: n.nodeKey, label: `${_humanizeLabel(n.type)}: ${n.label}` }))
+      : _listAttachableResources(ctx).map((r) => ({ key: r.key, label: r.label }));
 
-    const applyViewport = () => {
-      if (viewport) {
-        viewport.setAttribute(
-          "transform",
-          `translate(${patternUiState.panX.toFixed(1)}, ${patternUiState.panY.toFixed(1)}) scale(${patternUiState.zoom.toFixed(3)})`
-        );
-      }
-      if (zoomLbl) {
-        zoomLbl.textContent = `${Math.round(patternUiState.zoom * 100)}%`;
-      }
-      svg.classList.toggle("is-zoomed-in", patternUiState.zoom >= 1.35);
-    };
+    const srcKey = patternUiState.wiringSourceKey || (nodeChoices[0]?.key || "");
+    const tgtKey = patternUiState.wiringTargetKey || (nodeChoices.find((n) => n.key !== srcKey)?.key || "");
+    const editingFlow = patternUiState.editingFlowId
+      ? (state.circuitFlows || []).find((cf) => cf.id === patternUiState.editingFlowId)
+      : null;
 
-    const zoomAround = (newZoom, pivotX, pivotY) => {
-      const clamped = Math.max(0.45, Math.min(3.2, newZoom));
-      const ratio = clamped / patternUiState.zoom;
-      patternUiState.panX = pivotX - (pivotX - patternUiState.panX) * ratio;
-      patternUiState.panY = pivotY - (pivotY - patternUiState.panY) * ratio;
-      patternUiState.zoom = clamped;
-      applyViewport();
-    };
+    let defaultIdeaId = editingFlow?.ideaId || patternUiState.focusIdeaId || "";
+    if (!defaultIdeaId && srcKey.startsWith("idea:")) defaultIdeaId = srcKey.slice(5);
+    if (!defaultIdeaId && tgtKey.startsWith("idea:")) defaultIdeaId = tgtKey.slice(5);
+    if (!defaultIdeaId) defaultIdeaId = cands[0]?.id || "";
 
-    const getSvgPoint = (ev) => {
-      if (!svg.getScreenCTM) return { x: 450, y: 230 };
-      const ctm = svg.getScreenCTM();
-      if (!ctm) return { x: 450, y: 230 };
-      return {
-        x: (ev.clientX - ctm.e) / ctm.a,
-        y: (ev.clientY - ctm.f) / ctm.d
-      };
-    };
+    const curFlowType = editingFlow?.flowType || "material";
+    const curStage = _normStage(editingFlow?.stage || "build", "build");
+    const curUnitVal = editingFlow ? Number(editingFlow.unitValueUsd || 0) : 0;
+    const curLatency = editingFlow ? Number(editingFlow.latencyDays || 0) : 0;
+    const curLabel = editingFlow?.label || "";
 
-    // Live node search / focus filter inside the chart HUD
-    const searchInput = host.querySelector("#kgSearchInput");
-    searchInput?.addEventListener("input", () => {
-      const q = String(searchInput.value || "").trim().toLowerCase();
-      if (!q) {
-        nodeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
-        edgeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
-        return;
-      }
-      const matched = new Set();
-      nodeEls.forEach((el) => {
-        const hay = `${el.dataset.kgLabel || ""} ${el.dataset.kgMeta || ""}`.toLowerCase();
-        if (hay.includes(q)) matched.add(el.dataset.kgKey);
-      });
-      edgeEls.forEach((el) => {
-        const hit = matched.has(el.dataset.kgSrc) || matched.has(el.dataset.kgTgt);
-        el.classList.toggle("is-highlighted", hit);
-        el.classList.toggle("is-dimmed", !hit);
-      });
-      nodeEls.forEach((el) => {
-        const hit = matched.has(el.dataset.kgKey);
-        el.classList.toggle("is-highlighted", hit);
-        el.classList.toggle("is-dimmed", !hit);
-      });
-    });
+    return `
+      <form id="kgWireFlowForm" class="modal-form">
+        <input type="hidden" id="kgWireFlowId" value="${_esc(ctx, editingFlow?.id || "")}" />
+        <div class="bet-resolve-head">
+          <strong class="mono">${editingFlow ? "Edit Circuit Flow" : "Wire Directed Circuit Flow"}</strong>
+          <button type="button" class="icon-close mono" id="kgWireCancelBtn" aria-label="Close edge wiring popover">${_ico("x", 13)}</button>
+        </div>
+        <div class="mono-dim micro-meta">Click any target node on the canvas or pick endpoints below.</div>
+        <div class="kg-wire-popover-grid">
+          <label class="kg-ctrl-select"><span>Source</span>
+            <select id="kgWireSourceSelect" required>
+              ${nodeChoices.map((n) => `<option value="${_esc(ctx, n.key)}" ${n.key === srcKey ? "selected" : ""}>${_esc(ctx, n.label)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="kg-ctrl-select"><span>Target</span>
+            <select id="kgWireTargetSelect" required>
+              ${nodeChoices.map((n) => `<option value="${_esc(ctx, n.key)}" ${n.key === tgtKey ? "selected" : ""}>${_esc(ctx, n.label)}</option>`).join("")}
+            </select>
+          </label>
+        </div>
+        <label class="kg-ctrl-select"><span>Target Idea Context</span>
+          <select id="kgWireIdeaContextSelect" required>
+            ${cands.length
+              ? cands.map((c) => `<option value="${_esc(ctx, c.id)}" ${c.id === defaultIdeaId ? "selected" : ""}>${_esc(ctx, c.name)}</option>`).join("")
+              : `<option value="">No active ideas yet</option>`}
+          </select>
+        </label>
+        <div class="kg-wire-popover-grid">
+          <label class="kg-ctrl-select"><span>Flow Type</span>
+            <select id="kgWireFlowTypeSelect">
+              ${FLOW_TYPE_OPTIONS.map((ft) => `<option value="${ft.key}" ${ft.key === curFlowType ? "selected" : ""}>${_esc(ctx, ft.label)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="kg-ctrl-select"><span>Stage</span>
+            <select id="kgWireStageSelect">
+              ${CANONICAL_STAGES.map((st) => `<option value="${st.key}" ${st.key === curStage ? "selected" : ""}>${_esc(ctx, st.label)}</option>`).join("")}
+            </select>
+          </label>
+        </div>
+        <div class="kg-wire-popover-grid">
+          <label class="kg-ctrl-select"><span>$/unit</span>
+            <input type="number" id="kgWireUnitValueInput" min="0" step="1" value="${curUnitVal}" />
+          </label>
+          <label class="kg-ctrl-select"><span>Lead Days</span>
+            <input type="number" id="kgWireLatencyInput" min="0" step="1" value="${curLatency}" />
+          </label>
+        </div>
+        <label class="kg-ctrl-select"><span>Edge Label (Optional)</span>
+          <input type="text" id="kgWireLabelInput" value="${_esc(ctx, curLabel)}" placeholder="e.g., CNC Enclosure Supply" />
+        </label>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-xs btn-ghost mono" id="kgWireCancelFooterBtn">Cancel</button>
+          <button type="submit" class="btn btn-xs btn-primary mono" id="kgWireSubmitBtn">${editingFlow ? "Update Flow" : "Wire Flow"}</button>
+        </div>
+      </form>
+    `;
+  }
 
-    // Zoom toolbar buttons
-    host.querySelector("#kgZoomInBtn")?.addEventListener("click", () => {
-      zoomAround(patternUiState.zoom * 1.22, 480, 280);
-    });
-    host.querySelector("#kgZoomOutBtn")?.addEventListener("click", () => {
-      zoomAround(patternUiState.zoom / 1.22, 480, 280);
-    });
-    host.querySelector("#kgZoomResetBtn")?.addEventListener("click", () => {
-      patternUiState.zoom = 1;
-      patternUiState.panX = 0;
-      patternUiState.panY = 0;
-      applyViewport();
-    });
+  function _renderNodeDrawerHtml(ctx, pat, model) {
+    if (!patternUiState.drawerOpen || !patternUiState.activeNodeKey) return "";
+    const node = _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey);
+    if (!node) return "";
 
-    // Wheel zoom centered on cursor
-    svg.addEventListener("wheel", (ev) => {
-      ev.preventDefault();
-      const pt = getSvgPoint(ev);
-      const factor = ev.deltaY < 0 ? 1.12 : 0.89;
-      zoomAround(patternUiState.zoom * factor, pt.x, pt.y);
-    }, { passive: false });
+    const state = ctx.state || {};
+    const cands = state.candidates || [];
+    const entities = state.entities || [];
+    const resources = state.resources || [];
+    const eqClasses = state.equivalenceClasses || [];
+    const stageAssignments = state.stageAssignments || [];
+    const explicitFlows = state.circuitFlows || pat?.circuitFlows || [];
+    const selectedKeys = patternUiState.selectedNodeKeys || [node.nodeKey];
 
-    // Double-click empty canvas resets pan & zoom
-    svg.addEventListener("dblclick", (ev) => {
-      if (ev.target?.closest?.(".kg-node")) return;
-      patternUiState.zoom = 1;
-      patternUiState.panX = 0;
-      patternUiState.panY = 0;
-      applyViewport();
-    });
+    // Quick inline forms when triggered from Floating Pill Bar
+    let quickFormHtml = "";
+    if (patternUiState.drawerQuickMode === "thought") {
+      const preLinkedRes = selectedKeys.filter((k) => !k.startsWith("thought:"));
+      quickFormHtml = `
+        <form id="kgQuickThoughtForm" class="kg-node-drawer-section">
+          <h4>Capture Linked Thought</h4>
+          <input type="text" id="kgQuickThoughtTitle" required minlength="3" placeholder="Thought / spark about ${ctx.escapeHtml ? ctx.escapeHtml(node.label) : node.label}…" />
+          <textarea id="kgQuickThoughtBody" rows="2" placeholder="Optional details, vendor quote, or observation…"></textarea>
+          <div class="mono-dim micro-meta">Attached: ${preLinkedRes.map((k) => _resolveResourceKeyLabel(ctx, k)).join(", ") || "None"}</div>
+          <div class="head-actions">
+            <button type="submit" class="btn btn-xs btn-primary mono">Save Thought</button>
+            <button type="button" class="btn btn-xs btn-ghost mono" data-kg-cancel-quick="1">Cancel</button>
+          </div>
+        </form>
+      `;
+    } else if (patternUiState.drawerQuickMode === "derive") {
+      const defTitle = selectedKeys.length >= 2
+        ? `Circuit: ${selectedKeys.slice(0, 2).map((k) => _resolveResourceKeyLabel(ctx, k)).join(" + ")}`
+        : `Venture from ${_resolveResourceKeyLabel(ctx, node.nodeKey)}`;
+      quickFormHtml = `
+        <form id="kgDeriveIdeaForm" class="kg-node-drawer-section">
+          <h4>Derive Idea Circuit (${selectedKeys.length} node${selectedKeys.length === 1 ? "" : "s"})</h4>
+          <input type="text" id="kgDeriveIdeaTitle" required minlength="3" value="${_esc(ctx, defTitle)}" placeholder="New idea title…" />
+          <div class="kg-wire-popover-grid">
+            <select id="kgDeriveIdeaStage" aria-label="Assignment stage">
+              ${CANONICAL_STAGES.map((st) => `<option value="${st.key}" ${st.key === "build" ? "selected" : ""}>${_esc(ctx, st.label)}</option>`).join("")}
+            </select>
+            <select id="kgDeriveIdeaFlowType" aria-label="Flow type">
+              ${FLOW_TYPE_OPTIONS.map((ft) => `<option value="${ft.key}" ${ft.key === "material" ? "selected" : ""}>${_esc(ctx, ft.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="head-actions">
+            <button type="submit" class="btn btn-xs btn-primary mono" id="kgDeriveSubmitBtn">Create Idea Circuit</button>
+            <button type="button" class="btn btn-xs btn-ghost mono" data-kg-cancel-quick="1">Cancel</button>
+          </div>
+        </form>
+      `;
+    }
 
-    // Canvas pan on empty background drag
-    let panning = false;
-    let panStart = null;
-    let panOrigX = 0;
-    let panOrigY = 0;
-    svg.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 || ev.target?.closest?.(".kg-node")) return;
-      panning = true;
-      panStart = getSvgPoint(ev);
-      panOrigX = patternUiState.panX;
-      panOrigY = patternUiState.panY;
-      svg.classList.add("is-panning");
-      svg.setPointerCapture?.(ev.pointerId);
-    });
-    svg.addEventListener("pointermove", (ev) => {
-      if (!panning || !panStart) return;
-      const cur = getSvgPoint(ev);
-      patternUiState.panX = panOrigX + (cur.x - panStart.x);
-      patternUiState.panY = panOrigY + (cur.y - panStart.y);
-      applyViewport();
-    });
-    const endPan = () => {
-      if (!panning) return;
-      panning = false;
-      svg.classList.remove("is-panning");
-    };
-    svg.addEventListener("pointerup", endPan);
-    svg.addEventListener("pointercancel", endPan);
+    let typeSectionHtml = "";
+    if (node.type === "idea") {
+      const cand = cands.find((c) => c.id === node.id);
+      const ev = model?.circuitVerdictByIdea?.[node.id] || pat?.circuitEvaluations?.[node.id] || null;
+      const vMeta = CIRCUIT_VERDICT_META[ev?.verdict] || { label: _humanizeLabel(ev?.verdict || "Evaluating"), cssClass: "is-open-no-supply" };
+      const defects = ev?.circuitDefects || { missingHops: [], spofFuses: [], highResistanceHops: [] };
+      const allDefectMsgs = [
+        ...(defects.missingHops || []).map((m) => (typeof m === "string" ? _humanizeLabel(m) : (m.message || _humanizeLabel(m.code || "")))),
+        ...(defects.spofFuses || []).map((sf) => `SPOF: ${sf.poolName || sf.poolId || sf.name} (${sf.memberCount ?? 1} member)`),
+        ...(defects.highResistanceHops || []).map((hr) => (typeof hr === "string" ? hr : (hr.message || hr.reason || hr.code)))
+      ].filter(Boolean);
 
-    const setHighlight = (activeKey, nodeEl) => {
-      if (!activeKey) {
-        nodeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
-        edgeEls.forEach((el) => el.classList.remove("is-dimmed", "is-highlighted"));
-        if (inspectorBar) inspectorBar.innerHTML = defaultInspectorHtml;
-        return;
-      }
-      if (inspectorBar && nodeEl) {
-        const lbl = nodeEl.dataset.kgLabel || activeKey;
-        const meta = nodeEl.dataset.kgMeta || "";
-        inspectorBar.innerHTML = `<strong>${_esc(ctx, lbl)}</strong> <span class="mono-dim">· ${_esc(ctx, meta)}</span>`;
-      }
-      const neighbors = new Set([activeKey]);
-      edgeEls.forEach((el) => {
-        const s = el.dataset.kgSrc;
-        const t = el.dataset.kgTgt;
-        if (s === activeKey || t === activeKey) {
-          neighbors.add(s);
-          neighbors.add(t);
-          el.classList.add("is-highlighted");
-          el.classList.remove("is-dimmed");
-        } else {
-          el.classList.add("is-dimmed");
-          el.classList.remove("is-highlighted");
+      typeSectionHtml = `
+        <div class="kg-node-drawer-section">
+          <h4>Circuit Continuity &amp; Economics</h4>
+          <div class="chip-grid">
+            <span class="kg-verdict-pill ${vMeta.cssClass}">${_esc(ctx, vMeta.label)}</span>
+            ${cand?.track ? `<span class="mono-tag tag-cyan">${_esc(ctx, cand.track)}</span>` : ""}
+          </div>
+          ${allDefectMsgs.length
+            ? `<div class="chip-grid">${allDefectMsgs.map((msg) => `<span class="mono-tag tag-amber">${_esc(ctx, msg)}</span>`).join("")}</div>`
+            : `<div class="mono-dim">0 defects · clean circuit path</div>`}
+          ${ev ? `
+            <div class="mono-dim">
+              CapEx: <strong>${ctx.formatCurrency ? ctx.formatCurrency(ev.circuitCapex) : `$${ev.circuitCapex}`}</strong> ·
+              Var: <strong>${ctx.formatCurrency ? ctx.formatCurrency(ev.circuitVariableCost) : `$${ev.circuitVariableCost}`}</strong> ·
+              GM: <strong>${ev.impliedGrossMarginPct}%</strong> ·
+              Lead: <strong>${ev.circuitLeadTimeDays}d</strong>
+            </div>
+          ` : ""}
+          ${cand?.outputCapability ? `<div class="mono-dim">Emits: <strong>${_esc(ctx, cand.outputCapability)}</strong> (${_esc(ctx, cand.outputDomain || "digital")})</div>` : ""}
+          <div class="head-actions">
+            <button type="button" class="btn btn-xs btn-primary mono" data-kg-drawer-focus-idea="${_esc(ctx, node.id)}">Open Circuit</button>
+            <a class="btn btn-xs btn-ghost mono" href="#/ideas/${encodeURIComponent(node.id)}">Full Dossier</a>
+            <button type="button" class="btn btn-xs btn-ghost mono" data-kg-drawer-sync-econ="${_esc(ctx, node.id)}">Sync Costs</button>
+          </div>
+        </div>
+      `;
+    } else if (node.type === "thought") {
+      const th = (state.thoughts || []).find((t) => t.id === node.id);
+      const attachable = _listAttachableResources(ctx);
+      const attachedKeys = th?.linkedResourceKeys || [];
+      typeSectionHtml = `
+        <div class="kg-node-drawer-section">
+          <h4>Thought Context &amp; Attached Resources</h4>
+          <div class="chip-grid">
+            <span class="mono-tag tag-amber">${_esc(ctx, _humanizeLabel(th?.kind || "spark"))}</span>
+            <span class="mono-tag tag-cyan">Energy ${th?.energyScore || 4}/5</span>
+          </div>
+          ${th?.body ? `<div class="mono-dim">${_esc(ctx, th.body)}</div>` : ""}
+          <div class="thought-res-chip-list">
+            ${attachedKeys.length ? attachedKeys.map((rk) => `
+              <span class="thought-res-chip is-selected">
+                ${_esc(ctx, _resolveResourceKeyLabel(ctx, rk))}
+                <button type="button" class="icon-close mono" data-kg-detach-res="${_esc(ctx, `${node.id}|${rk}`)}" aria-label="Detach resource">${_ico("x", 11)}</button>
+              </span>
+            `).join("") : `<span class="mono-dim">No resources attached yet.</span>`}
+          </div>
+          <div class="inline-add-bar">
+            <select id="kgDrawerAttachResourceSelect" aria-label="Attach resource to thought">
+              <option value="">Attach resource / pool / idea…</option>
+              ${attachable.filter((r) => !attachedKeys.includes(r.key)).slice(0, 40).map((r) => `
+                <option value="${_esc(ctx, r.key)}">${_esc(ctx, r.label)}</option>
+              `).join("")}
+            </select>
+            <button type="button" class="btn btn-xs btn-primary mono" id="kgDrawerAttachResourceBtn">Attach</button>
+          </div>
+        </div>
+      `;
+    } else if (node.type === "entity" || node.type === "resource" || node.type === "equivalence_class") {
+      const ent = node.type === "entity" ? entities.find((e) => e.id === node.id) : null;
+      const resObj = node.type === "resource" ? resources.find((r) => r.id === node.id) : null;
+      const ecObj = node.type === "equivalence_class" ? eqClasses.find((ec) => ec.id === node.id) : null;
+
+      const caps = ent?.capabilities || [];
+      const needs = ent?.needs || [];
+      const matchingPools = ecObj
+        ? [ecObj]
+        : eqClasses.filter((ec) => (ec.members || []).some((m) => m.memberType === node.type && m.memberId === node.id));
+      const matchingSAs = stageAssignments.filter((sa) =>
+        (sa.assigneeType === node.type && sa.assigneeId === node.id) ||
+        (node.type === "equivalence_class" && sa.equivalenceClassId === node.id)
+      );
+      const swapCandidates = [];
+      for (const ec of matchingPools) {
+        for (const m of ec.members || []) {
+          const mk = `${m.memberType}:${m.memberId}`;
+          if (mk !== node.nodeKey && !swapCandidates.some((x) => x.key === mk)) {
+            swapCandidates.push({ key: mk, type: m.memberType, id: m.memberId, label: _resolveItemTitle(ctx, m.memberType, m.memberId) });
+          }
         }
-      });
-      nodeEls.forEach((el) => {
-        if (neighbors.has(el.dataset.kgKey)) {
-          el.classList.add("is-highlighted");
-          el.classList.remove("is-dimmed");
-        } else {
-          el.classList.add("is-dimmed");
-          el.classList.remove("is-highlighted");
-        }
-      });
-    };
+      }
+      const prevRes = patternUiState.lastSwapPreview;
+      const previewHtml = prevRes && prevRes.assignmentId ? `
+        <div class="kg-flow-row" style="flex-direction:column;align-items:stretch">
+          ${prevRes.wouldCreateCycle
+            ? `<span class="mono-tag tag-crimson">${_esc(ctx, prevRes.cycleError || "Cycle rejected")}</span>`
+            : `
+              <div class="chip-grid">
+                <span class="mono-tag">${_esc(ctx, prevRes.before?.verdict || "")} → ${_esc(ctx, prevRes.after?.verdict || "")}</span>
+                <span class="mono-tag">CapEx ${prevRes.deltas?.capexDelta >= 0 ? "+" : ""}${prevRes.deltas?.capexDelta ?? 0}</span>
+                <span class="mono-tag">Var ${prevRes.deltas?.variableCostDelta >= 0 ? "+" : ""}${prevRes.deltas?.variableCostDelta ?? 0}</span>
+                <span class="mono-tag">Lead ${prevRes.deltas?.leadTimeDelta >= 0 ? "+" : ""}${prevRes.deltas?.leadTimeDelta ?? 0}d</span>
+              </div>
+              <button type="button" class="btn btn-xs btn-primary mono mt-4" id="kgDrawerSwapApplyBtn">Apply Swap</button>
+            `}
+        </div>
+      ` : "";
 
-    const nodeCoords = new Map();
-    nodeEls.forEach((el) => {
-      nodeCoords.set(el.dataset.kgKey, {
-        x: Number(el.dataset.kgX || 0),
-        y: Number(el.dataset.kgY || 0),
-        dx: 0,
-        dy: 0
-      });
-    });
+      typeSectionHtml = `
+        <div class="kg-node-drawer-section">
+          <h4>Capabilities, Needs &amp; Swap Pools</h4>
+          <div class="chip-grid">
+            <span class="mono-tag tag-cyan">${_esc(ctx, node.roleOrCategory || _humanizeLabel(node.type))}</span>
+            ${ent?.leadTimeDays ? `<span class="mono-tag">Lead ${ent.leadTimeDays}d</span>` : ""}
+            ${resObj?.unitCost ? `<span class="mono-tag">${ctx.formatCurrency ? ctx.formatCurrency(resObj.unitCost) : `$${resObj.unitCost}`}</span>` : ""}
+            ${matchingPools.map((ec) => `<span class="mono-tag ${(ec.members || []).length <= 1 ? "tag-crimson" : "tag-emerald"}">${_esc(ctx, ec.name)} (${(ec.members || []).length})</span>`).join("")}
+          </div>
+          ${caps.length ? `<div class="mono-dim">Provides: ${caps.map((x) => _esc(ctx, x.name)).join(", ")}</div>` : ""}
+          ${needs.length ? `<div class="mono-dim">Needs: ${needs.map((x) => _esc(ctx, x.name)).join(", ")}</div>` : ""}
+          ${ecObj ? `<div class="mono-dim">Members: ${(ecObj.members || []).map((m) => _esc(ctx, _resolveItemTitle(ctx, m.memberType, m.memberId))).join(", ") || "None"}</div>` : ""}
+          ${matchingSAs.length && swapCandidates.length ? `
+            <div class="kg-node-drawer-section">
+              <h4>Inline Swap Preview</h4>
+              <select id="kgDrawerSwapSaSelect" aria-label="Stage assignment slot">
+                ${matchingSAs.map((sa) => `<option value="${_esc(ctx, sa.id)}">${_esc(ctx, _resolveItemTitle(ctx, "idea", sa.ideaId))} · ${_esc(ctx, _normStage(sa.stage, "build"))}</option>`).join("")}
+              </select>
+              <div class="kg-wire-popover-grid">
+                <select id="kgDrawerSwapPeerSelect" aria-label="Replacement peer">
+                  ${swapCandidates.map((p) => `<option value="${_esc(ctx, p.key)}">${_esc(ctx, p.label)}</option>`).join("")}
+                </select>
+                <select id="kgDrawerSwapScopeSelect" aria-label="Swap cascade scope">
+                  <option value="single">Single Slot</option>
+                  <option value="idea">Idea-Wide</option>
+                  <option value="workspace">Workspace-Wide</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-xs btn-ghost mono" id="kgDrawerSwapPreviewBtn">Preview Swap Impact</button>
+              ${previewHtml}
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
 
-    const updateEdgesForNode = (movedKey) => {
-      edgeEls.forEach((edgeEl) => {
-        if (edgeEl.dataset.kgSrc !== movedKey && edgeEl.dataset.kgTgt !== movedKey) return;
-        const a = nodeCoords.get(edgeEl.dataset.kgSrc);
-        const b = nodeCoords.get(edgeEl.dataset.kgTgt);
-        if (!a || !b) return;
-        const ax = a.x + a.dx;
-        const ay = a.y + a.dy;
-        const bx = b.x + b.dx;
-        const by = b.y + b.dy;
-        const d = `M ${ax.toFixed(1)} ${ay.toFixed(1)} L ${bx.toFixed(1)} ${by.toFixed(1)}`;
-        edgeEl.querySelectorAll("path").forEach((p) => p.setAttribute("d", d));
-        const lbl = edgeEl.querySelector(".kg-edge-lbl");
-        if (lbl) {
-          lbl.setAttribute("x", ((ax + bx) / 2).toFixed(1));
-          lbl.setAttribute("y", ((ay + by) / 2 - 5).toFixed(1));
-        }
-      });
-    };
+    // Incoming & Outgoing Circuit Flows
+    const touchingExplicit = explicitFlows.filter((cf) =>
+      `${cf.fromNodeType}:${cf.fromNodeId}` === node.nodeKey || `${cf.toNodeType}:${cf.toNodeId}` === node.nodeKey
+    );
+    const touchingInferred = (model?.edges || []).filter((e) =>
+      e.isCircuitFlow && e.isInferred && (e.sourceKey === node.nodeKey || e.targetKey === node.nodeKey)
+    );
 
-    nodeEls.forEach((el) => {
-      const key = el.dataset.kgKey;
-      el.addEventListener("mouseenter", () => setHighlight(key, el));
-      el.addEventListener("mouseleave", () => setHighlight(null, null));
+    const flowRowsHtml = [
+      ...touchingExplicit.map((cf) => {
+        const srcKey = `${cf.fromNodeType}:${cf.fromNodeId}`;
+        const tgtKey = `${cf.toNodeType}:${cf.toNodeId}`;
+        const isOut = srcKey === node.nodeKey;
+        const peerKey = isOut ? tgtKey : srcKey;
+        return `
+          <div class="kg-flow-row">
+            <div>
+              <div class="chip-grid">
+                <span class="kg-flow-pill is-${_esc(ctx, cf.flowType || "material")}">${isOut ? "Out" : "In"} · ${_esc(ctx, _humanizeLabel(cf.flowType || "material"))}</span>
+                <span class="mono-dim">${_esc(ctx, _normStage(cf.stage, "build"))}</span>
+                ${Number(cf.unitValueUsd || 0) > 0 ? `<span class="mono-dim">$${Number(cf.unitValueUsd)}/u</span>` : ""}
+                ${Number(cf.latencyDays || 0) > 0 ? `<span class="mono-dim">${Number(cf.latencyDays)}d</span>` : ""}
+              </div>
+              <div><strong>${isOut ? "→" : "←"} ${_esc(ctx, _resolveResourceKeyLabel(ctx, peerKey))}</strong> <span class="mono-dim">(${_esc(ctx, _resolveItemTitle(ctx, "idea", cf.ideaId))})</span></div>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn btn-xs btn-ghost mono" data-kg-edit-flow="${_esc(ctx, cf.id)}">Edit</button>
+              <button type="button" class="icon-close mono" data-kg-del-flow="${_esc(ctx, cf.id)}" aria-label="Delete circuit flow">${_ico("x", 11)}</button>
+            </div>
+          </div>
+        `;
+      }),
+      ...touchingInferred.map((e) => {
+        const isOut = e.sourceKey === node.nodeKey;
+        const peerKey = isOut ? e.targetKey : e.sourceKey;
+        return `
+          <div class="kg-flow-row">
+            <div>
+              <span class="kg-flow-pill is-${_esc(ctx, e.flowType || "material")}">${isOut ? "Out" : "In"} · ${_esc(ctx, _humanizeLabel(e.flowType || "material"))} (inferred)</span>
+              <div>${isOut ? "→" : "←"} ${_esc(ctx, _resolveResourceKeyLabel(ctx, peerKey))}</div>
+            </div>
+          </div>
+        `;
+      })
+    ].join("");
 
-      let dragging = false;
-      let moved = false;
-      let startPt = null;
-      let startDx = 0;
-      let startDy = 0;
-
-      el.addEventListener("pointerdown", (ev) => {
-        if (ev.button !== 0) return;
-        dragging = true;
-        moved = false;
-        startPt = getSvgPoint(ev);
-        const rec = nodeCoords.get(key) || { x: 0, y: 0, dx: 0, dy: 0 };
-        startDx = rec.dx;
-        startDy = rec.dy;
-        el.setPointerCapture?.(ev.pointerId);
-        ev.stopPropagation();
-        ev.preventDefault();
-      });
-
-      el.addEventListener("pointermove", (ev) => {
-        if (!dragging || !startPt) return;
-        const cur = getSvgPoint(ev);
-        const ddx = (cur.x - startPt.x) / (patternUiState.zoom || 1);
-        const ddy = (cur.y - startPt.y) / (patternUiState.zoom || 1);
-        if (Math.hypot(ddx, ddy) > 4) moved = true;
-        const rec = nodeCoords.get(key);
-        if (!rec) return;
-        rec.dx = startDx + ddx;
-        rec.dy = startDy + ddy;
-        el.setAttribute("transform", `translate(${rec.dx.toFixed(1)}, ${rec.dy.toFixed(1)})`);
-        updateEdgesForNode(key);
-      });
-
-      const endDrag = () => {
-        if (!dragging) return;
-        dragging = false;
-        if (moved) {
-          el.dataset.kgJustDragged = "1";
-          setTimeout(() => { delete el.dataset.kgJustDragged; }, 80);
-        }
-      };
-      el.addEventListener("pointerup", endDrag);
-      el.addEventListener("pointercancel", endDrag);
-    });
+    return `
+      <div class="kg-node-drawer-head">
+        <div>
+          <span class="mono-tag tag-cyan">${_esc(ctx, _humanizeLabel(node.type))}</span>
+          <h3 class="kg-node-drawer-title mt-4">${_esc(ctx, node.label)}</h3>
+        </div>
+        <button type="button" class="icon-close mono" id="kgNodeDrawerCloseBtn" aria-label="Close node drawer">${_ico("x", 14)}</button>
+      </div>
+      <div class="kg-node-drawer-body">
+        ${quickFormHtml}
+        ${typeSectionHtml}
+        <div class="kg-node-drawer-section">
+          <div class="bet-resolve-head">
+            <h4>Circuit Flows (${touchingExplicit.length} explicit · ${touchingInferred.length} inferred)</h4>
+            <button type="button" class="btn btn-xs btn-ghost mono" id="kgDrawerWireFlowBtn">+ Wire Flow</button>
+          </div>
+          ${flowRowsHtml || `<div class="mono-dim">No circuit flows attached to this node yet.</div>`}
+        </div>
+      </div>
+    `;
   }
 
   function renderPatternsView(ctx, callbacks) {
@@ -2397,133 +1591,45 @@
     const state = ctx.state || {};
     const Engine = root.VentureEngine;
     const ds = ctx.decisionState || {};
-    const pat = ds.patternSummary || (() => {
-      // Client-side lightweight computation from state if backend summary isn't hydrated yet
-      const cands = state.candidates || [];
-      const thoughts = state.thoughts || [];
-      const links = state.ideaLinks || [];
-      const evs = state.evidenceLedger || [];
-      const sg = state.selfGraph || {};
-      const activeCands = cands.filter((c) => !_isKilledOpp(c));
-      const activeCandIds = new Set(activeCands.map((c) => c.id));
-      const themeMap = new Map();
-      const touch = (tg, kind, id) => {
-        const k = String(tg || "").trim().toLowerCase();
-        if (k.length < 2) return;
-        if (!themeMap.has(k)) themeMap.set(k, { theme: k, count: 0, ideaIds: [], thoughtIds: [] });
-        const b = themeMap.get(k);
-        b.count += 1;
-        const arr = kind === "idea" ? b.ideaIds : b.thoughtIds;
-        if (!arr.includes(id)) arr.push(id);
-      };
-      cands.forEach((c) => (c.leverageTags || []).forEach((tg) => touch(tg, "idea", c.id)));
-      thoughts.forEach((th) => (th.tags || []).forEach((tg) => touch(tg, "thought", th.id)));
-      const recurringThemes = [...themeMap.values()].filter((x) => x.ideaIds.length + x.thoughtIds.length >= 2).sort((a, b) => b.count - a.count);
+    const pat = ds.patternSummary || _computeClientPatternSummary(ctx);
 
-      const convergenceSweetSpots = activeCands
-        .map((c) => {
-          const mcda = Engine?.computeOpportunityMcda ? Engine.computeOpportunityMcda(c, sg, evs, state.validationBets, state.profile, state.buyers, state.experiments) : { personal_edge: 50, market_pull: 50, interest_fit: 50, confidence: 20 };
-          const ce = Engine?.evaluateSelfGraphConstraints ? Engine.evaluateSelfGraphConstraints(c, sg, state.profile) : { passes: true, advisories: [] };
-          const conv = Math.round((0.35 * mcda.market_pull + 0.35 * mcda.personal_edge + 0.30 * (mcda.interest_fit ?? 50)) * 10) / 10;
-          return { id: c.id, title: c.name, status: c.oppStatus || "exploring", convergenceScore: conv, market_pull: mcda.market_pull, personal_edge: mcda.personal_edge, interest_fit: mcda.interest_fit ?? 50, passesConstraints: ce.passes, antiGoalWarnings: (ce.advisories || []).map((a) => a.detail) };
-        })
-        .sort((a, b) => b.convergenceScore - a.convergenceScore);
+    const patWithLayouts = {
+      ...pat,
+      circuitFlows: pat.circuitFlows || state.circuitFlows || [],
+      canvasLayouts: _normalizeCanvasLayoutsList(state.canvasLayouts || pat.canvasLayouts),
+      resourceIntelligence: pat.resourceIntelligence || ctx.resourceGraph || null
+    };
 
-      const catMap = new Map();
-      evs.filter((e) => e.confidence !== "Verified" && Number(e.riskWeight || 3) >= 4).forEach((e) => {
-        const rawIds = Array.isArray(e.opportunityIds) && e.opportunityIds.length
-          ? e.opportunityIds
-          : (e.opportunityId ? [e.opportunityId] : []);
-        const linkedActiveIds = rawIds.filter((oid) => activeCandIds.has(oid));
-        if (!linkedActiveIds.length) return;
-        if (!catMap.has(e.category)) catMap.set(e.category, { category: e.category, gapCount: 0, contradictions: 0, ideaIds: [] });
-        const b = catMap.get(e.category);
-        b.gapCount += 1;
-        if (e.confidence === "Contradicted") b.contradictions += 1;
-        linkedActiveIds.forEach((oid) => {
-          if (!b.ideaIds.includes(oid)) b.ideaIds.push(oid);
-        });
-      });
+    const uiState = {
+      mode: patternUiState.layoutMode || "circuit",
+      focusIdeaId: patternUiState.focusIdeaId || "",
+      clusterBy: patternUiState.clusterBy || "equivalence_class",
+      nodeFilter: patternUiState.nodeFilter || "all",
+      xAxis: patternUiState.xAxis || "personal_edge",
+      yAxis: patternUiState.yAxis || "market_pull",
+      colorBy: patternUiState.colorBy || "type",
+      sizeBy: patternUiState.sizeBy || "degree",
+      minStrength: patternUiState.minStrength || 1,
+      activeFlowTypes: [...patternUiState.activeFlowTypes],
+      showThemes: patternUiState.showThemes !== false,
+      showResources: patternUiState.showResources !== false,
+      showKilled: patternUiState.showKilled !== false,
+      constellationShowAll: Boolean(patternUiState.constellationShowAll),
+      collapsedCompounds: [...patternUiState.collapsedCompounds]
+    };
 
-      const sharedLeverage = [];
-      [
-        ["interest", sg.interests || []],
-        ["skill", sg.verifiableSkills || []],
-        ["asset", sg.ownedAssets || []],
-        ["network", sg.socialAgency || []]
-      ].forEach(([tp, pool]) => {
-        pool.forEach((item) => {
-          const lbl = typeof item === "object" ? (item.name || item.network || "") : String(item || "");
-          const toks = lbl.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
-          const filteredToks = toks.filter((w) => !["and", "the", "for", "with"].includes(w));
-          if (!filteredToks.length) return;
-          const matched = activeCands
-            .filter((c) => {
-              const hay = `${c.name || ""} ${c.whatItIs || ""} ${(c.leverageTags || []).join(" ")}`.toLowerCase();
-              return filteredToks.some((t) => hay.includes(t));
-            })
-            .map((c) => c.id);
-          if (matched.length >= 2) {
-            sharedLeverage.push({ type: tp, label: lbl, ideaIds: matched, count: matched.length });
-          }
-        });
-      });
+    const CircuitGraph = root.VentureCircuitGraph || (typeof require === "function" ? (() => { try { return require("./circuit_graph.js"); } catch (_) { return null; } })() : null);
+    const model = CircuitGraph && typeof CircuitGraph.buildCanvasModel === "function"
+      ? CircuitGraph.buildCanvasModel(ctx, patWithLayouts, uiState)
+      : _fallbackBuildCanvasModel(ctx, patWithLayouts, uiState);
 
-      const resGraph = ctx.resourceGraph || null;
-      const entNodes = (resGraph?.units || []).filter((u) => u.unitType === "entity").slice(0, 12).map((u) => ({
-        nodeKey: `entity:${u.id}`,
-        type: "entity",
-        id: u.id,
-        label: u.name,
-        status: u.status || "Active",
-        roleGroup: u.roleGroup,
-        roleOrCategory: u.roleOrCategory,
-        resourceDomain: u.resourceDomain,
-        reuseTier: u.reuseTier,
-        equivalenceClassIds: (u.equivalenceClasses || []).map((ec) => ec.id),
-        capabilityCategories: [...(u.capabilities || []).map((c) => c.category), ...(u.needs || []).map((n) => n.category)],
-        stages: [...new Set((u.associatedIdeas || []).flatMap((ai) => (ai.stages || []).map((s) => s.stage)))],
-        passesConstraints: true
-      }));
-      const resNodes = (resGraph?.units || []).filter((u) => u.unitType === "resource" && (u.isStandalone || u.ideaCount >= 2)).slice(0, 8).map((u) => ({
-        nodeKey: `resource:${u.id}`,
-        type: "resource",
-        id: u.id,
-        label: u.name,
-        status: u.status || "Standalone",
-        roleGroup: u.roleGroup,
-        roleOrCategory: u.roleOrCategory,
-        resourceDomain: u.resourceDomain,
-        reuseTier: u.reuseTier,
-        equivalenceClassIds: (u.equivalenceClasses || []).map((ec) => ec.id),
-        passesConstraints: true
-      }));
-      const nodes = [
-        ...cands.map((c) => ({ nodeKey: `idea:${c.id}`, type: "idea", id: c.id, label: c.name, status: c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring"), passesConstraints: true })),
-        ...thoughts.filter((t) => t.status !== "archived").map((t) => ({ nodeKey: `thought:${t.id}`, type: "thought", id: t.id, label: t.title, status: t.status, passesConstraints: true })),
-        ...entNodes,
-        ...resNodes
-      ];
-      const edges = links.map((l) => ({ id: l.id, sourceKey: `${l.sourceType}:${l.sourceId}`, targetKey: `${l.targetType}:${l.targetId}`, relation: l.relation, note: l.note, strength: l.strength }));
-      (resGraph?.units || []).forEach((u) => {
-        (u.associatedIdeas || []).forEach((ai) => {
-          edges.push({
-            id: `res-edge-${u.unitKey}-${ai.ideaId}`,
-            sourceKey: u.unitKey,
-            targetKey: `idea:${ai.ideaId}`,
-            relation: ai.repeatCount >= 2 ? "repeats_in_stage" : (u.roleGroup === "demand" ? "needs_from" : "provides_to"),
-            note: ai.repeatCount >= 2 ? `${ai.repeatCount} stages` : u.roleOrCategory,
-            strength: Math.min(5, 2 + ai.repeatCount)
-          });
-        });
-      });
-      return { recurringThemes, convergenceSweetSpots, sharedLeverage, blindSpotPatterns: [...catMap.values()], resourceIntelligence: resGraph, graph: { nodes, edges } };
-    })();
+    if (model.mode === "focus" && model.focusIdeaId && !patternUiState.focusIdeaId) {
+      patternUiState.focusIdeaId = model.focusIdeaId;
+    }
 
     const links = state.ideaLinks || [];
-    const totalGraphNodes = pat.graph?.nodes?.length || 0;
-    const totalGraphEdges = pat.graph?.edges?.length || 0;
-    const graphPreview = _filterConstellationGraph(pat.graph);
+    const totalGraphNodes = model.nodes.length;
+    const totalGraphEdges = model.edges.length;
     const extraTitles = pat.ideaTitles || {};
     const formatRefLink = (type, id) => {
       const lbl = _resolveItemTitle(ctx, type, id, extraTitles);
@@ -2534,11 +1640,24 @@
       return `<button type="button" class="btn btn-sm btn-ghost pat-ref-chip" ${attr}>${prefix}${_esc(ctx, lbl)}</button>`;
     };
 
+    const focusCand = model.mode === "focus" && model.focusIdeaId
+      ? (state.candidates || []).find((c) => c.id === model.focusIdeaId)
+      : null;
+    const focusEval = focusCand ? (model.circuitVerdictByIdea?.[focusCand.id] || patWithLayouts.circuitEvaluations?.[focusCand.id]) : null;
+    const focusVerdictMeta = CIRCUIT_VERDICT_META[focusEval?.verdict] || { label: _humanizeLabel(focusEval?.verdict || "Evaluating"), cssClass: "is-open-no-supply" };
+    const focusDefects = focusEval?.circuitDefects || { missingHops: [], spofFuses: [], highResistanceHops: [] };
+
+    const activeIdeas = (state.candidates || []).filter((c) => !_isKilledOpp(c));
+    const hasDrawer = Boolean(patternUiState.drawerOpen && patternUiState.activeNodeKey && _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey));
+    const pillBarHtml = _renderFloatingPillBarHtml(ctx, model);
+    const wirePopoverHtml = _renderWireFlowPopoverHtml(ctx, model);
+    const nodeDrawerHtml = hasDrawer ? _renderNodeDrawerHtml(ctx, patWithLayouts, model) : "";
+
     host.innerHTML = `
       <div class="section-head section-head-compact">
         <div>
-          <h1 id="patternsHeading">Patterns &amp; Knowledge Graph</h1>
-          <p class="panel-sub">Spot recurring themes across thoughts &amp; ideas, find Interest × Edge × Market sweet spots, and cross-link compounding wedges.</p>
+          <h1 id="patternsHeading">Patterns &amp; Revenue Circuit Canvas</h1>
+          <p class="panel-sub">Design composable revenue circuits, inspect continuity verdicts, cluster ecosystem resources, and derive new ideas directly on the graph.</p>
         </div>
         <div class="head-actions">
           <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">${_ico("refresh", 13)} Import Gemma Synergies</button>
@@ -2551,23 +1670,28 @@
       <section class="panel mt-12">
         <div class="panel-head">
           <div>
-            <h2>Constellation Graph</h2>
-            <p class="panel-sub">Explore idea &amp; thought clusters or project them onto Feasibility Quadrants. Scroll to zoom, drag background to pan, drag nodes to rearrange, click to open.</p>
+            <h2>Composable Revenue Circuit &amp; Ecosystem Canvas</h2>
+            <p class="panel-sub">Click any node for in-situ authoring &amp; edge wiring, Shift+Click to multi-select, or drag nodes to pin coordinates.</p>
           </div>
           <div class="chip-grid">
-            ${totalGraphNodes > 14 ? `<button type="button" class="btn btn-sm ${patternUiState.constellationShowAll ? "btn-primary" : "btn-ghost"} mono" id="patConstellationToggleBtn">${patternUiState.constellationShowAll ? `All (${totalGraphNodes})` : `Linked &amp; Top (${graphPreview.nodes.length}/${totalGraphNodes})`}</button>` : ""}
+            ${model.mode === "constellation" ? `<button type="button" class="btn btn-sm ${patternUiState.constellationShowAll ? "btn-primary" : "btn-ghost"} mono" id="patConstellationToggleBtn">${patternUiState.constellationShowAll ? `All (${totalGraphNodes})` : "Top Linked (20)"}</button>` : ""}
             <span class="mono-tag tag-cyan">${totalGraphNodes} Nodes</span>
-            <span class="mono-tag tag-emerald">${totalGraphEdges} Cross-Links</span>
+            <span class="mono-tag tag-emerald">${totalGraphEdges} Edges</span>
+            ${model.metrics?.closedCount ? `<span class="mono-tag tag-emerald">${model.metrics.closedCount} Closed</span>` : ""}
+            ${model.metrics?.fragileCount ? `<span class="mono-tag tag-amber">${model.metrics.fragileCount} Fragile</span>` : ""}
+            ${(model.metrics?.openCount || 0) + (model.metrics?.stalledCount || 0) > 0 ? `<span class="mono-tag tag-crimson">${(model.metrics?.openCount || 0) + (model.metrics?.stalledCount || 0)} Open / Stalled</span>` : ""}
           </div>
         </div>
 
-        <div class="kg-bar-top" role="toolbar" aria-label="Constellation multi-dimensional controls">
-          <div class="kg-ctrl-group">
-            <button type="button" class="btn btn-sm ${patternUiState.layoutMode === "cluster" ? "btn-primary" : "btn-ghost"} mono" id="kgModeClusterBtn" title="Force-directed clusters">${_ico("sparkle", 13)} Clusters</button>
-            <button type="button" class="btn btn-sm ${patternUiState.layoutMode === "quadrants" ? "btn-primary" : "btn-ghost"} mono" id="kgModeQuadBtn" title="4-quadrant feasibility coordinate map">${_ico("target", 13)} Quadrants</button>
+        <div class="kg-bar-top" role="toolbar" aria-label="Canvas modes and multi-dimensional controls">
+          <div class="kg-ctrl-group" role="tablist" aria-label="Canvas mode tabs">
+            <button type="button" class="btn btn-sm ${model.mode === "circuit" ? "btn-primary" : "btn-ghost"} mono" id="kgModeCircuitBtn" title="Directed DAG revenue circuits">${_ico("bolt", 13)} Circuit Flow</button>
+            <button type="button" class="btn btn-sm ${model.mode === "constellation" ? "btn-primary" : "btn-ghost"} mono" id="kgModeConstellationBtn" title="Collapsible compound ecosystem containers">${_ico("sparkle", 13)} Constellation</button>
+            <button type="button" class="btn btn-sm ${model.mode === "quadrants" ? "btn-primary" : "btn-ghost"} mono" id="kgModeQuadBtn" title="4-quadrant MCDA feasibility projection">${_ico("target", 13)} Quadrants</button>
+            <button type="button" class="btn btn-sm ${model.mode === "focus" ? "btn-primary" : "btn-ghost"} mono" id="kgModeFocusBtn" title="Single-idea circuit drill-in">${_ico("compass", 13)} Idea Focus</button>
           </div>
 
-          ${patternUiState.layoutMode === "quadrants" ? `
+          ${model.mode === "quadrants" ? `
             <div class="kg-ctrl-group">
               <label class="kg-ctrl-select"><span>X</span>
                 <select id="kgXAxisSelect" aria-label="Horizontal quadrant axis">
@@ -2580,22 +1704,29 @@
                 </select>
               </label>
             </div>
-          ` : `
+          ` : model.mode === "constellation" ? `
             <div class="kg-ctrl-group">
-              <label class="kg-ctrl-select"><span>Cluster By</span>
-                <select id="kgClusterBySelect" aria-label="Cluster nodes by dimension">
+              <label class="kg-ctrl-select"><span>Group By</span>
+                <select id="kgClusterBySelect" aria-label="Group compound containers by dimension">
+                  <option value="equivalence_class" ${patternUiState.clusterBy === "equivalence_class" ? "selected" : ""}>Equivalence Swap Pool</option>
                   <option value="connectedness" ${patternUiState.clusterBy === "connectedness" ? "selected" : ""}>Connectedness</option>
+                  <option value="resource_role" ${patternUiState.clusterBy === "resource_role" ? "selected" : ""}>Resource Role Group</option>
+                  <option value="idea_stage" ${patternUiState.clusterBy === "idea_stage" ? "selected" : ""}>Idea Stage</option>
+                  <option value="capability_need" ${patternUiState.clusterBy === "capability_need" ? "selected" : ""}>Capability &amp; Need</option>
+                  <option value="reuse_tier" ${patternUiState.clusterBy === "reuse_tier" ? "selected" : ""}>Reuse Tier</option>
                   <option value="theme" ${patternUiState.clusterBy === "theme" ? "selected" : ""}>Theme (#tags)</option>
                   <option value="thought" ${patternUiState.clusterBy === "thought" ? "selected" : ""}>Thought (sparks)</option>
                   <option value="track" ${patternUiState.clusterBy === "track" ? "selected" : ""}>Track</option>
                   <option value="feasibility" ${patternUiState.clusterBy === "feasibility" ? "selected" : ""}>Feasibility</option>
-                  <option value="resource_role" ${patternUiState.clusterBy === "resource_role" ? "selected" : ""}>Resource Role Group</option>
-                  <option value="equivalence_class" ${patternUiState.clusterBy === "equivalence_class" ? "selected" : ""}>Equivalence Swap Pool</option>
-                  <option value="capability_need" ${patternUiState.clusterBy === "capability_need" ? "selected" : ""}>Capability &amp; Need</option>
-                  <option value="idea_stage" ${patternUiState.clusterBy === "idea_stage" ? "selected" : ""}>Idea Stage</option>
-                  <option value="reuse_tier" ${patternUiState.clusterBy === "reuse_tier" ? "selected" : ""}>Reuse Tier</option>
                 </select>
               </label>
+            </div>
+          ` : `
+            <div class="kg-ctrl-group" aria-label="Filter flow types">
+              ${FLOW_TYPE_OPTIONS.map((ft) => {
+                const isAct = patternUiState.activeFlowTypes.has(ft.key);
+                return `<button type="button" class="btn btn-xs ${isAct ? "btn-primary" : "btn-ghost"} mono" data-kg-flow-filter="${ft.key}">${_esc(ctx, ft.label)}</button>`;
+              }).join("")}
             </div>
           `}
 
@@ -2646,31 +1777,71 @@
           </div>
         </div>
 
-        <div class="kg-canvas-stage">
-          ${_renderConstellationSvg(ctx, pat.graph, pat)}
+        ${model.mode === "focus" ? `
+          <div class="kg-focus-breadcrumb" id="kgFocusBreadcrumb">
+            <div class="kg-focus-breadcrumb-trail">
+              <button type="button" class="btn btn-xs btn-ghost mono" id="kgFocusBackBtn">${_ico("arrow-left", 12)} All Circuits</button>
+              <span class="mono-dim">&rsaquo;</span>
+              <strong>${_esc(ctx, focusCand?.name || "Select Idea")}</strong>
+            </div>
+            <label class="kg-ctrl-select"><span>Focus Idea</span>
+              <select id="kgFocusIdeaSelect" aria-label="Select idea for circuit focus">
+                ${activeIdeas.map((c) => `<option value="${_esc(ctx, c.id)}" ${c.id === model.focusIdeaId ? "selected" : ""}>${_esc(ctx, c.name)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          ${focusEval ? `
+            <div class="kg-focus-pnl-bar" id="kgFocusPnLBar">
+              <div class="kg-focus-pnl-stats">
+                <span class="kg-verdict-pill ${focusVerdictMeta.cssClass}">${_esc(ctx, focusVerdictMeta.label)}</span>
+                <span class="kg-focus-pnl-stat">CapEx <strong>${ctx.formatCurrency ? ctx.formatCurrency(focusEval.circuitCapex) : `$${focusEval.circuitCapex}`}</strong> <span class="mono-dim">(Base ${ctx.formatCurrency ? ctx.formatCurrency(focusEval.baselineCapex ?? 0) : `$${focusEval.baselineCapex ?? 0}`})</span></span>
+                <span class="kg-focus-pnl-stat">Var/u <strong>${ctx.formatCurrency ? ctx.formatCurrency(focusEval.circuitVariableCost) : `$${focusEval.circuitVariableCost}`}</strong></span>
+                <span class="kg-focus-pnl-stat">Margin <strong>${focusEval.impliedGrossMarginPct}%</strong></span>
+                <span class="kg-focus-pnl-stat">Break-Even <strong>${focusEval.impliedBreakEvenUnitsMo ?? "—"} u/mo</strong></span>
+                <span class="kg-focus-pnl-stat">Lead <strong>${focusEval.circuitLeadTimeDays}d</strong></span>
+                ${((focusDefects.missingHops || []).length + (focusDefects.spofFuses || []).length + (focusDefects.highResistanceHops || []).length) > 0
+                  ? `<span class="mono-tag tag-amber">${(focusDefects.missingHops || []).length + (focusDefects.spofFuses || []).length + (focusDefects.highResistanceHops || []).length} Defects</span>`
+                  : `<span class="mono-tag tag-emerald">0 Defects</span>`}
+              </div>
+              <button type="button" class="btn btn-xs btn-primary mono" id="kgFocusSyncEconBtn">${_ico("refresh", 12)} Sync Circuit Costs → Idea Economics</button>
+            </div>
+          ` : ""}
+        ` : ""}
 
-          <details class="kg-legend-chip" id="kgLegendDrawer"${patternUiState.legendOpen ? " open" : ""}>
-            <summary class="mono" aria-label="Toggle graph legend">
-              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--cyan)" /></svg>Idea</span>
-              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 11,6 6,11 1,6" fill="var(--amber)" /></svg>Thought</span>
-              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 7.6,4.4 11,6 7.6,7.6 6,11 4.4,7.6 1,6 4.4,4.4" fill="var(--emerald)" /></svg>Theme</span>
-              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 10.5,3.5 10.5,8.5 6,11 1.5,8.5 1.5,3.5" fill="var(--violet)" /></svg>Participant</span>
-              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="2" fill="var(--cyan)" /></svg>Asset</span>
-              <span class="mono-tag">Legend</span>
-            </summary>
-            ${_renderConstellationLegendHtml()}
-          </details>
+        <div class="kg-canvas-stage ${hasDrawer ? "has-node-drawer" : ""}" id="kgCanvasStage">
+          <div class="kg-stage-viewport">
+            <div id="kgCyContainer" aria-label="Interactive Revenue Circuit &amp; Ecosystem Graph"></div>
+            <div class="kg-canvas-overlays"></div>
+            <div class="kg-semantic-mirror"></div>
 
-          <div class="kg-hud-inspector" id="kgInspectorBar">
-            <span class="mono-dim">Hover a node to inspect feasibility &amp; metrics</span>
+            <details class="kg-legend-chip" id="kgLegendDrawer"${patternUiState.legendOpen ? " open" : ""}>
+              <summary class="mono" aria-label="Toggle graph legend">
+                <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--cyan)"></span>Idea</span>
+                <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--amber)"></span>Thought</span>
+                <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--violet)"></span>Participant</span>
+                <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--emerald)"></span>Swap Pool</span>
+                <span class="mono-tag">Legend</span>
+              </summary>
+              ${_renderCircuitLegendHtml()}
+            </details>
+
+            <div class="kg-hud-inspector" id="kgInspectorBar">
+              <span class="mono-dim">Hover a node to inspect continuity, P&amp;L &amp; metrics</span>
+            </div>
+
+            <div class="kg-hud-zoom" aria-label="Zoom and layout controls">
+              <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomOutBtn" title="Zoom out">−</button>
+              <span class="mono-dim kg-zoom-readout" id="kgZoomLabel">${Math.round(patternUiState.zoom * 100)}%</span>
+              <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomInBtn" title="Zoom in">+</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomResetBtn" title="Reset zoom &amp; fit" aria-label="Reset zoom">${_ico("refresh", 13)}</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" id="kgAutoLayoutResetBtn" title="Clear pinned coordinates &amp; re-run auto-layout">Auto-Layout Reset</button>
+            </div>
+
+            <div class="kg-floating-pill-bar" id="kgFloatingActionBar" ${pillBarHtml ? "" : "hidden"}>${pillBarHtml}</div>
+            <div id="kgWireFlowPopover" ${wirePopoverHtml ? "" : "hidden"}>${wirePopoverHtml}</div>
           </div>
 
-          <div class="kg-hud-zoom" aria-label="Zoom controls">
-            <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomOutBtn" title="Zoom out">−</button>
-            <span class="mono-dim kg-zoom-readout" id="kgZoomLabel">${Math.round(patternUiState.zoom * 100)}%</span>
-            <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomInBtn" title="Zoom in">+</button>
-            <button type="button" class="btn btn-sm btn-ghost mono" id="kgZoomResetBtn" title="Reset zoom & pan (or double-click canvas)" aria-label="Reset zoom">${_ico("refresh", 13)}</button>
-          </div>
+          <aside id="kgNodeDrawer" aria-label="Selected node context drawer" ${hasDrawer ? "" : "hidden"}>${nodeDrawerHtml}</aside>
         </div>
       </section>
 
@@ -2764,7 +1935,7 @@
       </div>
 
       ${(() => {
-        const ri = pat.resourceIntelligence || ctx.resourceGraph || null;
+        const ri = patWithLayouts.resourceIntelligence || ctx.resourceGraph || null;
         const clustersByCat = ri?.clustersByCategory || {};
         const activeCat = patternUiState.resourceClusterCat || "role_group";
         const buckets = clustersByCat[activeCat] || [];
@@ -2854,6 +2025,451 @@
       </details>
     `;
 
+    const stageEl = document.getElementById("kgCanvasStage");
+    const inspectorBar = document.getElementById("kgInspectorBar");
+    const defaultInspectorHtml = inspectorBar ? inspectorBar.innerHTML : "";
+    const zoomLbl = document.getElementById("kgZoomLabel");
+    let cyController = null;
+
+    const refreshCanvasOverlays = () => {
+      const pillEl = document.getElementById("kgFloatingActionBar");
+      const wireEl = document.getElementById("kgWireFlowPopover");
+      const drawerEl = document.getElementById("kgNodeDrawer");
+      const selSet = new Set(patternUiState.selectedNodeKeys || []);
+
+      if (pillEl) {
+        const html = _renderFloatingPillBarHtml(ctx, model);
+        pillEl.innerHTML = html;
+        pillEl.hidden = !html;
+      }
+      if (wireEl) {
+        const html = _renderWireFlowPopoverHtml(ctx, model);
+        wireEl.innerHTML = html;
+        wireEl.hidden = !html;
+      }
+      const openDrawer = Boolean(patternUiState.drawerOpen && patternUiState.activeNodeKey && _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey));
+      if (drawerEl) {
+        drawerEl.innerHTML = openDrawer ? _renderNodeDrawerHtml(ctx, patWithLayouts, model) : "";
+        drawerEl.hidden = !openDrawer;
+      }
+      if (stageEl) {
+        stageEl.classList.toggle("has-node-drawer", openDrawer);
+        stageEl.querySelectorAll(".kg-semantic-mirror .kg-node").forEach((el) => {
+          el.classList.toggle("is-selected", selSet.has(el.getAttribute("data-kg-key")));
+        });
+      }
+      if (cyController?.cy && !cyController.cy.destroyed?.()) {
+        cyController.cy.nodes().forEach((cn) => {
+          cn.toggleClass("is-selected", selSet.has(cn.id()));
+        });
+      }
+      bindOverlayHandlers();
+    };
+
+    const bindOverlayHandlers = () => {
+      const pillEl = document.getElementById("kgFloatingActionBar");
+      const drawerEl = document.getElementById("kgNodeDrawer");
+      const wireEl = document.getElementById("kgWireFlowPopover");
+
+      pillEl?.querySelectorAll("[data-kg-act]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const act = btn.dataset.kgAct;
+          const selKeys = patternUiState.selectedNodeKeys || [];
+          const primaryNode = _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey || selKeys[0]);
+
+          if (act === "clear-selection") {
+            patternUiState.selectedNodeKeys = [];
+            patternUiState.activeNodeKey = null;
+            patternUiState.drawerOpen = false;
+            patternUiState.drawerQuickMode = "";
+            patternUiState.wirePopoverOpen = false;
+            patternUiState.lastSwapPreview = null;
+            refreshCanvasOverlays();
+            return;
+          }
+          if (act === "open-circuit" && primaryNode?.type === "idea") {
+            patternUiState.layoutMode = "focus";
+            patternUiState.focusIdeaId = primaryNode.id;
+            renderPatternsView(ctx, callbacks);
+            return;
+          }
+          if (act === "use-sub-idea" && primaryNode?.type === "idea") {
+            if (ctx.openStageReuseModal) {
+              ctx.openStageReuseModal({
+                mode: "reuse",
+                unitType: "idea",
+                unitId: primaryNode.id,
+                roleInStage: primaryNode.outputCapability || primaryNode.label
+              });
+            }
+            return;
+          }
+          if (act === "add-thought") {
+            patternUiState.drawerOpen = true;
+            patternUiState.drawerQuickMode = "thought";
+            refreshCanvasOverlays();
+            return;
+          }
+          if (act === "derive-idea" || act === "derive-from-selection") {
+            patternUiState.drawerOpen = true;
+            patternUiState.drawerQuickMode = "derive";
+            refreshCanvasOverlays();
+            return;
+          }
+          if (act === "wire-flow" && primaryNode) {
+            patternUiState.wiringSourceKey = primaryNode.nodeKey;
+            patternUiState.wiringTargetKey = null;
+            patternUiState.editingFlowId = "";
+            patternUiState.wirePopoverOpen = true;
+            refreshCanvasOverlays();
+            return;
+          }
+          if (act === "swap-equiv" && primaryNode) {
+            const matchingSA = (state.stageAssignments || []).find((sa) =>
+              (sa.assigneeType === primaryNode.type && sa.assigneeId === primaryNode.id && sa.equivalenceClassId) ||
+              (primaryNode.type === "equivalence_class" && sa.equivalenceClassId === primaryNode.id)
+            );
+            if (matchingSA && ctx.openStageReuseModal) {
+              ctx.openStageReuseModal({
+                mode: "swap",
+                assignmentId: matchingSA.id,
+                equivalenceClassId: matchingSA.equivalenceClassId,
+                currentAssigneeId: matchingSA.assigneeId
+              });
+            } else {
+              patternUiState.drawerOpen = true;
+              refreshCanvasOverlays();
+              root.VentureToast?.("Add this unit to an Equivalence Swap Pool to swap peers.", "info");
+            }
+            return;
+          }
+          if (act === "promote-thought" && primaryNode?.type === "thought") {
+            const th = (state.thoughts || []).find((t) => t.id === primaryNode.id);
+            if (th) openPromoteThoughtModal(ctx, th, callbacks);
+            return;
+          }
+          if (act === "attach-resource") {
+            patternUiState.drawerOpen = true;
+            patternUiState.drawerQuickMode = "";
+            refreshCanvasOverlays();
+            document.getElementById("kgDrawerAttachResourceSelect")?.focus();
+            return;
+          }
+          if (act === "group-swap-pool") {
+            const poolKeys = selKeys.filter((k) => /^(entity|resource|idea):/.test(k));
+            if (ctx.openEquivalenceClassModal) {
+              ctx.openEquivalenceClassModal(null, { preselectedKeys: poolKeys });
+            }
+            return;
+          }
+          if (act === "investigate" || act === "investigate-subgraph") {
+            const focusNodeKey = primaryNode?.nodeKey || selKeys[0] || "";
+            const focusSubgraphKeys = selKeys.length ? [...selKeys] : (focusNodeKey ? [focusNodeKey] : []);
+            const oppId = primaryNode?.type === "idea" ? primaryNode.id : "";
+            if (typeof ctx.investigateSubgraph === "function") {
+              await ctx.investigateSubgraph({
+                opportunityId: oppId,
+                focusNodeKey,
+                focusSubgraphKeys,
+                title: selKeys.length >= 2
+                  ? `Subgraph Investigation (${selKeys.length} nodes)`
+                  : `Investigate: ${primaryNode?.label || focusNodeKey}`
+              });
+            }
+          }
+        });
+      });
+
+      document.getElementById("kgNodeDrawerCloseBtn")?.addEventListener("click", () => {
+        patternUiState.drawerOpen = false;
+        patternUiState.drawerQuickMode = "";
+        refreshCanvasOverlays();
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-cancel-quick]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          patternUiState.drawerQuickMode = "";
+          refreshCanvasOverlays();
+        });
+      });
+
+      document.getElementById("kgQuickThoughtForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const title = document.getElementById("kgQuickThoughtTitle")?.value.trim();
+        const body = document.getElementById("kgQuickThoughtBody")?.value.trim() || "";
+        if (!title) return;
+        const selKeys = patternUiState.selectedNodeKeys || [];
+        const linkedIdeaIds = selKeys.filter((k) => k.startsWith("idea:")).map((k) => k.slice(5));
+        const linkedResourceKeys = selKeys.filter((k) => /^(entity|resource|equivalence_class|idea):/.test(k));
+        const res = await fetch("/api/thoughts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title,
+            body,
+            kind: "spark",
+            energyScore: 4,
+            status: linkedIdeaIds.length ? "incubating" : "raw",
+            linkedIdeaIds,
+            linkedResourceKeys
+          })
+        });
+        if (res.ok) {
+          patternUiState.drawerQuickMode = "";
+          root.VentureToast?.("Captured linked thought.", "ok");
+          if (callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
+        }
+      });
+
+      document.getElementById("kgDeriveIdeaForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const title = document.getElementById("kgDeriveIdeaTitle")?.value.trim() || "";
+        const stage = _normStage(document.getElementById("kgDeriveIdeaStage")?.value || "build", "build");
+        const flowType = document.getElementById("kgDeriveIdeaFlowType")?.value || "material";
+        const nodeKeys = (patternUiState.selectedNodeKeys || []).length
+          ? [...patternUiState.selectedNodeKeys]
+          : (patternUiState.activeNodeKey ? [patternUiState.activeNodeKey] : []);
+        if (!nodeKeys.length) return;
+        if (typeof ctx.deriveIdeaFromNodes === "function") {
+          const out = await ctx.deriveIdeaFromNodes({ nodeKeys, title, stage, flowType });
+          if (out && out.ok) {
+            patternUiState.drawerQuickMode = "";
+            if (out.idea?.id) {
+              patternUiState.layoutMode = "focus";
+              patternUiState.focusIdeaId = out.idea.id;
+            }
+          }
+        }
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-drawer-focus-idea]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          patternUiState.layoutMode = "focus";
+          patternUiState.focusIdeaId = btn.dataset.kgDrawerFocusIdea || "";
+          renderPatternsView(ctx, callbacks);
+        });
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-drawer-sync-econ]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const iid = btn.dataset.kgDrawerSyncEcon;
+          if (iid && typeof ctx.syncCircuitEcon === "function") {
+            await ctx.syncCircuitEcon(iid);
+          }
+        });
+      });
+
+      document.getElementById("kgDrawerAttachResourceBtn")?.addEventListener("click", async () => {
+        const tid = patternUiState.activeNodeKey?.startsWith("thought:") ? patternUiState.activeNodeKey.slice(8) : "";
+        const rk = document.getElementById("kgDrawerAttachResourceSelect")?.value || "";
+        const th = (state.thoughts || []).find((t) => t.id === tid);
+        if (!tid || !rk || !th) return;
+        const nextKeys = Array.from(new Set([...(th.linkedResourceKeys || []), rk]));
+        if (typeof ctx.attachThoughtResources === "function") {
+          await ctx.attachThoughtResources(tid, nextKeys);
+        }
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-detach-res]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const [tid, ...rkParts] = (btn.dataset.kgDetachRes || "").split("|");
+          const rk = rkParts.join("|");
+          const th = (state.thoughts || []).find((t) => t.id === tid);
+          if (!th || !rk || typeof ctx.attachThoughtResources !== "function") return;
+          const nextKeys = (th.linkedResourceKeys || []).filter((k) => k !== rk);
+          await ctx.attachThoughtResources(tid, nextKeys);
+        });
+      });
+
+      document.getElementById("kgDrawerSwapPreviewBtn")?.addEventListener("click", async () => {
+        const saId = document.getElementById("kgDrawerSwapSaSelect")?.value || "";
+        const peerVal = document.getElementById("kgDrawerSwapPeerSelect")?.value || "";
+        const scope = document.getElementById("kgDrawerSwapScopeSelect")?.value || "single";
+        const [newType, ...rest] = peerVal.split(":");
+        const newId = rest.join(":");
+        if (!saId || !newId || typeof ctx.previewCircuitSwap !== "function") return;
+        patternUiState.lastSwapPreview = await ctx.previewCircuitSwap(saId, newId, newType, scope);
+        refreshCanvasOverlays();
+      });
+
+      document.getElementById("kgDrawerSwapApplyBtn")?.addEventListener("click", async () => {
+        const prev = patternUiState.lastSwapPreview;
+        if (!prev || prev.wouldCreateCycle || typeof ctx.applyCircuitSwap !== "function") return;
+        await ctx.applyCircuitSwap(
+          prev.assignmentId,
+          prev.newAssignee?.id,
+          prev.newAssignee?.type || "entity",
+          prev.cascadeScope || "single",
+          "Swapped from Circuit Canvas drawer"
+        );
+        patternUiState.lastSwapPreview = null;
+      });
+
+      document.getElementById("kgDrawerWireFlowBtn")?.addEventListener("click", () => {
+        patternUiState.wiringSourceKey = patternUiState.activeNodeKey;
+        patternUiState.wiringTargetKey = null;
+        patternUiState.editingFlowId = "";
+        patternUiState.wirePopoverOpen = true;
+        refreshCanvasOverlays();
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-edit-flow]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cf = (state.circuitFlows || []).find((x) => x.id === btn.dataset.kgEditFlow);
+          if (!cf) return;
+          patternUiState.editingFlowId = cf.id;
+          patternUiState.wiringSourceKey = `${cf.fromNodeType}:${cf.fromNodeId}`;
+          patternUiState.wiringTargetKey = `${cf.toNodeType}:${cf.toNodeId}`;
+          patternUiState.wirePopoverOpen = true;
+          refreshCanvasOverlays();
+        });
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-del-flow]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const fid = btn.dataset.kgDelFlow;
+          if (fid && typeof ctx.deleteCircuitFlow === "function") {
+            await ctx.deleteCircuitFlow(fid);
+          }
+        });
+      });
+
+      const closeWirePopover = () => {
+        patternUiState.wirePopoverOpen = false;
+        patternUiState.editingFlowId = "";
+        patternUiState.wiringTargetKey = null;
+        refreshCanvasOverlays();
+      };
+      document.getElementById("kgWireCancelBtn")?.addEventListener("click", closeWirePopover);
+      document.getElementById("kgWireCancelFooterBtn")?.addEventListener("click", closeWirePopover);
+
+      wireEl?.querySelector("#kgWireFlowForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const flowId = document.getElementById("kgWireFlowId")?.value.trim() || "";
+        const srcRaw = document.getElementById("kgWireSourceSelect")?.value || "";
+        const tgtRaw = document.getElementById("kgWireTargetSelect")?.value || "";
+        const ideaId = document.getElementById("kgWireIdeaContextSelect")?.value || "";
+        const flowType = document.getElementById("kgWireFlowTypeSelect")?.value || "material";
+        const stage = _normStage(document.getElementById("kgWireStageSelect")?.value || "build", "build");
+        const unitValueUsd = Math.max(0, Number(document.getElementById("kgWireUnitValueInput")?.value || 0) || 0);
+        const latencyDays = Math.max(0, Number(document.getElementById("kgWireLatencyInput")?.value || 0) || 0);
+        const label = document.getElementById("kgWireLabelInput")?.value.trim() || "";
+        const [fromNodeType, ...fromRest] = srcRaw.split(":");
+        const [toNodeType, ...toRest] = tgtRaw.split(":");
+        const fromNodeId = fromRest.join(":");
+        const toNodeId = toRest.join(":");
+        if (!ideaId || !fromNodeId || !toNodeId || srcRaw === tgtRaw) {
+          root.VentureToast?.("Pick two distinct nodes and a Target Idea Context.", "warn");
+          return;
+        }
+        if (typeof ctx.wireCircuitFlow === "function") {
+          const out = await ctx.wireCircuitFlow({
+            ...(flowId ? { id: flowId } : {}),
+            ideaId,
+            fromNodeType,
+            fromNodeId,
+            toNodeType,
+            toNodeId,
+            flowType,
+            stage,
+            label,
+            unitValueUsd,
+            latencyDays
+          });
+          if (out && out.ok !== false) {
+            patternUiState.wirePopoverOpen = false;
+            patternUiState.editingFlowId = "";
+            patternUiState.wiringTargetKey = null;
+            refreshCanvasOverlays();
+          }
+        }
+      });
+    };
+
+    const cyCallbacks = {
+      selectedNodeKeys: patternUiState.selectedNodeKeys,
+      initialZoom: patternUiState.zoom,
+      isWiringMode: () => Boolean(patternUiState.wirePopoverOpen && patternUiState.wiringSourceKey && !patternUiState.wiringTargetKey),
+      onWireTargetClick: (targetNode) => {
+        if (!targetNode?.nodeKey) return;
+        patternUiState.wiringTargetKey = targetNode.nodeKey;
+        const tgtSel = document.getElementById("kgWireTargetSelect");
+        if (tgtSel) tgtSel.value = targetNode.nodeKey;
+        refreshCanvasOverlays();
+      },
+      onNodeSelect: (nodeKey) => {
+        patternUiState.selectedNodeKeys = [nodeKey];
+        patternUiState.activeNodeKey = nodeKey;
+        patternUiState.drawerOpen = true;
+        patternUiState.drawerQuickMode = "";
+        patternUiState.lastSwapPreview = null;
+        refreshCanvasOverlays();
+      },
+      onNodeMultiSelect: (nodeKey) => {
+        const cur = new Set(patternUiState.selectedNodeKeys || []);
+        if (cur.has(nodeKey)) cur.delete(nodeKey);
+        else cur.add(nodeKey);
+        patternUiState.selectedNodeKeys = [...cur];
+        patternUiState.activeNodeKey = cur.has(nodeKey) ? nodeKey : (patternUiState.selectedNodeKeys[0] || null);
+        patternUiState.drawerOpen = patternUiState.selectedNodeKeys.length > 0;
+        patternUiState.drawerQuickMode = "";
+        refreshCanvasOverlays();
+      },
+      onCanvasClear: () => {
+        patternUiState.selectedNodeKeys = [];
+        patternUiState.activeNodeKey = null;
+        patternUiState.drawerOpen = false;
+        patternUiState.drawerQuickMode = "";
+        patternUiState.wirePopoverOpen = false;
+        patternUiState.wiringTargetKey = null;
+        patternUiState.lastSwapPreview = null;
+        refreshCanvasOverlays();
+      },
+      onNodeHover: (nodeObj) => {
+        if (!inspectorBar) return;
+        if (!nodeObj) {
+          inspectorBar.innerHTML = defaultInspectorHtml;
+          return;
+        }
+        const vLabel = nodeObj.verdict ? ` · ${(CIRCUIT_VERDICT_META[nodeObj.verdict]?.label || nodeObj.verdict)}` : "";
+        inspectorBar.innerHTML = `<strong>${_esc(ctx, nodeObj.label)}</strong> <span class="mono-dim">· ${_esc(ctx, _humanizeLabel(nodeObj.type))}${_esc(ctx, vLabel)} · ${nodeObj.degree || 0} links</span>`;
+      },
+      onToggleCompound: (compKey) => {
+        if (patternUiState.collapsedCompounds.has(compKey)) patternUiState.collapsedCompounds.delete(compKey);
+        else patternUiState.collapsedCompounds.add(compKey);
+        renderPatternsView(ctx, callbacks);
+      },
+      onZoomChange: (z) => {
+        patternUiState.zoom = z;
+        if (zoomLbl) zoomLbl.textContent = `${Math.round(z * 100)}%`;
+      },
+      onLayoutChange: (viewKey, positions) => {
+        if (typeof ctx.saveCanvasLayout === "function") {
+          ctx.saveCanvasLayout(viewKey, positions, false);
+        }
+      }
+    };
+
+    cyController = CircuitGraph && typeof CircuitGraph.mountOrUpdate === "function"
+      ? CircuitGraph.mountOrUpdate(stageEl, model, cyCallbacks)
+      : _fallbackMountCanvas(stageEl, model);
+
+    bindOverlayHandlers();
+
+    document.getElementById("kgSearchInput")?.addEventListener("input", (ev) => {
+      cyController?.searchHighlight?.(ev.target.value);
+    });
+    document.getElementById("kgZoomInBtn")?.addEventListener("click", () => cyController?.zoomIn?.());
+    document.getElementById("kgZoomOutBtn")?.addEventListener("click", () => cyController?.zoomOut?.());
+    document.getElementById("kgZoomResetBtn")?.addEventListener("click", () => cyController?.resetZoom?.());
+    document.getElementById("kgAutoLayoutResetBtn")?.addEventListener("click", async () => {
+      if (typeof ctx.saveCanvasLayout === "function") {
+        await ctx.saveCanvasLayout(model.viewKey, [], true);
+      }
+      patternUiState.zoom = 1;
+      renderPatternsView(ctx, callbacks);
+    });
+
     document.getElementById("kgOptionsPopover")?.addEventListener("toggle", (ev) => {
       patternUiState.optionsOpen = Boolean(ev.currentTarget.open);
     });
@@ -2897,22 +2513,40 @@
       patternUiState.constellationShowAll = !patternUiState.constellationShowAll;
       renderPatternsView(ctx, callbacks);
     });
-    document.getElementById("kgModeClusterBtn")?.addEventListener("click", () => {
-      if (patternUiState.layoutMode === "cluster") return;
-      patternUiState.layoutMode = "cluster";
+
+    const switchMode = (nextMode) => {
+      patternUiState.layoutMode = nextMode;
       patternUiState.zoom = 1;
       patternUiState.panX = 0;
       patternUiState.panY = 0;
       renderPatternsView(ctx, callbacks);
-    });
-    document.getElementById("kgModeQuadBtn")?.addEventListener("click", () => {
-      if (patternUiState.layoutMode === "quadrants") return;
-      patternUiState.layoutMode = "quadrants";
-      patternUiState.zoom = 1;
-      patternUiState.panX = 0;
-      patternUiState.panY = 0;
+    };
+    document.getElementById("kgModeCircuitBtn")?.addEventListener("click", () => switchMode("circuit"));
+    document.getElementById("kgModeConstellationBtn")?.addEventListener("click", () => switchMode("constellation"));
+    document.getElementById("kgModeQuadBtn")?.addEventListener("click", () => switchMode("quadrants"));
+    document.getElementById("kgModeFocusBtn")?.addEventListener("click", () => switchMode("focus"));
+
+    document.getElementById("kgFocusBackBtn")?.addEventListener("click", () => switchMode("circuit"));
+    document.getElementById("kgFocusIdeaSelect")?.addEventListener("change", (ev) => {
+      patternUiState.focusIdeaId = ev.target.value;
       renderPatternsView(ctx, callbacks);
     });
+    document.getElementById("kgFocusSyncEconBtn")?.addEventListener("click", async () => {
+      if (model.focusIdeaId && typeof ctx.syncCircuitEcon === "function") {
+        await ctx.syncCircuitEcon(model.focusIdeaId);
+      }
+    });
+
+    host.querySelectorAll("[data-kg-flow-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ft = btn.dataset.kgFlowFilter;
+        if (!ft) return;
+        if (patternUiState.activeFlowTypes.has(ft)) patternUiState.activeFlowTypes.delete(ft);
+        else patternUiState.activeFlowTypes.add(ft);
+        renderPatternsView(ctx, callbacks);
+      });
+    });
+
     document.getElementById("kgNodeFilterSelect")?.addEventListener("change", (ev) => {
       patternUiState.nodeFilter = ev.target.value;
       renderPatternsView(ctx, callbacks);
@@ -2969,29 +2603,15 @@
       if (callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
     });
 
-    _bindConstellationInteractions(host, ctx, callbacks);
-
-    host.querySelectorAll("[data-kg-type='idea'], [data-pat-open-idea]").forEach((el) => {
+    host.querySelectorAll("[data-pat-open-idea]").forEach((el) => {
       el.addEventListener("click", () => {
-        if (el.dataset.kgJustDragged) return;
-        const oid = el.dataset.kgId || el.dataset.patOpenIdea;
+        const oid = el.dataset.patOpenIdea;
         if (oid) _openOppDrawer(ctx, oid, callbacks);
       });
     });
-    host.querySelectorAll("[data-kg-type='thought'], [data-pat-open-thought]").forEach((el) => {
+    host.querySelectorAll("[data-pat-open-thought]").forEach((el) => {
       el.addEventListener("click", () => {
-        if (el.dataset.kgJustDragged) return;
         root.VentureAppHooks?.().switchTab("thoughts");
-      });
-    });
-    host.querySelectorAll("[data-kg-type='entity'], [data-kg-type='resource']").forEach((el) => {
-      el.addEventListener("click", () => {
-        if (el.dataset.kgJustDragged) return;
-        const tp = el.dataset.kgType;
-        const id = el.dataset.kgId;
-        if (tp && id && typeof window !== "undefined") {
-          window.location.hash = `#/resources/${tp}/${encodeURIComponent(id)}`;
-        }
       });
     });
     host.querySelectorAll("[data-lk-del]").forEach((btn) => {
@@ -3003,6 +2623,11 @@
         }
       });
     });
+  }
+
+  function setFocusIdea(ideaId) {
+    patternUiState.layoutMode = "focus";
+    patternUiState.focusIdeaId = String(ideaId || "").trim();
   }
 
   // ---------- 3. CROSS-LINK MODAL ----------
@@ -3297,6 +2922,7 @@
   return {
     renderThoughtsView,
     renderPatternsView,
+    setFocusIdea,
     openGlobalSearchModal,
     openIdeaLinkModal,
     openCompiledPromptModal
