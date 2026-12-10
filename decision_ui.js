@@ -29,6 +29,9 @@
   let nbaCategoryFilter = "all";
   let stagedPreprocessState = null;
   const openGraveyardIds = new Set();
+  const salvageManifestCache = new Map(); // oppId -> { rev, manifest }
+  const salvageFetchAttempted = new Map(); // oppId -> rev
+  let recyclingOppId = "";
 
   const OV_AXES_STORAGE_KEY = "aibo_overview_parallel_axes_v1";
   const DEFAULT_OV_AXIS_KEYS = ["market_pull", "personal_edge", "confidence", "capK", "gmPct", "paybackDays"];
@@ -78,6 +81,14 @@
         item.remove();
       } catch (_) {}
     }, 3000);
+  }
+
+  function _fmtMoney(ctx, usd) {
+    if (ctx && typeof ctx.formatCurrency === "function") return ctx.formatCurrency(usd);
+    if (ctx && typeof ctx.fmtMoney === "function") return ctx.fmtMoney(usd);
+    const sym = (ctx && ctx.currencySymbol) || "$";
+    const n = Number(usd || 0);
+    return `${sym}${Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "0"}`;
   }
 
   function _formatCurrencyK(ctx, usd) {
@@ -3634,12 +3645,155 @@
     return picked;
   }
 
+  function _normalizeSalvageManifest(raw, oppId) {
+    if (!raw || typeof raw !== "object") return null;
+    const src = raw.salvageManifest && typeof raw.salvageManifest === "object" ? raw.salvageManifest : raw;
+    if (!("salvagedAssignmentCount" in src) && !("recycledUnits" in src) && !("freedCapitalUsd" in src) && !("newReuseMatches" in src)) {
+      return null;
+    }
+    return {
+      killedIdeaId: String(src.killedIdeaId || oppId || ""),
+      salvagedAssignmentCount: Number(src.salvagedAssignmentCount || 0),
+      recycledUnits: Array.isArray(src.recycledUnits) ? src.recycledUnits : [],
+      newReuseMatches: Array.isArray(src.newReuseMatches) ? src.newReuseMatches : [],
+      freedCapitalUsd: Number(src.freedCapitalUsd || 0)
+    };
+  }
+
+  function _resolveGraveyardSalvageManifest(ctx, c) {
+    const oppId = String(c?.id || "");
+    const rev = ctx?.stateRevision !== undefined && ctx?.stateRevision !== null ? String(ctx.stateRevision) : "__no_rev__";
+
+    if (c?.salvageManifest && typeof c.salvageManifest === "object") {
+      const direct = _normalizeSalvageManifest(c.salvageManifest, oppId);
+      if (direct) return direct;
+    }
+
+    const cached = salvageManifestCache.get(oppId);
+    if (cached && cached.rev === rev && cached.manifest) {
+      return cached.manifest;
+    }
+
+    const state = ctx?.state || {};
+    const sas = Array.isArray(state.stageAssignments) ? state.stageAssignments : [];
+    const salvagedSas = sas.filter((sa) => sa && sa.ideaId === oppId && String(sa.status || "").toLowerCase() === "salvaged");
+
+    const tagNeedle = `salvaged_from:${oppId}`.toLowerCase();
+    const hasSalvageTag = (u) => {
+      const tags = Array.isArray(u?.tags) ? u.tags : [];
+      if (tags.some((t) => String(t || "").toLowerCase() === tagNeedle)) return true;
+      const sfIds = Array.isArray(u?.salvagedFromIdeaIds) ? u.salvagedFromIdeaIds : [];
+      return sfIds.includes(oppId);
+    };
+
+    const unitMap = new Map();
+    const pushUnit = (u) => {
+      if (!u || !u.unitKey || unitMap.has(u.unitKey)) return;
+      unitMap.set(u.unitKey, u);
+    };
+
+    for (const u of ctx?.resourceGraph?.units || []) {
+      if (hasSalvageTag(u)) {
+        pushUnit({
+          unitKey: u.unitKey,
+          unitType: u.unitType || "resource",
+          unitId: u.id,
+          name: u.name || u.id,
+          reuseTier: u.reuseTier || "bench"
+        });
+      }
+    }
+    for (const r of state.resources || []) {
+      if (r && r.id && hasSalvageTag(r)) {
+        pushUnit({
+          unitKey: `resource:${r.id}`,
+          unitType: "resource",
+          unitId: r.id,
+          name: r.name || r.id,
+          reuseTier: r.reuseTier || "bench"
+        });
+      }
+    }
+    for (const e of state.entities || []) {
+      if (e && e.id && hasSalvageTag(e)) {
+        pushUnit({
+          unitKey: `entity:${e.id}`,
+          unitType: "entity",
+          unitId: e.id,
+          name: e.name || e.id,
+          reuseTier: e.reuseTier || "bench"
+        });
+      }
+    }
+    for (const cand of state.candidates || []) {
+      if (cand && cand.id && hasSalvageTag(cand)) {
+        pushUnit({
+          unitKey: `idea:${cand.id}`,
+          unitType: "idea",
+          unitId: cand.id,
+          name: cand.name || cand.id,
+          reuseTier: cand.reuseTier || "bench"
+        });
+      }
+    }
+
+    const recycledUnits = Array.from(unitMap.values());
+    const recycledKeys = new Set(recycledUnits.map((u) => u.unitKey));
+
+    let freedCapitalUsd = 0;
+    if (salvagedSas.length > 0 || recycledUnits.length > 0) {
+      for (const sa of salvagedSas) {
+        const ce = Number(sa.costEstimate || 0);
+        if (ce > 0) freedCapitalUsd += ce;
+      }
+      const capexItems = Array.isArray(c?.resources?.capexItems) ? c.resources.capexItems : [];
+      if (capexItems.length) {
+        for (const it of capexItems) {
+          const lt = Number(it?.lineTotal || (Number(it?.unitCost || 0) * Number(it?.qty || 1)) || 0);
+          const sp = Number(it?.salvagePct ?? c?.econ?.liquidationPct ?? 50);
+          if (lt > 0 && sp > 0) freedCapitalUsd += lt * (sp / 100);
+        }
+      } else if (Number(c?.econ?.capex || 0) > 0) {
+        const liq = Number(c?.econ?.liquidationPct ?? 50);
+        if (liq > 0) freedCapitalUsd += Number(c.econ.capex) * (liq / 100);
+      }
+      freedCapitalUsd = Math.round(freedCapitalUsd * 100) / 100;
+    }
+
+    let newReuseMatches = [];
+    if (recycledKeys.size > 0) {
+      let bps = Array.isArray(ctx?.resourceGraph?.reverseCircuits) ? ctx.resourceGraph.reverseCircuits : null;
+      if (!bps && root.VentureEngine && typeof root.VentureEngine.synthesizeReverseCircuitsPure === "function") {
+        try {
+          bps = root.VentureEngine.synthesizeReverseCircuitsPure(state, { limit: 12 }, ctx?.meta || null) || [];
+        } catch (_) {
+          bps = [];
+        }
+      }
+      if (Array.isArray(bps)) {
+        newReuseMatches = bps.filter((bp) => {
+          const nks = Array.isArray(bp?.nodeKeys) ? bp.nodeKeys : [];
+          return nks.some((nk) => recycledKeys.has(nk));
+        });
+      }
+    }
+
+    return {
+      killedIdeaId: oppId,
+      salvagedAssignmentCount: salvagedSas.length,
+      recycledUnits,
+      newReuseMatches,
+      freedCapitalUsd
+    };
+  }
+
   // ---------- 7. GRAVEYARD LOG VIEW ----------
   function renderGraveyardView(ctx, callbacks) {
     const host = document.getElementById("graveyardRoot");
     if (!host) return;
     const killed = _evalAllOpportunities(ctx).filter((x) => x.status === "killed");
     const allEv = ctx.state?.evidenceLedger || [];
+    const rev = ctx?.stateRevision !== undefined && ctx?.stateRevision !== null ? String(ctx.stateRevision) : "__no_rev__";
 
     if (!killed.length) {
       host.innerHTML = `
@@ -3650,6 +3804,10 @@
       return;
     }
 
+    const fetchManifestFn = (callbacks && typeof callbacks.fetchSalvageManifest === "function")
+      ? callbacks.fetchSalvageManifest
+      : (ctx && typeof ctx.fetchSalvageManifest === "function" ? ctx.fetchSalvageManifest : null);
+
     host.innerHTML = `
       <div class="graveyard-grid">
         ${killed.map((item) => {
@@ -3657,28 +3815,63 @@
           const kcs = Array.isArray(c.killCriteria) ? c.killCriteria : [];
           const falsifying = _resolveGraveyardFalsifyingEvidence(c.id, allEv);
           const isOpen = openGraveyardIds.has(c.id);
+          const manifest = _resolveGraveyardSalvageManifest(ctx, c);
+          const salvCount = Number(manifest.salvagedAssignmentCount || 0);
+          const freedUsd = Number(manifest.freedCapitalUsd || 0);
+          const recycledUnits = Array.isArray(manifest.recycledUnits) ? manifest.recycledUnits : [];
+          const reuseMatches = Array.isArray(manifest.newReuseMatches) ? manifest.newReuseMatches : [];
+          const isRecycling = recyclingOppId === c.id;
           const detailsMeta = [
             kcs.length ? `${kcs.length} ${kcs.length === 1 ? "criterion" : "criteria"}` : "",
             falsifying.length ? `${falsifying.length} falsifying` : ""
           ].filter(Boolean).join(" · ");
           return `
-            <article class="panel graveyard-card">
+            <article class="panel graveyard-card" data-grv-card="${_esc(ctx, c.id)}">
               <div class="panel-head">
                 <div>
                   <div class="chip-grid">
                     <span class="mono-tag tag-crimson">Killed · Graveyard</span>
                     <span class="mono-tag">${_esc(ctx, c.track || "General")}</span>
+                    <span class="mono-tag grv-salvage-badge">${_ico("recycle", 12)} Salvaged Assets &amp; Bench Reuse</span>
                   </div>
                   <h2 class="mt-8">${_esc(ctx, c.name)}</h2>
                 </div>
                 <div class="kt-head-actions">
                   <button type="button" class="btn btn-sm btn-ghost" data-grv-inspect="${_esc(ctx, c.id)}">Inspect Tree</button>
-                  <button type="button" class="btn btn-sm btn-ghost" data-grv-restore="${_esc(ctx, c.id)}">${_ico("refresh", 13)} Restore</button>
+                  <button type="button" class="btn btn-sm btn-ghost grv-recycle-btn" data-recycle-opp="${_esc(ctx, c.id)}" ${isRecycling ? "disabled" : ""}>${_ico("recycle", 13)} ${isRecycling ? "Recycling…" : "Recycle to Bench / Reuse"}</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-restore-opp="${_esc(ctx, c.id)}" data-grv-restore="${_esc(ctx, c.id)}">${_ico("refresh", 13)} Restore to Pipeline</button>
                 </div>
               </div>
               <div class="kv-box mt-8">
                 <span class="kv-k">Why It Died</span>
                 <strong style="color:var(--crimson)">${_esc(ctx, c.killReason || "No kill rationale recorded.")}</strong>
+              </div>
+              <div class="grv-salvage-panel mt-12">
+                <div class="grv-salvage-head">
+                  <span class="kv-k">Salvage &amp; Bench Manifest</span>
+                  <div class="chip-grid">
+                    <span class="mono-tag grv-salvage-stat">${salvCount} salvaged slot${salvCount === 1 ? "" : "s"}</span>
+                    <span class="mono-tag grv-salvage-stat">Freed ${_esc(ctx, _fmtMoney(ctx, freedUsd))}</span>
+                    <span class="mono-tag ${reuseMatches.length ? "tag-emerald" : ""}">${reuseMatches.length} new reuse match${reuseMatches.length === 1 ? "" : "es"}</span>
+                  </div>
+                </div>
+                ${recycledUnits.length ? `
+                  <div class="chip-grid mt-8">
+                    ${recycledUnits.map((ru) => {
+                      const uType = String(ru.unitType || "resource");
+                      const uId = String(ru.unitId || ru.id || "");
+                      const uName = String(ru.name || uId);
+                      const tier = String(ru.reuseTier || "bench").toUpperCase();
+                      return `<span class="mono-tag grv-salvage-unit">${_ico(uType === "entity" ? "users" : (uType === "idea" ? "lightbulb" : "box"), 11)} ${_esc(ctx, uName)} · ${_esc(ctx, tier)}</span>`;
+                    }).join("")}
+                  </div>
+                ` : `<div class="micro-meta mt-8">No units currently tagged on the bench — click <strong>Recycle to Bench / Reuse</strong> to harvest linked assets &amp; capabilities.</div>`}
+                ${reuseMatches.length ? `
+                  <div class="grv-reuse-matches mt-8">
+                    <span class="micro-meta">Ready matches:</span>
+                    ${reuseMatches.slice(0, 3).map((m) => `<a href="#/resources/radar" class="mono-tag tag-cyan">${_esc(ctx, m.proposedTitle || m.blueprintId || "Blueprint")} (${Number(m.preWiredPct || 0)}%)</a>`).join("")}
+                  </div>
+                ` : ""}
               </div>
               <details class="graveyard-details mt-12" data-grv-details="${_esc(ctx, c.id)}" ${isOpen ? "open" : ""}>
                 <summary>
@@ -3725,13 +3918,63 @@
     host.querySelectorAll("[data-grv-inspect]").forEach((btn) => {
       btn.addEventListener("click", () => openOpportunityDrawer(ctx, btn.dataset.grvInspect, callbacks));
     });
-    host.querySelectorAll("[data-grv-restore]").forEach((btn) => {
+    host.querySelectorAll("[data-recycle-opp]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (callbacks && typeof callbacks.onRestoreOpportunity === "function") {
-          await callbacks.onRestoreOpportunity(btn.dataset.grvRestore);
+        const oppId = btn.dataset.recycleOpp;
+        if (!oppId) return;
+        const recycleFn = (callbacks && typeof callbacks.onRecycleOpportunity === "function")
+          ? callbacks.onRecycleOpportunity
+          : (ctx && typeof ctx.onRecycleOpportunity === "function" ? ctx.onRecycleOpportunity : null);
+        if (!recycleFn) return;
+        recyclingOppId = oppId;
+        renderGraveyardView(ctx, callbacks);
+        try {
+          const out = await recycleFn(oppId);
+          const norm = _normalizeSalvageManifest(out, oppId);
+          if (norm) {
+            salvageManifestCache.set(oppId, { rev, manifest: norm });
+          }
+        } finally {
+          recyclingOppId = "";
+          if (typeof document !== "undefined" && document.getElementById("graveyardRoot")) {
+            renderGraveyardView(ctx, callbacks);
+          }
         }
       });
     });
+    host.querySelectorAll("[data-restore-opp]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const oppId = btn.dataset.restoreOpp;
+        if (!oppId) return;
+        const restoreFn = (callbacks && typeof callbacks.onRestoreOpportunity === "function")
+          ? callbacks.onRestoreOpportunity
+          : (ctx && typeof ctx.onRestoreOpportunity === "function" ? ctx.onRestoreOpportunity : null);
+        if (restoreFn) {
+          salvageManifestCache.delete(oppId);
+          await restoreFn(oppId);
+        }
+      });
+    });
+
+    if (fetchManifestFn) {
+      for (const item of killed) {
+        const oppId = item.candidate.id;
+        if (item.candidate.salvageManifest) continue;
+        const cached = salvageManifestCache.get(oppId);
+        if (cached && cached.rev === rev) continue;
+        if (salvageFetchAttempted.get(oppId) === rev) continue;
+        salvageFetchAttempted.set(oppId, rev);
+        Promise.resolve(fetchManifestFn(oppId)).then((res) => {
+          const norm = _normalizeSalvageManifest(res, oppId);
+          if (norm) {
+            salvageManifestCache.set(oppId, { rev, manifest: norm });
+            if (typeof document !== "undefined" && document.getElementById("graveyardRoot")) {
+              renderGraveyardView(ctx, callbacks);
+            }
+          }
+        }).catch(() => {});
+      }
+    }
   }
 
   root.VentureDecisionUI = {

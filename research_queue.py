@@ -36,6 +36,7 @@ import domain_service  # noqa: E402
 import gap_planner  # noqa: E402
 import gemini_bridge  # noqa: E402
 import ingest_ideas  # noqa: E402
+import meta_loader  # noqa: E402
 
 VALID_JOB_TYPES = (
     "research_gap",
@@ -1489,19 +1490,207 @@ def _in_cooldown(conn: sqlite3.Connection, dedup_key: str, cooldown_hours: int) 
     return row is not None
 
 
-def plan_autopilot_jobs(dry_run: bool = False, actor: str = "antigravity") -> dict[str, Any]:
+def _autopilot_opp_sort_key(opp: dict[str, Any]) -> tuple[int, int, float, str]:
+    st = str(opp.get("status") or "").strip().lower()
+    rev = str(opp.get("reviewStatus") or "").strip().lower()
+    raw_mcda = opp.get("mcda")
+    mcda: dict[str, Any] = raw_mcda if isinstance(raw_mcda, dict) else {}
+    raw_sc = opp.get("scores")
+    sc: dict[str, Any] = raw_sc if isinstance(raw_sc, dict) else {}
+    raw_comp = mcda.get("composite_score")
+    if isinstance(raw_comp, (int, float)) and not isinstance(raw_comp, bool):
+        comp = float(raw_comp)
+    else:
+        comp = (
+            float(sc.get("market_pull") or 0.0)
+            + float(sc.get("personal_edge") or 0.0)
+            + float(sc.get("confidence") or 0.0)
+        ) / 3.0
+    return (
+        -(1 if st == "validating" else 0),
+        -(1 if rev == "shortlisted" else 0),
+        -comp,
+        str(opp.get("id") or ""),
+    )
+
+
+def plan_autopilot_jobs(
+    dry_run: bool = False,
+    actor: str = "antigravity",
+    *,
+    limit: int | None = None,
+) -> dict[str, Any]:
     """Deterministically plan (and optionally enqueue) high-leverage research jobs within daily caps."""
     cfg = db.get_autopilot_config()
     summary = db.get_research_queue_summary()
-    daily_cap = int(cfg.get("maxJobsPerDay") or 12)
+    daily_cap = int(cfg["maxJobsPerDay"]) if cfg.get("maxJobsPerDay") is not None else 12
     daily_used = int(summary.get("todayTotal") or 0)
     headroom = max(0, daily_cap - daily_used)
-    cooldown_hrs = int(cfg.get("cooldownHoursPerTarget") or 24)
+    effective_headroom = headroom if limit is None else min(headroom, max(0, int(limit)))
+    cooldown_hrs = int(cfg["cooldownHoursPerTarget"]) if cfg.get("cooldownHoursPerTarget") is not None else 24
     default_runner = str(cfg.get("defaultTargetRunner") or "gemini_app")
 
     ds = domain_service.get_decision_state()
     candidates_plan: list[dict[str, Any]] = []
     skipped_reasons: list[str] = []
+
+    # Pre-evaluate Rule 4 circuit defects & Cash-Conversion Cycle outside _DB_LOCK
+    auto_circuit_defects = bool(cfg.get("autoEnqueueCircuitDefects", True))
+    circuit_defect_limit = int(cfg["circuitDefectLimit"]) if cfg.get("circuitDefectLimit") is not None else 3
+    rule4_raw_candidates: list[dict[str, Any]] = []
+    if auto_circuit_defects and circuit_defect_limit > 0:
+        active_for_defects = [
+            o for o in (ds.get("activeOpportunities") or [])
+            if isinstance(o, dict) and o.get("id") and str(o.get("status") or "").lower() != "killed"
+        ]
+        active_for_defects.sort(key=_autopilot_opp_sort_key)
+        circuit_ctx: dict[str, Any] | None = None
+        get_ccc_fn = getattr(domain_service, "get_idea_cash_cycle", None)
+
+        for opp in active_for_defects:
+            opp_id = str(opp["id"]).strip()
+            opp_title = str(opp.get("title") or opp_id).strip()
+            try:
+                circ_res = domain_service.get_idea_circuit(opp_id)
+                evaluation = circ_res.get("evaluation") or {}
+            except Exception:
+                if circuit_ctx is None:
+                    circuit_ctx = domain_service._build_circuit_context()
+                evaluation = meta_loader.evaluate_idea_circuit(opp_id, circuit_ctx)
+
+            cash_sim: dict[str, Any] = {}
+            if callable(get_ccc_fn):
+                try:
+                    ccc_raw = get_ccc_fn(opp_id)
+                    if isinstance(ccc_raw, dict):
+                        if "passesCapitalCeiling" in ccc_raw or "cashStalled" in ccc_raw:
+                            cash_sim = ccc_raw
+                        else:
+                            nested = ccc_raw.get("simulation") or ccc_raw.get("cashCycle")
+                            if isinstance(nested, dict):
+                                cash_sim = nested
+                except Exception:
+                    cash_sim = {}
+            if not cash_sim:
+                try:
+                    if circuit_ctx is None:
+                        circuit_ctx = domain_service._build_circuit_context()
+                    cash_sim = meta_loader.simulate_cash_conversion_cycle(opp_id, circuit_ctx)
+                except Exception:
+                    cash_sim = {}
+
+            raw_defects = evaluation.get("circuitDefects")
+            defects: dict[str, Any] = raw_defects if isinstance(raw_defects, dict) else {}
+            verdict = str(evaluation.get("verdict") or "")
+
+            # 4a. SPOF swap pools
+            for fuse in (defects.get("spofFuses") or []):
+                if not isinstance(fuse, dict):
+                    continue
+                pool_id = str(fuse.get("poolId") or "").strip()
+                if not pool_id:
+                    continue
+                pool_name = str(fuse.get("poolName") or pool_id).strip()
+                mem_cnt = int(fuse.get("memberCount") or 1)
+                fnk = f"equivalence_class:{pool_id}"
+                fsk = [f"idea:{opp_id}", fnk]
+                brief = (
+                    f"Circuit SPOF defect on '{opp_title}' ({opp_id}): Equivalence swap pool '{pool_name}' ({pool_id}) "
+                    f"has only {mem_cnt} member(s). Research and qualify 2+ equivalent backup agencies/suppliers in pool "
+                    f"'{pool_name}' with unit pricing, lead times, and MOQ terms, emitting discovered_entities[] and "
+                    f"equivalence_classes[] in Schema 1.5 JSON."
+                )
+                p_obj = {
+                    "defectType": "SPOF_FUSE",
+                    "poolId": pool_id,
+                    "poolName": pool_name,
+                    "focusNodeKey": fnk,
+                    "focusSubgraphKeys": fsk,
+                }
+                rule4_raw_candidates.append({
+                    "rule": "circuit_defect",
+                    "defectType": "SPOF_FUSE",
+                    "jobType": "custom",
+                    "opportunityId": opp_id,
+                    "customBrief": brief,
+                    "focusNodeKey": fnk,
+                    "focusSubgraphKeys": fsk,
+                    "title": f"SPOF Backup Qualification: {pool_name[:38]} ({opp_id})",
+                    "priority": 72.0,
+                    "targetRunner": default_runner,
+                    "params": p_obj,
+                    "reason": f"SPOF fuse in swap pool '{pool_name}' ({pool_id})",
+                })
+
+            # 4b. OPEN_NO_DEMAND
+            missing_hops = defects.get("missingHops") or []
+            has_no_demand = verdict == "OPEN_NO_DEMAND" or any(
+                isinstance(mh, dict) and str(mh.get("code") or "") == "NO_DEMAND_NODE"
+                for mh in missing_hops
+            )
+            if has_no_demand:
+                fnk = f"idea:{opp_id}"
+                fsk = [fnk]
+                brief = (
+                    f"Circuit demand defect (OPEN_NO_DEMAND) on '{opp_title}' ({opp_id}): No demand/buyer node is wired "
+                    f"into distribution/pilot. Identify and validate target buyer segments with matching needs[], "
+                    f"budget signals, and Mom-Test pain evidence, emitting discovered_entities[] and stage assignments in Schema 1.5 JSON."
+                )
+                p_obj = {
+                    "defectType": "OPEN_NO_DEMAND",
+                    "focusNodeKey": fnk,
+                    "focusSubgraphKeys": fsk,
+                }
+                rule4_raw_candidates.append({
+                    "rule": "circuit_defect",
+                    "defectType": "OPEN_NO_DEMAND",
+                    "jobType": "custom",
+                    "opportunityId": opp_id,
+                    "customBrief": brief,
+                    "focusNodeKey": fnk,
+                    "focusSubgraphKeys": fsk,
+                    "title": f"Close Demand Hop: {opp_title[:48]}",
+                    "priority": 70.0,
+                    "targetRunner": default_runner,
+                    "params": p_obj,
+                    "reason": f"Circuit verdict {verdict or 'OPEN_NO_DEMAND'} missing buyer demand node",
+                })
+
+            # 4c. CASH_STALLED
+            is_cash_stalled = (
+                verdict == "CASH_STALLED"
+                or (not bool(cash_sim.get("passesCapitalCeiling", True)))
+                or bool(cash_sim.get("cashStalled"))
+            )
+            if is_cash_stalled:
+                fnk = f"idea:{opp_id}"
+                fsk = [fnk]
+                ccc_days = cash_sim.get("cashConversionCycleDays")
+                peak_draw = cash_sim.get("peakWorkingCapitalDrawUsd")
+                brief = (
+                    f"Circuit working-capital defect (CASH_STALLED) on '{opp_title}' ({opp_id}, CCC={ccc_days}d, "
+                    f"peakDraw=${peak_draw}): Source buyer upfront deposits, Net-15/30 buyer or supplier terms, "
+                    f"or PO credit line facilities so 90-day working-capital draw fits within Self-Graph capital ceiling."
+                )
+                p_obj = {
+                    "defectType": "CASH_STALLED",
+                    "focusNodeKey": fnk,
+                    "focusSubgraphKeys": fsk,
+                }
+                rule4_raw_candidates.append({
+                    "rule": "circuit_defect",
+                    "defectType": "CASH_STALLED",
+                    "jobType": "custom",
+                    "opportunityId": opp_id,
+                    "customBrief": brief,
+                    "focusNodeKey": fnk,
+                    "focusSubgraphKeys": fsk,
+                    "title": f"Resolve Cash Stall: {opp_title[:46]}",
+                    "priority": 71.0,
+                    "targetRunner": default_runner,
+                    "params": p_obj,
+                    "reason": f"Working-capital stall (verdict={verdict or 'CASH_STALLED'}, passesCeiling={cash_sim.get('passesCapitalCeiling', True)})",
+                })
 
     with db._DB_LOCK:
         db.init_db()
@@ -1573,7 +1762,29 @@ def plan_autopilot_jobs(dry_run: bool = False, actor: str = "antigravity") -> di
                     else:
                         skipped_reasons.append(f"Cooldown/active: {dkey}")
 
-            # 4. Optional 6D coverage gap shard
+            # 4. Circuit-defect remediation (SPOF fuses, OPEN_NO_DEMAND, CASH_STALLED)
+            if auto_circuit_defects and circuit_defect_limit > 0:
+                added_defects = 0
+                seen_defect_dkeys: set[str] = set()
+                for item in rule4_raw_candidates:
+                    if added_defects >= circuit_defect_limit:
+                        break
+                    dkey = _compute_dedup_key(
+                        "custom",
+                        opportunity_id=item["opportunityId"],
+                        custom_brief=item["customBrief"],
+                        params=item["params"],
+                    )
+                    if dkey in seen_defect_dkeys:
+                        continue
+                    seen_defect_dkeys.add(dkey)
+                    if _in_cooldown(conn, dkey, cooldown_hrs):
+                        skipped_reasons.append(f"Cooldown/active: {dkey}")
+                        continue
+                    candidates_plan.append(item)
+                    added_defects += 1
+
+            # 5. Optional 6D coverage gap shard
             if cfg.get("autoEnqueue6dGaps", False):
                 plan_6d = gap_planner.compute_6d_gap_plan(count=3, shards=1)
                 shards = plan_6d.get("workerShards") or []
@@ -1598,7 +1809,7 @@ def plan_autopilot_jobs(dry_run: bool = False, actor: str = "antigravity") -> di
                             "reason": f"Sparse 6D cell {cell_code}",
                         })
 
-    planned = candidates_plan[:headroom] if headroom > 0 else []
+    planned = candidates_plan[:effective_headroom] if effective_headroom > 0 else []
     if headroom == 0 and candidates_plan:
         skipped_reasons.append(f"Daily cap reached ({daily_used}/{daily_cap}).")
 
@@ -1610,15 +1821,24 @@ def plan_autopilot_jobs(dry_run: bool = False, actor: str = "antigravity") -> di
                 opportunity_id=item.get("opportunityId") or "",
                 evidence_id=item.get("evidenceId") or "",
                 thought_ids=item.get("thoughtIds"),
+                custom_brief=item.get("customBrief") or "",
                 title=item.get("title") or "",
                 priority=item.get("priority"),
                 target_runner=item.get("targetRunner"),
                 source="autopilot",
                 actor=actor,
                 params=item.get("params"),
+                focus_node_key=item.get("focusNodeKey"),
+                focus_subgraph_keys=item.get("focusSubgraphKeys"),
             )
             if res.get("ok") and res.get("job") and not res.get("deduplicated"):
                 enqueued_jobs.append(res["job"])
+
+    circuit_defects_planned = [c for c in planned if c.get("rule") == "circuit_defect"]
+    circuit_defects_enqueued = sum(
+        1 for j in enqueued_jobs
+        if isinstance(j.get("params"), dict) and j["params"].get("defectType")
+    )
 
     return {
         "ok": True,
@@ -1631,5 +1851,10 @@ def plan_autopilot_jobs(dry_run: bool = False, actor: str = "antigravity") -> di
         "planned": planned,
         "enqueuedCount": len(enqueued_jobs),
         "enqueuedJobs": enqueued_jobs,
+        "circuitDefectsEnabled": auto_circuit_defects,
+        "circuitDefectLimit": circuit_defect_limit,
+        "circuitDefectsPlannedCount": len(circuit_defects_planned),
+        "circuitDefectsPlanned": circuit_defects_planned,
+        "circuitDefectsEnqueuedCount": circuit_defects_enqueued,
         "skippedReasons": skipped_reasons,
     }

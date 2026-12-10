@@ -627,16 +627,28 @@
               <label class="toggle-pill mono"><input type="checkbox" id="apRulePatterns" ${cfg.autoEnqueuePatternScan !== false ? "checked" : ""} /><span>Periodic portfolio pattern scan</span></label>
               <label class="toggle-pill mono"><input type="checkbox" id="apRuleChain" ${cfg.autoChainRecommendedGaps !== false ? "checked" : ""} /><span>Chain recommended desk gaps</span></label>
               <label class="toggle-pill mono"><input type="checkbox" id="apRuleOutbox" ${cfg.syncOutboxMarkdown !== false ? "checked" : ""} /><span>Mirror prompts to outbox/</span></label>
+              <label class="toggle-pill mono"><input type="checkbox" id="apRuleCircuitDefects" name="autoEnqueueCircuitDefects" ${cfg.autoEnqueueCircuitDefects !== false ? "checked" : ""} /><span>Rule 4: Auto-Enqueue Circuit Defects</span></label>
+              <label class="toggle-pill mono rq-rule4-limit" for="apCircuitDefectLimit">
+                <span>Rule 4 Defect Limit</span>
+                <input type="number" id="apCircuitDefectLimit" name="circuitDefectLimit" min="0" max="20" step="1" value="${Math.max(0, Math.min(20, Number(cfg.circuitDefectLimit ?? 3)))}" />
+              </label>
             </div>
             <div class="dialog-actions mt-12">
               <button type="submit" class="btn btn-sm btn-primary mono">Save Auto-Pilot Rules</button>
             </div>
           </form>
           ${queueUiState.lastPlanPreview ? `
-            <div class="mt-12 kv-box">
-              <div class="micro-meta">Autopilot Dry-Run Preview (${queueUiState.lastPlanPreview.plannedCount} picks · ${queueUiState.lastPlanPreview.headroom} daily headroom)</div>
+            <div class="mt-12 kv-box" id="rqAutopilotPlanPreview">
+              <div class="micro-meta rq-plan-head">
+                <span>Autopilot Dry-Run Preview (${queueUiState.lastPlanPreview.plannedCount} picks · ${queueUiState.lastPlanPreview.headroom} daily headroom)</span>
+                <span class="mono-tag ${cfg.autoEnqueueCircuitDefects !== false ? "tag-cyan" : ""}" id="rqRule4StatusBadge">Rule 4: ${cfg.autoEnqueueCircuitDefects !== false ? `Active (${Math.max(0, Math.min(20, Number(cfg.circuitDefectLimit ?? 3)))} max)` : "Paused"}</span>
+              </div>
               <ul class="copilot-list mt-8">
-                ${(queueUiState.lastPlanPreview.planned || []).map((p) => `<li><span class="mono-tag">${_esc(ctx, _humanizeToken(p.jobType))}</span> <strong>${_esc(ctx, p.title)}</strong> — <span class="mono-dim">${_esc(ctx, p.reason || "")}</span></li>`).join("") || `<li class="mono-dim">No new autopilot jobs needed right now.</li>`}
+                ${(queueUiState.lastPlanPreview.planned || []).map((p) => {
+                  const defectKind = p.defectType || p.defectCode || (p.rule === "circuit_defect" ? "Circuit Defect" : "") || (/SPOF|OPEN_NO_DEMAND|CASH_STALLED|circuit defect/i.test(`${p.title || ""} ${p.reason || ""}`) ? "Circuit Defect" : "");
+                  const defectTag = defectKind ? ` <span class="mono-tag tag-amber">Rule 4 · ${_esc(ctx, _humanizeToken(defectKind))}</span>` : "";
+                  return `<li><span class="mono-tag">${_esc(ctx, _humanizeToken(p.jobType))}</span>${defectTag} <strong>${_esc(ctx, p.title)}</strong> — <span class="mono-dim">${_esc(ctx, p.reason || "")}</span></li>`;
+                }).join("") || `<li class="mono-dim">No new autopilot jobs needed right now.</li>`}
               </ul>
             </div>` : ""}
         </section>` : ""}
@@ -805,6 +817,8 @@
     });
     document.getElementById("rqAutopilotForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const rawDefectLimit = Number(document.getElementById("apCircuitDefectLimit")?.value ?? 3);
+      const circuitDefectLimit = Number.isFinite(rawDefectLimit) ? Math.max(0, Math.min(20, Math.round(rawDefectLimit))) : 3;
       const patch = {
         defaultTargetRunner: document.getElementById("apDefaultRunner")?.value || "gemini_app",
         maxJobsPerDay: Number(document.getElementById("apMaxDay")?.value || 12),
@@ -817,6 +831,8 @@
         autoEnqueuePatternScan: Boolean(document.getElementById("apRulePatterns")?.checked),
         autoChainRecommendedGaps: Boolean(document.getElementById("apRuleChain")?.checked),
         syncOutboxMarkdown: Boolean(document.getElementById("apRuleOutbox")?.checked),
+        autoEnqueueCircuitDefects: Boolean(document.getElementById("apRuleCircuitDefects")?.checked),
+        circuitDefectLimit,
       };
       const res = await fetch("/api/research/autopilot", {
         method: "PUT",

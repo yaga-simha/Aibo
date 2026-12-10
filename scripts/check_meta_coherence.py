@@ -125,16 +125,42 @@ def check_meta_coherence() -> dict[str, Any]:
             if req_prop not in gem_props:
                 errors.append(f"gemini_research_response.schema.json missing property '{req_prop}'")
 
-    # 8. MCP tools count & capabilities.json parity (26 tools)
+    # 8. MCP tools count & capabilities.json parity (29 tools)
     cap_mcp_tools = caps.get("mcpTools") or []
     cap_mcp_names = [str(t.get("name") or "") for t in cap_mcp_tools if isinstance(t, dict)]
     srv_mcp_names = [str(t.get("name") or "") for t in aibo_mcp.TOOLS]
-    if len(cap_mcp_names) != 26:
-        errors.append(f"capabilities.json mcpTools count expected 26, got {len(cap_mcp_names)}")
-    if len(srv_mcp_names) != 26:
-        errors.append(f"aibo_mcp.TOOLS count expected 26, got {len(srv_mcp_names)}")
+    if len(cap_mcp_names) != 29:
+        errors.append(f"capabilities.json mcpTools count expected 29, got {len(cap_mcp_names)}")
+    if len(srv_mcp_names) != 29:
+        errors.append(f"aibo_mcp.TOOLS count expected 29, got {len(srv_mcp_names)}")
     if cap_mcp_names != srv_mcp_names:
         errors.append(f"capabilities.json mcpTools mismatch vs aibo_mcp.TOOLS: cap={cap_mcp_names} vs srv={srv_mcp_names}")
+
+    # 9. Phase 3 HTTP endpoints mutates_db contract in capabilities.json
+    http_eps = caps.get("httpEndpoints") or []
+    ep_map = {
+        (str(ep.get("method") or "").upper(), str(ep.get("path") or "")): ep
+        for ep in http_eps
+        if isinstance(ep, dict)
+    }
+    expected_phase3_eps = (
+        ("GET", "/api/resources/reverse-circuits", False),
+        ("POST", "/api/resources/reverse-circuits/materialize", True),
+        ("GET", "/api/ideas/<id>/cash-cycle", False),
+        ("POST", "/api/ideas/<id>/cash-cycle/simulate", False),
+        ("GET", "/api/resources/portfolio-leverage", False),
+        ("POST", "/api/decision/opportunities/<id>/recycle", True),
+        ("GET", "/api/decision/opportunities/<id>/salvage", False),
+        ("POST", "/api/decision/opportunities/<id>/restore", True),
+    )
+    for method_k, path_k, expected_mut in expected_phase3_eps:
+        ep = ep_map.get((method_k, path_k))
+        if ep is None:
+            errors.append(f"capabilities.json httpEndpoints missing Phase 3 route: {method_k} {path_k}")
+        elif bool(ep.get("mutates_db")) is not expected_mut:
+            errors.append(
+                f"capabilities.json httpEndpoints {method_k} {path_k} mutates_db expected {expected_mut}, got {ep.get('mutates_db')}"
+            )
 
     return {
         "ok": len(errors) == 0,
