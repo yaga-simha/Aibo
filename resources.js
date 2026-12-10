@@ -23,7 +23,13 @@
     lastRouteHighlightId: null,
     compareIds: new Set(),
     pageLimit: 100,
-    drillLimit: 50
+    drillLimit: 50,
+    reverseBlueprintsOverride: null, // { rev: any, list: ReverseCircuitBlueprint[] } | null
+    reverseSynthesizing: false,
+    materializingBpId: "",
+    portfolioLeverageOverride: null, // { rev: any, data: Record<string, any> } | null
+    portfolioLeverageFetchedRev: null,
+    fetchingPortfolioLeverage: false
   };
 
   let latestCtx = null;
@@ -96,6 +102,7 @@
 
   function _fmtCurr(ctx, val) {
     if (ctx && typeof ctx.formatCurrency === "function") return ctx.formatCurrency(val);
+    if (ctx && typeof ctx.fmtMoney === "function") return ctx.fmtMoney(val);
     const n = Number(val || 0);
     return "$" + (Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "0");
   }
@@ -436,8 +443,19 @@
         stages: stList,
         repeatCount: stList.length
       }));
-      const ideaCount = assocIdeas.length;
+      const activeAssoc = assocIdeas.filter((ai) =>
+        String(ai.ideaStatus || "").toLowerCase() !== "killed" &&
+        (ai.stages || []).some((s) => {
+          const st = String(s.status || "planned").toLowerCase();
+          return st !== "salvaged" && st !== "replaced";
+        })
+      );
+      const ideaCount = activeAssoc.length;
       const reuseTier = ideaCount >= 3 ? "hub" : (ideaCount === 2 ? "shared" : (ideaCount === 1 ? "single" : "bench"));
+      const salvagedFromIdeaIds = (ent.tags || [])
+        .filter((t) => String(t || "").toLowerCase().startsWith("salvaged_from:"))
+        .map((t) => String(t).slice("salvaged_from:".length))
+        .filter(Boolean);
       const unitEcs = (ent.equivalenceClassIds || []).map((ecId) => {
         const ec = eqMap.get(ecId);
         if (!ec) return null;
@@ -465,6 +483,7 @@
         painQuote: ent.painQuote || "",
         weightedScore: 3.0,
         tags: ent.tags || [],
+        salvagedFromIdeaIds,
         capabilities: ent.capabilities || [],
         needs: ent.needs || [],
         providedByEntities: [],
@@ -492,8 +511,13 @@
         stages: [{ assignmentId: "", stage: rdom === "financial" ? "finance" : "build", sequenceStep: 2, roleInStage: cat, equivalenceClassId: res.equivalenceClassId || "", costEstimate: Number(res.unitCost || 0), status: "itemized", notes: "" }],
         repeatCount: 1
       }));
-      const ideaCount = assocIdeas.length;
+      const activeAssocRes = assocIdeas.filter((ai) => String(ai.ideaStatus || "").toLowerCase() !== "killed");
+      const ideaCount = activeAssocRes.length;
       const reuseTier = ideaCount >= 3 ? "hub" : (ideaCount === 2 ? "shared" : (ideaCount === 1 ? "single" : "bench"));
+      const salvagedFromIdeaIds = (res.tags || [])
+        .filter((t) => String(t || "").toLowerCase().startsWith("salvaged_from:"))
+        .map((t) => String(t).slice("salvaged_from:".length))
+        .filter(Boolean);
       units.push({
         unitKey: `resource:${res.id}`,
         unitType: "resource",
@@ -511,6 +535,7 @@
         unitLabel: res.unit || "unit",
         isStandalone: Boolean(res.isStandalone),
         tags: res.tags || [],
+        salvagedFromIdeaIds,
         capabilities: [],
         needs: [],
         providedByEntities: [],
@@ -999,6 +1024,425 @@
     `;
   }
 
+  function _revKey(ctx) {
+    return ctx && ctx.stateRevision !== undefined && ctx.stateRevision !== null ? String(ctx.stateRevision) : "__no_rev__";
+  }
+
+  function _normalizePortfolioLeverageSummary(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const src = (raw.portfolioLeverageSummary && typeof raw.portfolioLeverageSummary === "object")
+      ? raw.portfolioLeverageSummary
+      : ((raw.summary && typeof raw.summary === "object" && (Array.isArray(raw.summary.agencies) || Array.isArray(raw.agencies)))
+        ? { ...raw, ...raw.summary }
+        : raw);
+    const agencies = Array.isArray(src.agencies) ? src.agencies : [];
+    const dualSidedEntities = Array.isArray(src.dualSidedEntities) ? src.dualSidedEntities : [];
+    return {
+      agencyCount: Number(src.agencyCount ?? agencies.length),
+      dualSidedCount: Number(src.dualSidedCount ?? dualSidedEntities.length),
+      moqPoolCount: Number(src.moqPoolCount ?? agencies.filter((a) => Boolean(a?.moqPoolingEligible)).length),
+      highConcentrationCount: Number(src.highConcentrationCount ?? agencies.filter((a) => Number(a?.portfolioConcentrationPct || 0) >= 50).length),
+      agencies,
+      dualSidedEntities
+    };
+  }
+
+  function computeClientFallbackPortfolioLeverage(ctx, graph) {
+    const state = ctx?.state || {};
+    const eng = getEngine();
+    const cands = Array.isArray(state.candidates) ? state.candidates : [];
+    const entities = Array.isArray(state.entities) && state.entities.length
+      ? state.entities
+      : (Array.isArray(graph?.entities) ? graph.entities : []);
+    const stageAssignments = Array.isArray(state.stageAssignments) && state.stageAssignments.length
+      ? state.stageAssignments
+      : (Array.isArray(graph?.stageAssignments) ? graph.stageAssignments : []);
+    const circuitFlows = Array.isArray(state.circuitFlows) ? state.circuitFlows : [];
+
+    const activeIdeas = cands.filter((c) => {
+      if (!c || !c.id) return false;
+      const st = String(c.oppStatus || c.status || "").trim().toLowerCase();
+      return st !== "killed" && c.reviewStatus !== "dismissed";
+    });
+    const activeCandMap = new Map(activeIdeas.map((c) => [String(c.id), c]));
+    const activeIdeaTotal = activeIdeas.length;
+
+    const DEMAND_ROLES = new Set(["Buyer", "Customer", "Client", "Integrator"]);
+    const SUPPLY_CHANNEL_ROLES = new Set([
+      "Supplier", "Vendor", "Seller", "Distributor", "Supply Chain Manager",
+      "Manufacturer", "Service Provider", "Integrator", "Partner", "Financial Provider"
+    ]);
+    const DEMAND_STAGES = new Set(["distribution", "pilot", "discovery"]);
+    const SUPPLY_STAGES = new Set(["sourcing", "prototype", "build", "fulfillment", "finance", "support"]);
+
+    const agencies = [];
+    const dualSidedEntities = [];
+
+    for (const ent of entities) {
+      if (!ent || !ent.id) continue;
+      const eid = String(ent.id);
+      const role = String(ent.role || "Supplier");
+      const rg = eng && typeof eng.classifyEntityRoleGroup === "function"
+        ? eng.classifyEntityRoleGroup(role)
+        : (DEMAND_ROLES.has(role) ? "demand" : (role === "Financial Provider" ? "finance" : "supply"));
+
+      const ideaSlots = new Map();
+      const ensureIdeaSlot = (iid) => {
+        if (!ideaSlots.has(iid)) {
+          ideaSlots.set(iid, { stages: new Set(), slots: 0, unitCostSum: 0, hasExplicitCost: false });
+        }
+        return ideaSlots.get(iid);
+      };
+
+      const demandStagesHit = new Set();
+      const supplyStagesHit = new Set();
+
+      for (const sa of stageAssignments) {
+        if (!sa || sa.assigneeType !== "entity" || String(sa.assigneeId) !== eid) continue;
+        const iid = String(sa.ideaId || "");
+        if (!activeCandMap.has(iid)) continue;
+        const st = String(sa.status || "planned").toLowerCase();
+        if (st === "salvaged" || st === "replaced") continue;
+        const nst = normalizeStageKey(sa.stage, "build");
+        const entry = ensureIdeaSlot(iid);
+        entry.stages.add(nst);
+        entry.slots += 1;
+        const ce = Number(sa.costEstimate || 0);
+        if (ce > 0) {
+          entry.unitCostSum += ce;
+          entry.hasExplicitCost = true;
+        }
+        if (DEMAND_STAGES.has(nst)) demandStagesHit.add(nst);
+        if (SUPPLY_STAGES.has(nst)) supplyStagesHit.add(nst);
+      }
+
+      for (const cf of circuitFlows) {
+        if (!cf) continue;
+        const iid = String(cf.ideaId || "");
+        if (!activeCandMap.has(iid)) continue;
+        const matchesFrom = cf.fromNodeType === "entity" && String(cf.fromNodeId) === eid;
+        const matchesTo = cf.toNodeType === "entity" && String(cf.toNodeId) === eid;
+        if (!matchesFrom && !matchesTo) continue;
+        const nst = normalizeStageKey(cf.stage, "build");
+        const entry = ensureIdeaSlot(iid);
+        entry.stages.add(nst);
+        if (entry.slots === 0) entry.slots = 1;
+        const uv = Number(cf.unitValueUsd || 0);
+        if (!entry.hasExplicitCost && uv > 0) {
+          entry.unitCostSum += uv;
+          entry.hasExplicitCost = true;
+        }
+      }
+
+      for (const iid of ent.linkedIdeaIds || []) {
+        if (!activeCandMap.has(String(iid))) continue;
+        const entry = ensureIdeaSlot(String(iid));
+        if (entry.slots === 0) entry.slots = 1;
+        if (!entry.stages.size) entry.stages.add(rg === "demand" ? "distribution" : "sourcing");
+      }
+
+      const activeIdeaCount = ideaSlots.size;
+      const totalStageSlots = Array.from(ideaSlots.values()).reduce((acc, s) => acc + s.slots, 0);
+
+      if (activeIdeaCount > 0) {
+        const capPrice = (ent.capabilities || []).reduce((mx, c) => Math.max(mx, Number(c?.unitPrice || 0)), 0);
+        const fallbackUnit = capPrice || Number(ent.minUnitPrice || 0);
+        let projectedMonthlySpendUsd = 0;
+        const sharedIdeaBreakdown = [];
+        for (const [iid, info] of ideaSlots.entries()) {
+          const cand = activeCandMap.get(iid);
+          const unitsMo = Math.max(1, Number(cand?.econ?.targetMonthlyUnits || 0));
+          const perUnit = info.hasExplicitCost ? info.unitCostSum : fallbackUnit;
+          const monthlySpend = Math.round(perUnit * unitsMo * 100) / 100;
+          projectedMonthlySpendUsd += monthlySpend;
+          sharedIdeaBreakdown.push({
+            ideaId: iid,
+            ideaTitle: cand?.name || iid,
+            stages: Array.from(info.stages),
+            stageSlots: info.slots,
+            monthlySpendUsd: monthlySpend
+          });
+        }
+        projectedMonthlySpendUsd = Math.round(projectedMonthlySpendUsd * 100) / 100;
+        const projectedAnnualSpendUsd = Math.round(projectedMonthlySpendUsd * 12 * 100) / 100;
+        const portfolioConcentrationPct = activeIdeaTotal > 0
+          ? Math.round((activeIdeaCount / activeIdeaTotal) * 1000) / 10
+          : 0;
+        const moqPoolingEligible = activeIdeaCount >= 2;
+        const playbookParts = [];
+        if (moqPoolingEligible) {
+          playbookParts.push(`Pool MOQ & volume rebates across ${activeIdeaCount} active ideas (${totalStageSlots} slots, $${Math.round(projectedAnnualSpendUsd).toLocaleString("en-US")}/yr).`);
+        } else {
+          playbookParts.push(`Single-idea exposure ($${Math.round(projectedAnnualSpendUsd).toLocaleString("en-US")}/yr); pre-qualify backup peer before scaling.`);
+        }
+        if (portfolioConcentrationPct >= 50) {
+          playbookParts.push(`Concentration alert (${portfolioConcentrationPct}% of portfolio): add swap backup.`);
+        }
+        agencies.push({
+          entityId: eid,
+          name: ent.name || eid,
+          role,
+          roleGroup: rg,
+          activeIdeaCount,
+          totalStageSlots,
+          projectedMonthlySpendUsd,
+          projectedAnnualSpendUsd,
+          portfolioConcentrationPct,
+          moqPoolingEligible,
+          negotiationPlaybook: playbookParts.join(" "),
+          sharedIdeaBreakdown
+        });
+      }
+
+      const hasProvides = (ent.capabilities || []).length > 0;
+      const hasNeeds = (ent.needs || []).length > 0;
+      const isDemandActor = hasNeeds || DEMAND_ROLES.has(role) || demandStagesHit.size > 0;
+      const isSupplyActor = hasProvides || SUPPLY_CHANNEL_ROLES.has(role) || supplyStagesHit.size > 0;
+      if ((hasProvides && hasNeeds) || (isDemandActor && isSupplyActor)) {
+        const supplyRoles = hasProvides ? [role, ...(ent.capabilities || []).slice(0, 2).map((c) => c.name)] : [role];
+        const demandRoles = hasNeeds ? (ent.needs || []).slice(0, 2).map((n) => n.name) : [role];
+        dualSidedEntities.push({
+          entityId: eid,
+          name: ent.name || eid,
+          role,
+          supplyRoles,
+          demandRoles,
+          supplyIdeaIds: Array.from(ideaSlots.keys()),
+          demandIdeaIds: Array.from(ideaSlots.keys()),
+          warmBridgeRecommendation: `Dual-sided partner (${ent.name || eid}): leverage existing supply trust for warm cross-sell / pilot referral.`
+        });
+      }
+    }
+
+    agencies.sort((a, b) =>
+      (b.projectedAnnualSpendUsd - a.projectedAnnualSpendUsd) ||
+      (b.activeIdeaCount - a.activeIdeaCount) ||
+      String(a.name).localeCompare(String(b.name))
+    );
+    dualSidedEntities.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+    return {
+      agencyCount: agencies.length,
+      dualSidedCount: dualSidedEntities.length,
+      moqPoolCount: agencies.filter((a) => a.moqPoolingEligible).length,
+      highConcentrationCount: agencies.filter((a) => a.portfolioConcentrationPct >= 50).length,
+      agencies,
+      dualSidedEntities
+    };
+  }
+
+  function resolvePortfolioLeverage(ctx, graph) {
+    const rev = _revKey(ctx);
+    if (localState.portfolioLeverageOverride && localState.portfolioLeverageOverride.rev === rev) {
+      return localState.portfolioLeverageOverride.data;
+    }
+    const rawFromGraph = graph?.portfolioLeverageSummary || ctx?.resourceGraph?.portfolioLeverageSummary;
+    if (rawFromGraph) {
+      const norm = _normalizePortfolioLeverageSummary(rawFromGraph);
+      if (norm) return norm;
+    }
+    return computeClientFallbackPortfolioLeverage(ctx, graph);
+  }
+
+  function resolveReverseBlueprints(ctx, graph) {
+    const rev = _revKey(ctx);
+    if (localState.reverseBlueprintsOverride && localState.reverseBlueprintsOverride.rev === rev) {
+      return localState.reverseBlueprintsOverride.list;
+    }
+    if (Array.isArray(graph?.reverseCircuits)) return graph.reverseCircuits;
+    if (Array.isArray(ctx?.resourceGraph?.reverseCircuits)) return ctx.resourceGraph.reverseCircuits;
+
+    const eng = getEngine();
+    if (eng && typeof eng.synthesizeReverseCircuitsPure === "function") {
+      const state = ctx?.state || {};
+      const synthCtx = {
+        candidates: Array.isArray(state.candidates) ? state.candidates : [],
+        entities: Array.isArray(state.entities) && state.entities.length ? state.entities : (Array.isArray(graph?.entities) ? graph.entities : []),
+        resources: Array.isArray(state.resources) && state.resources.length ? state.resources : (Array.isArray(graph?.resources) ? graph.resources : []),
+        stageAssignments: Array.isArray(state.stageAssignments) && state.stageAssignments.length ? state.stageAssignments : (Array.isArray(graph?.stageAssignments) ? graph.stageAssignments : []),
+        circuitFlows: Array.isArray(state.circuitFlows) ? state.circuitFlows : [],
+        entityCapabilities: Array.isArray(state.entityCapabilities) ? state.entityCapabilities : [],
+        meta: ctx?.meta
+      };
+      try {
+        return eng.synthesizeReverseCircuitsPure(synthCtx, { limit: 12 }, ctx?.meta || null) || [];
+      } catch (_) {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  function _formatMissingHopText(hop) {
+    if (!hop) return "";
+    if (typeof hop === "string") return hop;
+    const code = String(hop.code || "").trim();
+    const msg = String(hop.message || "").trim();
+    if (code && msg) return `${code}: ${msg}`;
+    return msg || code;
+  }
+
+  function renderReverseCircuitsPanel(ctx, graph) {
+    const blueprints = resolveReverseBlueprints(ctx, graph);
+    const hasSynthCb = Boolean(ctx && typeof ctx.synthesizeReverseCircuits === "function");
+
+    return `
+      <section class="panel res-radar-section res-reverse-circuits-panel" id="resReverseCircuitsPanel">
+        <div class="res-radar-head res-panel-head-row">
+          <div>
+            <h3>${_ico("sparkles", 15)} Reverse-Circuit Blueprints (${blueprints.length})</h3>
+            <span class="mono-dim">Surplus participant capabilities, bench assets &amp; sub-ideas matched to documented buyer needs</span>
+          </div>
+          ${hasSynthCb ? `
+            <button type="button" class="btn btn-xs btn-ghost mono" id="resRefreshBlueprintsBtn" ${localState.reverseSynthesizing ? "disabled" : ""}>
+              ${_ico("refresh", 12)} ${localState.reverseSynthesizing ? "Synthesizing…" : "Re-Synthesize"}
+            </button>
+          ` : ""}
+        </div>
+
+        ${blueprints.length ? `
+          <div class="res-bp-grid">
+            ${blueprints.map((bp) => {
+              const bpId = String(bp.blueprintId || "");
+              const prePct = Math.max(0, Math.min(100, Number(bp.preWiredPct || 0)));
+              const trust = Number(bp.trustScore || 0);
+              const capex = Number(bp.estimatedCapexUsd || 0);
+              const providers = Array.isArray(bp.matchedProviderUnits) ? bp.matchedProviderUnits : [];
+              const bench = Array.isArray(bp.matchedBenchAssets) ? bp.matchedBenchAssets : [];
+              const subIdeas = Array.isArray(bp.matchedSubIdeas) ? bp.matchedSubIdeas : [];
+              const channels = Array.isArray(bp.matchedChannelUnits) ? bp.matchedChannelUnits : [];
+              const buyers = Array.isArray(bp.matchedBuyerUnits) ? bp.matchedBuyerUnits : [];
+              const missingHops = Array.isArray(bp.missingHops) ? bp.missingHops : [];
+              const hasMissing = missingHops.length > 0;
+              const isBusy = localState.materializingBpId === bpId;
+
+              return `
+                <article class="res-bp-card" data-bp-id="${_esc(ctx, bpId)}">
+                  <div class="res-bp-head">
+                    <div>
+                      <div class="res-bp-title">${_esc(ctx, bp.proposedTitle || bpId)}</div>
+                      <div class="res-pill-wrap">
+                        <span class="mono-tag res-bp-prewired-pill">${prePct}% Pre-Wired</span>
+                        <span class="mono-tag tag-cyan">Trust ${trust.toFixed(0)}</span>
+                        <span class="mono-tag">Est. CapEx ${_esc(ctx, _fmtCurr(ctx, capex))}</span>
+                      </div>
+                    </div>
+                    <div class="res-bp-meter-wrap" aria-label="Pre-wired readiness ${prePct}%">
+                      <div class="res-bp-meter">
+                        <div class="res-bp-meter-fill" style="width:${prePct}%"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="res-pill-wrap res-bp-matches">
+                    ${providers.map((p) => `<span class="tag tag-cyan mono" title="Provider capability">${_ico("users", 11)} ${_esc(ctx, p.name)}: ${_esc(ctx, p.capabilityName || p.role || "Provider")}</span>`).join("")}
+                    ${bench.map((b) => `<span class="tag res-salvage-pill mono" title="Bench asset">${_ico("box", 11)} Bench: ${_esc(ctx, b.name)}</span>`).join("")}
+                    ${subIdeas.map((s) => `<span class="tag tag-violet mono" title="Internal sub-idea">${_ico("lightbulb", 11)} Sub-Idea: ${_esc(ctx, s.outputCapability || s.name)}</span>`).join("")}
+                    ${channels.map((ch) => `<span class="tag mono" title="Channel / Finance agency">${_ico("building", 11)} ${_esc(ctx, ch.name)} (${_esc(ctx, ch.role || ch.stage || "Channel")})</span>`).join("")}
+                    ${buyers.map((bu) => `<span class="tag tag-amber mono" title="Buyer need">${_ico("target", 11)} ${_esc(ctx, bu.name)}: ${_esc(ctx, bu.needName || "Need")}</span>`).join("")}
+                  </div>
+
+                  ${hasMissing ? `
+                    <div class="res-bp-missing" role="status">
+                      ${missingHops.map((h) => `<span class="mono-tag tag-amber">${_ico("alert", 11)} ${_esc(ctx, _formatMissingHopText(h))}</span>`).join("")}
+                    </div>
+                  ` : `<div class="res-bp-closed mono-tag tag-emerald">${_ico("check-circle", 11)} All Supply, Build &amp; Demand Hops Pre-Wired</div>`}
+
+                  ${bp.rationale ? `<p class="res-bp-rationale">${_esc(ctx, bp.rationale)}</p>` : ""}
+
+                  <div class="res-bp-actions">
+                    <button type="button" class="btn btn-xs btn-primary mono" data-materialize-bp="${_esc(ctx, bpId)}" ${isBusy ? "disabled" : ""}>
+                      ${_ico("sparkles", 12)} ${isBusy ? "Materializing…" : "Materialize Blueprint"}
+                    </button>
+                    <button type="button" class="btn btn-xs btn-ai mono" data-close-hops-bp="${_esc(ctx, bpId)}" ${(!hasMissing || isBusy) ? "disabled" : ""} title="${hasMissing ? "Materialize idea and enqueue Gemini job to close missing hops" : "No missing hops to close"}">
+                      ${_ico("bolt", 12)} Ask Gemini to Close Missing Hops
+                    </button>
+                  </div>
+                </article>
+              `;
+            }).join("")}
+          </div>
+        ` : `<div class="mono-dim">No pre-wired reverse-circuit blueprints synthesized yet. Add unused participant capabilities, bench assets, or buyer needs to synthesize ideas automatically.</div>`}
+      </section>
+    `;
+  }
+
+  function renderPortfolioLeverageStrip(ctx, graph) {
+    const lev = resolvePortfolioLeverage(ctx, graph);
+    const agencies = Array.isArray(lev?.agencies) ? lev.agencies : [];
+    const dualSided = Array.isArray(lev?.dualSidedEntities) ? lev.dualSidedEntities : [];
+    const hasFetchCb = Boolean(ctx && typeof ctx.fetchPortfolioLeverage === "function");
+
+    return `
+      <section class="panel res-radar-section res-leverage-strip" id="resPortfolioLeverageStrip">
+        <div class="res-radar-head res-panel-head-row">
+          <div>
+            <h3>${_ico("trending-up", 15)} Portfolio Leverage &amp; Dual-Sided Bridges</h3>
+            <span class="mono-dim">Cross-idea agency spend rollup, MOQ pooling rebates, concentration alerts &amp; supply/demand bridges</span>
+          </div>
+          <div class="row-actions">
+            <span class="mono-tag tag-cyan">${lev?.agencyCount ?? agencies.length} Active Agencies</span>
+            <span class="mono-tag tag-emerald">${lev?.moqPoolCount ?? 0} MOQ Pooling</span>
+            ${(lev?.highConcentrationCount ?? 0) > 0 ? `<span class="mono-tag tag-crimson">${lev.highConcentrationCount} High Concentration</span>` : ""}
+            <span class="mono-tag res-dual-sided-pill">${lev?.dualSidedCount ?? dualSided.length} Dual-Sided</span>
+            ${hasFetchCb ? `
+              <button type="button" class="btn btn-xs btn-ghost mono" id="resRefreshLeverageBtn" ${localState.fetchingPortfolioLeverage ? "disabled" : ""}>
+                ${_ico("refresh", 12)} Refresh
+              </button>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="res-lev-columns">
+          <div class="res-lev-col">
+            <div class="subhead mono">Top Agencies &amp; Spend Leverage (${agencies.length})</div>
+            ${agencies.length ? agencies.slice(0, 8).map((ag) => {
+              const conc = Number(ag.portfolioConcentrationPct || 0);
+              const highConc = conc >= 50;
+              return `
+                <div class="res-lev-card" data-lev-entity="${_esc(ctx, ag.entityId)}">
+                  <div class="res-lev-card-head">
+                    <div>
+                      <button type="button" class="res-lev-name-btn" data-select-unit="entity:${_esc(ctx, ag.entityId)}"><strong>${_esc(ctx, ag.name)}</strong></button>
+                      <span class="tag ${roleGroupTone(ag.roleGroup)} mono">${_esc(ctx, ag.role || ag.roleGroup)}</span>
+                    </div>
+                    <div class="res-pill-wrap">
+                      <span class="mono-tag">${ag.activeIdeaCount} idea(s) · ${ag.totalStageSlots} slot(s)</span>
+                      <span class="mono-tag tag-cyan">${_esc(ctx, _fmtCurr(ctx, ag.projectedAnnualSpendUsd))}/yr</span>
+                      <span class="mono-tag ${highConc ? "tag-crimson" : "tag-amber"}" title="Share of active ideas relying on this agency">${highConc ? _ico("alert", 11) + " " : ""}${conc}% concentration</span>
+                      ${ag.moqPoolingEligible ? `<span class="mono-tag tag-emerald">${_ico("layers", 11)} MOQ Pooling</span>` : ""}
+                    </div>
+                  </div>
+                  ${ag.negotiationPlaybook ? `<div class="mono-dim res-lev-playbook">${_esc(ctx, ag.negotiationPlaybook)}</div>` : ""}
+                </div>
+              `;
+            }).join("") : `<div class="mono-dim">Assign agencies to active ideas to compute cross-idea spend &amp; MOQ pooling leverage.</div>`}
+          </div>
+
+          <div class="res-lev-col">
+            <div class="subhead mono">Dual-Sided Entities &amp; Warm Bridges (${dualSided.length})</div>
+            ${dualSided.length ? dualSided.slice(0, 8).map((ds) => `
+              <div class="res-lev-card res-dual-card" data-dual-entity="${_esc(ctx, ds.entityId)}">
+                <div class="res-lev-card-head">
+                  <div>
+                    <button type="button" class="res-lev-name-btn" data-select-unit="entity:${_esc(ctx, ds.entityId)}"><strong>${_esc(ctx, ds.name)}</strong></button>
+                    <span class="mono-tag res-dual-sided-pill">${_ico("swap", 11)} Dual-Sided Bridge</span>
+                  </div>
+                  <span class="tag mono">${_esc(ctx, ds.role || "Partner")}</span>
+                </div>
+                <div class="res-pill-wrap">
+                  ${(ds.supplyRoles || []).slice(0, 2).map((r) => `<span class="tag tag-cyan mono">Supply: ${_esc(ctx, r)}</span>`).join("")}
+                  ${(ds.demandRoles || []).slice(0, 2).map((r) => `<span class="tag tag-amber mono">Demand: ${_esc(ctx, r)}</span>`).join("")}
+                </div>
+                ${ds.warmBridgeRecommendation ? `<div class="mono-dim res-lev-playbook">${_esc(ctx, ds.warmBridgeRecommendation)}</div>` : ""}
+              </div>
+            `).join("") : `<div class="mono-dim">No dual-sided supply + demand entities detected yet.</div>`}
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
   function renderRadarView(ctx, graph) {
     const corrs = graph.correlations || {};
     const capMatches = corrs.reusableCapabilityMatches || [];
@@ -1009,6 +1453,8 @@
     const semEq = corrs.semanticEquivalenceCandidates || [];
 
     return `
+      ${renderReverseCircuitsPanel(ctx, graph)}
+      ${renderPortfolioLeverageStrip(ctx, graph)}
       <div class="res-radar-grid">
         <section class="panel res-radar-section">
           <div class="res-radar-head">
@@ -1101,6 +1547,22 @@
       ? (corrs.buyerNeedMatches || []).filter((m) => m.entityId === unit.id)
       : [];
     const poolById = new Map(((corrs.equivalenceSwapPools || []).map((p) => [p.id, p])));
+    const candNameMap = new Map(((ctx?.state?.candidates) || []).map((c) => [c.id, c.name || c.id]));
+
+    const salvagedFromIds = Array.isArray(unit.salvagedFromIdeaIds) && unit.salvagedFromIdeaIds.length
+      ? unit.salvagedFromIdeaIds
+      : (unit.tags || [])
+          .filter((t) => String(t || "").toLowerCase().startsWith("salvaged_from:"))
+          .map((t) => String(t).slice("salvaged_from:".length))
+          .filter(Boolean);
+
+    const levSummary = resolvePortfolioLeverage(ctx, graph);
+    const portfolioLeverage = unit.portfolioLeverage || (unit.unitType === "entity"
+      ? (levSummary?.agencies || []).find((a) => a.entityId === unit.id) || null
+      : null);
+    const dualSidedBridge = unit.dualSidedBridge || (unit.unitType === "entity"
+      ? (levSummary?.dualSidedEntities || []).find((d) => d.entityId === unit.id) || null
+      : null);
 
     return `
       <aside class="panel res-dossier-panel" id="resDrilldownPanel" aria-label="Standalone Resource Unit Dossier">
@@ -1112,6 +1574,8 @@
               <span class="tag ${unitToneClass(unit)} mono">${_esc(ctx, unitRoleText(unit))}</span>
               <span class="tag ${depBadgeTone(unit.ideaCount)} mono">${unit.ideaCount} idea(s) · ${unit.totalStageUsages} stage slot(s)</span>
               ${unit.multiStageIdeaCount > 0 ? `<span class="tag tag-violet mono">Multi-Stage Repeat</span>` : ""}
+              ${dualSidedBridge ? `<span class="mono-tag res-dual-sided-pill">${_ico("swap", 11)} Dual-Sided Bridge</span>` : ""}
+              ${salvagedFromIds.map((sid) => `<a href="#/idea/${encodeURIComponent(sid)}" class="mono-tag res-salvage-pill" title="Salvaged provenance">${_ico("recycle", 11)} Salvaged from ${_esc(ctx, candNameMap.get(sid) || sid)}</a>`).join("")}
             </div>
           </div>
           <div class="row-actions">
@@ -1122,6 +1586,44 @@
         </div>
 
         ${unit.summary ? `<p class="res-dossier-summary">${_esc(ctx, unit.summary)}</p>` : ""}
+
+        ${(portfolioLeverage || dualSidedBridge || salvagedFromIds.length) ? `
+          <div class="res-dossier-intel-strip">
+            ${portfolioLeverage ? `
+              <div class="res-dossier-intel-card">
+                <div class="res-dossier-intel-head">
+                  <strong class="mono">${_ico("trending-up", 13)} Portfolio Volume &amp; Spend Leverage</strong>
+                  <div class="res-pill-wrap">
+                    <span class="mono-tag tag-cyan">${_esc(ctx, _fmtCurr(ctx, portfolioLeverage.projectedAnnualSpendUsd))}/yr</span>
+                    <span class="mono-tag ${Number(portfolioLeverage.portfolioConcentrationPct || 0) >= 50 ? "tag-crimson" : "tag-amber"}">${Number(portfolioLeverage.portfolioConcentrationPct || 0)}% concentration</span>
+                    ${portfolioLeverage.moqPoolingEligible ? `<span class="mono-tag tag-emerald">${_ico("layers", 11)} MOQ Pooling</span>` : ""}
+                  </div>
+                </div>
+                ${portfolioLeverage.negotiationPlaybook ? `<div class="mono-dim">${_esc(ctx, portfolioLeverage.negotiationPlaybook)}</div>` : ""}
+              </div>
+            ` : ""}
+            ${dualSidedBridge ? `
+              <div class="res-dossier-intel-card res-dual-card">
+                <div class="res-dossier-intel-head">
+                  <strong class="mono">${_ico("swap", 13)} Dual-Sided Bridge Recommendation</strong>
+                  <span class="mono-tag res-dual-sided-pill">Dual-Sided Bridge</span>
+                </div>
+                <div class="mono-dim">${_esc(ctx, dualSidedBridge.warmBridgeRecommendation || "Acts on both supply and demand sides — leverage trust for warm referral or cross-sell.")}</div>
+              </div>
+            ` : ""}
+            ${salvagedFromIds.length ? `
+              <div class="res-dossier-intel-card res-salvage-card">
+                <div class="res-dossier-intel-head">
+                  <strong class="mono">${_ico("recycle", 13)} Salvaged Bench Provenance</strong>
+                  <div class="res-pill-wrap">
+                    ${salvagedFromIds.map((sid) => `<span class="mono-tag res-salvage-pill">salvaged_from:${_esc(ctx, sid)}</span>`).join("")}
+                  </div>
+                </div>
+                <div class="mono-dim">Recycled from retired graveyard idea(s) and available for 1-click reuse on surviving circuits.</div>
+              </div>
+            ` : ""}
+          </div>
+        ` : ""}
 
         <div class="res-dossier-grid">
           ${unit.unitType === "entity" ? `
@@ -1341,6 +1843,26 @@
     `;
 
     bindEvents(host, ctx, graph);
+
+    const rev = _revKey(ctx);
+    const needsLevHydrate = (localState.hubTab === "radar" || Boolean(localState.selectedUnitKey)) &&
+      !graph?.portfolioLeverageSummary &&
+      !ctx?.resourceGraph?.portfolioLeverageSummary &&
+      (!localState.portfolioLeverageOverride || localState.portfolioLeverageOverride.rev !== rev) &&
+      localState.portfolioLeverageFetchedRev !== rev &&
+      typeof ctx?.fetchPortfolioLeverage === "function";
+    if (needsLevHydrate) {
+      localState.portfolioLeverageFetchedRev = rev;
+      Promise.resolve(ctx.fetchPortfolioLeverage()).then((res) => {
+        const norm = _normalizePortfolioLeverageSummary(res);
+        if (norm) {
+          localState.portfolioLeverageOverride = { rev, data: norm };
+          if (typeof document !== "undefined" && document.getElementById("resourcesRoot")) {
+            renderResources(latestCtx || ctx);
+          }
+        }
+      }).catch(() => {});
+    }
   }
 
   function bindEvents(host, ctx, graph) {
@@ -1554,6 +2076,83 @@
         }
       });
     }
+
+    document.getElementById("resRefreshBlueprintsBtn")?.addEventListener("click", async () => {
+      if (!ctx || typeof ctx.synthesizeReverseCircuits !== "function") return;
+      localState.reverseSynthesizing = true;
+      renderResources(latestCtx || ctx);
+      try {
+        const res = await ctx.synthesizeReverseCircuits({ limit: 12 });
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.blueprints) ? res.blueprints : null);
+        if (list) {
+          localState.reverseBlueprintsOverride = { rev: _revKey(latestCtx || ctx), list };
+        }
+      } catch (_) {
+      } finally {
+        localState.reverseSynthesizing = false;
+        if (typeof document !== "undefined" && document.getElementById("resourcesRoot")) {
+          renderResources(latestCtx || ctx);
+        }
+      }
+    });
+
+    document.getElementById("resRefreshLeverageBtn")?.addEventListener("click", async () => {
+      if (!ctx || typeof ctx.fetchPortfolioLeverage !== "function") return;
+      localState.fetchingPortfolioLeverage = true;
+      renderResources(latestCtx || ctx);
+      try {
+        const res = await ctx.fetchPortfolioLeverage();
+        const norm = _normalizePortfolioLeverageSummary(res);
+        if (norm) {
+          localState.portfolioLeverageOverride = { rev: _revKey(latestCtx || ctx), data: norm };
+        }
+      } catch (_) {
+      } finally {
+        localState.fetchingPortfolioLeverage = false;
+        if (typeof document !== "undefined" && document.getElementById("resourcesRoot")) {
+          renderResources(latestCtx || ctx);
+        }
+      }
+    });
+
+    const handleMaterializeClick = async (bpId, enqueueMissingHopsResearch) => {
+      if (!bpId || !ctx || typeof ctx.materializeReverseCircuit !== "function") return;
+      const bps = resolveReverseBlueprints(ctx, graph);
+      const blueprint = bps.find((b) => String(b.blueprintId) === bpId) || null;
+      localState.materializingBpId = bpId;
+      renderResources(latestCtx || ctx);
+      try {
+        await ctx.materializeReverseCircuit(bpId, {
+          enqueueMissingHopsResearch: Boolean(enqueueMissingHopsResearch),
+          blueprint
+        });
+        localState.reverseBlueprintsOverride = null;
+      } catch (_) {
+      } finally {
+        localState.materializingBpId = "";
+        if (typeof document !== "undefined" && document.getElementById("resourcesRoot")) {
+          renderResources(latestCtx || ctx);
+        }
+      }
+    };
+
+    host.querySelectorAll("[data-materialize-bp]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const bpId = btn.dataset.materializeBp || "";
+        handleMaterializeClick(bpId, false);
+      });
+    });
+
+    host.querySelectorAll("[data-close-hops-bp]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const bpId = btn.dataset.closeHopsBp || "";
+        handleMaterializeClick(bpId, true);
+      });
+    });
   }
 
   return {
