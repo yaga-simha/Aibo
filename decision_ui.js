@@ -107,6 +107,7 @@
   }
 
   function _formatCurrencyK(ctx, usd) {
+    if (ctx && typeof ctx.formatCurrencyK === "function") return ctx.formatCurrencyK(usd);
     const sym = (ctx && ctx.currencySymbol) || "$";
     const n = Number(usd || 0);
     if (Math.abs(n) >= 1000) return `${sym}${(n / 1000).toFixed(1)}k`;
@@ -201,13 +202,9 @@
       const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
       passCnt = all.filter((x) => x.constraints.passes).length;
     }
-    const sym = (ctx && ctx.currencySymbol) || "$";
-    const capNum = Number(filterState.capitalCeiling || 0);
-    const capK = capNum >= 1000
-      ? `${(capNum / 1000).toFixed(capNum % 1000 === 0 ? 0 : 1)}k`
-      : `${Math.round(capNum)}`;
+    const capTxt = _formatCurrencyK(ctx, filterState.capitalCeiling || 0);
     const isOpen = Boolean(shell?.classList.contains("is-open") || bar?.classList.contains("is-open"));
-    btn.innerHTML = `${_ico("sliders", 13)} Filters (${passCnt} Fit · ${_esc(ctx, sym)}${capK} · ${filterState.weeklyHoursAvailable}h/wk) ${isOpen ? "&#9652;" : "&#9662;"}`;
+    btn.innerHTML = `${_ico("sliders", 13)} Filters (${passCnt} Fit · ${_esc(ctx, capTxt)} · ${filterState.weeklyHoursAvailable}h/wk) ${isOpen ? "&#9652;" : "&#9662;"}`;
     btn.setAttribute("aria-expanded", String(isOpen));
   }
 
@@ -463,8 +460,10 @@
         pill.onclick = (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
+          const toDisp = (v) => (ctx && typeof ctx.toDisplayMoney === "function" ? Math.round(ctx.toDisplayMoney(v)) : v);
+          const fromDisp = (v) => (ctx && typeof ctx.fromDisplayMoney === "function" ? Math.round(ctx.fromDisplayMoney(v)) : Math.round(v));
           const curVal = kind === "cap"
-            ? filterState.capitalCeiling
+            ? toDisp(filterState.capitalCeiling)
             : kind === "hrs"
             ? filterState.weeklyHoursAvailable
             : filterState.paybackHorizonDays;
@@ -473,7 +472,7 @@
           inp.inputMode = "decimal";
           inp.className = "cfb-inline-num-input mono";
           inp.value = String(curVal);
-          inp.setAttribute("aria-label", kind === "cap" ? "Exact budget amount" : kind === "hrs" ? "Exact weekly hours" : "Exact payback days");
+          inp.setAttribute("aria-label", kind === "cap" ? `Exact budget amount (${(ctx && ctx.currencyCode) || "USD"})` : kind === "hrs" ? "Exact weekly hours" : "Exact payback days");
           pill.replaceWith(inp);
           inp.focus();
           inp.select();
@@ -503,7 +502,7 @@
             const parsed = cleaned === "" ? NaN : Number(cleaned);
             if (Number.isFinite(parsed)) {
               if (kind === "cap" && parsed >= 0) {
-                filterState.capitalCeiling = Math.round(parsed);
+                filterState.capitalCeiling = Math.max(0, fromDisp(parsed));
                 if (capEl) {
                   if (filterState.capitalCeiling > Number(capEl.max)) {
                     capEl.max = String(Math.ceil(filterState.capitalCeiling / 5000) * 5000);
@@ -1018,7 +1017,10 @@
     ];
   }
 
-  function _buildOverviewAxisCatalog(items, sym) {
+  function _buildOverviewAxisCatalog(items, ctxOrSym) {
+    const ctxObj = ctxOrSym && typeof ctxOrSym === "object" ? ctxOrSym : null;
+    const sym = ctxObj ? (ctxObj.currencySymbol || "$") : String(ctxOrSym || "$");
+    const fmtCompactUsd = (usd) => _formatCurrencyK(ctxObj || { currencySymbol: sym }, usd);
     const maxCapK = Math.max(25, Math.ceil(Math.max(filterState.capitalCeiling / 1000, ...items.map((x) => x.capK)) / 5) * 5);
     const maxPayD = Math.max(120, Math.ceil(Math.max(filterState.paybackHorizonDays, ...items.map((x) => x.paybackDays)) / 30) * 30);
     const maxHrs = Math.max(30, Math.ceil(Math.max(filterState.weeklyHoursAvailable, ...items.map((x) => x.weeklyHours)) / 5) * 5);
@@ -1030,13 +1032,13 @@
       { key: "personal_edge", label: "PERS. EDGE", unit: "0–100", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.mcda.personal_edge || 0) },
       { key: "confidence", label: "CONFIDENCE", unit: "%", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => Number(x.mcda.confidence || 0) },
       { key: "gmPct", label: "GROSS MRG", unit: "%", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => Number(x.gmPct || 0) },
-      { key: "capK", label: "RISK CAP", unit: `${sym}k ↓`, min: 0, max: maxCapK, step: 0.5, invert: true, fmt: (v) => `${sym}${Number(v).toFixed(1)}k`, get: (x) => Number(x.capK || 0) },
+      { key: "capK", label: "RISK CAP", unit: `${sym} ↓`, min: 0, max: maxCapK, step: 0.5, invert: true, fmt: (v) => fmtCompactUsd(Number(v) * 1000), get: (x) => Number(x.capK || 0) },
       { key: "paybackDays", label: "PAYBACK", unit: "days ↓", min: 0, max: maxPayD, step: 1, invert: true, fmt: (v) => `${Math.round(v)}d`, get: (x) => Number(x.paybackDays || 0) },
       { key: "interest_fit", label: "INTEREST FIT", unit: "%", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}%`, get: (x) => Number(x.mcda.interest_fit ?? 50) },
       { key: "weeklyHours", label: "WEEKLY HRS", unit: "h/wk ↓", min: 0, max: maxHrs, step: 1, invert: true, fmt: (v) => `${Number(v).toFixed(0)}h`, get: (x) => Number(x.weeklyHours || 0) },
       { key: "effort", label: "EFFORT", unit: "0–100 ↓", min: 0, max: 100, step: 1, invert: true, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.mcda.effort || 0) },
       { key: "moat", label: "MOAT", unit: "0–10", min: 0, max: 10, step: 0.5, invert: false, fmt: (v) => `${Number(v).toFixed(1)}`, get: (x) => Number(x.moatScore || 0) },
-      { key: "annualSurplusK", label: "12M SURPLUS", unit: `${sym}k/yr`, min: minSur, max: maxSur, step: 5, invert: false, fmt: (v) => `${sym}${Math.round(v)}k`, get: (x) => Number(x.annualSurplusK || 0) },
+      { key: "annualSurplusK", label: "12M SURPLUS", unit: `${sym}/yr`, min: minSur, max: maxSur, step: 5, invert: false, fmt: (v) => fmtCompactUsd(Number(v) * 1000), get: (x) => Number(x.annualSurplusK || 0) },
       { key: "rawScore", label: "FEASIBILITY", unit: "0–100", min: 0, max: 100, step: 1, invert: false, fmt: (v) => `${Math.round(v)}`, get: (x) => Number(x.rawScore || 0) }
     ];
   }
@@ -1434,10 +1436,9 @@
     const all = allWithKilled.filter((x) => x.status !== "killed");
     const visible = filterState.violationMode === "hide" ? all.filter((x) => x.constraints.passes) : all;
 
-    const sym = (ctx && ctx.currencySymbol) || "$";
     const rawItems = _enrichOverviewItems(ctx, visible);
 
-    const catalog = _buildOverviewAxisCatalog(rawItems, sym);
+    const catalog = _buildOverviewAxisCatalog(rawItems, ctx);
     const catalogByKey = new Map(catalog.map((a) => [a.key, a]));
     const activeKeys = _loadActiveOvAxisKeys(catalog);
     const axes = activeKeys.map((k) => catalogByKey.get(k)).filter(Boolean);
@@ -1957,7 +1958,7 @@
       const rankBadge = rankIdx > 0 ? `#${rankIdx}/${matchedSorted.length} BY ${_esc(ctx, selAxis.label)} (${_esc(ctx, selAxis.fmt(selAxis.get(it)))}) · ` : "";
       hoverBar.innerHTML = `
         <span><strong style="color:var(--ink)">${rankBadge}${_esc(ctx, it.candidate.name)}</strong> · ${_esc(ctx, it.status.toUpperCase())}</span>
-        <span style="color:var(--cyan)">PULL ${it.mcda.market_pull} · EDGE ${it.mcda.personal_edge} · CONF ${it.mcda.confidence}% · GM ${Math.round(it.gmPct)}% · CAP ${sym}${it.capK.toFixed(1)}k · ${it.paybackDays}d · ${violTxt}</span>
+        <span style="color:var(--cyan)">PULL ${it.mcda.market_pull} · EDGE ${it.mcda.personal_edge} · CONF ${it.mcda.confidence}% · GM ${Math.round(it.gmPct)}% · CAP ${_esc(ctx, _formatCurrencyK(ctx, it.capK * 1000))} · ${it.paybackDays}d · ${violTxt}</span>
       `;
     };
 
@@ -2072,9 +2073,8 @@
         );
         filteredNba = nba.filter((act) => matchedOppIds.has(act.opportunityId));
       } else {
-        const sym = (ctx && ctx.currencySymbol) || "$";
         const enriched = _enrichOverviewItems(ctx, activeEval);
-        const catalog = _buildOverviewAxisCatalog(enriched, sym);
+        const catalog = _buildOverviewAxisCatalog(enriched, ctx);
         const catalogByKey = new Map(catalog.map((a) => [a.key, a]));
         const matchedOppIds = new Set(
           enriched.filter((it) => it.constraints.passes && _itemMatchesOverviewBrushes(it, catalogByKey)).map((it) => it.candidate.id)
@@ -2354,13 +2354,32 @@
       (t) => t.promotedIdeaId === oppId || (t.linkedIdeaIds || []).includes(oppId)
     );
 
+    const allEntities = Array.isArray(ctx.state?.entities) ? ctx.state.entities : [];
+    const allResources = Array.isArray(ctx.state?.resources) ? ctx.state.resources : [];
+    const allPools = Array.isArray(ctx.state?.equivalenceClasses) ? ctx.state.equivalenceClasses : [];
     const resolveRefLabel = (t, id) => {
       if (t === "thought") {
         const th = allThoughts.find((x) => x.id === id);
         return th ? th.title : id;
       }
+      if (t === "entity") {
+        const en = allEntities.find((x) => x.id === id);
+        return en ? en.name : id;
+      }
+      if (t === "resource") {
+        const rs = allResources.find((x) => x.id === id);
+        return rs ? rs.name : id;
+      }
+      if (t === "equivalence_class") {
+        const eq = allPools.find((x) => x.id === id);
+        return eq ? eq.name : id;
+      }
       const cd = allCands.find((x) => x.id === id);
-      return cd ? cd.name : id;
+      if (cd) return cd.name;
+      const enFallback = allEntities.find((x) => x.id === id);
+      if (enFallback) return enFallback.name;
+      const rsFallback = allResources.find((x) => x.id === id);
+      return rsFallback ? rsFallback.name : id;
     };
 
     return `
@@ -3298,12 +3317,17 @@
     const dlg = document.getElementById("selfGraphDialog");
     if (!dlg) return;
     const sg = { ...(ctx.state?.selfGraph || {}) };
+    const initCode = String(sg.currencyCode || ctx.currencyCode || "USD").trim().toUpperCase();
+    const initFx = Number(sg.fxRateToUsd ?? ctx.fxRateToUsd ?? 1);
+    const safeFx = Number.isFinite(initFx) && initFx > 0 ? initFx : 1;
     const working = {
       capitalCeiling: filterState.initialized ? Number(filterState.capitalCeiling) : Number(sg.capitalCeiling ?? 25000),
       runwayMonths: Number(sg.runwayMonths ?? 12),
       weeklyHoursAvailable: filterState.initialized ? Number(filterState.weeklyHoursAvailable) : Number(sg.weeklyHoursAvailable ?? 20),
       paybackHorizonDays: filterState.initialized ? Number(filterState.paybackHorizonDays) : Number(sg.paybackHorizonDays ?? 60),
       riskTolerance: filterState.initialized ? String(filterState.riskTolerance || "balanced") : String(sg.riskTolerance || "balanced"),
+      currencyCode: /^[A-Z]{3}$/.test(initCode) ? initCode : "USD",
+      fxRateToUsd: safeFx,
       verifiableSkills: Array.isArray(sg.verifiableSkills) ? [...sg.verifiableSkills] : [],
       ownedAssets: Array.isArray(sg.ownedAssets) ? [...sg.ownedAssets] : [],
       socialAgency: Array.isArray(sg.socialAgency) ? [...sg.socialAgency] : [],
@@ -3318,13 +3342,96 @@
       errBox.textContent = "";
     }
 
-    document.getElementById("sgCap").value = working.capitalCeiling;
+    const curSel = document.getElementById("sgCurrencyCode");
+    const fxEl = document.getElementById("sgFxRate");
+    const fxUnitEl = document.getElementById("sgFxUnitLabel");
+    const capSymEl = document.getElementById("sgCapSym");
+    const fxPrevEl = document.getElementById("sgFxPreview");
+    const supported = typeof ctx.getSupportedCurrencies === "function"
+      ? ctx.getSupportedCurrencies()
+      : { presets: [{ code: "USD", symbol: "$", label: "US Dollar", defaultFxToUsd: 1 }], others: [], all: [{ code: "USD", symbol: "$", label: "US Dollar", defaultFxToUsd: 1 }] };
+    const byCode = new Map((supported.all || []).map((c) => [c.code, c]));
+    if (curSel) {
+      const fmtCurOpt = (c) => {
+        const cleanLbl = String(c.label || c.code).replace(new RegExp(`\\s*\\(${c.code}\\)$`, "i"), "").trim();
+        return `<option value="${_esc(ctx, c.code)}">${_esc(ctx, `${c.code} — ${cleanLbl} (${c.symbol})`)}</option>`;
+      };
+      const presetOpts = (supported.presets || []).map(fmtCurOpt).join("");
+      const otherOpts = (supported.others || []).map(fmtCurOpt).join("");
+      curSel.innerHTML = `<optgroup label="Common Currencies">${presetOpts}</optgroup>`
+        + (otherOpts ? `<optgroup label="All ISO-4217 Currencies">${otherOpts}</optgroup>` : "");
+      if (!byCode.has(working.currencyCode)) {
+        curSel.insertAdjacentHTML("afterbegin", `<option value="${_esc(ctx, working.currencyCode)}">${_esc(ctx, working.currencyCode)}</option>`);
+      }
+      curSel.value = working.currencyCode;
+    }
+    if (fxEl) fxEl.value = String(working.fxRateToUsd);
+
+    const capElInit = document.getElementById("sgCap");
+    if (capElInit) capElInit.value = String(Math.round(working.capitalCeiling * working.fxRateToUsd));
     document.getElementById("sgRunway").value = working.runwayMonths;
     document.getElementById("sgHours").value = working.weeklyHoursAvailable;
     document.getElementById("sgPayback").value = working.paybackHorizonDays;
     document.getElementById("sgRisk").value = working.riskTolerance;
     const gnEl = document.getElementById("sgGroundNote");
     if (gnEl) gnEl.value = working.groundRealitiesNote;
+
+    let activeModalFx = working.fxRateToUsd;
+    const refreshCurrencyPreview = () => {
+      const code = String(curSel?.value || "USD").trim().toUpperCase();
+      const entry = byCode.get(code);
+      const sym = entry?.symbol || (code === "USD" ? "$" : code);
+      const fx = Number(fxEl?.value);
+      const validFx = Number.isFinite(fx) && fx > 0 ? fx : 1;
+      if (fxUnitEl) fxUnitEl.textContent = code;
+      if (capSymEl) capSymEl.textContent = sym;
+      if (fxPrevEl) {
+        const capDisp = Number(capElInit?.value || 0);
+        const capUsd = validFx > 0 ? Math.round(capDisp / validFx) : 0;
+        if (code === "USD" && Math.abs(validFx - 1) < 1e-9) {
+          fxPrevEl.textContent = `Canonical currency: USD ($${capUsd.toLocaleString("en-US")})`;
+        } else {
+          let fmtDisp = `${sym}${Math.round(capDisp).toLocaleString("en-US")}`;
+          try {
+            fmtDisp = new Intl.NumberFormat(entry?.locale, {
+              style: "currency",
+              currency: code,
+              currencyDisplay: "narrowSymbol",
+              maximumFractionDigits: 0
+            }).format(Math.round(capDisp));
+          } catch (_) {}
+          fxPrevEl.textContent = `Display: ${fmtDisp} · Canonical SQLite baseline: $${capUsd.toLocaleString("en-US")} (1 USD = ${validFx} ${code})`;
+        }
+      }
+    };
+    if (curSel) {
+      curSel.onchange = () => {
+        const code = String(curSel.value || "USD").trim().toUpperCase();
+        const entry = byCode.get(code);
+        const curCapDisp = Number(capElInit?.value || 0);
+        const curUsd = activeModalFx > 0 ? curCapDisp / activeModalFx : working.capitalCeiling;
+        const nextFx = code === "USD"
+          ? 1
+          : (entry && entry.isPreset && entry.defaultFxToUsd > 0 ? entry.defaultFxToUsd : (code === working.currencyCode ? working.fxRateToUsd : 1));
+        activeModalFx = nextFx;
+        if (fxEl) fxEl.value = String(nextFx);
+        if (capElInit && Number.isFinite(curUsd)) {
+          capElInit.value = String(Math.round(curUsd * nextFx));
+        }
+        refreshCurrencyPreview();
+      };
+    }
+    if (fxEl) {
+      fxEl.oninput = () => {
+        const nextFx = Number(fxEl.value);
+        if (Number.isFinite(nextFx) && nextFx > 0) activeModalFx = nextFx;
+        refreshCurrencyPreview();
+      };
+    }
+    if (capElInit) {
+      capElInit.oninput = refreshCurrencyPreview;
+    }
+    refreshCurrencyPreview();
 
     const renderChips = () => {
       const renderGroup = (id, arr, labelKey) => {
@@ -3416,22 +3523,31 @@
       const hrsEl = document.getElementById("sgHours");
       const payEl = document.getElementById("sgPayback");
       const riskEl = document.getElementById("sgRisk");
+      const codeEl = document.getElementById("sgCurrencyCode");
+      const fxRateEl = document.getElementById("sgFxRate");
 
       const capRaw = String(capEl?.value ?? "").trim();
       const runwayRaw = String(runwayEl?.value ?? "").trim();
       const hrsRaw = String(hrsEl?.value ?? "").trim();
       const payRaw = String(payEl?.value ?? "").trim();
+      const fxRaw = String(fxRateEl?.value ?? "1").trim();
 
       const capVal = capRaw === "" ? NaN : Number(capRaw);
       const runwayVal = runwayRaw === "" ? NaN : Number(runwayRaw);
       const hrsVal = hrsRaw === "" ? NaN : Number(hrsRaw);
       const payVal = payRaw === "" ? NaN : Number(payRaw);
+      const fxVal = fxRaw === "" ? NaN : Number(fxRaw);
+      const currencyCode = String(codeEl?.value || "USD").trim().toUpperCase();
 
       const errors = [];
       let firstBadEl = null;
       if (!Number.isFinite(capVal) || capVal < 0) {
-        errors.push("Capital Ceiling ($) must be a finite number ≥ 0.");
+        errors.push("Capital Ceiling must be a finite number ≥ 0.");
         firstBadEl = firstBadEl || capEl;
+      }
+      if (!Number.isFinite(fxVal) || fxVal <= 0) {
+        errors.push("Exchange Rate (1 USD = ...) must be > 0.");
+        firstBadEl = firstBadEl || fxRateEl;
       }
       if (!Number.isFinite(runwayVal) || runwayVal < 0) {
         errors.push("Runway (Months) must be a finite number ≥ 0.");
@@ -3459,9 +3575,14 @@
         errBox.textContent = "";
       }
 
+      const capUsd = currencyCode === "USD" && Math.abs(fxVal - 1) < 1e-9
+        ? Math.round(capVal)
+        : Math.round(capVal / fxVal);
       const payload = {
         ...working,
-        capitalCeiling: capVal,
+        capitalCeiling: capUsd,
+        currencyCode,
+        fxRateToUsd: Math.round(fxVal * 10000) / 10000,
         runwayMonths: runwayVal,
         weeklyHoursAvailable: hrsVal,
         paybackHorizonDays: payVal,
@@ -3564,7 +3685,9 @@
         successMetric: document.getElementById("betMetric").value.trim(),
         deadline: document.getElementById("betDeadline").value || defDl,
         timeBoxHours: Number(document.getElementById("betHours").value) || 4,
-        budgetUsd: Number(document.getElementById("betBudget").value) || 0,
+        budgetUsd: typeof ctx.fromDisplayMoney === "function"
+          ? ctx.fromDisplayMoney(Number(document.getElementById("betBudget").value) || 0)
+          : (Number(document.getElementById("betBudget").value) || 0),
         status: "running"
       };
       if (callbacks && typeof callbacks.onSaveValidationBet === "function") {

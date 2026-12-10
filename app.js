@@ -123,24 +123,197 @@
       .replace(/'/g, "&#39;");
   }
 
+  const _currencySymbolCache = new Map();
+  let _supportedCurrenciesCache = null;
+
+  function _resolveCurrencySymbol(code, fallbackSym = "$") {
+    const clean = String(code || "USD").trim().toUpperCase();
+    if (_currencySymbolCache.has(clean)) return _currencySymbolCache.get(clean);
+    let sym = fallbackSym || clean;
+    try {
+      const parts = new Intl.NumberFormat("en", {
+        style: "currency",
+        currency: clean,
+        currencyDisplay: "narrowSymbol"
+      }).formatToParts(0);
+      const curPart = parts.find((p) => p.type === "currency");
+      if (curPart && curPart.value) sym = curPart.value;
+    } catch (_) {
+      sym = clean === "USD" ? "$" : clean;
+    }
+    _currencySymbolCache.set(clean, sym);
+    return sym;
+  }
+
+  function getSupportedCurrencies() {
+    if (_supportedCurrenciesCache) return _supportedCurrenciesCache;
+    const rawPresets = Array.isArray(activeMeta?.founderConstraints?.currencyPresets)
+      ? activeMeta.founderConstraints.currencyPresets
+      : [
+          { code: "USD", label: "US Dollar", locale: "en-US", defaultFxToUsd: 1.0 },
+          { code: "EUR", label: "Euro", locale: "de-DE", defaultFxToUsd: 0.92 },
+          { code: "GBP", label: "British Pound", locale: "en-GB", defaultFxToUsd: 0.79 },
+          { code: "CAD", label: "Canadian Dollar", locale: "en-CA", defaultFxToUsd: 1.38 },
+          { code: "AUD", label: "Australian Dollar", locale: "en-AU", defaultFxToUsd: 1.54 },
+          { code: "SGD", label: "Singapore Dollar", locale: "en-SG", defaultFxToUsd: 1.34 },
+          { code: "JPY", label: "Japanese Yen", locale: "ja-JP", defaultFxToUsd: 150.0 },
+          { code: "CHF", label: "Swiss Franc", locale: "de-CH", defaultFxToUsd: 0.88 },
+          { code: "AED", label: "UAE Dirham", locale: "en-AE", defaultFxToUsd: 3.67 }
+        ];
+    const presets = [];
+    const seen = new Set();
+    let displayNames = null;
+    try {
+      if (typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function") {
+        displayNames = new Intl.DisplayNames(["en"], { type: "currency" });
+      }
+    } catch (_) {}
+    for (const p of rawPresets) {
+      const code = String(p?.code || "").trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code) || seen.has(code)) continue;
+      seen.add(code);
+      const sym = _resolveCurrencySymbol(code, code === "USD" ? "$" : code);
+      const rawDefFx = Number(p?.defaultFxToUsd ?? p?.defaultFx);
+      presets.push({
+        code,
+        symbol: sym,
+        label: String(p?.label || displayNames?.of?.(code) || code),
+        locale: p?.locale || undefined,
+        defaultFxToUsd: Number.isFinite(rawDefFx) && rawDefFx > 0 ? rawDefFx : 1.0,
+        isPreset: true
+      });
+    }
+    const others = [];
+    try {
+      if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+        for (const rawCode of Intl.supportedValuesOf("currency")) {
+          const code = String(rawCode || "").trim().toUpperCase();
+          if (!/^[A-Z]{3}$/.test(code) || seen.has(code)) continue;
+          seen.add(code);
+          const sym = _resolveCurrencySymbol(code, code);
+          const name = displayNames?.of?.(code) || code;
+          others.push({
+            code,
+            symbol: sym,
+            label: String(name),
+            locale: undefined,
+            defaultFxToUsd: 1.0,
+            isPreset: false
+          });
+        }
+      }
+    } catch (_) {}
+    others.sort((a, b) => a.code.localeCompare(b.code));
+    _supportedCurrenciesCache = { presets, others, all: [...presets, ...others] };
+    return _supportedCurrenciesCache;
+  }
+
   function getCurrencyCfg() {
-    return Engine && typeof Engine.getCurrencyConfig === "function"
+    const base = Engine && typeof Engine.getCurrencyConfig === "function"
       ? Engine.getCurrencyConfig()
       : { code: "USD", symbol: "$", locale: "en-US", atlasUnit: "$k", atlasDivisor: 1000 };
+    const rawCode = String(state?.selfGraph?.currencyCode || base.code || "USD").trim().toUpperCase();
+    const code = /^[A-Z]{3}$/.test(rawCode) ? rawCode : "USD";
+    const rawFx = Number(state?.selfGraph?.fxRateToUsd);
+    const fxRateToUsd = code === "USD"
+      ? (Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1.0)
+      : (Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1.0);
+    const presetList = Array.isArray(activeMeta?.founderConstraints?.currencyPresets)
+      ? activeMeta.founderConstraints.currencyPresets
+      : [];
+    const preset = presetList.find((p) => String(p?.code || "").toUpperCase() === code) || null;
+    const symbol = code === "USD" ? (base.symbol || "$") : _resolveCurrencySymbol(code, code);
+    const locale = code === "USD" ? (base.locale || "en-US") : (preset?.locale || undefined);
+    return {
+      ...base,
+      code,
+      symbol,
+      locale,
+      fxRateToUsd,
+      atlasUnit: `${symbol}k`
+    };
+  }
+
+  function toDisplayMoney(usdVal, decimals = 2) {
+    const n = Number(usdVal);
+    if (!Number.isFinite(n)) return 0;
+    const fx = getCurrencyCfg().fxRateToUsd || 1;
+    if (Math.abs(fx - 1) < 1e-9) return n;
+    const factor = 10 ** Math.max(0, Math.min(4, Number(decimals) || 0));
+    return Math.round(n * fx * factor) / factor;
+  }
+
+  function fromDisplayMoney(displayVal, decimals = 2) {
+    const n = Number(displayVal);
+    if (!Number.isFinite(n)) return 0;
+    const fx = getCurrencyCfg().fxRateToUsd || 1;
+    if (Math.abs(fx - 1) < 1e-9) return n;
+    const factor = 10 ** Math.max(0, Math.min(4, Number(decimals) || 0));
+    return Math.round((n / fx) * factor) / factor;
   }
 
   function formatCurrency(num) {
     const cfg = getCurrencyCfg();
-    const n = Math.round(Number(num) || 0);
-    const sign = n < 0 ? "-" : "";
-    return sign + cfg.symbol + Math.abs(n).toLocaleString(cfg.locale || "en-US");
+    const raw = Number(num) || 0;
+    const localVal = Math.round(raw * (cfg.fxRateToUsd || 1));
+    if (cfg.code === "USD" && Math.abs((cfg.fxRateToUsd || 1) - 1) < 1e-9) {
+      const sign = localVal < 0 ? "-" : "";
+      return sign + cfg.symbol + Math.abs(localVal).toLocaleString(cfg.locale || "en-US");
+    }
+    try {
+      return new Intl.NumberFormat(cfg.locale, {
+        style: "currency",
+        currency: cfg.code,
+        currencyDisplay: "narrowSymbol",
+        maximumFractionDigits: 0
+      }).format(localVal);
+    } catch (_) {
+      const sign = localVal < 0 ? "-" : "";
+      return sign + cfg.symbol + Math.abs(localVal).toLocaleString("en-US");
+    }
   }
 
   function formatCurrencyK(num) {
     const cfg = getCurrencyCfg();
-    const n = Number(num) || 0;
-    const div = Number(cfg.atlasDivisor || 1000) || 1000;
-    return cfg.symbol + (n / div).toFixed(1) + "k";
+    const raw = Number(num) || 0;
+    const localVal = raw * (cfg.fxRateToUsd || 1);
+    if (cfg.code === "USD" && Math.abs((cfg.fxRateToUsd || 1) - 1) < 1e-9) {
+      const div = Number(cfg.atlasDivisor || 1000) || 1000;
+      const sign = localVal < 0 ? "-" : "";
+      return sign + cfg.symbol + (Math.abs(localVal) / div).toFixed(1) + "k";
+    }
+    try {
+      return new Intl.NumberFormat(cfg.locale, {
+        style: "currency",
+        currency: cfg.code,
+        currencyDisplay: "narrowSymbol",
+        notation: "compact",
+        maximumFractionDigits: 1
+      }).format(localVal);
+    } catch (_) {
+      const sign = localVal < 0 ? "-" : "";
+      return sign + cfg.symbol + (Math.abs(localVal) / 1000).toFixed(1) + "k";
+    }
+  }
+
+  function syncCurrencyLabels() {
+    if (typeof document === "undefined") return;
+    const cfg = getCurrencyCfg();
+    document.querySelectorAll("[data-cur-sym]").forEach((el) => {
+      el.textContent = cfg.symbol;
+    });
+  }
+
+  function resolveIdeaTitle(ideaId, fallbackObj = null) {
+    if (fallbackObj && typeof fallbackObj === "object") {
+      const nm = fallbackObj.name || fallbackObj.title;
+      if (nm && String(nm).trim()) return String(nm).trim();
+    }
+    if (ideaId) {
+      const found = (state.candidates || []).find((c) => c.id === ideaId);
+      if (found && found.name) return String(found.name);
+    }
+    return String(ideaId || "Idea");
   }
 
   function todayISO() {
@@ -285,6 +458,8 @@
     };
   }
 
+  let antiGoalsChipsExpanded = false;
+
   function renderActiveLimitsChips(sg) {
     const host = document.getElementById("dashProfileChips");
     if (!host) return;
@@ -293,7 +468,9 @@
     const hrsTxt = `${Number(eff.weeklyHoursAvailable ?? 20)}h/wk`;
     const payTxt = `${Number(eff.paybackHorizonDays ?? 60)}d payback`;
     const riskTxt = String(eff.riskTolerance || "balanced").replace(/^./, (c) => c.toUpperCase());
-    const antiGoals = Array.isArray(eff.antiGoals) ? eff.antiGoals : [];
+    const antiGoals = (Array.isArray(eff.antiGoals) ? eff.antiGoals : [])
+      .map((ag) => (typeof ag === "object" ? (ag.name || ag.label || "") : String(ag || "")).trim())
+      .filter(Boolean);
     const levCount =
       (Array.isArray(eff.verifiableSkills) ? eff.verifiableSkills.length : 0) +
       (Array.isArray(eff.ownedAssets) ? eff.ownedAssets.length : 0) +
@@ -308,17 +485,25 @@
     if (levCount > 0) {
       tags.push(`<span class="mono-tag tag-emerald">${levCount} Leverage Assets</span>`);
     }
-    antiGoals.slice(0, 4).forEach((ag) => {
-      const label = typeof ag === "object" ? (ag.name || ag.label || "") : String(ag || "");
-      if (label.trim()) {
-        tags.push(`<span class="mono-tag tag-amber">Avoid: ${escapeHtml(label.trim())}</span>`);
-      }
+    const visibleAntiGoals = antiGoalsChipsExpanded ? antiGoals : antiGoals.slice(0, 4);
+    visibleAntiGoals.forEach((label) => {
+      tags.push(`<span class="mono-tag tag-amber">Avoid: ${escapeHtml(label)}</span>`);
     });
+    if (antiGoals.length > 4) {
+      const hiddenCount = antiGoals.length - 4;
+      tags.push(
+        `<button type="button" class="btn btn-xs btn-ghost mono" id="dashAntiGoalsMoreBtn" aria-expanded="${antiGoalsChipsExpanded ? "true" : "false"}">${antiGoalsChipsExpanded ? "Show less" : `+${hiddenCount} more`}</button>`
+      );
+    }
     if (eff.groundRealitiesNote && String(eff.groundRealitiesNote).trim()) {
       const note = String(eff.groundRealitiesNote).trim();
       tags.push(`<span class="mono-tag" title="${escapeHtml(note)}">Note: ${escapeHtml(note.length > 36 ? note.slice(0, 35) + "…" : note)}</span>`);
     }
     host.innerHTML = tags.join("");
+    document.getElementById("dashAntiGoalsMoreBtn")?.addEventListener("click", () => {
+      antiGoalsChipsExpanded = !antiGoalsChipsExpanded;
+      renderActiveLimitsChips(eff);
+    });
   }
 
   function humanizeProfileChips(profile, meta) {
@@ -3201,6 +3386,196 @@ Regards,
     renderAll();
   }
 
+  function mountMultiPicker(container, config = {}) {
+    if (!container) return null;
+    const items = Array.isArray(config.items) ? config.items : [];
+    const selected = new Set(Array.isArray(config.selectedKeys) ? config.selectedKeys : (config.selectedKeys instanceof Set ? [...config.selectedKeys] : []));
+    const groups = Array.isArray(config.groups) ? config.groups : [];
+    const inputName = String(config.inputName || "");
+    const searchId = String(config.searchId || "");
+    const placeholder = String(config.placeholder || "Search items…");
+    const emptyText = String(config.emptyText || "No matching items.");
+    const onChange = typeof config.onChange === "function" ? config.onChange : null;
+
+    let query = "";
+    let activeGroup = "all";
+    const itemByKey = new Map(items.map((it) => [String(it.key), it]));
+
+    container.innerHTML = `
+      <div class="aibo-picker">
+        <div class="aibo-picker-top">
+          <input type="search" class="aibo-picker-search" ${searchId ? `id="${escapeHtml(searchId)}"` : ""} placeholder="${escapeHtml(placeholder)}" aria-label="${escapeHtml(placeholder)}" autocorrect="off" autocapitalize="none" spellcheck="false" />
+          ${groups.length ? `
+            <div class="aibo-picker-groups" role="group" aria-label="Filter category">
+              ${groups.map((g, idx) => `<button type="button" class="btn btn-xs ${idx === 0 ? "btn-primary" : "btn-ghost"} mono" data-picker-group="${escapeHtml(g.key)}">${escapeHtml(g.label)}</button>`).join("")}
+            </div>
+          ` : ""}
+          <span class="aibo-picker-count" data-picker-count aria-live="polite"></span>
+        </div>
+        <div class="aibo-picker-selected" data-picker-selected></div>
+        <div class="aibo-picker-list" data-picker-list role="group" aria-label="Selectable options"></div>
+      </div>
+    `;
+
+    const searchInput = container.querySelector(".aibo-picker-search");
+    const selectedHost = container.querySelector("[data-picker-selected]");
+    const listHost = container.querySelector("[data-picker-list]");
+    const countEl = container.querySelector("[data-picker-count]");
+    const groupBtns = Array.from(container.querySelectorAll("[data-picker-group]"));
+
+    const renderSelected = () => {
+      if (!selectedHost) return;
+      if (!selected.size) {
+        selectedHost.innerHTML = "";
+        return;
+      }
+      selectedHost.innerHTML = Array.from(selected).map((key) => {
+        const it = itemByKey.get(key);
+        const lbl = it ? it.label : key;
+        return `<span class="aibo-picker-pill">${escapeHtml(lbl)}<button type="button" class="aibo-picker-pill-x" data-picker-unselect="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(lbl)}">&times;</button></span>`;
+      }).join("");
+      selectedHost.querySelectorAll("[data-picker-unselect]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const k = btn.dataset.pickerUnselect;
+          if (!k) return;
+          selected.delete(k);
+          renderSelected();
+          renderList();
+          if (onChange) onChange(Array.from(selected));
+        });
+      });
+    };
+
+    const renderList = () => {
+      if (!listHost) return;
+      const q = query.trim().toLowerCase();
+      const filtered = items.filter((it) => {
+        if (activeGroup !== "all" && it.group !== activeGroup) return false;
+        if (!q) return true;
+        const hay = String(it.searchText || `${it.label || ""} ${it.sublabel || ""} ${it.key || ""}`).toLowerCase();
+        return hay.includes(q);
+      });
+      if (countEl) {
+        countEl.textContent = `${filtered.length}/${items.length} shown · ${selected.size} selected`;
+      }
+      if (!filtered.length) {
+        listHost.innerHTML = `<div class="aibo-picker-empty">${escapeHtml(emptyText)}</div>`;
+        return;
+      }
+      listHost.innerHTML = filtered.map((it) => {
+        const k = String(it.key);
+        const isChk = selected.has(k);
+        return `
+          <label class="aibo-picker-opt ${isChk ? "is-checked" : ""}">
+            <input type="checkbox" ${inputName ? `name="${escapeHtml(inputName)}"` : ""} value="${escapeHtml(k)}" ${isChk ? "checked" : ""} />
+            <span class="aibo-picker-opt-body">
+              <span class="aibo-picker-opt-title">${escapeHtml(it.label)}</span>
+              ${it.sublabel ? `<span class="aibo-picker-opt-sub">${escapeHtml(it.sublabel)}</span>` : ""}
+            </span>
+          </label>
+        `;
+      }).join("");
+      listHost.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const k = chk.value;
+          if (chk.checked) selected.add(k);
+          else selected.delete(k);
+          chk.closest(".aibo-picker-opt")?.classList.toggle("is-checked", chk.checked);
+          renderSelected();
+          if (countEl) countEl.textContent = `${filtered.length}/${items.length} shown · ${selected.size} selected`;
+          if (onChange) onChange(Array.from(selected));
+        });
+      });
+    };
+
+    searchInput?.addEventListener("input", () => {
+      query = searchInput.value || "";
+      renderList();
+    });
+
+    groupBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeGroup = btn.dataset.pickerGroup || "all";
+        groupBtns.forEach((b) => {
+          const isAct = (b.dataset.pickerGroup || "all") === activeGroup;
+          b.classList.toggle("btn-primary", isAct);
+          b.classList.toggle("btn-ghost", !isAct);
+        });
+        renderList();
+      });
+    });
+
+    renderSelected();
+    renderList();
+
+    const api = {
+      getSelectedKeys: () => Array.from(selected),
+      setSelectedKeys: (keys) => {
+        selected.clear();
+        for (const k of keys || []) selected.add(String(k));
+        renderSelected();
+        renderList();
+      }
+    };
+    container._aiboPicker = api;
+    return api;
+  }
+
+  if (typeof window !== "undefined") {
+    window.AiboMultiPicker = { mount: mountMultiPicker };
+  }
+
+  function _appendEntityCapNeedRow(listEl, direction, existing = null) {
+    if (!listEl) return;
+    const sym = getCurrencyCfg().symbol || "$";
+    const row = document.createElement("div");
+    row.className = "cap-builder-row";
+    row.dataset.capDirection = direction;
+    const domainVal = String(existing?.domain || existing?.category || "physical").toLowerCase();
+    const normDomain = ["physical", "digital", "operational", "financial"].includes(domainVal) ? domainVal : "physical";
+    const costDisp = existing && existing.unitCost != null && Number(existing.unitCost) > 0
+      ? String(toDisplayMoney(Number(existing.unitCost)))
+      : "";
+    const namePh = direction === "needs" ? "e.g., Cold-Chain Telemetry" : "e.g., 5-Axis CNC Machining";
+    row.innerHTML = `
+      <input type="text" data-cap-name placeholder="${escapeHtml(namePh)}" value="${escapeHtml(existing?.name || "")}" aria-label="${direction === "needs" ? "Need name" : "Capability name"}" />
+      <select data-cap-domain aria-label="Domain">
+        <option value="physical" ${normDomain === "physical" ? "selected" : ""}>Physical</option>
+        <option value="digital" ${normDomain === "digital" ? "selected" : ""}>Digital</option>
+        <option value="operational" ${normDomain === "operational" ? "selected" : ""}>Ops</option>
+        <option value="financial" ${normDomain === "financial" ? "selected" : ""}>Finance</option>
+      </select>
+      <input type="number" data-cap-cost min="0" step="any" placeholder="${escapeHtml(sym)}/u" value="${escapeHtml(costDisp)}" aria-label="Unit cost in active currency" />
+      <button type="button" class="icon-close mono" data-cap-remove title="Remove row" aria-label="Remove row">&times;</button>
+    `;
+    row.querySelector("[data-cap-remove]")?.addEventListener("click", () => {
+      row.remove();
+    });
+    listEl.appendChild(row);
+  }
+
+  function _readEntityCapNeedRows(listEl, direction) {
+    if (!listEl) return [];
+    const out = [];
+    listEl.querySelectorAll(".cap-builder-row").forEach((row) => {
+      const name = String(row.querySelector("[data-cap-name]")?.value || "").trim();
+      if (!name) return;
+      const domain = String(row.querySelector("[data-cap-domain]")?.value || "physical").trim() || "physical";
+      const rawCost = String(row.querySelector("[data-cap-cost]")?.value ?? "").trim();
+      const unitCost = rawCost !== "" && Number.isFinite(Number(rawCost))
+        ? Math.max(0, fromDisplayMoney(Number(rawCost)))
+        : 0;
+      out.push({
+        direction,
+        name,
+        domain,
+        category: domain,
+        ...(unitCost > 0 ? { unitCost } : {})
+      });
+    });
+    return out;
+  }
+
   function openEntityModal(editId, defaultIdeaId, defaultRole = "Supplier") {
     const dlg = document.getElementById("entityDialog");
     if (!dlg) return;
@@ -3215,10 +3590,26 @@ Regards,
     if (kindEl) kindEl.value = existing?.entityKind || "organization";
     const tagsEl = document.getElementById("entTags");
     if (tagsEl) tagsEl.value = Array.isArray(existing?.tags) ? existing.tags.join(", ") : "";
-    const capsEl = document.getElementById("entInitialCaps");
-    if (capsEl) capsEl.value = Array.isArray(existing?.capabilities) ? existing.capabilities.map((c) => c.name).join("\n") : "";
-    const needsEl = document.getElementById("entInitialNeeds");
-    if (needsEl) needsEl.value = Array.isArray(existing?.needs) ? existing.needs.map((n) => n.name).join("\n") : "";
+
+    const capsList = document.getElementById("entCapsList");
+    const needsList = document.getElementById("entNeedsList");
+    if (capsList) {
+      capsList.innerHTML = "";
+      const exCaps = Array.isArray(existing?.capabilities) ? existing.capabilities : [];
+      if (exCaps.length) exCaps.forEach((c) => _appendEntityCapNeedRow(capsList, "provides", c));
+      else _appendEntityCapNeedRow(capsList, "provides", null);
+    }
+    if (needsList) {
+      needsList.innerHTML = "";
+      const exNeeds = Array.isArray(existing?.needs) ? existing.needs : [];
+      if (exNeeds.length) exNeeds.forEach((n) => _appendEntityCapNeedRow(needsList, "needs", n));
+      else _appendEntityCapNeedRow(needsList, "needs", null);
+    }
+    const addCapBtn = document.getElementById("entAddCapBtn");
+    if (addCapBtn) addCapBtn.onclick = () => _appendEntityCapNeedRow(capsList, "provides", null);
+    const addNeedBtn = document.getElementById("entAddNeedBtn");
+    if (addNeedBtn) addNeedBtn.onclick = () => _appendEntityCapNeedRow(needsList, "needs", null);
+
     const eqChecks = document.getElementById("entEqClassChecks");
     if (eqChecks) {
       const pools = resourceGraph?.equivalenceClasses || state.equivalenceClasses || [];
@@ -3227,17 +3618,17 @@ Regards,
         ? pools.map((p) => `<label class="toggle-pill"><input type="checkbox" name="entEqClass" value="${escapeHtml(p.id)}" ${curEq.has(p.id) ? "checked" : ""} /><span>${escapeHtml(p.name)}</span></label>`).join("")
         : `<span class="mono-dim">No swap pools yet — create one in Resources &rarr; Swap Pools.</span>`;
     }
-    document.getElementById("entLocation").value = existing ? existing.location : "Remote / Global";
-    document.getElementById("entCorridor").value = existing ? existing.corridor || "" : "";
-    document.getElementById("entProductOrReq").value = existing ? existing.productOrReq || "" : "";
-    document.getElementById("entMoq").value = existing ? existing.moqQty || "" : "1–10 pcs";
-    document.getElementById("entPriceBand").value = existing ? existing.priceBand || "" : "";
-    document.getElementById("entMinPrice").value = existing ? existing.minUnitPrice || 0 : 0;
-    document.getElementById("entLeadDays").value = existing ? existing.leadTimeDays || 5 : 5;
-    document.getElementById("entContact").value = existing ? existing.contactInfo || "" : "";
-    document.getElementById("entChannel").value = existing ? existing.channel || "" : "";
-    document.getElementById("entUrl").value = existing ? existing.url || "" : "";
-    document.getElementById("entStatus").value = existing ? existing.status || "Active" : "Active";
+    document.getElementById("entLocation").value = existing ? (existing.location || "") : "";
+    document.getElementById("entCorridor").value = existing ? (existing.corridor || "") : "";
+    document.getElementById("entProductOrReq").value = existing ? (existing.productOrReq || "") : "";
+    document.getElementById("entMoq").value = existing ? (existing.moqQty || "") : "";
+    document.getElementById("entPriceBand").value = existing ? (existing.priceBand || "") : "";
+    document.getElementById("entMinPrice").value = existing ? String(toDisplayMoney(existing.minUnitPrice || 0)) : "0";
+    document.getElementById("entLeadDays").value = existing ? (existing.leadTimeDays ?? 5) : 5;
+    document.getElementById("entContact").value = existing ? (existing.contactInfo || "") : "";
+    document.getElementById("entChannel").value = existing ? (existing.channel || "") : "";
+    document.getElementById("entUrl").value = existing ? (existing.url || "") : "";
+    document.getElementById("entStatus").value = existing ? (existing.status || "Active") : "Active";
 
     const sc = existing?.scores || {};
     document.getElementById("entScorePrice").value = sc.priceValue || 3;
@@ -3245,7 +3636,10 @@ Regards,
     document.getElementById("entScoreSpeed").value = sc.responsiveness || 3;
     document.getElementById("entScoreMoq").value = sc.moqFlex || 3;
     document.getElementById("entScoreSafety").value = sc.proximitySafety || 4;
-    document.getElementById("entNotes").value = existing ? existing.notes || "" : "";
+    document.getElementById("entNotes").value = existing ? (existing.notes || "") : "";
+
+    const advDrawer = document.getElementById("entAdvancedDrawer");
+    if (advDrawer) advDrawer.open = false;
 
     const linkedSet = new Set(existing?.linkedIdeaIds || []);
     if (!existing && defaultIdeaId) linkedSet.add(defaultIdeaId);
@@ -3254,13 +3648,23 @@ Regards,
     for (const c of state.candidates || []) {
       if (linkedSet.has(c.id) && !checkCands.some((x) => x.id === c.id)) checkCands.unshift(c);
     }
-    document.getElementById("entLinkedIdeasChecklist").innerHTML = checkCands
-      .map((c) => {
-        const chk = linkedSet.has(c.id) ? "checked" : "";
-        return `<label class="toggle-pill"><input type="checkbox" name="entLinkedIdea" value="${escapeHtml(c.id)}" ${chk} /><span>${escapeHtml(c.name.split("·")[0].trim())}</span></label>`;
-      })
-      .join("");
+    const ideaHost = document.getElementById("entLinkedIdeasChecklist");
+    if (ideaHost) {
+      mountMultiPicker(ideaHost, {
+        items: checkCands.map((c) => ({
+          key: c.id,
+          label: c.name.split("·")[0].trim(),
+          sublabel: c.track || "",
+          group: "idea"
+        })),
+        selectedKeys: linkedSet,
+        inputName: "entLinkedIdea",
+        placeholder: "Search venture ideas to link…",
+        emptyText: "No matching ideas."
+      });
+    }
 
+    syncCurrencyLabels();
     dlg.showModal();
   }
 
@@ -3274,7 +3678,7 @@ Regards,
     document.getElementById("resAssetName").value = res?.name || "";
     document.getElementById("resAssetDomain").value = res?.resourceDomain || "physical";
     document.getElementById("resAssetCategory").value = res?.category || "equipment";
-    document.getElementById("resAssetCost").value = String(res?.unitCost ?? 0);
+    document.getElementById("resAssetCost").value = String(toDisplayMoney(res?.unitCost ?? 0));
     document.getElementById("resAssetUnit").value = res?.unit || "unit";
     document.getElementById("resAssetSpec").value = res?.spec || "";
     document.getElementById("resAssetTags").value = Array.isArray(res?.tags) ? res.tags.join(", ") : "";
@@ -3285,11 +3689,25 @@ Regards,
     }
     const provBox = document.getElementById("resAssetProvidersChecklist");
     if (provBox) {
-      const ents = state.entities || [];
-      provBox.innerHTML = ents.length
-        ? ents.slice(0, 60).map((e) => `<label class="toggle-pill"><input type="checkbox" name="resAssetProvider" value="${escapeHtml(e.id)}" /><span>${escapeHtml(e.name)} (${escapeHtml(e.role)})</span></label>`).join("")
-        : `<span class="mono-dim">No participants yet.</span>`;
+      const ents = [...(state.entities || [])].reverse();
+      if (ents.length) {
+        mountMultiPicker(provBox, {
+          items: ents.map((e) => ({
+            key: e.id,
+            label: e.name || e.id,
+            sublabel: `${e.role || "Entity"}${e.location ? ` · ${e.location}` : ""}`,
+            group: "entity"
+          })),
+          selectedKeys: Array.isArray(res?.providerEntityIds) ? res.providerEntityIds : [],
+          inputName: "resAssetProvider",
+          placeholder: "Search participants…",
+          emptyText: "No matching participants."
+        });
+      } else {
+        provBox.innerHTML = `<span class="mono-dim">No participants yet.</span>`;
+      }
     }
+    syncCurrencyLabels();
     dlg.showModal();
   }
 
@@ -3345,13 +3763,43 @@ Regards,
         ...(pool?.memberIdeaIds || []).map((id) => `idea:${id}`),
         ...(Array.isArray(opts?.preselectedKeys) ? opts.preselectedKeys : [])
       ]);
-      const ents = (state.entities || []).map((e) => ({ key: `entity:${e.id}`, label: `${e.name} (${e.role})` }));
-      const assets = (state.resources || []).filter((r) => r.isStandalone).map((r) => ({ key: `resource:${r.id}`, label: `Asset: ${r.name}` }));
-      const ideas = (state.candidates || []).filter((c) => c.oppStatus !== "killed").map((c) => ({ key: `idea:${c.id}`, label: `Sub-Idea: ${c.name}` }));
+      const ents = [...(state.entities || [])].reverse().map((e) => ({
+        key: `entity:${e.id}`,
+        label: e.name || e.id,
+        sublabel: `${e.role || "Participant"}${e.location ? ` · ${e.location}` : ""}`,
+        group: "entity"
+      }));
+      const assets = [...(state.resources || [])].filter((r) => r.isStandalone).reverse().map((r) => ({
+        key: `resource:${r.id}`,
+        label: r.name || r.id,
+        sublabel: `Asset · ${r.category || r.resourceDomain || "standalone"}`,
+        group: "resource"
+      }));
+      const ideas = [...(state.candidates || [])].filter((c) => c.oppStatus !== "killed").reverse().map((c) => ({
+        key: `idea:${c.id}`,
+        label: c.name || c.id,
+        sublabel: `Sub-Idea · ${c.track || ""}`,
+        group: "idea"
+      }));
       const allMems = [...ents, ...assets, ...ideas];
-      memBox.innerHTML = allMems.length
-        ? allMems.slice(0, 120).map((m) => `<label class="toggle-pill"><input type="checkbox" name="eqMemberKey" value="${escapeHtml(m.key)}" ${curSet.has(m.key) ? "checked" : ""} /><span>${escapeHtml(m.label)}</span></label>`).join("")
-        : `<span class="mono-dim">Add participants, assets, or sub-ideas first to group them into a swap pool.</span>`;
+      if (allMems.length) {
+        mountMultiPicker(memBox, {
+          items: allMems,
+          selectedKeys: curSet,
+          groups: [
+            { key: "all", label: `All (${allMems.length})` },
+            { key: "entity", label: `Participants (${ents.length})` },
+            { key: "resource", label: `Assets (${assets.length})` },
+            { key: "idea", label: `Sub-Ideas (${ideas.length})` }
+          ],
+          inputName: "eqMemberKey",
+          searchId: "eqMemberSearchInput",
+          placeholder: "Search participants, assets, or sub-ideas…",
+          emptyText: "No members match your search."
+        });
+      } else {
+        memBox.innerHTML = `<span class="mono-dim">Add participants, assets, or sub-ideas first to group them into a swap pool.</span>`;
+      }
     }
     dlg.showModal();
   }
@@ -3919,11 +4367,11 @@ Regards,
       return null;
     }
     await syncStateFromDisk({ forceRefresh: true });
-    const titleLabel = out.opportunity?.name || out.ideaId || "New Idea";
-    setSyncPill("ok", `MATERIALIZED · ${out.ideaId || titleLabel}`);
+    const titleLabel = resolveIdeaTitle(out.ideaId, out.opportunity || out.idea);
+    setSyncPill("ok", `MATERIALIZED · ${titleLabel.slice(0, 28)}`);
     showVentureToast(
       out.researchJob
-        ? `Materialized "${titleLabel}" & queued Gemini hop-closing research.`
+        ? `Materialized "${titleLabel}" & queued hop-closing research.`
         : `Materialized reverse-circuit idea "${titleLabel}".`,
       "ok"
     );
@@ -4363,8 +4811,8 @@ Regards,
       return { ok: false, error: out.error || `HTTP ${res.status}` };
     }
     await syncStateFromDisk({ forceRefresh: true });
-    const label = out.idea?.name || out.opportunity?.name || out.ideaId || templateId;
-    setSyncPill("ok", `TEMPLATE · ${out.ideaId || label}`);
+    const label = resolveIdeaTitle(out.ideaId, out.idea || out.opportunity) || templateId;
+    setSyncPill("ok", `TEMPLATE · ${label.slice(0, 28)}`);
     showVentureToast(`Instantiated circuit template "${label}".`, "ok");
     return out;
   }
@@ -4457,7 +4905,7 @@ Regards,
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showVentureToast(`Exported circuit pack for ${ideaId}.`, "ok");
+        showVentureToast(`Exported circuit pack for "${resolveIdeaTitle(ideaId)}".`, "ok");
       } catch (_) {}
     }
     return pack;
@@ -4479,7 +4927,79 @@ Regards,
       return { ok: false, error: out.error || `HTTP ${res.status}` };
     }
     await syncStateFromDisk({ forceRefresh: true });
-    showVentureToast(`Imported circuit pack "${out.ideaId || "circuit"}".`, "ok");
+    const importedLabel = resolveIdeaTitle(out.ideaId, out.idea || out.opportunity);
+    showVentureToast(`Imported circuit pack "${importedLabel}".`, "ok");
+    return out;
+  }
+
+  async function setIdeaBomCostMode(ideaId, bomCostMode = "replace") {
+    if (!ideaId) return { ok: false, error: "ideaId is required" };
+    const cleanMode = String(bomCostMode || "replace").trim().toLowerCase() === "additive" ? "additive" : "replace";
+    if (storageMode !== "local-disk") {
+      mutateState(() => {
+        const c = (state.candidates || []).find((x) => x.id === ideaId);
+        if (c) {
+          c.econ = { ...(c.econ || {}), bomCostMode: cleanMode };
+        }
+      });
+      showVentureToast(
+        cleanMode === "replace" ? "Switched BOM mode: Flows replace baseline BOM." : "Switched BOM mode: Flows add on top of baseline BOM.",
+        "ok"
+      );
+      return { ok: true, ideaId, bomCostMode: cleanMode, localDemo: true };
+    }
+    const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/bom-mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify({ bomCostMode: cleanMode })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to update BOM cost mode.", "error");
+      return { ok: false, error: out.error || `HTTP ${res.status}` };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast(
+      cleanMode === "replace"
+        ? `Updated "${resolveIdeaTitle(ideaId)}" — explicit supply flows now replace baseline BOM.`
+        : `Updated "${resolveIdeaTitle(ideaId)}" — supply flows now add on top of baseline BOM.`,
+      "ok"
+    );
+    return out;
+  }
+
+  async function linkEvidenceToOpportunities(evidenceId, opportunityIds = []) {
+    if (!evidenceId) return { ok: false, error: "evidenceId is required" };
+    const cleanIds = Array.isArray(opportunityIds) ? opportunityIds.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    if (!cleanIds.length) {
+      showVentureToast("Select at least one idea to link.", "warn");
+      return { ok: false, error: "Select at least one idea." };
+    }
+    if (storageMode !== "local-disk") {
+      mutateState(() => {
+        const ev = (state.evidenceLedger || []).find((x) => x.id === evidenceId);
+        if (ev) {
+          ev.opportunityId = cleanIds[0];
+          ev.opportunityIds = Array.from(new Set(cleanIds));
+          ev.scope = "opportunity";
+        }
+      });
+      showVentureToast(`Linked evidence finding to ${cleanIds.length} idea(s).`, "ok");
+      return { ok: true, evidenceId, opportunityIds: cleanIds, localDemo: true };
+    }
+    const res = await fetch(`/api/evidence/${encodeURIComponent(evidenceId)}/link-ideas`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify({ opportunityIds: cleanIds })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to link evidence finding.", "error");
+      return { ok: false, error: out.error || `HTTP ${res.status}` };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    const linkedNames = cleanIds.slice(0, 2).map((id) => resolveIdeaTitle(id)).join(", ");
+    showVentureToast(`Linked finding to ${linkedNames}${cleanIds.length > 2 ? ` +${cleanIds.length - 2} more` : ""}.`, "ok");
     return out;
   }
 
@@ -5079,6 +5599,9 @@ Regards,
           }
           if (DecisionUI) DecisionUI.syncFilterStateFromSelfGraph(state.selfGraph);
           await syncStateFromDisk({ forceRefresh: true });
+          syncCurrencyLabels();
+          const curPresetId = document.getElementById("simPresetSelect")?.value;
+          if (curPresetId) loadSimulatorPreset(curPresetId);
           setSyncPill("ok", `LIVE · SQLITE (${state.candidates.length} IDEAS)`);
           showVentureToast("Saved limits & constraints.", "ok");
           return;
@@ -5086,6 +5609,7 @@ Regards,
         mutateState(() => {
           state.selfGraph = sgPayload;
         });
+        syncCurrencyLabels();
         showVentureToast("Saved limits & constraints.", "ok");
       },
       onSaveEvidence: async (evPayload) => {
@@ -5201,9 +5725,10 @@ Regards,
           const out = await res.json().catch(() => ({}));
           await syncStateFromDisk({ forceRefresh: true });
           const salvCnt = out?.salvageManifest?.recycledUnits?.length || 0;
-          setSyncPill("warn", `KILLED → GRAVEYARD (${oppId})`);
+          const killedTitle = resolveIdeaTitle(oppId);
+          setSyncPill("warn", `KILLED → GRAVEYARD (${killedTitle.slice(0, 24)})`);
           showVentureToast(
-            salvCnt > 0 ? `Moved idea to Graveyard & salvaged ${salvCnt} unit(s) to Bench.` : "Moved idea to Graveyard.",
+            salvCnt > 0 ? `Moved "${killedTitle}" to Graveyard & salvaged ${salvCnt} unit(s) to Bench.` : `Moved "${killedTitle}" to Graveyard.`,
             "warn"
           );
           return out;
@@ -5236,8 +5761,9 @@ Regards,
           const out = await res.json();
           await syncStateFromDisk({ forceRefresh: true });
           const salvCnt = out?.salvageManifest?.recycledUnits?.length || 0;
-          setSyncPill("ok", `RECYCLED ${salvCnt} UNIT(S) (${oppId})`);
-          showVentureToast(`Recycled ${salvCnt} salvaged asset(s) & capabilities to Bench.`, "ok");
+          const recTitle = resolveIdeaTitle(oppId);
+          setSyncPill("ok", `RECYCLED ${salvCnt} UNIT(S) (${recTitle.slice(0, 22)})`);
+          showVentureToast(`Recycled ${salvCnt} salvaged asset(s) from "${recTitle}" to Bench.`, "ok");
           return out;
         }
         mutateState(() => {
@@ -5337,6 +5863,10 @@ Regards,
       instantiateCircuitTemplate,
       exportCircuitPack,
       importCircuitPack,
+      setIdeaBomCostMode,
+      linkEvidenceToOpportunities,
+      resolveIdeaTitle,
+      mountMultiPicker,
       onRecycleOpportunity: decisionCallbacks.onRecycleOpportunity,
       fetchSalvageManifest: decisionCallbacks.fetchSalvageManifest,
       onRestoreOpportunity: decisionCallbacks.onRestoreOpportunity,
@@ -5359,7 +5889,13 @@ Regards,
       candSort,
       highlightResourceId: activeResourceHighlightId,
       escapeHtml,
+      currencyCode: getCurrencyCfg().code,
       currencySymbol: getCurrencyCfg().symbol,
+      fxRateToUsd: getCurrencyCfg().fxRateToUsd,
+      getCurrencyCfg,
+      getSupportedCurrencies,
+      toDisplayMoney,
+      fromDisplayMoney,
       formatCurrency,
       formatCurrencyK,
       fmtMoney: formatCurrency,
@@ -5569,13 +6105,16 @@ Regards,
     if (!cand || !cand.econ) return;
     const defaultLiq = Number(activeMeta.founderConstraints?.unitEconDefaults?.liquidationPct ?? Engine.UNIT_ECON_DEFAULTS?.liquidationPct ?? 50);
     document.getElementById("simPresetSelect").value = cand.id;
-    document.getElementById("simSell").value = cand.econ.sellPrice;
-    document.getElementById("simBom").value = cand.econ.landedBom;
-    document.getElementById("simMfg").value = cand.econ.outsourcedMfg;
-    document.getElementById("simPkg").value = cand.econ.pkgShip;
+    document.getElementById("simDraw").value = String(Math.round(toDisplayMoney(state.profile.monthlyDraw ?? 0)));
+    document.getElementById("simLifeline").value = String(Math.round(toDisplayMoney(state.profile.livingFloorMonthly ?? 3000)));
+    document.getElementById("simOverhead").value = String(Math.round(toDisplayMoney(state.profile.monthlyBusinessBurn ?? 500)));
+    document.getElementById("simSell").value = String(Math.round(toDisplayMoney(cand.econ.sellPrice)));
+    document.getElementById("simBom").value = String(Math.round(toDisplayMoney(cand.econ.landedBom)));
+    document.getElementById("simMfg").value = String(Math.round(toDisplayMoney(cand.econ.outsourcedMfg)));
+    document.getElementById("simPkg").value = String(Math.round(toDisplayMoney(cand.econ.pkgShip)));
     document.getElementById("simScrap").value = cand.econ.scrapPct;
-    document.getElementById("simCapex").value = cand.econ.capex;
-    document.getElementById("simInventory").value = cand.econ.initialInventory;
+    document.getElementById("simCapex").value = String(Math.round(toDisplayMoney(cand.econ.capex)));
+    document.getElementById("simInventory").value = String(Math.round(toDisplayMoney(cand.econ.initialInventory)));
     document.getElementById("simLiquidation").value = cand.econ.liquidationPct ?? defaultLiq;
     document.getElementById("simUnits").value = cand.econ.targetMonthlyUnits;
     renderEconomicsOutput();
@@ -5584,9 +6123,10 @@ Regards,
   function updateSimulatorTrackLabels(cand) {
     if (typeof Engine.getTrackEconomicsSchema !== "function") return;
     const sc = Engine.getTrackEconomicsSchema(cand);
+    const sym = getCurrencyCfg().symbol;
     const setTxt = (id, txt) => {
       const el = document.getElementById(id);
-      if (el && txt) el.textContent = txt;
+      if (el && txt) el.textContent = String(txt).replace(/\(\$\)/g, `(${sym})`);
     };
     setTxt("simLblSell", sc.sellPriceLabel);
     setTxt("simLblBom", sc.bomInputLabel);
@@ -5605,17 +6145,17 @@ Regards,
     document.getElementById("simLiqLabel").textContent = `${liq}%`;
 
     const params = {
-      personalDraw: document.getElementById("simDraw").value,
-      livingFloorMonthly: document.getElementById("simLifeline").value,
+      personalDraw: fromDisplayMoney(document.getElementById("simDraw").value),
+      livingFloorMonthly: fromDisplayMoney(document.getElementById("simLifeline").value),
       targetIncomeMonthly: state.profile.targetIncomeMonthly ?? 6000,
-      fixedOverhead: document.getElementById("simOverhead").value,
-      sellPrice: document.getElementById("simSell").value,
-      landedBom: document.getElementById("simBom").value,
-      outsourcedMfg: document.getElementById("simMfg").value,
-      pkgShip: document.getElementById("simPkg").value,
+      fixedOverhead: fromDisplayMoney(document.getElementById("simOverhead").value),
+      sellPrice: fromDisplayMoney(document.getElementById("simSell").value),
+      landedBom: fromDisplayMoney(document.getElementById("simBom").value),
+      outsourcedMfg: fromDisplayMoney(document.getElementById("simMfg").value),
+      pkgShip: fromDisplayMoney(document.getElementById("simPkg").value),
       scrapPct: document.getElementById("simScrap").value,
-      capex: document.getElementById("simCapex").value,
-      initialInventory: document.getElementById("simInventory").value,
+      capex: fromDisplayMoney(document.getElementById("simCapex").value),
+      initialInventory: fromDisplayMoney(document.getElementById("simInventory").value),
       liquidationPct: liq,
       targetMonthlyUnits: document.getElementById("simUnits").value
     };
@@ -6303,7 +6843,7 @@ Regards,
     const outCostEl = document.getElementById("candOutputUnitCost");
     if (outCapEl) outCapEl.value = existing?.outputCapability || "";
     if (outDomEl) outDomEl.value = existing?.outputDomain || "";
-    if (outCostEl) outCostEl.value = (existing?.outputUnitCost !== null && existing?.outputUnitCost !== undefined) ? String(existing.outputUnitCost) : "";
+    if (outCostEl) outCostEl.value = (existing?.outputUnitCost !== null && existing?.outputUnitCost !== undefined) ? String(toDisplayMoney(existing.outputUnitCost)) : "";
 
     document.getElementById("flagColdFactory").checked = Boolean(existing?.flags?.requiresColdFactory);
     document.getElementById("flagCustomAnalog").checked = Boolean(existing?.flags?.requiresCustomAnalog);
@@ -6347,7 +6887,7 @@ Regards,
     document.getElementById("expSra").value = existing ? existing.sra : linked?.sra || "";
     document.getElementById("expPlan").value = existing ? existing.testPlan : "";
     document.getElementById("expTimeCap").value = existing ? existing.timeCapHrs : 4;
-    document.getElementById("expCashCap").value = existing ? existing.cashCap : 0;
+    document.getElementById("expCashCap").value = existing ? String(toDisplayMoney(existing.cashCap)) : "0";
     document.getElementById("expDeadline").value = existing ? existing.deadline : todayISO();
     document.getElementById("expPass").value = existing ? existing.passCriteria : "";
     document.getElementById("expKill").value = existing ? existing.killCriteria : "";
@@ -6374,11 +6914,11 @@ Regards,
     document.getElementById("buyerId").value = existing ? existing.id : "";
     document.getElementById("buyerCompany").value = existing ? existing.company : "";
     candSel.value = targetBuyerCid;
-    document.getElementById("buyerLocation").value = existing ? existing.location : "Remote / Global";
-    document.getElementById("buyerChannel").value = existing ? existing.channel : "LinkedIn Technical DM";
+    document.getElementById("buyerLocation").value = existing ? (existing.location || "") : "";
+    document.getElementById("buyerChannel").value = existing ? (existing.channel || "") : "";
     stSel.value = existing ? existing.status : "Not Sent";
     document.getElementById("buyerUrl").value = existing ? existing.url : "";
-    document.getElementById("buyerBudget").value = existing ? existing.budgetSignal : 0;
+    document.getElementById("buyerBudget").value = existing ? String(toDisplayMoney(existing.budgetSignal)) : "0";
     document.getElementById("buyerWhyFit").value = existing ? existing.whyFit : "";
     document.getElementById("buyerPainQuote").value = existing ? existing.painQuote : "";
     const mt = existing?.momTest || {};
@@ -6755,7 +7295,7 @@ Regards,
           const raw = document.getElementById("candOutputUnitCost")?.value;
           if (raw === "" || raw === undefined || raw === null) return null;
           const n = Number(raw);
-          return Number.isFinite(n) ? n : null;
+          return Number.isFinite(n) ? fromDisplayMoney(n) : null;
         })(),
         deskPriceVerified: document.getElementById("flagDeskVerified").checked,
         dataProvenance: existing?.dataProvenance || (document.getElementById("flagDeskVerified").checked ? "url_scraped" : "ai_ballpark"),
@@ -6826,7 +7366,7 @@ Regards,
         sra: document.getElementById("expSra").value.trim(),
         testPlan: document.getElementById("expPlan").value.trim(),
         timeCapHrs: Number(document.getElementById("expTimeCap").value) || 4,
-        cashCap: Number(document.getElementById("expCashCap").value) || 0,
+        cashCap: fromDisplayMoney(Number(document.getElementById("expCashCap").value) || 0),
         deadline: document.getElementById("expDeadline").value || todayISO(),
         passCriteria: document.getElementById("expPass").value.trim(),
         killCriteria: document.getElementById("expKill").value.trim(),
@@ -6859,7 +7399,7 @@ Regards,
         channel: document.getElementById("buyerChannel").value.trim(),
         status: document.getElementById("buyerStatus").value,
         url: document.getElementById("buyerUrl").value.trim(),
-        budgetSignal: Number(document.getElementById("buyerBudget").value) || 0,
+        budgetSignal: fromDisplayMoney(Number(document.getElementById("buyerBudget").value) || 0),
         whyFit: document.getElementById("buyerWhyFit").value.trim(),
         painQuote: document.getElementById("buyerPainQuote").value.trim(),
         momTest: {
@@ -6900,11 +7440,22 @@ Regards,
       }
       const eid = document.getElementById("entId").value || "ent-" + Date.now();
       const role = document.getElementById("entRole").value;
-      const linkedIdeaIds = Array.from(document.querySelectorAll('input[name="entLinkedIdea"]:checked')).map((el) => el.value);
+      const ideaPickerHost = document.getElementById("entLinkedIdeasChecklist");
+      const linkedIdeaIds = ideaPickerHost?._aiboPicker?.getSelectedKeys
+        ? ideaPickerHost._aiboPicker.getSelectedKeys()
+        : Array.from(document.querySelectorAll('input[name="entLinkedIdea"]:checked')).map((el) => el.value);
       const equivalenceClassIds = Array.from(document.querySelectorAll('input[name="entEqClass"]:checked')).map((el) => el.value);
       const tagsRaw = (document.getElementById("entTags")?.value || "").split(",").map((t) => t.trim()).filter(Boolean);
-      const capLines = (document.getElementById("entInitialCaps")?.value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      const needLines = (document.getElementById("entInitialNeeds")?.value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const structuredCaps = _readEntityCapNeedRows(document.getElementById("entCapsList"), "provides");
+      const structuredNeeds = _readEntityCapNeedRows(document.getElementById("entNeedsList"), "needs");
+      const legacyCapLines = (document.getElementById("entInitialCaps")?.value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const legacyNeedLines = (document.getElementById("entInitialNeeds")?.value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const capabilities = structuredCaps.length
+        ? structuredCaps
+        : legacyCapLines.map((nm) => ({ direction: "provides", name: nm, category: "general" }));
+      const needs = structuredNeeds.length
+        ? structuredNeeds
+        : legacyNeedLines.map((nm) => ({ direction: "needs", name: nm, category: "general" }));
       const payload = {
         id: eid,
         name: document.getElementById("entName").value.trim(),
@@ -6912,14 +7463,16 @@ Regards,
         entityKind: document.getElementById("entKind")?.value || "organization",
         tags: tagsRaw,
         equivalenceClassIds,
-        capabilities: capLines.map((nm) => ({ direction: "provides", name: nm, category: "general" })),
-        needs: needLines.map((nm) => ({ direction: "needs", name: nm, category: "general" })),
+        capabilities,
+        needs,
         location: document.getElementById("entLocation").value.trim(),
         corridor: document.getElementById("entCorridor").value.trim(),
-        productOrReq: document.getElementById("entProductOrReq").value.trim(),
+        productOrReq:
+          document.getElementById("entProductOrReq").value.trim()
+          || [...capabilities, ...needs].map((x) => x.name).filter(Boolean).join("; "),
         moqQty: document.getElementById("entMoq").value.trim(),
         priceBand: document.getElementById("entPriceBand").value.trim(),
-        minUnitPrice: Number(document.getElementById("entMinPrice").value) || 0,
+        minUnitPrice: fromDisplayMoney(Number(document.getElementById("entMinPrice").value) || 0),
         leadTimeDays: Number(document.getElementById("entLeadDays").value) || 0,
         contactInfo: document.getElementById("entContact").value.trim(),
         channel: document.getElementById("entChannel").value.trim(),
@@ -6972,12 +7525,17 @@ Regards,
         name: document.getElementById("resAssetName").value.trim(),
         resourceDomain: document.getElementById("resAssetDomain").value,
         category: document.getElementById("resAssetCategory").value,
-        unitCost: Number(document.getElementById("resAssetCost").value) || 0,
+        unitCost: fromDisplayMoney(Number(document.getElementById("resAssetCost").value) || 0),
         unit: document.getElementById("resAssetUnit").value.trim() || "unit",
         spec: document.getElementById("resAssetSpec").value.trim(),
         equivalenceClassId: document.getElementById("resAssetEqClass").value || "",
         tags: (document.getElementById("resAssetTags").value || "").split(",").map((s) => s.trim()).filter(Boolean),
-        providerEntityIds: Array.from(document.querySelectorAll('input[name="resAssetProvider"]:checked')).map((el) => el.value),
+        providerEntityIds: (() => {
+          const host = document.getElementById("resAssetProvidersChecklist");
+          return host?._aiboPicker?.getSelectedKeys
+            ? host._aiboPicker.getSelectedKeys()
+            : Array.from(document.querySelectorAll('input[name="resAssetProvider"]:checked')).map((el) => el.value);
+        })(),
         isStandalone: true
       };
       if (storageMode === "local-disk") {
@@ -7001,7 +7559,10 @@ Regards,
         return;
       }
       const ecId = document.getElementById("eqClassId").value.trim();
-      const checkedKeys = Array.from(document.querySelectorAll('input[name="eqMemberKey"]:checked')).map((el) => el.value);
+      const eqHost = document.getElementById("eqClassMembersChecklist");
+      const checkedKeys = eqHost?._aiboPicker?.getSelectedKeys
+        ? eqHost._aiboPicker.getSelectedKeys()
+        : Array.from(document.querySelectorAll('input[name="eqMemberKey"]:checked')).map((el) => el.value);
       const members = [];
       const memberIdeaIds = [];
       checkedKeys.forEach((raw, idx) => {
@@ -7099,7 +7660,7 @@ Regards,
               roleInStage: document.getElementById("srRoleInStage").value.trim(),
               capabilityId: document.getElementById("srCapabilityId").value || "",
               equivalenceClassId: document.getElementById("srEqClass").value || "",
-              costEstimate: Number(document.getElementById("srCostEstimate").value) || 0,
+              costEstimate: fromDisplayMoney(Number(document.getElementById("srCostEstimate").value) || 0),
               notes: document.getElementById("srNote").value.trim()
             })
           });
@@ -7152,8 +7713,8 @@ Regards,
           date: document.getElementById("txDate").value || todayISO(),
           gate: document.getElementById("txGate").value,
           item: document.getElementById("txItem").value.trim(),
-          inflow: Number(document.getElementById("txInflow").value) || 0,
-          outflow: Number(document.getElementById("txOutflow").value) || 0,
+          inflow: fromDisplayMoney(Number(document.getElementById("txInflow").value) || 0),
+          outflow: fromDisplayMoney(Number(document.getElementById("txOutflow").value) || 0),
           liquidationPct: Number(document.getElementById("txLiq").value) || 0,
           notes: document.getElementById("txNotes").value.trim()
         });
@@ -7961,6 +8522,7 @@ Regards,
   }
 
   function renderAll() {
+    syncCurrencyLabels();
     updateNavCounts();
     markAllTabsDirty();
     renderActiveView(parseHashRoute());
@@ -8056,11 +8618,12 @@ Regards,
     renderCircuitBreaker();
     if (!window.location.hash) window.location.hash = "#/overview";
     applyRoute(false);
+    syncCurrencyLabels();
     updateNavCounts();
     renderActiveView(parseHashRoute());
-    document.getElementById("simDraw").value = state.profile.monthlyDraw ?? 0;
-    document.getElementById("simLifeline").value = state.profile.livingFloorMonthly ?? 3000;
-    document.getElementById("simOverhead").value = state.profile.monthlyBusinessBurn ?? 500;
+    document.getElementById("simDraw").value = String(Math.round(toDisplayMoney(state.profile.monthlyDraw ?? 0)));
+    document.getElementById("simLifeline").value = String(Math.round(toDisplayMoney(state.profile.livingFloorMonthly ?? 3000)));
+    document.getElementById("simOverhead").value = String(Math.round(toDisplayMoney(state.profile.monthlyBusinessBurn ?? 500)));
     if (state.candidates[0]) {
       loadSimulatorPreset(state.candidates[0].id);
     }

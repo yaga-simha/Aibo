@@ -4214,6 +4214,94 @@ def _prepare_circuit_shared_context(context: dict[str, Any] | None) -> dict[str,
             if fnt == "idea" and fni and fni != pid and ft != "revenue":
                 parents_by_sub.setdefault(fni, set()).add(pid)
 
+    # Direct external demand detection per active idea & transitive downstream consumers for internal sub-ideas
+    direct_demand_ids: set[str] = set()
+    for cid in non_killed_ids:
+        c_obj = cand_by_id[cid]
+        has_dir_dem = False
+        for sa in sas_by_idea.get(cid, []):
+            atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+            aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+            if atype == "entity" and aid:
+                ent = entities_by_id.get(aid)
+                if ent is not None:
+                    r = str(ent.get("role") or "").strip()
+                    if r in _DEMAND_ENTITY_ROLES or classify_entity_role_group(r, meta=m) == "demand":
+                        has_dir_dem = True
+                        break
+            elif atype == "equivalence_class" and aid:
+                ec = eq_by_id.get(aid)
+                dk = str((ec or {}).get("domainKind") or (ec or {}).get("domain_kind") or "").strip().lower()
+                if dk in _DEMAND_EQ_DOMAINS:
+                    has_dir_dem = True
+                    break
+                for mem in eq_members_by_id.get(aid, []):
+                    if mem["memberType"] == "entity":
+                        me = entities_by_id.get(mem["memberId"])
+                        if me is not None:
+                            mr = str(me.get("role") or "").strip()
+                            if mr in _DEMAND_ENTITY_ROLES or classify_entity_role_group(mr, meta=m) == "demand":
+                                has_dir_dem = True
+                                break
+                if has_dir_dem:
+                    break
+        if not has_dir_dem:
+            for cf in flows_by_idea.get(cid, []):
+                ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+                if ft == "revenue":
+                    has_dir_dem = True
+                    break
+                for ntk, nik in (("fromNodeType", "fromNodeId"), ("from_node_type", "from_node_id"), ("toNodeType", "toNodeId"), ("to_node_type", "to_node_id")):
+                    nt = str(cf.get(ntk) or "").strip().lower()
+                    ni = str(cf.get(nik) or "").strip()
+                    if nt == "entity" and ni:
+                        ent = entities_by_id.get(ni)
+                        if ent is not None:
+                            r = str(ent.get("role") or "").strip()
+                            if r in _DEMAND_ENTITY_ROLES or classify_entity_role_group(r, meta=m) == "demand":
+                                has_dir_dem = True
+                                break
+                if has_dir_dem:
+                    break
+        if not has_dir_dem and not sas_by_idea.get(cid):
+            for lk in _as_list(c_obj.get("linkedEntities")):
+                if isinstance(lk, dict) and lk.get("entityId"):
+                    eid = str(lk["entityId"]).strip()
+                    ent = entities_by_id.get(eid)
+                    rel = str(lk.get("relation") or "").strip().lower()
+                    if ent is not None:
+                        r = str(ent.get("role") or "").strip()
+                        if r in _DEMAND_ENTITY_ROLES or classify_entity_role_group(r, meta=m) == "demand":
+                            has_dir_dem = True
+                            break
+                    elif rel in ("buyer", "customer", "client", "integrator"):
+                        has_dir_dem = True
+                        break
+        if has_dir_dem:
+            direct_demand_ids.add(cid)
+
+    downstream_consumers_by_sub: dict[str, list[str]] = {}
+    for sid in non_killed_ids:
+        if sid not in parents_by_sub:
+            continue
+        seen_up: set[str] = {sid}
+        queue_up: list[str] = sorted(parents_by_sub.get(sid, set()))
+        consumers: set[str] = set()
+        qi = 0
+        while qi < len(queue_up):
+            cur_p = queue_up[qi]
+            qi += 1
+            if cur_p in seen_up or cur_p not in non_killed_ids:
+                continue
+            seen_up.add(cur_p)
+            if cur_p in direct_demand_ids:
+                consumers.add(cur_p)
+            for nxt_p in sorted(parents_by_sub.get(cur_p, set())):
+                if nxt_p not in seen_up:
+                    queue_up.append(nxt_p)
+        if consumers:
+            downstream_consumers_by_sub[sid] = sorted(consumers)
+
     return {
         "meta": m,
         "profile": profile,
@@ -4229,7 +4317,22 @@ def _prepare_circuit_shared_context(context: dict[str, Any] | None) -> dict[str,
         "nonKilledIds": non_killed_ids,
         "resourceUsageCount": resource_usage_count,
         "parentsBySub": parents_by_sub,
+        "directDemandIds": direct_demand_ids,
+        "downstreamConsumersBySub": downstream_consumers_by_sub,
     }
+
+
+def classify_swap_pool_health(member_count: int, dependent_idea_count: int) -> dict[str, Any]:
+    """Canonical 3-state (+ empty) swap pool health classification mirrored 1:1 in JS."""
+    m = max(0, int(member_count or 0))
+    d = max(0, int(dependent_idea_count or 0))
+    if m == 0:
+        return {"poolHealth": "empty", "label": "Empty Pool", "isSpof": False, "tone": "slate"}
+    if m <= 1 and d >= 1:
+        return {"poolHealth": "spof", "label": "SPOF Risk", "isSpof": True, "tone": "crimson"}
+    if m <= 1:
+        return {"poolHealth": "single_unused", "label": "Single-Source (0 Ideas)", "isSpof": False, "tone": "amber"}
+    return {"poolHealth": "redundant", "label": "Redundant", "isSpof": False, "tone": "emerald"}
 
 
 def evaluate_idea_circuit(
@@ -4258,6 +4361,7 @@ def evaluate_idea_circuit(
     flows_by_idea: dict[str, list[dict[str, Any]]] = shared["flowsByIdea"]
     resource_usage_count: dict[str, int] = shared["resourceUsageCount"]
     parents_by_sub: dict[str, set[str]] = shared["parentsBySub"]
+    downstream_consumers_by_sub: dict[str, list[str]] = shared.get("downstreamConsumersBySub") or {}
 
     if isinstance(idea, str):
         idea_obj = cand_by_id.get(idea) or {"id": idea, "econ": {}}
@@ -4341,6 +4445,11 @@ def evaluate_idea_circuit(
             "hasExplicitFlows": False,
             "flowCount": 0,
             "stageAssignmentCount": 0,
+            "demandSatisfaction": "none",
+            "downstreamConsumerIds": [],
+            "bomCostMode": "replace",
+            "bomDoubleCountWarning": None,
+            "equipmentPerUnitFlows": [],
         }
 
     next_visited = set(visited)
@@ -4623,11 +4732,59 @@ def evaluate_idea_circuit(
             savings += sa_cost * (1.0 - 1.0 / cnt)
     amortized_capex_savings = round(savings)
 
-    flow_capex = sum(
-        max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
-        for cf in explicit_flows
-        if str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower() == "capital"
-    )
+    # Detect one-time equipment/facility/tooling resources wired as per-unit supply flows
+    equip_per_unit_flows: list[dict[str, Any]] = []
+    equip_flow_ids: set[str] = set()
+    for cf in explicit_flows:
+        cf_id = str(cf.get("id") or "")
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        uval = max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        if ft not in _SUPPLY_FLOW_TYPES or uval <= 0.0:
+            continue
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        res_id = fni if fnt == "resource" else (tni if tnt == "resource" else "")
+        if not res_id:
+            continue
+        res_obj = resources_by_id.get(res_id)
+        if res_obj is None:
+            continue
+        res_cat = canonicalize_resource_category(res_obj.get("category"), default="component")
+        if res_cat in _CAPEX_RESOURCE_CATEGORIES:
+            equip_flow_ids.add(cf_id)
+            equip_per_unit_flows.append({
+                "flowId": cf_id,
+                "resourceId": res_id,
+                "resourceName": str(res_obj.get("name") or res_id),
+                "flowType": ft,
+                "unitValueUsd": _clean_num(uval),
+            })
+
+    counted_capex_res_keys: set[str] = set(matched_res_keys)
+    for _, rk, _ in untracked_capex_sas:
+        if rk:
+            counted_capex_res_keys.add(rk)
+
+    flow_capex = 0.0
+    for cf in explicit_flows:
+        cf_id = str(cf.get("id") or "")
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower()
+        if ft != "capital" and cf_id not in equip_flow_ids:
+            continue
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        res_id = fni if fnt == "resource" else (tni if tnt == "resource" else "")
+        if res_id:
+            rk = _canon_res_key_from_id(res_id)
+            if rk and rk in counted_capex_res_keys:
+                continue
+            if rk:
+                counted_capex_res_keys.add(rk)
+        flow_capex += max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
     sub_capex = 0.0
     for sub_id in composed_sub_ids:
         sev = sub_eval_map.get(sub_id)
@@ -4642,17 +4799,24 @@ def evaluate_idea_circuit(
         if bd["recurringPerUnit"]["isItemized"]
         else eff_baseline_bom
     )
-    flow_var = sum(
-        max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
-        for cf in explicit_flows
-        if str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower() in _SUPPLY_FLOW_TYPES
-    )
-    priced_sub_ids = {
-        str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
-        for cf in explicit_flows
-        if str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower() == "idea"
-        and _fget(cf, "unitValueUsd", "unit_value_usd", 0.0) > 0
-    }
+    raw_bom_mode = str(econ.get("bomCostMode") or econ.get("bom_cost_mode") or "").strip().lower()
+    eff_bom_mode = raw_bom_mode if raw_bom_mode in ("replace", "additive") else "replace"
+    non_sub_flow_var = 0.0
+    sub_flow_var = 0.0
+    priced_sub_ids: set[str] = set()
+    for cf in explicit_flows:
+        cf_id = str(cf.get("id") or "")
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower()
+        uval = max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        if ft in _SUPPLY_FLOW_TYPES and cf_id not in equip_flow_ids:
+            if fnt == "idea":
+                sub_flow_var += uval
+            else:
+                non_sub_flow_var += uval
+        if fnt == "idea" and uval > 0 and fni:
+            priced_sub_ids.add(fni)
     sub_var = 0.0
     for sub_id in composed_sub_ids:
         if sub_id in priced_sub_ids:
@@ -4665,9 +4829,20 @@ def evaluate_idea_circuit(
         elif sev is not None:
             sub_var += max(0.0, float(sev["circuitVariableCost"]))
 
-    circuit_direct_bom = round(base_bom + flow_var + sub_var)
-    circuit_direct = base_bom + flow_var + sub_var + econ_mfg + econ_pkg
+    eff_base_bom_for_circuit = 0.0 if (eff_bom_mode == "replace" and non_sub_flow_var > 0.0) else base_bom
+    circuit_direct_bom = round(eff_base_bom_for_circuit + non_sub_flow_var + sub_flow_var + sub_var)
+    circuit_direct = eff_base_bom_for_circuit + non_sub_flow_var + sub_flow_var + sub_var + econ_mfg + econ_pkg
     circuit_variable_cost = round(circuit_direct * (1.0 + scrap_pct / 100.0))
+
+    bom_double_count_warn: dict[str, Any] | None = None
+    if eff_bom_mode == "additive" and base_bom > 0.0 and non_sub_flow_var > 0.0:
+        bom_double_count_warn = {
+            "detected": True,
+            "baselineBom": round(base_bom),
+            "explicitFlowVar": round(non_sub_flow_var),
+            "combinedDirectBom": circuit_direct_bom,
+            "exceedsSellPrice": bool(sell_price > 0.0 and circuit_variable_cost > sell_price),
+        }
 
     implied_cm = round(sell_price - circuit_variable_cost)
     implied_gm_pct = round((implied_cm / sell_price) * 100.0, 1) if sell_price > 0 else 0.0
@@ -4735,6 +4910,12 @@ def evaluate_idea_circuit(
     if isinstance(circuit_lead_time_days, float) and circuit_lead_time_days.is_integer():
         circuit_lead_time_days = int(circuit_lead_time_days)
 
+    # Internal sub-idea demand satisfaction (foundational enabler with declared outputCapability feeding >= 1 active downstream consumer with external revenue)
+    has_output_capability = bool(str(idea_obj.get("outputCapability") or idea_obj.get("output_capability") or "").strip())
+    downstream_consumers = list(downstream_consumers_by_sub.get(iid) or [])
+    is_internal_enabler_satisfied = (len(demand_nodes) == 0 and has_output_capability and len(downstream_consumers) > 0)
+    is_internal_transfer_only = is_internal_enabler_satisfied and sell_price <= 0.0
+
     # circuitDefects
     missing_hops: list[dict[str, Any]] = []
     if len(supply_nodes) == 0:
@@ -4743,18 +4924,25 @@ def evaluate_idea_circuit(
             "ideaId": iid,
             "message": "No supply, capability, or sub-idea input node wired into circuit.",
         })
-    if len(demand_nodes) == 0:
+    if len(demand_nodes) == 0 and not is_internal_enabler_satisfied:
         missing_hops.append({
             "code": "NO_DEMAND_NODE",
             "ideaId": iid,
             "message": "No buyer, client, integrator, or revenue closing node wired into circuit.",
         })
-    if has_explicit_flows and len(supply_nodes) > 0 and len(demand_nodes) > 0 and not has_directed_supply_to_demand_path:
-        missing_hops.append({
-            "code": "DISCONNECTED_FLOW",
-            "ideaId": iid,
-            "message": "Explicit circuit flows do not connect supply to demand through this idea.",
-        })
+    if has_explicit_flows and len(supply_nodes) > 0:
+        if len(demand_nodes) > 0 and not has_directed_supply_to_demand_path:
+            missing_hops.append({
+                "code": "DISCONNECTED_FLOW",
+                "ideaId": iid,
+                "message": "Explicit circuit flows do not connect supply to demand through this idea.",
+            })
+        elif is_internal_enabler_satisfied and not idea_reached_by_supply:
+            missing_hops.append({
+                "code": "DISCONNECTED_FLOW",
+                "ideaId": iid,
+                "message": "Explicit supply flows do not reach this internal sub-idea.",
+            })
     for sub_id in composed_sub_ids:
         sev = sub_eval_map.get(sub_id)
         if sev is not None and (sev["verdict"].startswith("OPEN_") or sev["verdict"] == "CASH_STALLED"):
@@ -4809,6 +4997,23 @@ def evaluate_idea_circuit(
             seen_hr.add(key)
             high_res_hops.append(item)
 
+    for ef in equip_per_unit_flows:
+        _add_hr({
+            "code": "EQUIPMENT_AS_PER_UNIT_FLOW",
+            "target": ef["flowId"],
+            "flowId": ef["flowId"],
+            "resourceId": ef["resourceId"],
+            "resourceName": ef["resourceName"],
+            "metric": "unitValueUsd",
+            "value": ef["unitValueUsd"],
+            "threshold": 0,
+            "message": (
+                f"One-time equipment '{ef['resourceName']}' is wired as a per-unit {ef['flowType']} flow "
+                f"(${ef['unitValueUsd']}); routed to one-time CapEx — convert to 'capital' flow."
+            ),
+            "fromIdeaId": iid,
+        })
+
     for cf in explicit_flows:
         cf_id = str(cf.get("id") or "")
         ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
@@ -4825,7 +5030,7 @@ def evaluate_idea_circuit(
                 "message": f"Flow '{cf_id}' latency {lat_disp}d exceeds 14d.",
                 "fromIdeaId": iid,
             })
-        if ft != "revenue" and sell_price > 0 and uval > 0.7 * sell_price:
+        if ft != "revenue" and ft != "capital" and cf_id not in equip_flow_ids and sell_price > 0 and uval > 0.7 * sell_price:
             uval_disp = _clean_num(uval)
             _add_hr({
                 "code": "HIGH_COST_FLOW",
@@ -4882,13 +5087,12 @@ def evaluate_idea_circuit(
 
     if len(supply_nodes) == 0 or "OPEN_NO_SUPPLY" in sub_verdicts:
         verdict = "OPEN_NO_SUPPLY"
-    elif len(demand_nodes) == 0 or "OPEN_NO_DEMAND" in sub_verdicts:
+    elif (len(demand_nodes) == 0 and not is_internal_enabler_satisfied) or "OPEN_NO_DEMAND" in sub_verdicts:
         verdict = "OPEN_NO_DEMAND"
     elif has_disconnected:
         verdict = "OPEN_NO_DEMAND" if idea_reached_by_supply else "OPEN_NO_SUPPLY"
     elif (
-        implied_cm <= 0
-        or implied_gm_pct < 15.0
+        (not is_internal_transfer_only and (implied_cm <= 0 or implied_gm_pct < 15.0))
         or (cap_ceiling > 0 and circuit_car > cap_ceiling)
         or (pb_horizon > 0 and float(circuit_lead_time_days) > pb_horizon)
         or "CASH_STALLED" in sub_verdicts
@@ -4896,6 +5100,8 @@ def evaluate_idea_circuit(
         verdict = "CASH_STALLED"
     elif len(spof_fuses) > 0 or len(high_res_hops) > 0 or "CLOSED_FRAGILE" in sub_verdicts:
         verdict = "CLOSED_FRAGILE"
+    elif is_internal_enabler_satisfied:
+        verdict = "INTERNAL_DEMAND_SATISFIED"
     else:
         verdict = "CLOSED_PROFITABLE"
 
@@ -4925,6 +5131,11 @@ def evaluate_idea_circuit(
         "hasExplicitFlows": has_explicit_flows,
         "flowCount": len(active_flows),
         "stageAssignmentCount": len(idea_assignments),
+        "demandSatisfaction": "internal_enabler" if is_internal_enabler_satisfied else ("external" if len(demand_nodes) > 0 else "none"),
+        "downstreamConsumerIds": downstream_consumers,
+        "bomCostMode": eff_bom_mode,
+        "bomDoubleCountWarning": bom_double_count_warn,
+        "equipmentPerUnitFlows": equip_per_unit_flows,
     }
     if iid:
         memo[iid] = result
@@ -5254,6 +5465,11 @@ def simulate_circuit_swap(
 
 # ---------- PHASE 3: REVERSE-CIRCUIT SYNTHESIZER & CASH-CONVERSION CYCLE ENGINE ----------
 
+_CIRCUIT_SHORT_TECH_ALLOWLIST: set[str] = {
+    "cnc", "pcb", "smt", "edi", "iot", "api", "bom", "gdp", "plc", "ble",
+    "lte", "gsm", "cpa", "3pl", "ehr", "bis", "wpc", "eta", "sim", "m2m",
+    "led", "cad", "cam", "cmm", "rfid", "ip65", "dg", "iso",
+}
 _CIRCUIT_STOPWORDS: set[str] = {
     "a", "an", "and", "or", "the", "for", "with", "of", "in", "to",
     "on", "by", "per", "from", "into", "via", "is", "as",
@@ -5267,6 +5483,38 @@ _CIRCUIT_STOPWORDS: set[str] = {
     "component", "components", "custom", "standard", "support",
     "type", "ii", "iii", "iv", "before", "after", "direct", "multi", "site",
     "high", "low", "full", "core", "base", "tier", "grade", "level",
+    "only", "monthly", "annual", "yearly", "weekly", "daily", "hour", "hours",
+    "price", "pricing", "cost", "costs", "bundle", "continuous", "ready", "signed",
+    "placeholder", "template", "subscription", "commercial", "operations",
+    "group", "chain", "plug", "play", "using", "based", "built", "real", "time",
+    "auto", "smart", "local", "global", "remote", "small", "medium", "large",
+    "enterprise", "startup", "seed", "series", "company", "business", "market",
+    "industry", "industrial", "regional", "b2b",
+}
+_CIRCUIT_BROAD_TECH_TOKENS: set[str] = {
+    "telemetry", "compliance", "audit", "cloud", "evidence", "monitoring",
+    "monitor", "alerts", "alert", "reports", "report", "software", "hardware",
+    "device", "devices", "network", "security", "access",
+}
+_PHYSICAL_IOT_MARKERS: set[str] = {
+    "cnc", "machining", "anodizing", "enclosure", "pcba", "pcb", "smt",
+    "sensor", "sensors", "probe", "probes", "fridge", "fridges", "freezer",
+    "freezers", "refrigerator", "cold", "coldchain", "compressor", "diesel",
+    "generator", "spindle", "vibration", "calibration", "ip65", "sim", "m2m",
+    "lorawan", "lte", "gsm", "kitting", "3pl", "fixture", "billet", "aluminum",
+    "thermal", "accelerometer", "pt100", "esp32", "sim7600", "pharma",
+    "reagent", "dg", "sheet", "metal", "hardware", "cryo", "cdsco", "iso17025",
+}
+_DIGITAL_GRC_MARKERS: set[str] = {
+    "soc2", "iso27001", "iam", "hipaa", "edi", "835", "clearinghouse", "dental",
+    "appeal", "denial", "cpa", "attestation", "saas", "devops", "aws", "gcp",
+    "azure", "cloudtrail", "okta", "github", "firewall", "posture", "grc",
+    "remittance", "ehr",
+}
+_GENERIC_LOCATION_WORDS: set[str] = {
+    "", "remote", "global", "direct", "regional", "hub", "worldwide", "online",
+    "local", "domestic", "international", "nationwide", "metro", "city", "area",
+    "region", "corridor", "market", "channel", "general", "any", "all",
 }
 _GENERIC_CIRCUIT_CATEGORIES: set[str] = {"", "general", "service_capability", "component", "other"}
 _OPPOSING_DOMAIN_PAIRS: set[tuple[str, str]] = {
@@ -5294,7 +5542,7 @@ def _tokenize_circuit_text(text: Any) -> list[str]:
     tokens = {
         tok
         for tok in cleaned.split()
-        if len(tok) >= 2 and tok not in _CIRCUIT_STOPWORDS
+        if (len(tok) >= 4 or tok in _CIRCUIT_SHORT_TECH_ALLOWLIST) and tok not in _CIRCUIT_STOPWORDS
     }
     return sorted(tokens)
 
@@ -5307,7 +5555,8 @@ def _extract_circuit_node_tokens(node: Any) -> list[str]:
         return sorted({
             str(t).strip().lower()
             for t in raw_tokens
-            if len(str(t).strip()) >= 2 and str(t).strip().lower() not in _CIRCUIT_STOPWORDS
+            if (len(str(t).strip()) >= 4 or str(t).strip().lower() in _CIRCUIT_SHORT_TECH_ALLOWLIST)
+            and str(t).strip().lower() not in _CIRCUIT_STOPWORDS
         })
     parts: list[str] = []
     has_explicit_cap_or_need = any(
@@ -5334,6 +5583,89 @@ def _extract_circuit_node_tokens(node: Any) -> list[str]:
     if isinstance(tags, list) and tags:
         parts.append(" ".join(str(t) for t in tags if t is not None))
     return _tokenize_circuit_text(" ".join(parts))
+
+
+def _is_template_placeholder_unit(obj: dict[str, Any]) -> bool:
+    tags = [str(t).strip().lower() for t in _as_list(obj.get("tags"))]
+    return "template_placeholder" in tags
+
+
+def _infer_circuit_vertical_bucket(node: dict[str, Any]) -> str:
+    raw = " ".join(
+        str(node.get(k) or "")
+        for k in ("name", "capabilityName", "needName", "outputCapability", "specs", "spec", "productOrReq", "whatItIs", "notes")
+    )
+    tags = " ".join(str(t) for t in _as_list(node.get("tags")))
+    words = set(re.findall(r"[a-z0-9]+", f"{raw} {tags}".lower()))
+    phys = len(words & _PHYSICAL_IOT_MARKERS)
+    grc = len(words & _DIGITAL_GRC_MARKERS)
+    if phys > 0 and grc == 0:
+        return "physical_iot_hw"
+    if grc > 0 and phys == 0:
+        return "digital_grc_saas"
+    dom = str(node.get("domain") or node.get("resourceDomain") or node.get("outputDomain") or "").strip().lower()
+    if dom == "physical" and grc == 0:
+        return "physical_iot_hw"
+    return "general"
+
+
+def _extract_location_tokens(node: dict[str, Any]) -> set[str]:
+    """Extract non-generic geography/corridor tokens dynamically from node location & corridor."""
+    loc = str(node.get("location") or "").strip().lower()
+    corr = str(node.get("corridor") or "").strip().lower()
+    words = set(re.findall(r"[a-z0-9]+", f"{loc} {corr}"))
+    return {w for w in words if len(w) >= 2 and w not in _GENERIC_LOCATION_WORDS and w not in _CIRCUIT_STOPWORDS}
+
+
+def _infer_circuit_geo_signature(node: dict[str, Any]) -> set[str]:
+    """Return explicit geographic tokens from location only (empty set means global/unrestricted)."""
+    loc = str(node.get("location") or "").strip().lower()
+    if not loc:
+        return set()
+    if any(g in loc for g in ("remote", "global", "worldwide", "international", "national")):
+        return set()
+    geo_ignore = _GENERIC_LOCATION_WORDS | {
+        "national", "regional", "domestic", "statewide", "city", "town", "metro",
+        "industrial", "estate", "phase", "plot", "park", "complex", "shipping", "pan",
+        "to", "of", "in", "at", "by", "on", "or", "and", "the", "ii", "iii", "iv",
+    }
+    return {w for w in re.findall(r"[a-z0-9]+", loc) if len(w) >= 2 and not w.isdigit() and w not in geo_ignore}
+
+
+def _are_circuit_geos_compatible(sig_a: set[str], sig_b: set[str]) -> bool:
+    if not sig_a or not sig_b:
+        return True
+    return bool(sig_a & sig_b)
+
+
+def _are_circuit_nodes_compatible(
+    sup: dict[str, Any],
+    dem: dict[str, Any],
+    matched_tokens: list[str],
+    has_eq_match: bool,
+) -> bool:
+    if has_eq_match:
+        return True
+    s_geo = _infer_circuit_geo_signature(sup)
+    d_geo = _infer_circuit_geo_signature(dem)
+    if not _are_circuit_geos_compatible(s_geo, d_geo):
+        return False
+    s_vert = _infer_circuit_vertical_bucket(sup)
+    d_vert = _infer_circuit_vertical_bucket(dem)
+    if s_vert != "general" and d_vert != "general" and s_vert != d_vert:
+        return False
+    loc_only = _extract_location_tokens(sup) | _extract_location_tokens(dem)
+    specific_toks = [t for t in matched_tokens if t not in _CIRCUIT_BROAD_TECH_TOKENS and t not in loc_only]
+    if not specific_toks:
+        non_loc = [t for t in matched_tokens if t not in loc_only]
+        if len(non_loc) < 2:
+            return False
+        if s_vert == "general" or d_vert == "general" or s_vert != d_vert:
+            return False
+    is_opposing_dom = (str(sup.get("domain") or "").lower(), str(dem.get("domain") or "").lower()) in _OPPOSING_DOMAIN_PAIRS
+    if is_opposing_dom and len(specific_toks) < 2:
+        return False
+    return len(matched_tokens) >= 1
 
 
 def _compute_entity_trust_score_pure(ent: dict[str, Any], meta: dict[str, Any] | None = None) -> float:
@@ -5603,6 +5935,8 @@ def synthesize_reverse_circuits_pure(
     agency_pool: list[dict[str, Any]] = []
 
     for ent in sorted_ents:
+        if _is_template_placeholder_unit(ent):
+            continue
         eid = str(ent["id"]).strip()
         ename = str(ent.get("name") or eid).strip()
         role = str(ent.get("role") or "Supplier").strip()
@@ -5611,6 +5945,7 @@ def synthesize_reverse_circuits_pure(
         ent_tags = [str(t).strip() for t in _as_list(ent.get("tags")) if str(t).strip()]
         ent_lt = ent.get("leadTimeDays") if "leadTimeDays" in ent else ent.get("lead_time_days")
         corridor = str(ent.get("corridor") or "").strip()
+        location = str(ent.get("location") or "").strip()
 
         merged_caps: list[dict[str, Any]] = []
         seen_cap_keys: set[str] = set()
@@ -5676,6 +6011,7 @@ def synthesize_reverse_circuits_pure(
                     "isBench": is_unused,
                     "isUnused": is_unused,
                     "corridor": corridor,
+                    "location": location,
                     "stage": stage,
                 })
             else:
@@ -5703,6 +6039,7 @@ def synthesize_reverse_circuits_pure(
                     "trustScore": trust,
                     "tags": ctags,
                     "corridor": corridor,
+                    "location": location,
                     "stage": "distribution",
                 })
 
@@ -5730,6 +6067,7 @@ def synthesize_reverse_circuits_pure(
                     "trustScore": trust,
                     "tags": ent_tags,
                     "corridor": corridor,
+                    "location": location,
                     "stage": "distribution",
                 })
 
@@ -5763,6 +6101,9 @@ def synthesize_reverse_circuits_pure(
                 "stage": "finance" if (role == "Financial Provider" or rg == "finance") else "distribution",
                 "trustScore": trust,
                 "corridor": corridor,
+                "location": location,
+                "notes": str(ent.get("notes") or ""),
+                "tags": ent_tags,
                 "domains": ag_domains,
                 "tokens": ag_toks,
             })
@@ -5774,6 +6115,8 @@ def synthesize_reverse_circuits_pure(
         key=lambda r: str(r["id"]),
     )
     for res in sorted_ress:
+        if _is_template_placeholder_unit(res):
+            continue
         rid = str(res["id"]).strip()
         rname = str(res.get("name") or rid).strip()
         cat = canonicalize_resource_category(res.get("category"), default="component")
@@ -5878,9 +6221,7 @@ def synthesize_reverse_circuits_pure(
             if sc["compatibilityScore"] < min_score:
                 continue
             has_eq_match = bool(sup.get("equivalenceClassId") and sup.get("equivalenceClassId") == dem.get("equivalenceClassId"))
-            is_opposing_dom = (str(sup.get("domain") or "").lower(), str(dem.get("domain") or "").lower()) in _OPPOSING_DOMAIN_PAIRS
-            min_tok_req = 2 if is_opposing_dom else 1
-            if len(sc["matchedTokens"]) < min_tok_req and not has_eq_match:
+            if not _are_circuit_nodes_compatible(sup, dem, sc["matchedTokens"], has_eq_match):
                 continue
 
             entry = {"supply": sup, "demand": dem, "score": sc}
@@ -5913,7 +6254,7 @@ def synthesize_reverse_circuits_pure(
         elif sup["poolType"] == "sub_idea":
             matched_subs.append(sup)
 
-        # Attach top compatible companion from sibling supply pools sharing tokens with supply or demand
+        # Attach top compatible companion from sibling supply pools sharing specific vertical tokens
         sup_toks = set(_extract_circuit_node_tokens(sup))
         dem_toks = set(_extract_circuit_node_tokens(dem))
         core_toks = sup_toks | dem_toks
@@ -5924,7 +6265,11 @@ def synthesize_reverse_circuits_pure(
             if (comp["unitKey"], sup_key) in active_unit_pairs_by_pair:
                 continue
             comp_toks = set(_extract_circuit_node_tokens(comp))
-            if not (comp_toks & sup_toks) and not (comp_toks & dem_toks):
+            shared_comp = sorted(comp_toks & core_toks)
+            comp_eq = bool(comp.get("equivalenceClassId") and comp.get("equivalenceClassId") in (sup.get("equivalenceClassId"), dem.get("equivalenceClassId")))
+            if not _are_circuit_nodes_compatible(comp, sup, shared_comp, comp_eq):
+                continue
+            if not _are_circuit_nodes_compatible(comp, dem, sorted(comp_toks & dem_toks), comp_eq):
                 continue
             if comp["poolType"] == "provider" and not matched_providers:
                 matched_providers.append(comp)
@@ -5933,17 +6278,23 @@ def synthesize_reverse_circuits_pure(
             elif comp["poolType"] == "sub_idea" and not matched_subs:
                 matched_subs.append(comp)
 
-        # Match Pool 5 finance / channel agency by domain/token/corridor alignment
+        # Match Pool 5 finance / channel agency by domain/token/corridor + geo alignment
         matched_channels: list[dict[str, Any]] = []
         used_ent_ids = {dem["entityId"]} | {p["entityId"] for p in matched_providers if p.get("entityId")}
         sup_dom = str(sup.get("domain") or "").lower()
         dem_dom = str(dem.get("domain") or "").lower()
         sup_corr = str(sup.get("corridor") or "").lower()
         dem_corr = str(dem.get("corridor") or "").lower()
+        sup_geo = _infer_circuit_geo_signature(sup)
+        dem_geo = _infer_circuit_geo_signature(dem)
+        bp_geo = sup_geo | dem_geo
         best_ag: dict[str, Any] | None = None
         best_ag_rank = (-1, 0.0, "")
         for ag in agency_pool:
             if ag["entityId"] in used_ent_ids:
+                continue
+            ag_geo = _infer_circuit_geo_signature(ag)
+            if not _are_circuit_geos_compatible(bp_geo, ag_geo):
                 continue
             tok_hits = len(ag["tokens"] & core_toks)
             dom_hit = bool((sup_dom and sup_dom in ag["domains"]) or (dem_dom and dem_dom in ag["domains"]))
@@ -6366,11 +6717,12 @@ def simulate_cash_conversion_cycle(
 
     days_sales_outstanding = round(buyer_terms_days * (1.0 - buyer_deposit_pct / 100.0), 2)
 
-    # 2. Inbound / Supplier Payable (DPO)
+    # 2. Inbound / Supplier Payable (DPO) — skip one-time CapEx equipment resources wired as supply flows
+    equip_flow_ids_ccc = {str(ef.get("flowId") or "") for ef in _as_list(ev.get("equipmentPerUnitFlows")) if isinstance(ef, dict)}
     inbound_items: list[dict[str, Any]] = []
     for cf in idea_flows:
         ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
-        if ft not in _SUPPLY_FLOW_TYPES:
+        if ft not in _SUPPLY_FLOW_TYPES or str(cf.get("id") or "") in equip_flow_ids_ccc:
             continue
         w = max(1.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
         pt = _clamp_terms_days(cf.get("paymentTermsDays") if "paymentTermsDays" in cf else cf.get("payment_terms_days"))
@@ -7744,7 +8096,7 @@ def simulate_node_shock(
             return 0.0
         if _is_broken(va):
             return monthly_gross_rev
-        if va == "CLOSED_FRAGILE" and vb == "CLOSED_PROFITABLE":
+        if va == "CLOSED_FRAGILE" and vb in ("CLOSED_PROFITABLE", "INTERNAL_DEMAND_SATISFIED"):
             return 0.25 * monthly_gross_rev
         if clean_shock_type == "cost_spike":
             return max(0.0, (float(ev_after["circuitVariableCost"]) - float(ev_before["circuitVariableCost"])) * monthly_units)

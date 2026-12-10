@@ -9,8 +9,8 @@
   position: sticky;
   top: 0;
   z-index: 90;
-  background: color-mix(in oklab, var(--surface) 90%, var(--bg));
-  backdrop-filter: blur(12px);
+  background: color-mix(in oklab, var(--surface) 97%, var(--bg));
+  backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border);
   padding: 0 12px;
   min-height: 52px;

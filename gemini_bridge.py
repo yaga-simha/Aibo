@@ -859,14 +859,15 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         })
 
     has_resource_payload = bool(norm_disc_ents or norm_disc_res or norm_eq_classes or norm_circuit_flows or norm_idea_as_res)
+    raw_atoms_present = isinstance(payload.get("evidence_atoms"), list) and len(payload.get("evidence_atoms") or []) > 0
 
     opp_id = str(payload.get("target_opportunity_id") or "").strip()
     if not opp_id and belief_id:
         ex_belief = next((e for e in db.list_evidence() if e["id"] == belief_id), None)
         if ex_belief and ex_belief.get("opportunityId"):
             opp_id = str(ex_belief["opportunityId"])
-    if not opp_id and not norm_new_opps and not norm_links and not has_resource_payload:
-        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities, suggested_links, discovered_entities/resources, circuit_flows, or a known belief_id).")
+    if not opp_id and not norm_new_opps and not norm_links and not has_resource_payload and not raw_atoms_present:
+        errors.append("Missing required 'target_opportunity_id' (unless providing evidence_atoms, new_opportunities, suggested_links, discovered_entities/resources, circuit_flows, or a known belief_id).")
 
     # Intra-payload DAG cycle check across idea_as_resource_assignments & circuit_flows
     fallback_opp = opp_id or (norm_new_opps[0]["id"] if norm_new_opps else "")
@@ -1003,10 +1004,23 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         prior_pct = _opt_pct(prior_raw, f"evidence_atoms[{idx}].bayesian_prior_pct")
         post_pct = _opt_pct(post_raw, f"evidence_atoms[{idx}].bayesian_posterior_pct")
 
+        atom_explicit_oids = [str(x).strip() for x in (a.get("opportunity_ids") or []) if str(x).strip()]
+        resolved_atom_opp = (
+            str(a.get("opportunity_id") or "").strip()
+            or (atom_explicit_oids[0] if atom_explicit_oids else "")
+            or opp_id
+            or (norm_new_opps[0]["id"] if norm_new_opps else "")
+            or db.WORKSPACE_EVIDENCE_OPP_ID
+        )
+        resolved_atom_oids = (
+            atom_explicit_oids
+            or ([resolved_atom_opp] if resolved_atom_opp != db.WORKSPACE_EVIDENCE_OPP_ID else [])
+        )
         norm_atoms.append({
             "id": str(a.get("id") or f"ev-gem-{uuid.uuid4().hex[:8]}").strip(),
-            "opportunityId": opp_id or (norm_new_opps[0]["id"] if norm_new_opps else ""),
-            "opportunityIds": [str(x).strip() for x in (a.get("opportunity_ids") or []) if str(x).strip()] or ([opp_id] if opp_id else ([norm_new_opps[0]["id"]] if norm_new_opps else [])),
+            "opportunityId": resolved_atom_opp,
+            "opportunityIds": resolved_atom_oids,
+            "scope": "workspace" if resolved_atom_opp == db.WORKSPACE_EVIDENCE_OPP_ID else "opportunity",
             "claim": claim,
             "category": cat,
             "confidence": conf,
@@ -1677,18 +1691,24 @@ def commit_gemini_ingestion(
                 contradict_map = {c["incomingIndex"]: c["existingId"] for c in preview["contradictions"]}
                 synthetic_next_gap_ev_id = ""
                 synthetic_next_gap_mode = ""
+                workspace_ev_count = 0
                 for i, atom in enumerate(norm["evidence_atoms"]):
                     is_synth_gap = bool(atom.get("_isSyntheticGap"))
                     to_save = {k: v for k, v in copy.deepcopy(atom).items() if not k.startswith("_")}
-                    if not to_save.get("opportunityId") and opp_id:
+                    if (not to_save.get("opportunityId") or to_save.get("opportunityId") == db.WORKSPACE_EVIDENCE_OPP_ID) and opp_id:
                         to_save["opportunityId"] = opp_id
                         if not to_save.get("opportunityIds"):
                             to_save["opportunityIds"] = [opp_id]
+                    if not to_save.get("opportunityId"):
+                        to_save["opportunityId"] = db.WORKSPACE_EVIDENCE_OPP_ID
+                        to_save["scope"] = "workspace"
                     if i in contradict_map and not to_save.get("contradictsId"):
                         to_save["contradictsId"] = contradict_map[i]
                     to_save["actor"] = act
-                    saved_ev_id = db._upsert_evidence_row(conn, to_save, now=now)
+                    saved_ev_id = db._upsert_evidence_row(conn, to_save, now=now, allow_workspace_scope=True)
                     to_save["id"] = saved_ev_id
+                    if to_save.get("opportunityId") == db.WORKSPACE_EVIDENCE_OPP_ID:
+                        workspace_ev_count += 1
                     committed_atoms.append(to_save)
                     if is_synth_gap and not synthetic_next_gap_ev_id:
                         synthetic_next_gap_ev_id = saved_ev_id
@@ -2102,6 +2122,7 @@ def commit_gemini_ingestion(
             "opportunityId": opp_id,
             "updatedBeliefId": updated_belief_id,
             "committedEvidenceCount": len(committed_atoms),
+            "workspaceEvidenceCount": workspace_ev_count,
             "createdEvidenceIds": [a["id"] for a in committed_atoms],
             "createdOpportunitiesCount": len(created_opps),
             "createdOpportunityIds": created_opps,
@@ -2293,7 +2314,17 @@ def compile_custom_research_prompt(
     sg = ds.get("effectiveConstraints") or ds["selfGraph"]
     currency_symbol = meta_loader.get_currency_symbol()
 
-    opp_block = "- (Workspace-wide brief — no specific Opportunity ID locked; create `new_opportunities` or `suggested_links` if warranted.)"
+    cur_code = str(sg.get("currencyCode") or "USD").strip().upper()
+    fx_rate = float(sg.get("fxRateToUsd") or 1.0)
+    fx_note = (
+        f"\n- **Display Currency:** `{cur_code}` (FX `{fx_rate:g} {cur_code} = 1 USD` — cite real local `{cur_code}` figures alongside USD equivalents in schema `*_usd` fields.)"
+        if cur_code != "USD" and fx_rate > 0
+        else ""
+    )
+    opp_block = (
+        "- (Workspace-wide brief — no specific Opportunity ID locked. Standalone `evidence_atoms` without `target_opportunity_id` commit cleanly into Workspace Research Evidence, or you may link them to existing opportunity IDs / create `new_opportunities` if warranted.)"
+        + fx_note
+    )
     oid = str(opportunity_id or "").strip()
     if oid:
         opp = next((o for o in ds["opportunities"] if o["id"] == oid), None)
@@ -2316,11 +2347,11 @@ def compile_custom_research_prompt(
             "weekly_hours": sg["weeklyHoursAvailable"],
             "payback_horizon_days": sg["paybackHorizonDays"],
             "risk_tolerance": sg["riskTolerance"],
-            "skills": ", ".join(str(x.get("name") or x) for x in (sg.get("verifiableSkills") or [])) or "None logged",
-            "assets": ", ".join(str(x.get("name") or x) for x in (sg.get("ownedAssets") or [])) or "None logged",
-            "social_agency": ", ".join(str(x.get("network") or x.get("name") or x) for x in (sg.get("socialAgency") or [])) or "None logged",
-            "interests": ", ".join(str(x.get("name") or x) for x in (sg.get("interests") or [])) or "None logged",
-            "anti_goals": ", ".join(str(x.get("name") or x) for x in (sg.get("antiGoals") or [])) or "None",
+            "skills": ", ".join(str(x.get("name") or x) if isinstance(x, dict) else str(x) for x in (sg.get("verifiableSkills") or [])) or "None logged",
+            "assets": ", ".join(str(x.get("name") or x) if isinstance(x, dict) else str(x) for x in (sg.get("ownedAssets") or [])) or "None logged",
+            "social_agency": ", ".join(str(x.get("network") or x.get("name") or x) if isinstance(x, dict) else str(x) for x in (sg.get("socialAgency") or [])) or "None logged",
+            "interests": ", ".join(str(x.get("name") or x) if isinstance(x, dict) else str(x) for x in (sg.get("interests") or [])) or "None logged",
+            "anti_goals": ", ".join(str(x.get("name") or x) if isinstance(x, dict) else str(x) for x in (sg.get("antiGoals") or [])) or "None",
             "ground_realities_note": str(sg.get("groundRealitiesNote") or "").strip() or "None",
             "target_opportunity_block": opp_block,
             "known_resources_block": _format_known_resources_block(),

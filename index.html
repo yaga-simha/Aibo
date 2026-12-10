@@ -758,7 +758,7 @@
                   <th scope="col" data-type="text"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">Role</button></th>
                   <th scope="col">Product / Requirement</th>
                   <th scope="col">MOQ / Scope</th>
-                  <th scope="col" data-type="number"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">Price ($)</button></th>
+                  <th scope="col" data-type="number"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">Price (<span data-cur-sym>$</span>)</button></th>
                   <th scope="col" data-type="number"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">Cycle / Lead</button></th>
                   <th scope="col">5-Scale Profile</th>
                   <th scope="col" data-type="number" aria-sort="descending"><button type="button" commandfor="ecosystemTable" command="--sort" aria-description="Sortable">Score</button></th>
@@ -813,17 +813,17 @@
             </div>
 
             <div class="sim-form-grid">
-              <label><span class="sim-lbl-text" id="simLblDraw">Personal Draw ($/mo · Year 1)</span><input type="number" id="simDraw" min="0" step="100" value="0" /></label>
-              <label><span class="sim-lbl-text" id="simLblLifeline">Living Floor ($/mo · M13+)</span><input type="number" id="simLifeline" min="0" step="100" value="3000" /></label>
-              <label><span class="sim-lbl-text" id="simLblOverhead">Lean Business Burn ($/mo)</span><input type="number" id="simOverhead" min="0" step="50" value="500" /></label>
-              <label><span class="sim-lbl-text" id="simLblSell">Target Sell Price ($)</span><input type="number" id="simSell" min="10" step="50" value="2500" /></label>
-              <label><span class="sim-lbl-text" id="simLblBom">Landed OTS BOM ($)</span><input type="number" id="simBom" min="0" step="25" value="700" /></label>
-              <label><span class="sim-lbl-text" id="simLblMfg">Outsourced Mfg ($)</span><input type="number" id="simMfg" min="0" step="25" value="150" /></label>
-              <label><span class="sim-lbl-text" id="simLblPkg">Packaging &amp; Ship ($)</span><input type="number" id="simPkg" min="0" step="10" value="50" /></label>
+              <label><span class="sim-lbl-text" id="simLblDraw">Personal Draw (<span data-cur-sym>$</span>/mo · Year 1)</span><input type="number" id="simDraw" min="0" step="100" value="0" /></label>
+              <label><span class="sim-lbl-text" id="simLblLifeline">Living Floor (<span data-cur-sym>$</span>/mo · M13+)</span><input type="number" id="simLifeline" min="0" step="100" value="3000" /></label>
+              <label><span class="sim-lbl-text" id="simLblOverhead">Lean Business Burn (<span data-cur-sym>$</span>/mo)</span><input type="number" id="simOverhead" min="0" step="50" value="500" /></label>
+              <label><span class="sim-lbl-text" id="simLblSell">Target Sell Price (<span data-cur-sym>$</span>)</span><input type="number" id="simSell" min="10" step="50" value="2500" /></label>
+              <label><span class="sim-lbl-text" id="simLblBom">Landed OTS BOM (<span data-cur-sym>$</span>)</span><input type="number" id="simBom" min="0" step="25" value="700" /></label>
+              <label><span class="sim-lbl-text" id="simLblMfg">Outsourced Mfg (<span data-cur-sym>$</span>)</span><input type="number" id="simMfg" min="0" step="25" value="150" /></label>
+              <label><span class="sim-lbl-text" id="simLblPkg">Packaging &amp; Ship (<span data-cur-sym>$</span>)</span><input type="number" id="simPkg" min="0" step="10" value="50" /></label>
               <label><span class="sim-lbl-text" id="simLblScrap">Scrap / Warranty (%)</span><input type="number" id="simScrap" min="0" max="50" step="1" value="4" /></label>
               <label><span class="sim-lbl-text" id="simLblUnits">Target Volume (Units/mo)</span><input type="number" id="simUnits" min="1" max="500" step="1" value="4" /></label>
-              <label><span class="sim-lbl-text" id="simLblCapex">Gate 1–2 CapEx ($)</span><input type="number" id="simCapex" min="0" step="100" value="1500" /></label>
-              <label><span class="sim-lbl-text" id="simLblInventory">Initial Inventory ($)</span><input type="number" id="simInventory" min="0" step="100" value="1500" /></label>
+              <label><span class="sim-lbl-text" id="simLblCapex">Gate 1–2 CapEx (<span data-cur-sym>$</span>)</span><input type="number" id="simCapex" min="0" step="100" value="1500" /></label>
+              <label><span class="sim-lbl-text" id="simLblInventory">Initial Inventory (<span data-cur-sym>$</span>)</span><input type="number" id="simInventory" min="0" step="100" value="1500" /></label>
               <label class="sim-liq-field"><span><span id="simLblLiq">Liquidation Recovery</span> (<strong class="mono" id="simLiqLabel">50%</strong> <span id="simLblLiqUnit">salvageable</span>)</span>
                 <input type="range" id="simLiquidation" min="0" max="100" step="5" value="50" />
               </label>
@@ -1303,8 +1303,8 @@
             </select>
           </div>
           <div class="field">
-            <label for="candOutputUnitCost">Marginal Unit Cost Override ($)</label>
-            <input type="number" id="candOutputUnitCost" min="0" step="1" placeholder="Auto from circuit" />
+            <label for="candOutputUnitCost">Marginal Unit Cost Override (<span data-cur-sym>$</span>)</label>
+            <input type="number" id="candOutputUnitCost" min="0" step="any" placeholder="Auto from circuit" />
           </div>
         </div>
       </fieldset>
@@ -1360,8 +1360,8 @@
           <input type="number" id="expTimeCap" min="1" max="40" value="4" required />
         </div>
         <div class="field">
-          <label for="expCashCap">Cash Cap ($)</label>
-          <input type="number" id="expCashCap" min="0" max="25000" step="50" value="0" required />
+          <label for="expCashCap">Cash Cap (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="expCashCap" min="0" step="any" value="0" required />
         </div>
         <div class="field">
           <label for="expDeadline">Deadline</label>
@@ -1429,8 +1429,8 @@
           <input type="url" id="buyerUrl" placeholder="https://…" />
         </div>
         <div class="field">
-          <label for="buyerBudget">Verified Budget Signal ($)</label>
-          <input type="number" id="buyerBudget" min="0" step="100" value="0" />
+          <label for="buyerBudget">Verified Budget Signal (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="buyerBudget" min="0" step="any" value="0" />
         </div>
       </div>
       <div class="field">
@@ -1490,12 +1490,12 @@
       </div>
       <div class="form-grid-3">
         <div class="field">
-          <label for="txOutflow">Outflow ($)</label>
-          <input type="number" id="txOutflow" min="0" step="25" value="0" />
+          <label for="txOutflow">Outflow (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="txOutflow" min="0" step="any" value="0" />
         </div>
         <div class="field">
-          <label for="txInflow">Inflow ($)</label>
-          <input type="number" id="txInflow" min="0" step="25" value="0" />
+          <label for="txInflow">Inflow (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="txInflow" min="0" step="any" value="0" />
         </div>
         <div class="field">
           <label for="txLiq">Liquidation %</label>
@@ -1661,7 +1661,7 @@
       <div class="form-grid-2">
         <div class="field">
           <label for="entName">Entity / Company Name</label>
-          <input type="text" id="entName" required minlength="2" placeholder="e.g., Precision Works Manufacturing" />
+          <input type="text" id="entName" required minlength="2" autofocus placeholder="e.g., Precision Works Manufacturing" />
         </div>
         <div class="field">
           <label for="entRole">Role</label>
@@ -1690,105 +1690,113 @@
       </div>
       <div class="form-grid-2">
         <div class="field">
-          <label for="entKind">Unit Kind</label>
-          <select id="entKind">
-            <option value="organization">Organization / Company</option>
-            <option value="person">Individual / Specialist</option>
-            <option value="platform">Platform / Marketplace</option>
-            <option value="facility">Physical Facility / Lab</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="entTags">Tags (comma-separated)</label>
-          <input type="text" id="entTags" placeholder="cnc, anodized, iso9001, soc2" />
-        </div>
-      </div>
-      <div class="form-grid-2">
-        <div class="field">
           <label for="entLocation">City / Hub</label>
-          <input type="text" id="entLocation" placeholder="Remote / Global" />
+          <input type="text" id="entLocation" placeholder="e.g., Regional Hub or Remote / Global" />
         </div>
         <div class="field">
           <label for="entCorridor">Market / Region</label>
-          <input type="text" id="entCorridor" placeholder="Regional Hub / Global Direct" />
+          <input type="text" id="entCorridor" placeholder="e.g., Industrial Corridor / Global Direct" />
         </div>
       </div>
       <div class="field">
-        <label for="entProductOrReq">Product Supplied / Exact Requirement</label>
-        <textarea id="entProductOrReq" rows="2" required placeholder="What parts they make OR what exact workflow/hardware problem they need solved…"></textarea>
+        <label for="entProductOrReq">Summary / Notes on Offering or Need (Optional if Capabilities/Needs added)</label>
+        <textarea id="entProductOrReq" rows="2" placeholder="What parts/services they deliver OR what exact workflow/hardware problem they need solved…"></textarea>
       </div>
       <div class="form-grid-3">
         <div class="field">
           <label for="entMoq">Ballpark Qty / MoQ</label>
-          <input type="text" id="entMoq" placeholder="1–20 pcs" />
+          <input type="text" id="entMoq" placeholder="e.g., 1–20 pcs" />
         </div>
         <div class="field">
-          <label for="entPriceBand">Ballpark Price Band ($)</label>
-          <input type="text" id="entPriceBand" placeholder="$25 – $150 / unit" />
+          <label for="entMinPrice">Min Unit (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="entMinPrice" min="0" step="any" value="0" />
         </div>
-        <div class="field">
-          <label for="entMinPrice">Min Unit $ (for Sort)</label>
-          <input type="number" id="entMinPrice" min="0" step="1" value="0" />
-        </div>
-      </div>
-      <div class="form-grid-3">
         <div class="field">
           <label for="entLeadDays">Lead Time (Days)</label>
           <input type="number" id="entLeadDays" min="0" step="1" value="5" />
         </div>
-        <div class="field">
-          <label for="entContact">Email / Contact</label>
-          <input type="text" id="entContact" placeholder="email@domain.com / Contact name" />
-        </div>
-        <div class="field">
-          <label for="entChannel">Outreach Channel / Source</label>
-          <input type="text" id="entChannel" placeholder="LinkedIn / Supplier Portal / Direct Email" />
-        </div>
       </div>
-      <div class="form-grid-2">
-        <div class="field">
-          <label for="entUrl">Website / Listing URL</label>
-          <input type="url" id="entUrl" placeholder="https://…" />
-        </div>
-        <div class="field">
-          <label for="entStatus">Stage / Status</label>
-          <input type="text" id="entStatus" placeholder="Active / Quoted / Pain Confirmed" />
-        </div>
+
+      <!-- ABOVE THE FOLD: Capabilities Provided & Needs Required (fuel for Reverse-Circuit Synthesis) -->
+      <div class="cap-builder-grid" id="entCapNeedBuilder">
+        <section class="cap-builder-section" aria-label="Capabilities Provided">
+          <div class="cap-builder-head">
+            <strong class="mono micro-meta">Capabilities Provided</strong>
+            <button type="button" class="btn btn-xs btn-ghost mono" id="entAddCapBtn">+ Add</button>
+          </div>
+          <div class="cap-builder-list" id="entCapsList"></div>
+        </section>
+        <section class="cap-builder-section" aria-label="Needs Required">
+          <div class="cap-builder-head">
+            <strong class="mono micro-meta">Needs Required (Buyers / Clients)</strong>
+            <button type="button" class="btn btn-xs btn-ghost mono" id="entAddNeedBtn">+ Add</button>
+          </div>
+          <div class="cap-builder-list" id="entNeedsList"></div>
+        </section>
       </div>
-      <div class="rubric-inputs">
-        <div class="rubric-input-box"><label for="entScorePrice">Price Value (1–5)</label><input type="number" id="entScorePrice" min="1" max="5" value="3" /></div>
-        <div class="rubric-input-box"><label for="entScoreReliability">Reliability (1–5)</label><input type="number" id="entScoreReliability" min="1" max="5" value="3" /></div>
-        <div class="rubric-input-box"><label for="entScoreSpeed">Response Speed (1–5)</label><input type="number" id="entScoreSpeed" min="1" max="5" value="3" /></div>
-        <div class="rubric-input-box"><label for="entScoreMoq">Low-MoQ Flex (1–5)</label><input type="number" id="entScoreMoq" min="1" max="5" value="3" /></div>
-        <div class="rubric-input-box"><label for="entScoreSafety">Operational Fit (1–5)</label><input type="number" id="entScoreSafety" min="1" max="5" value="4" /></div>
-      </div>
-      <div class="field">
-        <label>Equivalence Swap Pools (Optional)</label>
-        <div class="toggle-grid" id="entEqClassChecks"></div>
-      </div>
-      <details class="dossier-drawer">
-        <summary class="mono">Exhaustive Capabilities Provided &amp; Needs Required (Optional)</summary>
+
+      <details class="dossier-drawer" id="entAdvancedDrawer">
+        <summary class="mono">More Details · Contact, 5-Scale Rubric, Swap Pools &amp; Idea Links</summary>
         <div class="dossier-drawer-body">
-          <div class="form-grid-2">
+          <div class="form-grid-3">
             <div class="field">
-              <label for="entInitialCaps">Capabilities Provided (one per line)</label>
-              <textarea id="entInitialCaps" rows="3" placeholder="5-axis CNC Aluminum Machining&#10;Type-III Hard Anodizing&#10;CMM Dimensional Inspection"></textarea>
+              <label for="entKind">Unit Kind</label>
+              <select id="entKind">
+                <option value="organization">Organization / Company</option>
+                <option value="person">Individual / Specialist</option>
+                <option value="platform">Platform / Marketplace</option>
+                <option value="facility">Physical Facility / Lab</option>
+              </select>
             </div>
             <div class="field">
-              <label for="entInitialNeeds">Needs Required (one per line — for Buyers/Clients)</label>
-              <textarea id="entInitialNeeds" rows="3" placeholder="Continuous SOC2 Drift Evidence&#10;Sub-24h Cold-Chain Telemetry"></textarea>
+              <label for="entPriceBand">Ballpark Price Band (<span data-cur-sym>$</span>)</label>
+              <input type="text" id="entPriceBand" placeholder="e.g., 25 – 150 / unit" />
             </div>
+            <div class="field">
+              <label for="entStatus">Stage / Status</label>
+              <input type="text" id="entStatus" placeholder="Active / Quoted / Pain Confirmed" />
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="entTags">Tags (comma-separated)</label>
+              <input type="text" id="entTags" placeholder="cnc, anodized, iso9001, soc2" />
+            </div>
+            <div class="field">
+              <label for="entContact">Email / Contact</label>
+              <input type="text" id="entContact" placeholder="email@domain.com / Contact name" />
+            </div>
+            <div class="field">
+              <label for="entChannel">Outreach Channel / Source</label>
+              <input type="text" id="entChannel" placeholder="LinkedIn / Supplier Portal / Direct Email" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="entUrl">Website / Listing URL</label>
+            <input type="url" id="entUrl" placeholder="https://…" />
+          </div>
+          <div class="rubric-inputs">
+            <div class="rubric-input-box"><label for="entScorePrice">Price Value (1–5)</label><input type="number" id="entScorePrice" min="1" max="5" value="3" /></div>
+            <div class="rubric-input-box"><label for="entScoreReliability">Reliability (1–5)</label><input type="number" id="entScoreReliability" min="1" max="5" value="3" /></div>
+            <div class="rubric-input-box"><label for="entScoreSpeed">Response Speed (1–5)</label><input type="number" id="entScoreSpeed" min="1" max="5" value="3" /></div>
+            <div class="rubric-input-box"><label for="entScoreMoq">Low-MoQ Flex (1–5)</label><input type="number" id="entScoreMoq" min="1" max="5" value="3" /></div>
+            <div class="rubric-input-box"><label for="entScoreSafety">Operational Fit (1–5)</label><input type="number" id="entScoreSafety" min="1" max="5" value="4" /></div>
+          </div>
+          <div class="field">
+            <label>Equivalence Swap Pools (Optional)</label>
+            <div class="toggle-grid" id="entEqClassChecks"></div>
+          </div>
+          <div class="field">
+            <label>Link to Venture Ideas</label>
+            <div id="entLinkedIdeasChecklist"></div>
+          </div>
+          <div class="field">
+            <label for="entNotes">Notes / Cost-Driver Remarks</label>
+            <textarea id="entNotes" rows="2" placeholder="Tolerance feedback, setup charges, bluff warnings, or next steps…"></textarea>
           </div>
         </div>
       </details>
-      <div class="field">
-        <label>Link to Venture Ideas</label>
-        <div class="toggle-grid" id="entLinkedIdeasChecklist"></div>
-      </div>
-      <div class="field">
-        <label for="entNotes">Notes / Cost-Driver Remarks</label>
-        <textarea id="entNotes" rows="2" placeholder="Tolerance feedback, setup charges, bluff warnings, or next steps…"></textarea>
-      </div>
+
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="entityDialog">Cancel</button>
         <button type="submit" class="btn btn-primary mono">Save to Workspace</button>
@@ -1836,8 +1844,8 @@
           </select>
         </div>
         <div class="field">
-          <label for="resAssetCost">Unit Cost ($)</label>
-          <input type="number" id="resAssetCost" min="0" step="1" value="0" />
+          <label for="resAssetCost">Unit Cost (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="resAssetCost" min="0" step="any" value="0" />
         </div>
         <div class="field">
           <label for="resAssetUnit">Unit Label</label>
@@ -1906,7 +1914,7 @@
       </div>
       <div class="field">
         <label>Interchangeable Members (Participants, Assets &amp; Sub-Ideas)</label>
-        <div class="toggle-grid" id="eqClassMembersChecklist"></div>
+        <div id="eqClassMembersChecklist"></div>
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="equivalenceClassDialog">Cancel</button>
@@ -1981,8 +1989,8 @@
           <input type="text" id="srRoleInStage" placeholder="e.g., Prototype CNC Enclosure" />
         </div>
         <div class="field">
-          <label for="srCostEstimate">Stage Cost Est. ($)</label>
-          <input type="number" id="srCostEstimate" min="0" step="1" value="0" />
+          <label for="srCostEstimate">Stage Cost Est. (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="srCostEstimate" min="0" step="any" value="0" />
         </div>
       </div>
       <div class="field" id="srEqClassField">
@@ -1998,6 +2006,129 @@
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="stageReuseDialog">Cancel</button>
         <button type="submit" class="btn btn-primary mono" id="srSubmitBtn">Confirm Assignment</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="templateInstantiateDialog" class="dup-dialog" closedby="any" aria-labelledby="templateInstantiateTitle">
+    <div class="dialog-header">
+      <h1 id="templateInstantiateTitle">Instantiate Circuit From Template</h1>
+      <button type="button" class="icon-close dialog-close-x" data-close-dialog="templateInstantiateDialog" title="Close (Esc)" aria-label="Close dialog"><svg class="aibo-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form id="templateInstantiateForm" class="modal-form" novalidate>
+      <input type="hidden" id="tplTemplateId" />
+      <p class="panel-sub" id="tplSummarySub">Name your venture and map each template stage to an existing workspace participant, asset, or sub-idea — or create a custom named unit.</p>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="tplIdeaTitle">Idea Name</label>
+          <input type="text" id="tplIdeaTitle" required minlength="2" autofocus placeholder="e.g., Cold-Chain Telemetry Box" />
+        </div>
+        <div class="field">
+          <label for="tplIdeaTrack">Track</label>
+          <select id="tplIdeaTrack">
+            <option value="SaaS &amp; Workflow">SaaS &amp; Workflow</option>
+            <option value="AI &amp; Automation">AI &amp; Automation</option>
+            <option value="Developer &amp; Data Tools">Developer &amp; Data Tools</option>
+            <option value="Connected Hardware &amp; IoT">Connected Hardware &amp; IoT</option>
+            <option value="Hybrid HW/SW System">Hybrid HW/SW System</option>
+            <option value="Physical Product &amp; Supply">Physical Product &amp; Supply</option>
+            <option value="Marketplace &amp; Distribution">Marketplace &amp; Distribution</option>
+            <option value="Tech-Enabled Service">Tech-Enabled Service</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="tplSellPrice">Sell Price (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="tplSellPrice" min="0" step="any" value="0" />
+        </div>
+        <div class="field">
+          <label for="tplCapex">Upfront CapEx (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="tplCapex" min="0" step="any" value="0" />
+        </div>
+        <div class="field">
+          <label for="tplTargetUnits">Target Units / mo</label>
+          <input type="number" id="tplTargetUnits" min="1" step="1" value="10" />
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="tplWeeklyHours">Weekly Hours</label>
+          <input type="number" id="tplWeeklyHours" min="1" max="80" step="1" value="12" />
+        </div>
+        <div class="field">
+          <label for="tplBomMode">BOM Cost Mode</label>
+          <select id="tplBomMode">
+            <option value="replace" selected>Flows Replace Baseline BOM (Recommended)</option>
+            <option value="additive">Add Flows on Top of Baseline BOM</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Map Template Stage Slots to Existing Units (Zero Placeholder Clutter)</label>
+        <div class="tpl-slot-list" id="tplSlotMappingsList"></div>
+      </div>
+      <label class="toggle-pill mono">
+        <input type="checkbox" id="tplSkipPlaceholderPools" checked />
+        <span>Skip generic template placeholder swap pools when slots are mapped</span>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="templateInstantiateDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary mono">Create Idea Circuit</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="deriveNodesDialog" class="dup-dialog" closedby="any" aria-labelledby="deriveNodesTitle">
+    <div class="dialog-header">
+      <h1 id="deriveNodesTitle">Derive New Idea From Workspace Nodes</h1>
+      <button type="button" class="icon-close dialog-close-x" data-close-dialog="deriveNodesDialog" title="Close (Esc)" aria-label="Close dialog"><svg class="aibo-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form id="deriveNodesForm" class="modal-form" novalidate>
+      <p class="panel-sub">Search and select participants, standalone assets, swap pools, or upstream sub-ideas to compose into a new idea circuit (no canvas zooming required).</p>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="deriveTitleInput">New Idea Title</label>
+          <input type="text" id="deriveTitleInput" required minlength="2" autofocus placeholder="e.g., Cold-Chain Diagnostic Monitor" />
+        </div>
+        <div class="field">
+          <label for="deriveTrackSelect">Track</label>
+          <select id="deriveTrackSelect">
+            <option value="Hybrid HW/SW System">Hybrid HW/SW System</option>
+            <option value="Connected Hardware &amp; IoT">Connected Hardware &amp; IoT</option>
+            <option value="SaaS &amp; Workflow">SaaS &amp; Workflow</option>
+            <option value="AI &amp; Automation">AI &amp; Automation</option>
+            <option value="Developer &amp; Data Tools">Developer &amp; Data Tools</option>
+            <option value="Physical Product &amp; Supply">Physical Product &amp; Supply</option>
+            <option value="Marketplace &amp; Distribution">Marketplace &amp; Distribution</option>
+            <option value="Tech-Enabled Service">Tech-Enabled Service</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="deriveBuyerInput">Target Buyer (Optional)</label>
+          <input type="text" id="deriveBuyerInput" placeholder="e.g., Accredited diagnostic clinics" />
+        </div>
+        <div class="field">
+          <label for="deriveStageSelect">Primary Composition Stage</label>
+          <select id="deriveStageSelect">
+            <option value="sourcing">Sourcing &amp; Procurement</option>
+            <option value="prototype">Prototyping &amp; Tooling</option>
+            <option value="build" selected>Core Build &amp; Assembly</option>
+            <option value="pilot">Pilot &amp; QA Verification</option>
+            <option value="fulfillment">Fulfillment &amp; Supply Chain</option>
+            <option value="distribution">Distribution &amp; Sales Channel</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Select Nodes to Compose (Participants, Assets, Pools, Sub-Ideas)</label>
+        <div id="deriveNodesPickerHost"></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="deriveNodesDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary mono">Derive Idea Circuit</button>
       </div>
     </form>
   </dialog>
@@ -2240,7 +2371,7 @@
     <form id="selfGraphForm" class="modal-form" novalidate>
       <div id="sgFormError" class="sg-form-error" role="alert" hidden></div>
       <div class="form-grid-3">
-        <div class="field"><label for="sgCap">Capital Ceiling ($)</label><input type="number" id="sgCap" min="0" step="1" required /></div>
+        <div class="field"><label for="sgCap">Capital Ceiling (<span data-cur-sym id="sgCapSym">$</span>)</label><input type="number" id="sgCap" min="0" step="any" required /></div>
         <div class="field"><label for="sgRunway">Runway (Months)</label><input type="number" id="sgRunway" min="0" step="0.5" required /></div>
         <div class="field"><label for="sgHours">Weekly Hours Available</label><input type="number" id="sgHours" min="1" max="80" step="1" required /></div>
       </div>
@@ -2254,6 +2385,19 @@
           </select>
         </div>
       </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="sgCurrencyCode">Display Currency (ISO-4217)</label>
+          <select id="sgCurrencyCode" aria-describedby="sgFxPreview">
+            <option value="USD">USD — US Dollar ($)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sgFxRate">Exchange Rate (1 USD = <span id="sgFxUnitLabel">USD</span>)</label>
+          <input type="number" id="sgFxRate" min="0.0001" step="any" value="1" required aria-describedby="sgFxPreview" />
+        </div>
+      </div>
+      <div class="mono-dim micro-meta" id="sgFxPreview" aria-live="polite"></div>
       <div class="field">
         <label>Personal Interests &amp; Curiosity Domains (boosts Interest Fit)</label>
         <div class="inline-add-bar"><input type="text" id="sgInterestInput" placeholder="e.g., Developer security tools, local AI privacy, workflow automation" /><button type="button" class="btn btn-sm btn-ghost mono" id="sgAddInterestBtn">+ Add</button></div>
@@ -2322,8 +2466,8 @@
           </select>
         </div>
         <div class="field">
-          <label for="promCapital">Est. Capital ($)</label>
-          <input type="number" id="promCapital" min="0" step="1" value="500" />
+          <label for="promCapital">Est. Capital (<span data-cur-sym>$</span>)</label>
+          <input type="number" id="promCapital" min="0" step="any" value="500" />
         </div>
       </div>
       <div class="form-grid-2">
@@ -2390,7 +2534,7 @@
       <div class="form-grid-3">
         <div class="field"><label for="betDeadline">Deadline</label><input type="date" id="betDeadline" required /></div>
         <div class="field"><label for="betHours">Time Box (hrs)</label><input type="number" id="betHours" min="0.5" step="0.5" value="4" /></div>
-        <div class="field"><label for="betBudget">Budget ($)</label><input type="number" id="betBudget" min="0" step="25" value="0" /></div>
+        <div class="field"><label for="betBudget">Budget (<span data-cur-sym>$</span>)</label><input type="number" id="betBudget" min="0" step="any" value="0" /></div>
       </div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="validationBetDialog">Cancel</button>

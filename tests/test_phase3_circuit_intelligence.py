@@ -1036,7 +1036,7 @@ class Phase3CircuitIntelligenceTests(unittest.TestCase):
         synth = domain_service.synthesize_reverse_circuits(limit=12, min_score=0)
         self.assertTrue(synth["ok"])
         bps = synth["blueprints"]
-        self.assertGreaterEqual(len(bps), 4)
+        self.assertGreaterEqual(len(bps), 3)
         for bp in bps:
             title_low = str(bp.get("proposedTitle") or "").lower()
             node_keys = list(bp.get("nodeKeys") or [])
@@ -1070,6 +1070,160 @@ class Phase3CircuitIntelligenceTests(unittest.TestCase):
         units = ri.get("units") or []
         self.assertGreater(len(units), 0, "build_patterns_payload must include resourceIntelligence.units")
         self.assertEqual(len(units), int((ri.get("summaryKpis") or {}).get("totalUnits", 0)))
+
+    def test_overhaul_currency_workspace_evidence_template_slots_and_reverse_gating(self) -> None:
+        """Overhaul: multi-currency self_graph, standalone workspace evidence ingest & linking, template slotMappings, and reverse-circuit gating."""
+        import gemini_bridge
+
+        # 1. Multi-currency persistence & prompt note (neutral global EUR @ 0.92)
+        saved_sg = db.save_self_graph({
+            "capitalCeiling": 24000,
+            "runwayMonths": 24,
+            "weeklyHoursAvailable": 18,
+            "paybackHorizonDays": 45,
+            "riskTolerance": "balanced",
+            "currencyCode": "EUR",
+            "fxRateToUsd": 0.92,
+        })
+        self.assertEqual(saved_sg["currencyCode"], "EUR")
+        self.assertAlmostEqual(float(saved_sg["fxRateToUsd"]), 0.92, places=3)
+        st_read = db.read_state_readonly()
+        self.assertEqual(st_read["selfGraph"]["currencyCode"], "EUR")
+        self.assertAlmostEqual(float(st_read["selfGraph"]["fxRateToUsd"]), 0.92, places=3)
+        prompt_out = gemini_bridge.compile_custom_research_prompt("Check regional hardware radio certification requirements.")
+        self.assertIn("EUR", prompt_out["promptText"])
+        self.assertIn("0.92", prompt_out["promptText"])
+
+        # 2. Standalone custom research job (opportunity_id = "") ingests cleanly into Workspace Evidence without crashing!
+        db.upsert_idea({"id": "opp-target-1", "name": "Cold-Room Telemetry Unit", "oppStatus": "exploring"})
+        db.upsert_idea({"id": "opp-target-2", "name": "Diagnostic Fridge Monitor", "oppStatus": "exploring"})
+        standalone_payload = {
+            "schema_version": "1.5",
+            "target_opportunity_id": "",
+            "evidence_atoms": [
+                {
+                    "id": "ev-ws-reg-1",
+                    "claim": "Finished commercial cellular IoT enclosures require equipment type approval even with pre-certified radio modules.",
+                    "category": "regulatory",
+                    "confidence": "Verified",
+                    "risk_weight": 5,
+                    "evidence_mode": "desk",
+                    "source_url": "https://example.org/iot-radio-type-approval",
+                }
+            ],
+        }
+        prev = gemini_bridge.preview_gemini_ingestion(json.dumps(standalone_payload))
+        self.assertTrue(prev["ok"], f"Standalone workspace evidence preview must succeed, got: {prev}")
+        committed = gemini_bridge.commit_gemini_ingestion(json.dumps(standalone_payload), actor="antigravity")
+        self.assertTrue(committed["ok"])
+        self.assertEqual(committed["commitSummary"]["workspaceEvidenceCount"], 1)
+        st_after = db.read_state_readonly()
+        ws_atom = next((a for a in st_after["evidenceLedger"] if a["id"] == "ev-ws-reg-1"), None)
+        self.assertIsNotNone(ws_atom)
+        assert ws_atom is not None
+        self.assertEqual(ws_atom["scope"], "workspace")
+        self.assertEqual(ws_atom["opportunityId"], db.WORKSPACE_EVIDENCE_OPP_ID)
+
+        # Link workspace evidence atom to 2 ideas via HTTP POST /api/evidence/<id>/link-ideas
+        httpd, port = self._start_server()
+        try:
+            st_link, link_res = self._http_json(
+                port,
+                "POST",
+                "/api/evidence/ev-ws-reg-1/link-ideas",
+                {"opportunityIds": ["opp-target-1", "opp-target-2"]},
+            )
+            self.assertEqual(st_link, 200)
+            self.assertTrue(link_res["ok"])
+            self.assertEqual(link_res["evidence"]["scope"], "opportunity")
+            self.assertEqual(set(link_res["evidence"]["opportunityIds"]), {"opp-target-1", "opp-target-2"})
+
+            # 3. Template instantiation with slotMappings + skipPlaceholderPools creates ZERO template_placeholder entities!
+            db.upsert_entity({"id": "ent-real-build", "name": "Nordic Precision EMS", "role": "Manufacturer", "location": "Munich, Germany"})
+            db.upsert_entity({"id": "ent-real-buyer", "name": "Alpine Pharma Cold-Rooms", "role": "Buyer", "location": "Munich, Germany"})
+            st_tpl, tpl_res = self._http_json(
+                port,
+                "POST",
+                "/api/circuits/from-template",
+                {
+                    "templateId": "hardware_3pl_subscription",
+                    "customTitle": "Alpine Telemetry Monitor",
+                    "overrides": {
+                        "track": "Hybrid HW/SW System",
+                        "skipPlaceholderPools": True,
+                        "econ": {"sellPrice": 220, "capex": 2800, "targetMonthlyUnits": 15, "bomCostMode": "replace"},
+                        "slotMappings": {
+                            "sourcing": {"existingType": "entity", "existingId": "ent-real-build"},
+                            "prototype": {"existingType": "entity", "existingId": "ent-real-build"},
+                            "build": {"existingType": "entity", "existingId": "ent-real-build"},
+                            "fulfillment": {"createName": "Bavaria Cold Logistics"},
+                            "distribution": {"existingType": "entity", "existingId": "ent-real-buyer"},
+                            "finance": {"createName": "SME Equipment Credit Line"},
+                        },
+                    },
+                },
+            )
+            self.assertEqual(st_tpl, 201)
+            self.assertTrue(tpl_res["ok"])
+            st_tpl_after = db.read_state_readonly()
+            placeholders = [
+                e for e in st_tpl_after["entities"]
+                if "template_placeholder" in [str(t).lower() for t in (e.get("tags") or [])]
+            ]
+            self.assertEqual(placeholders, [], f"Mapped template must create 0 template_placeholder entities, got: {placeholders}")
+            self.assertEqual(len(tpl_res["equivalenceClasses"]), 0)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 4. Reverse-Circuit Synthesizer precision: excludes template_placeholder, blocks 2-letter/billing stopwords, blocks cross-vertical & disjoint cities
+        db.upsert_entity({
+            "id": "ent-tpl-dummy",
+            "name": "Generic Placeholder Vendor",
+            "role": "Supplier",
+            "tags": ["template_placeholder", "telemetry"],
+            "capabilities": [{"direction": "provides", "name": "Cold-Room Telemetry Sensor Assembly"}],
+        })
+        db.upsert_entity({
+            "id": "ent-iot-sim",
+            "name": "Cellular M2M IoT SIM",
+            "role": "Supplier",
+            "location": "Zurich, Switzerland",
+            "capabilities": [{"direction": "provides", "name": "M2M IoT SIM data plan ($3/mo, data only)"}],
+        })
+        db.upsert_entity({
+            "id": "ent-saas-grc",
+            "name": "Cloud SaaS Compliance Team",
+            "role": "Buyer",
+            "location": "Austin, Texas",
+            "needs": [{"direction": "needs", "name": "Continuous SOC2 Drift Evidence Export ($500/mo, read-only)"}],
+        })
+        db.upsert_entity({
+            "id": "ent-munich-hw",
+            "name": "Munich Cold-Room Fabricator",
+            "role": "Supplier",
+            "location": "Munich, Germany",
+            "capabilities": [{"direction": "provides", "name": "Insulated Cryogenic Probe Fabrication"}],
+        })
+        db.upsert_entity({
+            "id": "ent-tokyo-hw",
+            "name": "Tokyo Cryogenic Lab",
+            "role": "Buyer",
+            "location": "Tokyo, Japan",
+            "needs": [{"direction": "needs", "name": "Insulated Cryogenic Probe Fabrication"}],
+        })
+        synth_gate = domain_service.synthesize_reverse_circuits(limit=20, min_score=0)
+        for bp in synth_gate["blueprints"]:
+            nks = set(bp.get("nodeKeys") or [])
+            self.assertNotIn("entity:ent-tpl-dummy", nks, "template_placeholder must never appear in Reverse-Circuit blueprints")
+            self.assertFalse(
+                "entity:ent-iot-sim" in nks and "entity:ent-saas-grc" in nks,
+                f"M2M IoT SIM must never pair with SOC2 SaaS buyer on mo/only: {bp}",
+            )
+            self.assertFalse(
+                "entity:ent-munich-hw" in nks and "entity:ent-tokyo-hw" in nks,
+                f"Disjoint physical cities must not pair in Reverse-Circuit synthesis: {bp}",
+            )
 
 
 if __name__ == "__main__":

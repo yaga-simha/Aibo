@@ -523,9 +523,22 @@ class ComposableCircuitsTests(unittest.TestCase):
             st, sync_res = self._http_json(port, "POST", "/api/ideas/v-sync-idea/sync-circuit-econ", {})
             self.assertEqual(st, 200)
             self.assertEqual(sync_res["econ"]["capex"], 1000)
-            self.assertEqual(sync_res["econ"]["landedBom"], 470)
+            # Rational "replace" BOM default: explicit material flow ($440) replaces ballpark baseline ($30), preventing double-count!
+            self.assertEqual(sync_res["econ"]["landedBom"], 440)
             self.assertEqual(sync_res["econ"]["lastSyncedPreSyncCapex"], 400)
             self.assertEqual(sync_res["econ"]["lastSyncedPreSyncBom"], 30)
+
+            # Switching BOM mode to "additive" via HTTP endpoint explicitly adds flow ($440) on top of baseline ($30) -> $470 and warns
+            st_add, add_res = self._http_json(port, "POST", "/api/ideas/v-sync-idea/bom-mode", {"bomCostMode": "additive"})
+            self.assertEqual(st_add, 200)
+            self.assertEqual(add_res["bomCostMode"], "additive")
+            self.assertEqual(add_res["evaluation"]["circuitDirectBom"], 470)
+            self.assertTrue(add_res["evaluation"]["bomDoubleCountWarning"]["detected"])
+            # Switch back to "replace"
+            st_rep, rep_res = self._http_json(port, "POST", "/api/ideas/v-sync-idea/bom-mode", {"bomCostMode": "replace"})
+            self.assertEqual(st_rep, 200)
+            self.assertEqual(rep_res["evaluation"]["circuitDirectBom"], 440)
+            self.assertIsNone(rep_res["evaluation"]["bomDoubleCountWarning"])
 
             # Re-evaluating coherence warnings after sync must NOT produce false COHERENCE_RESOURCE_ECON_DELTA
             cand_after = next(c for c in db.read_state_readonly()["candidates"] if c["id"] == "v-sync-idea")
@@ -1058,6 +1071,88 @@ class ComposableCircuitsTests(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_13_internal_enabler_equipment_guardrail_and_3state_swap_pools(self) -> None:
+        """Overhaul: INTERNAL_DEMAND_SATISFIED sub-idea, EQUIPMENT_AS_PER_UNIT_FLOW guardrail, and 3-state swap pool health."""
+        db.reset_to_seed()
+        db.save_self_graph({"capitalCeiling": 25000, "weeklyHoursAvailable": 20, "paybackHorizonDays": 60, "riskTolerance": "balanced"})
+        db.upsert_entity({"id": "ent-smt", "name": "Metro SMT Line", "role": "Supplier", "leadTimeDays": 7, "minUnitPrice": 35})
+        db.upsert_entity({"id": "ent-encl", "name": "Nordic Enclosures", "role": "Supplier", "leadTimeDays": 6, "minUnitPrice": 12})
+        db.upsert_entity({"id": "ent-lab-buyer", "name": "Alpine Diagnostic Clinics", "role": "Buyer", "leadTimeDays": 3, "budgetSignal": 260})
+        db.upsert_standalone_resource({"id": "res-test-jig", "name": "Automated Calibration Jig", "category": "equipment", "resourceDomain": "physical", "unitCost": 450, "isStandalone": True})
+        # 3 swap pools: 1-member unused (amber), 1-member active (crimson SPOF), 0-member empty, 2-member redundant
+        db.upsert_equivalence_class({"id": "eq-unused-single", "name": "Single Field Installer Pool", "domainKind": "provider", "members": [{"memberType": "entity", "memberId": "ent-encl"}]})
+        db.upsert_equivalence_class({"id": "eq-empty", "name": "Empty Pool", "domainKind": "provider", "members": []})
+        db.upsert_equivalence_class({"id": "eq-redundant", "name": "Redundant Supply Pool", "domainKind": "provider", "members": [{"memberType": "entity", "memberId": "ent-smt"}, {"memberType": "entity", "memberId": "ent-encl"}]})
+
+        # Foundational internal sub-idea (NO direct external buyer, declares outputCapability, feeds paying downstream vertical)
+        db.upsert_idea({
+            "id": "opp-core-hw",
+            "name": "MetricCore Telemetry Box",
+            "track": "Hybrid HW/SW System",
+            "oppStatus": "exploring",
+            "outputCapability": "IP65 4G Telemetry Hardware Core",
+            "outputDomain": "physical",
+            "requiredWeeklyHours": 6,
+            "econ": {"sellPrice": 0, "landedBom": 55, "capex": 1200, "targetMonthlyUnits": 25},
+        })
+        db.upsert_idea({
+            "id": "opp-medlab-vert",
+            "name": "ColdChain MedLab Vertical",
+            "track": "Hybrid HW/SW System",
+            "oppStatus": "exploring",
+            "requiredWeeklyHours": 6,
+            "econ": {"sellPrice": 240, "landedBom": 20, "capex": 1500, "targetMonthlyUnits": 20},
+        })
+        db.upsert_stage_assignment({"ideaId": "opp-core-hw", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-smt", "sequenceStep": 1, "costEstimate": 35})
+        db.upsert_stage_assignment({"ideaId": "opp-core-hw", "stage": "prototype", "assigneeType": "resource", "assigneeId": "res-test-jig", "sequenceStep": 2, "costEstimate": 450})
+        db.upsert_circuit_flow({"ideaId": "opp-core-hw", "fromNodeType": "entity", "fromNodeId": "ent-smt", "toNodeType": "idea", "toNodeId": "opp-core-hw", "flowType": "material", "stage": "sourcing", "unitValueUsd": 35, "latencyDays": 7})
+        # Deliberately wire equipment asset as per-unit material -> must auto-route to CapEx and emit EQUIPMENT_AS_PER_UNIT_FLOW
+        db.upsert_circuit_flow({"id": "cf-bad-equip", "ideaId": "opp-core-hw", "fromNodeType": "resource", "fromNodeId": "res-test-jig", "toNodeType": "idea", "toNodeId": "opp-core-hw", "flowType": "material", "stage": "prototype", "unitValueUsd": 450, "latencyDays": 2})
+
+        # Downstream vertical consumes MetricCore + sells to Alpine Diagnostic Clinics
+        db.upsert_stage_assignment({"ideaId": "opp-medlab-vert", "stage": "build", "assigneeType": "idea", "assigneeId": "opp-core-hw", "sequenceStep": 2})
+        db.upsert_stage_assignment({"ideaId": "opp-medlab-vert", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-lab-buyer", "sequenceStep": 5})
+        db.upsert_circuit_flow({"ideaId": "opp-medlab-vert", "fromNodeType": "idea", "fromNodeId": "opp-core-hw", "toNodeType": "idea", "toNodeId": "opp-medlab-vert", "flowType": "material", "stage": "build", "unitValueUsd": 47, "latencyDays": 7})
+        db.upsert_circuit_flow({"ideaId": "opp-medlab-vert", "fromNodeType": "idea", "fromNodeId": "opp-medlab-vert", "toNodeType": "entity", "toNodeId": "ent-lab-buyer", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 240, "latencyDays": 3})
+
+        ctx = domain_service._build_circuit_context()
+        evals = meta_loader.evaluate_all_circuits(ctx)
+        core_ev = evals["opp-core-hw"]
+        vert_ev = evals["opp-medlab-vert"]
+
+        # Equipment flow auto-routed to CapEx (NOT multiplied into per-unit BOM!) and flagged
+        self.assertEqual(core_ev["demandSatisfaction"], "internal_enabler")
+        self.assertEqual(core_ev["downstreamConsumerIds"], ["opp-medlab-vert"])
+        self.assertEqual(core_ev["circuitDirectBom"], 35)
+        self.assertEqual(core_ev["circuitCapex"], 1650)
+        self.assertTrue(any(h["code"] == "EQUIPMENT_AS_PER_UNIT_FLOW" for h in core_ev["circuitDefects"]["highResistanceHops"]))
+        # Because of the equipment warning, core is CLOSED_FRAGILE (NOT OPEN_NO_DEMAND!) and vert is CLOSED_FRAGILE (never OPEN_NO_DEMAND)
+        self.assertEqual(core_ev["verdict"], "CLOSED_FRAGILE")
+        self.assertEqual(vert_ev["verdict"], "CLOSED_FRAGILE")
+
+        # Convert equipment flow to capital/one_time -> warning clears and core upgrades cleanly to INTERNAL_DEMAND_SATISFIED, vert to CLOSED_PROFITABLE!
+        db.upsert_circuit_flow({"id": "cf-bad-equip", "ideaId": "opp-core-hw", "fromNodeType": "resource", "fromNodeId": "res-test-jig", "toNodeType": "idea", "toNodeId": "opp-core-hw", "flowType": "capital", "billingCadence": "one_time", "stage": "prototype", "unitValueUsd": 450, "latencyDays": 2})
+        ctx2 = domain_service._build_circuit_context()
+        evals2 = meta_loader.evaluate_all_circuits(ctx2)
+        self.assertEqual(evals2["opp-core-hw"]["verdict"], "INTERNAL_DEMAND_SATISFIED")
+        self.assertEqual(evals2["opp-medlab-vert"]["verdict"], "CLOSED_PROFITABLE")
+
+        # Both MetricCore & ColdChain MedLab must schedule cleanly in Portfolio Launch Sequencer!
+        seq_plan = meta_loader.compute_portfolio_sequence_plan(ctx2, options={"horizonMonths": 12, "maxConcurrentIdeas": 2, "reinvestSurplus": True})
+        scheduled_ids = {row["ideaId"] for row in seq_plan["selectedSequence"]}
+        self.assertIn("opp-core-hw", scheduled_ids)
+        self.assertIn("opp-medlab-vert", scheduled_ids)
+
+        # 3-state (+ empty) swap pool health classification on /api/resources/graph
+        graph = domain_service.get_resource_graph()
+        pools_by_id = {p["id"]: p for p in graph["correlations"]["equivalenceSwapPools"]}
+        self.assertEqual(pools_by_id["eq-unused-single"]["poolHealth"], "single_unused")
+        self.assertFalse(pools_by_id["eq-unused-single"]["isSpof"])
+        self.assertEqual(pools_by_id["eq-unused-single"]["poolHealthTone"], "amber")
+        self.assertEqual(pools_by_id["eq-empty"]["poolHealth"], "empty")
+        self.assertEqual(pools_by_id["eq-redundant"]["poolHealth"], "redundant")
+        self.assertEqual(pools_by_id["eq-redundant"]["poolHealthTone"], "emerald")
 
 
 if __name__ == "__main__":

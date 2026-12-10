@@ -8,6 +8,17 @@
     "scaleDivisor": 1000,
     "scaleSuffix": "k"
   },
+  "currencyPresets": [
+    { "code": "USD", "symbol": "$", "locale": "en-US", "defaultFx": 1.0, "label": "US Dollar" },
+    { "code": "EUR", "symbol": "€", "locale": "de-DE", "defaultFx": 0.92, "label": "Euro" },
+    { "code": "GBP", "symbol": "£", "locale": "en-GB", "defaultFx": 0.79, "label": "British Pound" },
+    { "code": "CAD", "symbol": "CA$", "locale": "en-CA", "defaultFx": 1.38, "label": "Canadian Dollar" },
+    { "code": "AUD", "symbol": "A$", "locale": "en-AU", "defaultFx": 1.54, "label": "Australian Dollar" },
+    { "code": "SGD", "symbol": "S$", "locale": "en-SG", "defaultFx": 1.34, "label": "Singapore Dollar" },
+    { "code": "JPY", "symbol": "¥", "locale": "ja-JP", "defaultFx": 152.0, "label": "Japanese Yen" },
+    { "code": "CHF", "symbol": "CHF", "locale": "de-CH", "defaultFx": 0.88, "label": "Swiss Franc" },
+    { "code": "AED", "symbol": "AED", "locale": "en-AE", "defaultFx": 3.67, "label": "UAE Dirham" }
+  ],
   "profileDefaults": {
     "founderName": "Founder",
     "baseLocation": "Remote / Global",

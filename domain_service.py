@@ -2881,7 +2881,8 @@ def build_resource_graph_intelligence(
             dep_stages += 1
         pool_members.sort(key=lambda x: (-int(x["weightedScore"] or 0), float(x["unitCost"] or 0), x["name"]))
         m_cnt = len(pool_members)
-        is_spof = len(dep_ideas) >= 1 and m_cnt <= 1
+        health = meta_loader.classify_swap_pool_health(m_cnt, len(dep_ideas))
+        is_spof = bool(health["isSpof"])
         pool_rec = {
             "id": cid,
             "name": ec["name"],
@@ -2896,9 +2897,14 @@ def build_resource_graph_intelligence(
             "topRankedMember": pool_members[0] if pool_members else None,
             "dependentIdeaIds": sorted(dep_ideas),
             "dependentIdeaTitles": [_idea_title(iid) for iid in sorted(dep_ideas)],
+            "activeIdeaCount": len(dep_ideas),
             "dependentStagesCount": dep_stages,
+            "stageAssignmentCount": dep_stages,
             "isSinglePointOfFailure": is_spof,
             "isSpof": is_spof,
+            "poolHealth": health["poolHealth"],
+            "poolHealthLabel": health["label"],
+            "poolHealthTone": health["tone"],
         }
         swap_pools.append(pool_rec)
         if is_spof:
@@ -3977,6 +3983,47 @@ def sync_circuit_economics(idea_id: str, actor: str = "founder") -> dict[str, An
         "evaluation": circuit_res["evaluation"],
         "opportunity": opp_view,
     }
+
+
+def set_idea_bom_cost_mode(idea_id: str, bom_cost_mode: str = "replace", actor: str = "founder") -> dict[str, Any]:
+    iid = str(idea_id or "").strip()
+    if not iid:
+        raise ValueError("idea_id is required.")
+    mode = str(bom_cost_mode or "replace").strip().lower()
+    if mode not in ("replace", "additive"):
+        raise ValueError("bomCostMode must be 'replace' or 'additive'.")
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == iid), None)
+    if cand is None:
+        raise KeyError(f"Idea '{iid}' not found.")
+    new_econ = {**dict(cand.get("econ") or {}), "bomCostMode": mode}
+    db.upsert_idea({**cand, "econ": new_econ}, prepend=False)
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="set_idea_bom_cost_mode",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Set BOM cost mode to '{mode}' on '{cand.get('name') or iid}'.",
+        details={"ideaId": iid, "bomCostMode": mode},
+    )
+    circuit_res = get_idea_circuit(iid)
+    return {
+        "ok": True,
+        "ideaId": iid,
+        "bomCostMode": mode,
+        "econ": new_econ,
+        "evaluation": circuit_res["evaluation"],
+    }
+
+
+def link_evidence_to_opportunities(
+    evidence_id: str,
+    opportunity_ids: list[str],
+    actor: str = "founder",
+) -> dict[str, Any]:
+    updated = db.link_evidence_to_opportunities(evidence_id, opportunity_ids, actor=actor)
+    return {"ok": True, "evidence": updated}
 
 
 def list_circuit_flows(idea_id: str | None = None) -> list[dict[str, Any]]:
@@ -5247,6 +5294,11 @@ def instantiate_circuit_template(
     ent_map: dict[str, Any] = raw_ent_map if isinstance(raw_ent_map, dict) else {}
     raw_res_map = ovr.get("resourceMap")
     res_map: dict[str, Any] = raw_res_map if isinstance(raw_res_map, dict) else {}
+    raw_slot_map = ovr.get("slotMappings") if isinstance(ovr.get("slotMappings"), dict) else {}
+    slot_map: dict[str, Any] = dict(raw_slot_map) if isinstance(raw_slot_map, dict) else {}
+    skip_placeholder_pools = bool(ovr.get("skipPlaceholderPools"))
+    mapped_stage_keys: set[str] = set()
+    direct_pool_keys_used: set[str] = set()
 
     created_entities: list[dict[str, Any]] = []
     created_resources: list[dict[str, Any]] = []
@@ -5262,7 +5314,7 @@ def instantiate_circuit_template(
         pkey_slug = re.sub(r"[^a-z0-9-]+", "-", pkey.lower()).strip("-") or "pool"
         pool_id_by_key[pkey] = f"eq-{opp_id}-{pkey_slug}"
 
-    # Instantiate stage nodes (placeholder or mapped existing units)
+    # Instantiate stage nodes (mapped existing unit, custom-named unit, or template placeholder)
     for st in tpl.get("stages") or []:
         if not isinstance(st, dict) or not st.get("key"):
             continue
@@ -5275,59 +5327,91 @@ def instantiate_circuit_template(
         rdom = str(st.get("resourceDomain") or "").strip().lower()
         pname = str(st.get("placeholderName") or f"{title} {skey}").strip()
 
+        raw_slot_cfg = slot_map.get(skey)
+        slot_cfg: dict[str, Any] = raw_slot_cfg if isinstance(raw_slot_cfg, dict) else {}
+        mapped_existing_type = str(slot_cfg.get("existingType") or "").strip().lower()
+        mapped_existing_id = str(slot_cfg.get("existingId") or "").strip()
+        custom_create_name = str(slot_cfg.get("createName") or "").strip()
+        if slot_cfg.get("unitCost") is not None:
+            try:
+                cost_est = max(0.0, float(slot_cfg["unitCost"]))
+            except (TypeError, ValueError):
+                pass
+
+        if mapped_existing_type in ("entity", "resource", "idea", "equivalence_class") and mapped_existing_id:
+            if mapped_existing_type == "entity" and mapped_existing_id not in ent_by_id:
+                raise KeyError(f"slotMappings['{skey}'] entity '{mapped_existing_id}' not found.")
+            if mapped_existing_type == "resource" and mapped_existing_id not in res_by_id:
+                raise KeyError(f"slotMappings['{skey}'] resource '{mapped_existing_id}' not found.")
+            if mapped_existing_type == "idea" and mapped_existing_id not in existing_idea_ids:
+                raise KeyError(f"slotMappings['{skey}'] idea '{mapped_existing_id}' not found.")
+            stage_node_by_key[skey] = (mapped_existing_type, mapped_existing_id)
+            mapped_stage_keys.add(skey)
+            continue
+
         if akind == "entity":
             mapped_eid = str(ent_map.get(skey) or "").strip()
             if mapped_eid:
                 if mapped_eid not in ent_by_id:
                     raise KeyError(f"entityMap['{skey}'] entity '{mapped_eid}' not found.")
                 stage_node_by_key[skey] = ("entity", mapped_eid)
+                mapped_stage_keys.add(skey)
             else:
-                eid = f"ent-tpl-{opp_id}-{skey_slug}"
+                eid = f"ent-tpl-{opp_id}-{skey_slug}" if not custom_create_name else f"ent-{re.sub(r'[^a-z0-9]+', '-', custom_create_name.lower()).strip('-')[:28] or skey_slug}-{uuid.uuid4().hex[:5]}"
                 created_entities.append({
                     "id": eid,
-                    "name": pname,
+                    "name": custom_create_name or pname,
                     "role": role_or_cat or "Supplier",
                     "location": "Remote / Global",
-                    "productOrReq": str(st.get("roleInStage") or pname),
+                    "productOrReq": str(st.get("roleInStage") or custom_create_name or pname),
                     "minUnitPrice": cost_est,
                     "leadTimeDays": lead_days,
                     "status": "Active",
-                    "tags": ["template_placeholder", f"template:{tid}"],
+                    "tags": ([f"template:{tid}"] if custom_create_name else ["template_placeholder", f"template:{tid}"]),
                 })
                 stage_node_by_key[skey] = ("entity", eid)
+                if custom_create_name:
+                    mapped_stage_keys.add(skey)
         elif akind == "resource":
             mapped_rid = str(res_map.get(skey) or "").strip()
             if mapped_rid:
                 if mapped_rid not in res_by_id:
                     raise KeyError(f"resourceMap['{skey}'] resource '{mapped_rid}' not found.")
                 stage_node_by_key[skey] = ("resource", mapped_rid)
+                mapped_stage_keys.add(skey)
             else:
-                rid = f"res-tpl-{opp_id}-{skey_slug}"
+                rid = f"res-tpl-{opp_id}-{skey_slug}" if not custom_create_name else f"res-{re.sub(r'[^a-z0-9]+', '-', custom_create_name.lower()).strip('-')[:28] or skey_slug}-{uuid.uuid4().hex[:5]}"
                 cat = meta_loader.canonicalize_resource_category(role_or_cat or "component", default="component")
                 dom = meta_loader.infer_resource_domain(cat, rdom)
                 created_resources.append({
                     "id": rid,
-                    "name": pname,
+                    "name": custom_create_name or pname,
                     "normalizedKey": f"{cat}::{opp_id}-{skey_slug}",
                     "category": cat,
                     "resourceDomain": dom,
                     "unitCost": cost_est,
                     "isStandalone": True,
-                    "tags": ["template_placeholder", f"template:{tid}"],
+                    "tags": ([f"template:{tid}"] if custom_create_name else ["template_placeholder", f"template:{tid}"]),
                     "notes": str(st.get("roleInStage") or ""),
                 })
                 stage_node_by_key[skey] = ("resource", rid)
+                if custom_create_name:
+                    mapped_stage_keys.add(skey)
         elif akind == "equivalence_class":
             pkey = str(st.get("equivalencePoolKey") or skey).strip()
             eq_id = pool_id_by_key.get(pkey) or f"eq-{opp_id}-{skey_slug}"
             pool_id_by_key.setdefault(pkey, eq_id)
+            direct_pool_keys_used.add(pkey)
             stage_node_by_key[skey] = ("equivalence_class", eq_id)
 
-    # Instantiate equivalence pools & members
+    # Instantiate equivalence pools & members (skip placeholder pool creation when skipPlaceholderPools is set unless directly assigned to an unmapped pool stage)
     for pool in tpl.get("equivalencePools") or []:
         if not isinstance(pool, dict) or not pool.get("key"):
             continue
         pkey = str(pool["key"]).strip()
+        if skip_placeholder_pools and pkey not in direct_pool_keys_used:
+            pool_id_by_key.pop(pkey, None)
+            continue
         pkey_slug = re.sub(r"[^a-z0-9-]+", "-", pkey.lower()).strip("-") or "pool"
         eq_id = pool_id_by_key[pkey]
         dk = str(pool.get("domainKind") or "provider").strip().lower()
@@ -5471,13 +5555,16 @@ def instantiate_circuit_template(
 
     default_econ, _ = _default_econ_and_payback_for_track(track)
     default_flags, default_cell = _default_flags_and_cell_for_track(track)
-    base_bom = max(0.0, round(target_bom - flow_var, 2))
+    raw_bom_mode = str(ovr_econ.get("bomCostMode") or ovr.get("bomCostMode") or "replace").strip().lower()
+    eff_bom_mode = raw_bom_mode if raw_bom_mode in ("replace", "additive") else "replace"
+    base_bom = round(target_bom, 2) if eff_bom_mode == "replace" else max(0.0, round(target_bom - flow_var, 2))
     base_capex = max(0.0, round(target_capex - flow_capex - untracked_res_capex, 2))
     econ_obj = {
         **default_econ,
         **ovr_econ,
         "sellPrice": round(sell_price, 2),
         "landedBom": base_bom,
+        "bomCostMode": eff_bom_mode,
         "outsourcedMfg": float(ovr_econ.get("outsourcedMfg", 0.0)),
         "pkgShip": float(ovr_econ.get("pkgShip", 0.0)),
         "scrapPct": float(ovr_econ.get("scrapPct", 2.0 if not default_flags.get("requiresPhysicalHardwareOps") else 5.0)),

@@ -42,6 +42,7 @@
 
   const VERDICT_META = Object.freeze({
     CLOSED_PROFITABLE: { label: "Closed · Profitable", cssClass: "is-closed-profitable", token: "--verdict-closed-profitable" },
+    INTERNAL_DEMAND_SATISFIED: { label: "Closed · Internal Sub-Idea", cssClass: "is-internal-satisfied", token: "--verdict-internal-satisfied" },
     CLOSED_FRAGILE: { label: "Closed · Fragile", cssClass: "is-closed-fragile", token: "--verdict-closed-fragile" },
     CASH_STALLED: { label: "Cash Stalled", cssClass: "is-cash-stalled", token: "--verdict-cash-stalled" },
     OPEN_NO_SUPPLY: { label: "Open · No Supply", cssClass: "is-open-no-supply", token: "--verdict-open-supply" },
@@ -601,17 +602,34 @@
     for (const ec of eqClasses) {
       if (!ec || !ec.id) continue;
       if (eqIdsReferenced.has(ec.id) || mode === "circuit" || mode === "focus" || mode === "constellation") {
+        const mCnt = (ec.members || []).length;
+        const depIdeas = new Set();
+        const memKeySet = new Set((ec.members || []).map((m) => `${m.memberType}:${m.memberId}`));
+        for (const sa of stageAssignments) {
+          if (!sa || !sa.ideaId) continue;
+          if (sa.equivalenceClassId === ec.id || (sa.assigneeType === "equivalence_class" && sa.assigneeId === ec.id) || memKeySet.has(`${sa.assigneeType}:${sa.assigneeId}`)) {
+            depIdeas.add(sa.ideaId);
+          }
+        }
+        const ph = Engine && typeof Engine.classifySwapPoolHealth === "function"
+          ? Engine.classifySwapPoolHealth(mCnt, depIdeas.size)
+          : (mCnt <= 0
+            ? { status: "empty", label: "Empty Pool", isSpof: false }
+            : (mCnt === 1
+              ? (depIdeas.size >= 1 ? { status: "spof", label: "SPOF", isSpof: true } : { status: "single_unused", label: "Single-Source", isSpof: false })
+              : { status: "redundant", label: "Redundant", isSpof: false }));
         addNode({
           nodeKey: `equivalence_class:${ec.id}`,
           type: "equivalence_class",
           id: ec.id,
           label: ec.name || ec.id,
-          status: (ec.members || []).length <= 1 ? "SPOF" : "Redundant",
+          status: ph.status === "spof" ? "SPOF" : (ph.status === "single_unused" ? "Single-Source" : (ph.status === "empty" ? "Empty" : "Redundant")),
+          poolHealth: ph.status,
           roleGroup: ec.domainKind === "buyer_segment" ? "demand" : "supply",
           roleOrCategory: ec.domainKind || "provider",
           equivalenceClassIds: [ec.id],
-          memberCount: (ec.members || []).length,
-          passesConstraints: (ec.members || []).length > 1
+          memberCount: mCnt,
+          passesConstraints: !ph.isSpof && ph.status !== "single_unused" && ph.status !== "empty"
         });
       }
     }
@@ -825,6 +843,26 @@
         }
       }
       visibleNodes = picked;
+    }
+
+    let hiddenBenchCount = 0;
+    const rawScope = String(/** @type {any} */ (ui).canvasScope || "all").trim().toLowerCase();
+    const effectiveScope = mode === "circuit"
+      ? (rawScope === "active_circuits" || (rawScope === "auto" && visibleNodes.length > 35 && rawEdges.length > 0) ? "active_circuits" : "all")
+      : "all";
+    if (effectiveScope === "active_circuits") {
+      const linkedKeys = new Set();
+      rawEdges.forEach((e) => {
+        if (e.isCircuitFlow || e.isStageEdge || e.relation) {
+          linkedKeys.add(e.sourceKey);
+          linkedKeys.add(e.targetKey);
+        }
+      });
+      const kept = visibleNodes.filter((n) => n.type === "idea" || linkedKeys.has(n.nodeKey));
+      if (kept.length > 0) {
+        hiddenBenchCount = Math.max(0, visibleNodes.length - kept.length);
+        visibleNodes = kept;
+      }
     }
 
     const nodeMap = new Map();
@@ -1191,7 +1229,7 @@
     let stalledCount = 0;
     let openCount = 0;
     Object.values(circuitVerdictByIdea).forEach((ev) => {
-      if (ev.verdict === "CLOSED_PROFITABLE") closedCount += 1;
+      if (ev.verdict === "CLOSED_PROFITABLE" || ev.verdict === "INTERNAL_DEMAND_SATISFIED") closedCount += 1;
       else if (ev.verdict === "CLOSED_FRAGILE") fragileCount += 1;
       else if (ev.verdict === "CASH_STALLED") stalledCount += 1;
       else if (String(ev.verdict || "").startsWith("OPEN_")) openCount += 1;
@@ -1216,7 +1254,9 @@
         stalledCount,
         openCount,
         pinnedCount,
-        explicitFlowCount: explicitFlows.length
+        explicitFlowCount: explicitFlows.length,
+        hiddenBenchCount,
+        effectiveScope
       }
     });
   }
@@ -1296,6 +1336,7 @@
         compoundBg: get("--kg-compound-bg") || get("--cyan-soft"),
         compoundBorder: get("--kg-compound-border") || get("--cyan-border"),
         verdictClosedProfitable: get("--verdict-closed-profitable") || get("--emerald"),
+        verdictInternalSatisfied: get("--verdict-internal-satisfied") || get("--cyan"),
         verdictClosedFragile: get("--verdict-closed-fragile") || get("--amber"),
         verdictCashStalled: get("--verdict-cash-stalled") || get("--crimson"),
         verdictOpenSupply: get("--verdict-open-supply") || get("--crimson"),
@@ -1655,6 +1696,10 @@
       {
         selector: 'node[verdict="CLOSED_PROFITABLE"]',
         style: { "border-color": t.verdictClosedProfitable || emerald, "border-width": 3 }
+      },
+      {
+        selector: 'node[verdict="INTERNAL_DEMAND_SATISFIED"]',
+        style: { "border-color": t.verdictInternalSatisfied || cyan, "border-width": 3 }
       },
       {
         selector: 'node[verdict="CLOSED_FRAGILE"]',

@@ -27,6 +27,7 @@
     clusterBy: "equivalence_class", // "equivalence_class" | "connectedness" | "theme" | "thought" | "track" | "feasibility" | "resource_role" | "capability_need" | "idea_stage" | "reuse_tier"
     focusIdeaId: "",
     nodeFilter: "all",              // "all" | "ideas" | "thoughts" | "ideas_thoughts" | "resources"
+    canvasScope: "auto",            // "auto" | "active_circuits" | "all"
     xAxis: "personal_edge",
     yAxis: "market_pull",
     colorBy: "type",                // "type" | "feasibility" | "confidence" | "interest_fit"
@@ -106,6 +107,7 @@
 
   const CIRCUIT_VERDICT_META = {
     CLOSED_PROFITABLE: { label: "Closed · Profitable", cssClass: "is-closed-profitable" },
+    INTERNAL_DEMAND_SATISFIED: { label: "Closed · Internal Sub-Idea", cssClass: "is-internal-satisfied" },
     CLOSED_FRAGILE: { label: "Closed · Fragile", cssClass: "is-closed-fragile" },
     CASH_STALLED: { label: "Cash Stalled", cssClass: "is-cash-stalled" },
     OPEN_NO_SUPPLY: { label: "Open · No Supply", cssClass: "is-open-no-supply" },
@@ -270,17 +272,53 @@
   function _listAttachableResources(ctx) {
     const state = ctx.state || {};
     const out = [];
-    for (const e of state.entities || []) {
-      if (e?.id) out.push({ key: `entity:${e.id}`, type: "entity", id: e.id, label: `${e.name || e.id} (${e.role || "Entity"})` });
+    for (const e of [...(state.entities || [])].reverse()) {
+      if (e?.id) {
+        out.push({
+          key: `entity:${e.id}`,
+          type: "entity",
+          group: "entity",
+          id: e.id,
+          label: `${e.name || e.id} (${e.role || "Entity"})`,
+          sublabel: [e.role || "Entity", e.location || "", e.corridor || ""].filter(Boolean).join(" · ")
+        });
+      }
     }
-    for (const r of state.resources || []) {
-      if (r?.id) out.push({ key: `resource:${r.id}`, type: "resource", id: r.id, label: `Asset: ${r.name || r.id}` });
+    for (const r of [...(state.resources || [])].reverse()) {
+      if (r?.id) {
+        out.push({
+          key: `resource:${r.id}`,
+          type: "resource",
+          group: "resource",
+          id: r.id,
+          label: `Asset: ${r.name || r.id}`,
+          sublabel: [r.resourceDomain || "asset", r.category || ""].filter(Boolean).join(" · ")
+        });
+      }
     }
-    for (const ec of state.equivalenceClasses || []) {
-      if (ec?.id) out.push({ key: `equivalence_class:${ec.id}`, type: "equivalence_class", id: ec.id, label: `Pool: ${ec.name || ec.id}` });
+    for (const ec of [...(state.equivalenceClasses || [])].reverse()) {
+      if (ec?.id) {
+        out.push({
+          key: `equivalence_class:${ec.id}`,
+          type: "equivalence_class",
+          group: "equivalence_class",
+          id: ec.id,
+          label: `Pool: ${ec.name || ec.id}`,
+          sublabel: `Swap Pool · ${ec.domainKind || "provider"}`
+        });
+      }
     }
-    for (const c of state.candidates || []) {
-      if (c?.id && !_isKilledOpp(c)) out.push({ key: `idea:${c.id}`, type: "idea", id: c.id, label: `Idea: ${c.name || c.id}` });
+    for (const c of [...(state.candidates || [])].reverse()) {
+      if (c?.id && !_isKilledOpp(c)) {
+        out.push({
+          key: `idea:${c.id}`,
+          type: "idea",
+          group: "idea",
+          id: c.id,
+          label: `Idea: ${c.name || c.id}`,
+          sublabel: c.track || "Idea"
+        });
+      }
     }
     return out;
   }
@@ -387,7 +425,9 @@
     if (idEl) idEl.value = th.id;
     if (titleEl) titleEl.textContent = `Promote: ${th.title}`;
     if (prevEl) prevEl.textContent = th.body || th.title;
-    if (capEl) capEl.value = String(defaults.capital);
+    const toDisp = (v) => (ctx && typeof ctx.toDisplayMoney === "function" ? Math.round(ctx.toDisplayMoney(v)) : v);
+    const fromDisp = (v) => (ctx && typeof ctx.fromDisplayMoney === "function" ? ctx.fromDisplayMoney(v) : v);
+    if (capEl) capEl.value = String(toDisp(defaults.capital));
     if (hrsEl) hrsEl.value = String(defaults.hours);
     if (buyerEl) {
       buyerEl.removeAttribute("required");
@@ -411,7 +451,7 @@
       }
       const tid = idEl ? idEl.value : th.id;
       const track = trackEl ? trackEl.value : defaults.track;
-      const capitalRequired = Math.max(0, Number(capEl ? capEl.value : defaults.capital) || 0);
+      const capitalRequired = Math.max(0, fromDisp(Number(capEl ? capEl.value : defaults.capital) || 0));
       const weeklyHours = Math.max(1, Number(hrsEl ? hrsEl.value : defaults.hours) || 10);
       const coreBuyer = buyerEl ? buyerEl.value.trim() : "";
 
@@ -657,12 +697,7 @@
             ${attachableResources.length ? `
               <div class="thought-res-chip-picker mt-8">
                 <span class="mono-dim micro-meta">Attach Resources / Swap Pools / Sub-Ideas (inherited on Promote)</span>
-                <div class="thought-res-chip-list">
-                  ${attachableResources.slice(0, 24).map((r) => {
-                    const active = thoughtUiState.composerResourceKeys.has(r.key);
-                    return `<button type="button" class="thought-res-chip ${active ? "is-selected" : ""}" data-th-composer-res="${_esc(ctx, r.key)}" aria-pressed="${active ? "true" : "false"}">${_esc(ctx, r.label)}</button>`;
-                  }).join("")}
-                </div>
+                <div id="thComposerResPickerHost"></div>
               </div>
             ` : ""}
           </details>
@@ -747,7 +782,7 @@
                 <div class="inline-add-bar mt-8">
                   <select data-th-attach-select="${_esc(ctx, th.id)}" aria-label="Attach resource to thought">
                     <option value="">+ Attach resource / entity / pool…</option>
-                    ${attachableResources.filter((r) => !(th.linkedResourceKeys || []).includes(r.key)).slice(0, 40).map((r) => `
+                    ${attachableResources.filter((r) => !(th.linkedResourceKeys || []).includes(r.key)).map((r) => `
                       <option value="${_esc(ctx, r.key)}">${_esc(ctx, r.label)}</option>
                     `).join("")}
                   </select>
@@ -766,17 +801,47 @@
       thoughtUiState.composerMoreOpen = Boolean(ev.currentTarget.open);
     });
 
-    host.querySelectorAll("[data-th-composer-res]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rk = btn.dataset.thComposerRes;
-        if (!rk) return;
-        if (thoughtUiState.composerResourceKeys.has(rk)) thoughtUiState.composerResourceKeys.delete(rk);
-        else thoughtUiState.composerResourceKeys.add(rk);
-        const isSel = thoughtUiState.composerResourceKeys.has(rk);
-        btn.classList.toggle("is-selected", isSel);
-        btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+    const thPickerHost = document.getElementById("thComposerResPickerHost");
+    const mountPickerFn = ctx?.mountMultiPicker || root.AiboMultiPicker?.mount;
+    if (thPickerHost && typeof mountPickerFn === "function" && attachableResources.length) {
+      const entCnt = attachableResources.filter((r) => r.group === "entity").length;
+      const resCnt = attachableResources.filter((r) => r.group === "resource").length;
+      const poolCnt = attachableResources.filter((r) => r.group === "equivalence_class").length;
+      const ideaCnt = attachableResources.filter((r) => r.group === "idea").length;
+      mountPickerFn(thPickerHost, {
+        items: attachableResources,
+        selectedKeys: thoughtUiState.composerResourceKeys,
+        groups: [
+          { key: "all", label: `All (${attachableResources.length})` },
+          ...(entCnt ? [{ key: "entity", label: `Participants (${entCnt})` }] : []),
+          ...(resCnt ? [{ key: "resource", label: `Assets (${resCnt})` }] : []),
+          ...(poolCnt ? [{ key: "equivalence_class", label: `Pools (${poolCnt})` }] : []),
+          ...(ideaCnt ? [{ key: "idea", label: `Ideas (${ideaCnt})` }] : [])
+        ],
+        searchId: "thResPickerSearch",
+        placeholder: "Search participants, assets, swap pools, or sub-ideas…",
+        emptyText: "No matching resources.",
+        onChange: (keys) => {
+          thoughtUiState.composerResourceKeys = new Set(keys);
+        }
       });
-    });
+    } else if (thPickerHost && attachableResources.length) {
+      thPickerHost.innerHTML = `<div class="thought-res-chip-list">${attachableResources.map((r) => {
+        const active = thoughtUiState.composerResourceKeys.has(r.key);
+        return `<button type="button" class="thought-res-chip ${active ? "is-selected" : ""}" data-th-composer-res="${_esc(ctx, r.key)}" aria-pressed="${active ? "true" : "false"}">${_esc(ctx, r.label)}</button>`;
+      }).join("")}</div>`;
+      thPickerHost.querySelectorAll("[data-th-composer-res]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const rk = btn.dataset.thComposerRes;
+          if (!rk) return;
+          if (thoughtUiState.composerResourceKeys.has(rk)) thoughtUiState.composerResourceKeys.delete(rk);
+          else thoughtUiState.composerResourceKeys.add(rk);
+          const isSel = thoughtUiState.composerResourceKeys.has(rk);
+          btn.classList.toggle("is-selected", isSel);
+          btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+        });
+      });
+    }
 
     document.getElementById("thOpenPatternsBtn")?.addEventListener("click", () => {
       root.VentureAppHooks?.().switchTab("patterns");
@@ -1195,6 +1260,7 @@
         <div class="kg-legend-row">
           <span class="kg-legend-title">Verdicts</span>
           <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-closed-profitable)"></span>Closed · Profitable</span>
+          <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-internal-satisfied)"></span>Closed · Internal Sub-Idea</span>
           <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-closed-fragile)"></span>Closed · Fragile</span>
           <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-cash-stalled)"></span>Cash Stalled / No Supply</span>
           <span class="kg-leg-item"><span class="kg-leg-swatch" style="background:var(--verdict-open-demand)"></span>Open · No Demand</span>
@@ -1288,9 +1354,19 @@
     if (!defaultIdeaId && tgtKey.startsWith("idea:")) defaultIdeaId = tgtKey.slice(5);
     if (!defaultIdeaId) defaultIdeaId = cands[0]?.id || "";
 
-    const curFlowType = editingFlow?.flowType || "material";
+    const _isEquipResourceKey = (nk) => {
+      if (!nk || !String(nk).startsWith("resource:")) return false;
+      const rid = String(nk).slice(9);
+      const rObj = (state.resources || []).find((x) => x && x.id === rid);
+      const cat = String(rObj?.category || "").toLowerCase();
+      return cat === "equipment" || cat === "facility" || cat === "tooling" || cat === "capital_facility";
+    };
+    const isEquipEndpoint = _isEquipResourceKey(srcKey) || _isEquipResourceKey(tgtKey);
+    const curFlowType = editingFlow?.flowType || (isEquipEndpoint ? "capital" : "material");
     const curStage = _normStage(editingFlow?.stage || "build", "build");
-    const curUnitVal = editingFlow ? Number(editingFlow.unitValueUsd || 0) : 0;
+    const curSym = (ctx && ctx.currencySymbol) || "$";
+    const toDispVal = (v) => (ctx && typeof ctx.toDisplayMoney === "function" ? ctx.toDisplayMoney(v) : v);
+    const curUnitVal = editingFlow ? toDispVal(Number(editingFlow.unitValueUsd || 0)) : 0;
     const curLatency = editingFlow ? Number(editingFlow.latencyDays || 0) : 0;
     const curPaymentTerms = editingFlow ? Number(editingFlow.paymentTermsDays ?? editingFlow.payment_terms_days ?? 0) : 0;
     const curDepositPct = editingFlow ? Number(editingFlow.upfrontDepositPct ?? editingFlow.upfront_deposit_pct ?? 0) : 0;
@@ -1336,9 +1412,12 @@
             </select>
           </label>
         </div>
+        <div class="det-guardrail-banner" id="kgWireEquipWarn" ${isEquipEndpoint && curFlowType === "material" ? "" : "hidden"}>
+          <span>${_ico("alert", 12)} Equipment assets are one-time CapEx — use <strong>Capital</strong> flow instead of per-unit Material.</span>
+        </div>
         <div class="kg-wire-popover-grid">
-          <label class="kg-ctrl-select"><span>$/unit</span>
-            <input type="number" id="kgWireUnitValueInput" min="0" step="1" value="${curUnitVal}" />
+          <label class="kg-ctrl-select"><span>${_esc(ctx, curSym)}/unit</span>
+            <input type="number" id="kgWireUnitValueInput" min="0" step="any" value="${curUnitVal}" />
           </label>
           <label class="kg-ctrl-select"><span>Lead Days</span>
             <input type="number" id="kgWireLatencyInput" min="0" step="1" value="${curLatency}" />
@@ -1580,7 +1659,8 @@
       }
       const startMonth = selectedSequence.length < maxConcurrent ? 1 : Math.min(horizonMonths, 1 + Math.floor(selectedSequence.length / maxConcurrent) * 2);
       if (effCapex > availCash && (!reinvestSurplus || startMonth === 1)) {
-        excludedIdeas.push({ ideaId: c.id, ideaTitle: c.name || c.id, reason: "capital_cap", detail: `CapEx $${effCapex} exceeds available capital $${Math.round(availCash)}.` });
+        const fmtC = (v) => (ctx && typeof ctx.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0))}`);
+        excludedIdeas.push({ ideaId: c.id, ideaTitle: c.name || c.id, reason: "capital_cap", detail: `CapEx ${fmtC(effCapex)} exceeds available capital ${fmtC(Math.round(availCash))}.` });
         continue;
       }
       availCash = Math.max(0, availCash - effCapex + (reinvestSurplus ? monthlyNet : 0));
@@ -1914,7 +1994,7 @@
                 ${ideaSAs.map((sa) => `<option value="${_esc(ctx, sa.id)}">${_esc(ctx, _normStage(sa.stage, "build"))} · ${_esc(ctx, _resolveResourceKeyLabel(ctx, `${sa.assigneeType}:${sa.assigneeId}`))}</option>`).join("")}
               </select>
               <div class="kg-wire-popover-grid">
-                <input type="number" id="kgDrawerActualCost" min="0" step="0.01" placeholder="Actual $/u" aria-label="Actual unit cost" />
+                <input type="number" id="kgDrawerActualCost" min="0" step="0.01" placeholder="Actual ${_esc(ctx, (ctx && ctx.currencySymbol) || "$")}/u" aria-label="Actual unit cost" />
                 <input type="number" id="kgDrawerActualLead" min="0" step="0.1" placeholder="Lead days" aria-label="Actual lead days" />
               </div>
               <input type="text" id="kgDrawerActualNote" placeholder="Vendor RFQ / quote note…" aria-label="Quote source note" />
@@ -2050,7 +2130,7 @@
               <div class="chip-grid">
                 <span class="kg-flow-pill is-${_esc(ctx, cf.flowType || "material")}">${isOut ? "Out" : "In"} · ${_esc(ctx, _humanizeLabel(cf.flowType || "material"))}</span>
                 <span class="mono-dim">${_esc(ctx, _normStage(cf.stage, "build"))}</span>
-                ${Number(cf.unitValueUsd || 0) > 0 ? `<span class="mono-dim">$${Number(cf.unitValueUsd)}/u</span>` : ""}
+                ${Number(cf.unitValueUsd || 0) > 0 ? `<span class="mono-dim">${_esc(ctx, ctx.formatCurrency ? ctx.formatCurrency(cf.unitValueUsd) : `$${Number(cf.unitValueUsd)}`)}/u</span>` : ""}
                 ${Number(cf.latencyDays || 0) > 0 ? `<span class="mono-dim">${Number(cf.latencyDays)}d</span>` : ""}
                 ${Number(cf.paymentTermsDays || 0) > 0 ? `<span class="mono-dim">Net-${Number(cf.paymentTermsDays)}d</span>` : ""}
                 ${Number(cf.upfrontDepositPct || 0) > 0 ? `<span class="mono-dim">${Number(cf.upfrontDepositPct)}% dep</span>` : ""}
@@ -2245,6 +2325,7 @@
       focusIdeaId: patternUiState.focusIdeaId || "",
       clusterBy: patternUiState.clusterBy || "equivalence_class",
       nodeFilter: patternUiState.nodeFilter || "all",
+      canvasScope: patternUiState.canvasScope || "auto",
       xAxis: patternUiState.xAxis || "personal_edge",
       yAxis: patternUiState.yAxis || "market_pull",
       colorBy: patternUiState.colorBy || "type",
@@ -2412,7 +2493,16 @@
           `}
 
           <div class="kg-ctrl-group">
+            ${model.mode === "circuit" ? `
+              <label class="kg-ctrl-select"><span>Scope</span>
+                <select id="kgScopeSelect" aria-label="Canvas scope filter">
+                  <option value="active_circuits" ${(model.metrics?.effectiveScope || patternUiState.canvasScope) === "active_circuits" ? "selected" : ""}>Active Circuits${model.metrics?.hiddenBenchCount ? ` (-${model.metrics.hiddenBenchCount} bench)` : ""}</option>
+                  <option value="all" ${(model.metrics?.effectiveScope || patternUiState.canvasScope) === "all" ? "selected" : ""}>All Nodes</option>
+                </select>
+              </label>
+            ` : ""}
             <input type="search" id="kgSearchInput" class="kg-hud-search" placeholder="Find node…" aria-label="Highlight node in graph" />
+            <button type="button" class="btn btn-sm btn-ghost mono" id="kgDeriveNodesBtn" title="Search and select nodes to derive a new composed idea circuit">${_ico("layers", 13)} Derive from Nodes</button>
             <details class="kg-options-popover" id="kgOptionsPopover"${patternUiState.optionsOpen ? " open" : ""}>
               <summary class="btn btn-sm btn-ghost mono">${_ico("sliders", 13)} Graph Options</summary>
               <div class="kg-options-panel">
@@ -2480,6 +2570,12 @@
                 <span class="kg-focus-pnl-stat">Margin <strong>${focusEval.impliedGrossMarginPct}%</strong></span>
                 <span class="kg-focus-pnl-stat">Break-Even <strong>${focusEval.impliedBreakEvenUnitsMo ?? "—"} u/mo</strong></span>
                 <span class="kg-focus-pnl-stat">Lead <strong>${focusEval.circuitLeadTimeDays}d</strong></span>
+                ${focusEval.demandSatisfaction === "internal_enabler" && (focusEval.downstreamConsumerIds || []).length
+                  ? `<span class="mono-tag tag-cyan">Feeds ${(focusEval.downstreamConsumerIds || []).length} Downstream Idea(s)</span>`
+                  : ""}
+                ${focusEval.bomDoubleCountWarning?.detected
+                  ? `<span class="mono-tag tag-amber" title="${_esc(ctx, focusEval.bomDoubleCountWarning.message || "")}">Check BOM Mode</span>`
+                  : ""}
                 ${((focusDefects.missingHops || []).length + (focusDefects.spofFuses || []).length + (focusDefects.highResistanceHops || []).length) > 0
                   ? `<span class="mono-tag tag-amber">${(focusDefects.missingHops || []).length + (focusDefects.spofFuses || []).length + (focusDefects.highResistanceHops || []).length} Defects</span>`
                   : `<span class="mono-tag tag-emerald">0 Defects</span>`}
@@ -3030,8 +3126,9 @@
         const rawCost = String(document.getElementById("kgDrawerActualCost")?.value ?? "").trim();
         const rawLead = String(document.getElementById("kgDrawerActualLead")?.value ?? "").trim();
         const rawNote = String(document.getElementById("kgDrawerActualNote")?.value ?? "").trim();
+        const fromDispCost = (v) => (ctx && typeof ctx.fromDisplayMoney === "function" ? ctx.fromDisplayMoney(v) : v);
         const payload = {
-          ...(rawCost !== "" ? { actualUnitCost: Math.max(0, Number(rawCost)) } : {}),
+          ...(rawCost !== "" ? { actualUnitCost: Math.max(0, fromDispCost(Number(rawCost))) } : {}),
           ...(rawLead !== "" ? { actualLeadDays: Math.max(0, Number(rawLead)) } : {}),
           ...(rawNote !== "" ? { actualSourceNote: rawNote } : {})
         };
@@ -3189,6 +3286,28 @@
       document.getElementById("kgWireCancelBtn")?.addEventListener("click", closeWirePopover);
       document.getElementById("kgWireCancelFooterBtn")?.addEventListener("click", closeWirePopover);
 
+      const syncWireEquipGuardrail = (autoSwitch = false) => {
+        const sVal = document.getElementById("kgWireSourceSelect")?.value || "";
+        const tVal = document.getElementById("kgWireTargetSelect")?.value || "";
+        const ftSel = document.getElementById("kgWireFlowTypeSelect");
+        const cadSel = document.getElementById("kgWireCadenceSelect");
+        const warnEl = document.getElementById("kgWireEquipWarn");
+        const isEq = [sVal, tVal].some((k) => {
+          if (!k.startsWith("resource:")) return false;
+          const rObj = (state.resources || []).find((x) => x && x.id === k.slice(9));
+          const cat = String(rObj?.category || "").toLowerCase();
+          return cat === "equipment" || cat === "facility" || cat === "tooling" || cat === "capital_facility";
+        });
+        if (autoSwitch && isEq && ftSel && ftSel.value === "material") {
+          ftSel.value = "capital";
+          if (cadSel) cadSel.value = "one_time";
+        }
+        if (warnEl) warnEl.hidden = !(isEq && ftSel && ftSel.value === "material");
+      };
+      document.getElementById("kgWireSourceSelect")?.addEventListener("change", () => syncWireEquipGuardrail(true));
+      document.getElementById("kgWireTargetSelect")?.addEventListener("change", () => syncWireEquipGuardrail(true));
+      document.getElementById("kgWireFlowTypeSelect")?.addEventListener("change", () => syncWireEquipGuardrail(false));
+
       wireEl?.querySelector("#kgWireFlowForm")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const flowId = document.getElementById("kgWireFlowId")?.value.trim() || "";
@@ -3197,7 +3316,8 @@
         const ideaId = document.getElementById("kgWireIdeaContextSelect")?.value || "";
         const flowType = document.getElementById("kgWireFlowTypeSelect")?.value || "material";
         const stage = _normStage(document.getElementById("kgWireStageSelect")?.value || "build", "build");
-        const unitValueUsd = Math.max(0, Number(document.getElementById("kgWireUnitValueInput")?.value || 0) || 0);
+        const rawUnitDisp = Math.max(0, Number(document.getElementById("kgWireUnitValueInput")?.value || 0) || 0);
+        const unitValueUsd = ctx && typeof ctx.fromDisplayMoney === "function" ? ctx.fromDisplayMoney(rawUnitDisp) : rawUnitDisp;
         const latencyDays = Math.max(0, Number(document.getElementById("kgWireLatencyInput")?.value || 0) || 0);
         const paymentTermsDays = Math.max(0, Math.min(365, Math.round(Number(document.getElementById("kgWirePaymentTermsInput")?.value || 0) || 0)));
         const upfrontDepositPct = Math.max(0, Math.min(100, Number(document.getElementById("kgWireDepositPctInput")?.value || 0) || 0));
@@ -3614,23 +3734,15 @@
     };
     bindSeqPlannerEvents();
 
+    document.getElementById("kgDeriveNodesBtn")?.addEventListener("click", () => {
+      openDeriveNodesModal(ctx, callbacks);
+    });
+
     document.getElementById("kgFromTemplateBtn")?.addEventListener("click", async () => {
       const sel = document.getElementById("kgFromTemplateSelect");
       const tplId = sel?.value || STARTER_CIRCUIT_TEMPLATES[0].id;
       if (!tplId) return;
-      if (typeof ctx.instantiateCircuitTemplate === "function") {
-        const out = await ctx.instantiateCircuitTemplate(tplId);
-        const newId = out?.idea?.id || out?.ideaId;
-        if (newId) {
-          patternUiState.layoutMode = "focus";
-          patternUiState.focusIdeaId = newId;
-          const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
-          const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
-          renderPatternsView(freshCtx, freshCbs);
-        }
-      } else {
-        root.VentureToast?.("Template instantiation requires server wiring.", "warn");
-      }
+      await openTemplateInstantiateModal(ctx, tplId, callbacks);
     });
 
     if (patternUiState.circuitTemplatesCache === null && typeof ctx.listCircuitTemplates === "function") {
@@ -3662,6 +3774,10 @@
       });
     });
 
+    document.getElementById("kgScopeSelect")?.addEventListener("change", (ev) => {
+      patternUiState.canvasScope = ev.target.value === "active_circuits" ? "active_circuits" : "all";
+      renderPatternsView(ctx, callbacks);
+    });
     document.getElementById("kgNodeFilterSelect")?.addEventListener("change", (ev) => {
       patternUiState.nodeFilter = ev.target.value;
       renderPatternsView(ctx, callbacks);
@@ -3738,6 +3854,261 @@
         }
       });
     });
+  }
+
+  async function openTemplateInstantiateModal(ctx, tplId, callbacks) {
+    const dlg = document.getElementById("templateInstantiateDialog");
+    const form = document.getElementById("templateInstantiateForm");
+    if (!dlg || !form) {
+      if (typeof ctx.instantiateCircuitTemplate === "function") {
+        const out = await ctx.instantiateCircuitTemplate(tplId);
+        const newId = out?.idea?.id || out?.ideaId;
+        if (newId) {
+          patternUiState.layoutMode = "focus";
+          patternUiState.focusIdeaId = newId;
+          const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+          const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+          renderPatternsView(freshCtx, freshCbs);
+        }
+      }
+      return;
+    }
+
+    let templates = Array.isArray(patternUiState.circuitTemplatesCache) && patternUiState.circuitTemplatesCache.length
+      ? patternUiState.circuitTemplatesCache
+      : (Array.isArray(ctx?.meta?.circuitTemplates?.templates) ? ctx.meta.circuitTemplates.templates : []);
+    if (!templates.some((t) => t.id === tplId && Array.isArray(t.stages)) && typeof ctx.listCircuitTemplates === "function") {
+      try {
+        const res = await ctx.listCircuitTemplates();
+        const loaded = Array.isArray(res?.templates) ? res.templates : (Array.isArray(res) ? res : []);
+        if (loaded.length) {
+          patternUiState.circuitTemplatesCache = loaded;
+          templates = loaded;
+        }
+      } catch (_) {}
+    }
+    const tpl = templates.find((t) => t.id === tplId)
+      || STARTER_CIRCUIT_TEMPLATES.find((t) => t.id === tplId)
+      || { id: tplId, title: tplId, track: "SaaS & Workflow", defaults: {}, stages: [] };
+
+    const defs = tpl.defaults || {};
+    const toDisp = (v) => (ctx && typeof ctx.toDisplayMoney === "function" ? Math.round(ctx.toDisplayMoney(v)) : Math.round(Number(v || 0)));
+    const fromDisp = (v) => (ctx && typeof ctx.fromDisplayMoney === "function" ? ctx.fromDisplayMoney(v) : Number(v || 0));
+
+    document.getElementById("templateInstantiateTitle").textContent = `Configure Circuit · ${tpl.title || tpl.id}`;
+    document.getElementById("tplTemplateId").value = tpl.id;
+    const sumEl = document.getElementById("tplSummarySub");
+    if (sumEl) {
+      sumEl.textContent = tpl.description
+        ? `${tpl.description} Map any stage below to an existing workspace unit to avoid creating placeholder entities.`
+        : "Name your venture and map each template stage to an existing workspace unit — or create a custom named unit.";
+    }
+    const titleIn = document.getElementById("tplIdeaTitle");
+    if (titleIn) titleIn.value = tpl.title || "";
+    const trackSel = document.getElementById("tplIdeaTrack");
+    if (trackSel) {
+      const targetTrack = tpl.track || "SaaS & Workflow";
+      if (!Array.from(trackSel.options).some((o) => o.value === targetTrack)) {
+        trackSel.insertAdjacentHTML("beforeend", `<option value="${_esc(ctx, targetTrack)}">${_esc(ctx, targetTrack)}</option>`);
+      }
+      trackSel.value = targetTrack;
+    }
+    const sellIn = document.getElementById("tplSellPrice");
+    if (sellIn) sellIn.value = String(toDisp(defs.sellPrice ?? 500));
+    const capexIn = document.getElementById("tplCapex");
+    if (capexIn) capexIn.value = String(toDisp(defs.capex ?? 1200));
+    const unitsIn = document.getElementById("tplTargetUnits");
+    if (unitsIn) unitsIn.value = String(Math.max(1, Math.round(Number(defs.targetMonthlyUnits ?? 10))));
+    const hrsIn = document.getElementById("tplWeeklyHours");
+    if (hrsIn) hrsIn.value = String(Math.max(1, Math.round(Number(defs.requiredWeeklyHours ?? 12))));
+    const bomSel = document.getElementById("tplBomMode");
+    if (bomSel) bomSel.value = "replace";
+    const skipChk = document.getElementById("tplSkipPlaceholderPools");
+    if (skipChk) skipChk.checked = true;
+
+    const state = ctx.state || {};
+    const ents = [...(state.entities || [])].reverse();
+    const resList = [...(state.resources || [])].filter((r) => r.isStandalone).reverse();
+    const ideas = [...(state.candidates || [])].filter((c) => !_isKilledOpp(c)).reverse();
+    const slotListHost = document.getElementById("tplSlotMappingsList");
+    const stages = Array.isArray(tpl.stages) ? tpl.stages : [];
+    if (slotListHost) {
+      if (!stages.length) {
+        slotListHost.innerHTML = `<div class="mono-dim micro-meta">This template has no configurable stage slots.</div>`;
+      } else {
+        slotListHost.innerHTML = stages.map((st) => {
+          const skey = String(st.key || st.stage || "");
+          const stLabel = _humanizeLabel(st.stage || skey);
+          const roleHint = st.roleInStage || st.placeholderName || skey;
+          const defName = st.placeholderName || roleHint;
+          return `
+            <div class="tpl-slot-row" data-tpl-slot-row="${_esc(ctx, skey)}">
+              <div class="tpl-slot-head">
+                <span class="mono-tag tag-cyan">S${st.sequenceStep || 1} · ${_esc(ctx, stLabel)}</span>
+                <strong>${_esc(ctx, roleHint)}</strong>
+                <span class="mono-dim micro-meta">${_esc(ctx, st.roleOrCategory || st.assigneeKind || "entity")}</span>
+              </div>
+              <div class="tpl-slot-controls">
+                <select data-tpl-slot-select="${_esc(ctx, skey)}" aria-label="Map stage ${_esc(ctx, stLabel)}">
+                  <option value="__create__" selected>+ Create new named unit…</option>
+                  ${ents.length ? `<optgroup label="Existing Participants (${ents.length})">${ents.map((e) => `<option value="entity:${_esc(ctx, e.id)}">${_esc(ctx, `${e.name} (${e.role || "Entity"})`)}</option>`).join("")}</optgroup>` : ""}
+                  ${resList.length ? `<optgroup label="Existing Assets (${resList.length})">${resList.map((r) => `<option value="resource:${_esc(ctx, r.id)}">${_esc(ctx, `Asset: ${r.name}`)}</option>`).join("")}</optgroup>` : ""}
+                  ${ideas.length ? `<optgroup label="Active Sub-Ideas (${ideas.length})">${ideas.map((c) => `<option value="idea:${_esc(ctx, c.id)}">${_esc(ctx, `Sub-Idea: ${c.name}`)}</option>`).join("")}</optgroup>` : ""}
+                </select>
+                <input type="text" data-tpl-slot-name="${_esc(ctx, skey)}" value="${_esc(ctx, defName)}" placeholder="Custom unit name…" aria-label="Custom unit name for ${_esc(ctx, stLabel)}" />
+              </div>
+            </div>
+          `;
+        }).join("");
+        slotListHost.querySelectorAll("[data-tpl-slot-select]").forEach((selEl) => {
+          const skey = selEl.dataset.tplSlotSelect;
+          const nameIn = slotListHost.querySelector(`[data-tpl-slot-name="${skey}"]`);
+          const syncVis = () => {
+            const isCreate = selEl.value === "__create__";
+            if (nameIn) {
+              nameIn.disabled = !isCreate;
+              nameIn.hidden = !isCreate;
+            }
+          };
+          selEl.addEventListener("change", syncVis);
+          syncVis();
+        });
+      }
+    }
+
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const customTitle = String(titleIn?.value || tpl.title || "").trim();
+      const track = String(trackSel?.value || tpl.track || "SaaS & Workflow");
+      const sellPrice = Math.max(1, fromDisp(Number(sellIn?.value || 0)));
+      const capex = Math.max(0, fromDisp(Number(capexIn?.value || 0)));
+      const targetMonthlyUnits = Math.max(1, Math.round(Number(unitsIn?.value || 10)));
+      const requiredWeeklyHours = Math.max(1, Math.round(Number(hrsIn?.value || 12)));
+      const bomCostMode = bomSel?.value === "additive" ? "additive" : "replace";
+      const skipPlaceholderPools = Boolean(skipChk?.checked);
+
+      const slotMappings = {};
+      if (slotListHost) {
+        slotListHost.querySelectorAll("[data-tpl-slot-row]").forEach((row) => {
+          const skey = row.dataset.tplSlotRow;
+          if (!skey) return;
+          const selEl = row.querySelector(`[data-tpl-slot-select="${skey}"]`);
+          const nameEl = row.querySelector(`[data-tpl-slot-name="${skey}"]`);
+          const val = String(selEl?.value || "__create__");
+          if (val === "__create__") {
+            const cname = String(nameEl?.value || "").trim();
+            if (cname) slotMappings[skey] = { createName: cname };
+          } else if (val.includes(":")) {
+            const [existingType, ...rest] = val.split(":");
+            const existingId = rest.join(":");
+            if (existingType && existingId) {
+              slotMappings[skey] = { existingType, existingId };
+            }
+          }
+        });
+      }
+
+      if (typeof ctx.instantiateCircuitTemplate !== "function") {
+        root.VentureToast?.("Template instantiation requires server wiring.", "warn");
+        return;
+      }
+      const out = await ctx.instantiateCircuitTemplate({
+        templateId: tpl.id,
+        customTitle,
+        overrides: {
+          track,
+          requiredWeeklyHours,
+          econ: { sellPrice, capex, targetMonthlyUnits, bomCostMode },
+          slotMappings,
+          skipPlaceholderPools
+        }
+      });
+      const newId = out?.idea?.id || out?.ideaId;
+      if (newId) {
+        dlg.close("save");
+        patternUiState.layoutMode = "focus";
+        patternUiState.focusIdeaId = newId;
+        const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+        const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+        renderPatternsView(freshCtx, freshCbs);
+      }
+    };
+
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function openDeriveNodesModal(ctx, callbacks) {
+    const dlg = document.getElementById("deriveNodesDialog");
+    const form = document.getElementById("deriveNodesForm");
+    if (!dlg || !form) return;
+    form.reset();
+
+    const pickerHost = document.getElementById("deriveNodesPickerHost");
+    const attachable = _listAttachableResources(ctx);
+    const preselected = (patternUiState.selectedNodeKeys || []).filter((k) => attachable.some((a) => a.key === k));
+    const mountPickerFn = ctx?.mountMultiPicker || root.AiboMultiPicker?.mount;
+    let pickerApi = null;
+    if (pickerHost && typeof mountPickerFn === "function") {
+      const entCnt = attachable.filter((r) => r.group === "entity").length;
+      const resCnt = attachable.filter((r) => r.group === "resource").length;
+      const poolCnt = attachable.filter((r) => r.group === "equivalence_class").length;
+      const ideaCnt = attachable.filter((r) => r.group === "idea").length;
+      pickerApi = mountPickerFn(pickerHost, {
+        items: attachable,
+        selectedKeys: preselected,
+        groups: [
+          { key: "all", label: `All (${attachable.length})` },
+          ...(ideaCnt ? [{ key: "idea", label: `Sub-Ideas (${ideaCnt})` }] : []),
+          ...(entCnt ? [{ key: "entity", label: `Participants (${entCnt})` }] : []),
+          ...(resCnt ? [{ key: "resource", label: `Assets (${resCnt})` }] : []),
+          ...(poolCnt ? [{ key: "equivalence_class", label: `Pools (${poolCnt})` }] : [])
+        ],
+        inputName: "deriveNodeKey",
+        searchId: "deriveNodesSearchInput",
+        placeholder: "Search participants, assets, pools, sub-ideas…",
+        emptyText: "No workspace nodes match your search."
+      });
+    }
+
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const nodeKeys = pickerApi
+        ? pickerApi.getSelectedKeys()
+        : Array.from(form.querySelectorAll('input[name="deriveNodeKey"]:checked')).map((el) => el.value);
+      if (!nodeKeys.length) {
+        root.VentureToast?.("Select at least 1 workspace node to compose.", "warn");
+        return;
+      }
+      const title = String(document.getElementById("deriveTitleInput")?.value || "").trim();
+      const track = String(document.getElementById("deriveTrackSelect")?.value || "Hybrid HW/SW System");
+      const targetBuyer = String(document.getElementById("deriveBuyerInput")?.value || "").trim();
+      const stage = String(document.getElementById("deriveStageSelect")?.value || "build");
+      if (typeof ctx.deriveIdeaFromNodes !== "function") {
+        root.VentureToast?.("Circuit idea derivation requires server wiring.", "warn");
+        return;
+      }
+      const out = await ctx.deriveIdeaFromNodes({ nodeKeys, title, track, targetBuyer, stage });
+      const newId = out?.idea?.id || out?.ideaId;
+      if (newId) {
+        dlg.close("save");
+        patternUiState.layoutMode = "focus";
+        patternUiState.focusIdeaId = newId;
+        patternUiState.selectedNodeKeys = [];
+        const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+        const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+        renderPatternsView(freshCtx, freshCbs);
+      }
+    };
+
+    if (!dlg.open) dlg.showModal();
   }
 
   function setFocusIdea(ideaId) {

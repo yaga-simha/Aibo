@@ -226,6 +226,9 @@
   --verdict-closed-profitable: light-dark(var(--emerald-light), var(--emerald-dark));
   --verdict-closed-profitable-soft: light-dark(var(--emerald-soft-light), var(--emerald-soft-dark));
   --verdict-closed-profitable-border: light-dark(var(--emerald-border-light), var(--emerald-border-dark));
+  --verdict-internal-satisfied: light-dark(var(--cyan-light), var(--cyan-dark));
+  --verdict-internal-satisfied-soft: light-dark(var(--cyan-soft-light), var(--cyan-soft-dark));
+  --verdict-internal-satisfied-border: light-dark(var(--cyan-border-light), var(--cyan-border-dark));
   --verdict-closed-fragile: light-dark(var(--amber-light), var(--amber-dark));
   --verdict-closed-fragile-soft: light-dark(var(--amber-soft-light), var(--amber-soft-dark));
   --verdict-closed-fragile-border: light-dark(var(--amber-border-light), var(--amber-border-dark));

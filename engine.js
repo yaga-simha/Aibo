@@ -3512,6 +3512,115 @@
       }
     }
 
+    const directDemandIds = new Set();
+    for (const cid of nonKilledIds) {
+      const cObj = candById.get(cid);
+      let hasDirDem = false;
+      for (const sa of sasByIdea.get(cid) || []) {
+        const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+        const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+        if (atype === "entity" && aid) {
+          const ent = entitiesById.get(aid);
+          if (ent) {
+            const r = String(ent.role || "").trim();
+            if (DEMAND_ENTITY_ROLES.has(r) || classifyEntityRoleGroup(r) === "demand") {
+              hasDirDem = true;
+              break;
+            }
+          }
+        } else if (atype === "equivalence_class" && aid) {
+          const ec = eqById.get(aid);
+          const dk = String(ec?.domainKind || ec?.domain_kind || "").trim().toLowerCase();
+          if (DEMAND_EQ_DOMAINS.has(dk)) {
+            hasDirDem = true;
+            break;
+          }
+          for (const mem of eqMembersById.get(aid) || []) {
+            if (mem.memberType === "entity") {
+              const me = entitiesById.get(mem.memberId);
+              if (me) {
+                const mr = String(me.role || "").trim();
+                if (DEMAND_ENTITY_ROLES.has(mr) || classifyEntityRoleGroup(mr) === "demand") {
+                  hasDirDem = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (hasDirDem) break;
+        }
+      }
+      if (!hasDirDem) {
+        for (const cf of flowsByIdea.get(cid) || []) {
+          const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+          if (ft === "revenue") {
+            hasDirDem = true;
+            break;
+          }
+          const pairs = [
+            [cf.fromNodeType || cf.from_node_type, cf.fromNodeId || cf.from_node_id],
+            [cf.toNodeType || cf.to_node_type, cf.toNodeId || cf.to_node_id]
+          ];
+          for (const [ntRaw, niRaw] of pairs) {
+            const nt = String(ntRaw || "").trim().toLowerCase();
+            const ni = String(niRaw || "").trim();
+            if (nt === "entity" && ni) {
+              const ent = entitiesById.get(ni);
+              if (ent) {
+                const r = String(ent.role || "").trim();
+                if (DEMAND_ENTITY_ROLES.has(r) || classifyEntityRoleGroup(r) === "demand") {
+                  hasDirDem = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (hasDirDem) break;
+        }
+      }
+      if (!hasDirDem && !(sasByIdea.get(cid) || []).length) {
+        for (const lk of Array.isArray(cObj?.linkedEntities) ? cObj.linkedEntities : []) {
+          if (lk && typeof lk === "object" && lk.entityId) {
+            const eid = String(lk.entityId).trim();
+            const ent = entitiesById.get(eid);
+            const rel = String(lk.relation || "").trim().toLowerCase();
+            if (ent) {
+              const r = String(ent.role || "").trim();
+              if (DEMAND_ENTITY_ROLES.has(r) || classifyEntityRoleGroup(r) === "demand") {
+                hasDirDem = true;
+                break;
+              }
+            } else if (["buyer", "customer", "client", "integrator"].includes(rel)) {
+              hasDirDem = true;
+              break;
+            }
+          }
+        }
+      }
+      if (hasDirDem) directDemandIds.add(cid);
+    }
+
+    const downstreamConsumersBySub = new Map();
+    for (const sid of nonKilledIds) {
+      if (!parentsBySub.has(sid)) continue;
+      const seenUp = new Set([sid]);
+      const queueUp = Array.from(parentsBySub.get(sid) || []).sort(_cmpStr);
+      const consumers = new Set();
+      let qi = 0;
+      while (qi < queueUp.length) {
+        const curP = queueUp[qi++];
+        if (seenUp.has(curP) || !nonKilledIds.has(curP)) continue;
+        seenUp.add(curP);
+        if (directDemandIds.has(curP)) consumers.add(curP);
+        for (const nxtP of Array.from(parentsBySub.get(curP) || []).sort(_cmpStr)) {
+          if (!seenUp.has(nxtP)) queueUp.push(nxtP);
+        }
+      }
+      if (consumers.size > 0) {
+        downstreamConsumersBySub.set(sid, Array.from(consumers).sort(_cmpStr));
+      }
+    }
+
     return {
       profile,
       selfGraph: sg,
@@ -3525,8 +3634,19 @@
       flowsByIdea,
       nonKilledIds,
       resourceUsageCount,
-      parentsBySub
+      parentsBySub,
+      directDemandIds,
+      downstreamConsumersBySub
     };
+  }
+
+  function classifySwapPoolHealth(memberCount, dependentIdeaCount) {
+    const m = Math.max(0, Math.round(Number(memberCount || 0)));
+    const d = Math.max(0, Math.round(Number(dependentIdeaCount || 0)));
+    if (m === 0) return { poolHealth: "empty", label: "Empty Pool", isSpof: false, tone: "slate" };
+    if (m <= 1 && d >= 1) return { poolHealth: "spof", label: "SPOF Risk", isSpof: true, tone: "crimson" };
+    if (m <= 1) return { poolHealth: "single_unused", label: "Single-Source (0 Ideas)", isSpof: false, tone: "amber" };
+    return { poolHealth: "redundant", label: "Redundant", isSpof: false, tone: "emerald" };
   }
 
   function evaluateIdeaCircuit(idea, context, _opts = null) {
@@ -3543,6 +3663,7 @@
     const flowsByIdea = shared.flowsByIdea;
     const resourceUsageCount = shared.resourceUsageCount;
     const parentsBySub = shared.parentsBySub;
+    const downstreamConsumersBySub = shared.downstreamConsumersBySub || new Map();
 
     let ideaObj;
     if (typeof idea === "string") {
@@ -3622,7 +3743,12 @@
         subIdeaIds: [],
         hasExplicitFlows: false,
         flowCount: 0,
-        stageAssignmentCount: 0
+        stageAssignmentCount: 0,
+        demandSatisfaction: "none",
+        downstreamConsumerIds: [],
+        bomCostMode: "replace",
+        bomDoubleCountWarning: null,
+        equipmentPerUnitFlows: []
       };
     }
 
@@ -3895,13 +4021,56 @@
     }
     const amortizedCapexSavings = pyRound(savings);
 
+    const equipPerUnitFlows = [];
+    const equipFlowIds = new Set();
+    for (const cf of explicitFlows) {
+      const cfId = String(cf.id || "");
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      const uval = Math.max(0, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
+      if (!SUPPLY_FLOW_TYPES.has(ft) || uval <= 0) continue;
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      const resId = fnt === "resource" ? fni : (tnt === "resource" ? tni : "");
+      if (!resId) continue;
+      const resObj = resourcesById.get(resId);
+      if (!resObj) continue;
+      const resCat = canonicalizeResourceCategory(resObj.category, "component");
+      if (CAPEX_RESOURCE_CATEGORIES.has(resCat)) {
+        equipFlowIds.add(cfId);
+        equipPerUnitFlows.push({
+          flowId: cfId,
+          resourceId: resId,
+          resourceName: String(resObj.name || resId),
+          flowType: ft,
+          unitValueUsd: Number.isInteger(uval) ? Math.trunc(uval) : uval
+        });
+      }
+    }
+
+    const countedCapexResKeys = new Set(matchedResKeys);
+    for (const row of untrackedCapexSas) {
+      if (row.rk) countedCapexResKeys.add(row.rk);
+    }
+
     let flowCapex = 0;
     for (const cf of explicitFlows) {
+      const cfId = String(cf.id || "");
       const ft = String(cf.flowType || cf.flow_type || "").trim().toLowerCase();
-      if (ft === "capital") {
-        const uv = cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd;
-        flowCapex += Math.max(0, Number(uv || 0));
+      if (ft !== "capital" && !equipFlowIds.has(cfId)) continue;
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      const resId = fnt === "resource" ? fni : (tnt === "resource" ? tni : "");
+      if (resId) {
+        const rk = canonResKeyFromId(resId);
+        if (rk && countedCapexResKeys.has(rk)) continue;
+        if (rk) countedCapexResKeys.add(rk);
       }
+      const uv = cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd;
+      flowCapex += Math.max(0, Number(uv || 0));
     }
     let subCapex = 0;
     for (const subId of composedSubIds) {
@@ -3914,14 +4083,21 @@
     const circuitCapex = Math.max(0, pyRound(baseCapex - amortizedCapexSavings + flowCapex + subCapex));
 
     const baseBom = bd.recurringPerUnit.isItemized ? Number(bd.recurringPerUnit.itemizedBomTotal) : effBaselineBom;
-    let flowVar = 0;
+    const rawBomMode = String(econ.bomCostMode || econ.bom_cost_mode || "").trim().toLowerCase();
+    const effBomMode = (rawBomMode === "replace" || rawBomMode === "additive") ? rawBomMode : "replace";
+    let nonSubFlowVar = 0;
+    let subFlowVar = 0;
     const pricedSubIds = new Set();
     for (const cf of explicitFlows) {
+      const cfId = String(cf.id || "");
       const ft = String(cf.flowType || cf.flow_type || "").trim().toLowerCase();
-      const uv = Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0);
-      if (SUPPLY_FLOW_TYPES.has(ft)) flowVar += Math.max(0, uv);
+      const uv = Math.max(0, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
       const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
       const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      if (SUPPLY_FLOW_TYPES.has(ft) && !equipFlowIds.has(cfId)) {
+        if (fnt === "idea") subFlowVar += uv;
+        else nonSubFlowVar += uv;
+      }
       if (fnt === "idea" && uv > 0 && fni) pricedSubIds.add(fni);
     }
 
@@ -3940,9 +4116,21 @@
       }
     }
 
-    const circuitDirectBom = pyRound(baseBom + flowVar + subVar);
-    const circuitDirect = baseBom + flowVar + subVar + econMfg + econPkg;
+    const effBaseBomForCircuit = (effBomMode === "replace" && nonSubFlowVar > 0) ? 0 : baseBom;
+    const circuitDirectBom = pyRound(effBaseBomForCircuit + nonSubFlowVar + subFlowVar + subVar);
+    const circuitDirect = effBaseBomForCircuit + nonSubFlowVar + subFlowVar + subVar + econMfg + econPkg;
     const circuitVariableCost = pyRound(circuitDirect * (1 + scrapPct / 100));
+
+    let bomDoubleCountWarning = null;
+    if (effBomMode === "additive" && baseBom > 0 && nonSubFlowVar > 0) {
+      bomDoubleCountWarning = {
+        detected: true,
+        baselineBom: pyRound(baseBom),
+        explicitFlowVar: pyRound(nonSubFlowVar),
+        combinedDirectBom: circuitDirectBom,
+        exceedsSellPrice: Boolean(sellPrice > 0 && circuitVariableCost > sellPrice)
+      };
+    }
 
     const impliedContributionMargin = pyRound(sellPrice - circuitVariableCost);
     const impliedGrossMarginPct = sellPrice > 0 ? pyRound((impliedContributionMargin / sellPrice) * 100, 1) : 0;
@@ -4018,6 +4206,11 @@
     }
     const circuitLeadTimeDays = totalStageLat > 0 ? pyRound(totalStageLat, 1) : baselineLeadTimeDays;
 
+    const hasOutputCapability = Boolean(String(ideaObj?.outputCapability || ideaObj?.output_capability || "").trim());
+    const downstreamConsumers = [...(downstreamConsumersBySub.get(iid) || [])];
+    const isInternalEnablerSatisfied = demandNodes.size === 0 && hasOutputCapability && downstreamConsumers.length > 0;
+    const isInternalTransferOnly = isInternalEnablerSatisfied && sellPrice <= 0;
+
     const missingHops = [];
     if (supplyNodes.size === 0) {
       missingHops.push({
@@ -4026,19 +4219,27 @@
         message: "No supply, capability, or sub-idea input node wired into circuit."
       });
     }
-    if (demandNodes.size === 0) {
+    if (demandNodes.size === 0 && !isInternalEnablerSatisfied) {
       missingHops.push({
         code: "NO_DEMAND_NODE",
         ideaId: iid,
         message: "No buyer, client, integrator, or revenue closing node wired into circuit."
       });
     }
-    if (hasExplicitFlows && supplyNodes.size > 0 && demandNodes.size > 0 && !hasDirectedSupplyToDemandPath) {
-      missingHops.push({
-        code: "DISCONNECTED_FLOW",
-        ideaId: iid,
-        message: "Explicit circuit flows do not connect supply to demand through this idea."
-      });
+    if (hasExplicitFlows && supplyNodes.size > 0) {
+      if (demandNodes.size > 0 && !hasDirectedSupplyToDemandPath) {
+        missingHops.push({
+          code: "DISCONNECTED_FLOW",
+          ideaId: iid,
+          message: "Explicit circuit flows do not connect supply to demand through this idea."
+        });
+      } else if (isInternalEnablerSatisfied && !ideaReachedBySupply) {
+        missingHops.push({
+          code: "DISCONNECTED_FLOW",
+          ideaId: iid,
+          message: "Explicit supply flows do not reach this internal sub-idea."
+        });
+      }
     }
     for (const subId of composedSubIds) {
       const sev = subEvalMap.get(subId);
@@ -4098,6 +4299,21 @@
       }
     };
 
+    for (const ef of equipPerUnitFlows) {
+      addHr({
+        code: "EQUIPMENT_AS_PER_UNIT_FLOW",
+        target: ef.flowId,
+        flowId: ef.flowId,
+        resourceId: ef.resourceId,
+        resourceName: ef.resourceName,
+        metric: "unitValueUsd",
+        value: ef.unitValueUsd,
+        threshold: 0,
+        message: `One-time equipment '${ef.resourceName}' is wired as a per-unit ${ef.flowType} flow ($${ef.unitValueUsd}); routed to one-time CapEx — convert to 'capital' flow.`,
+        fromIdeaId: iid
+      });
+    }
+
     for (const cf of explicitFlows) {
       const cfId = String(cf.id || "");
       const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
@@ -4114,7 +4330,7 @@
           fromIdeaId: iid
         });
       }
-      if (ft !== "revenue" && sellPrice > 0 && uval > 0.7 * sellPrice) {
+      if (ft !== "revenue" && ft !== "capital" && !equipFlowIds.has(cfId) && sellPrice > 0 && uval > 0.7 * sellPrice) {
         addHr({
           code: "HIGH_COST_FLOW",
           target: cfId,
@@ -4177,13 +4393,12 @@
     let verdict;
     if (supplyNodes.size === 0 || subVerdicts.includes("OPEN_NO_SUPPLY")) {
       verdict = "OPEN_NO_SUPPLY";
-    } else if (demandNodes.size === 0 || subVerdicts.includes("OPEN_NO_DEMAND")) {
+    } else if ((demandNodes.size === 0 && !isInternalEnablerSatisfied) || subVerdicts.includes("OPEN_NO_DEMAND")) {
       verdict = "OPEN_NO_DEMAND";
     } else if (hasDisconnected) {
       verdict = ideaReachedBySupply ? "OPEN_NO_DEMAND" : "OPEN_NO_SUPPLY";
     } else if (
-      impliedContributionMargin <= 0 ||
-      impliedGrossMarginPct < 15.0 ||
+      (!isInternalTransferOnly && (impliedContributionMargin <= 0 || impliedGrossMarginPct < 15.0)) ||
       (capCeiling > 0 && circuitTotalCapitalAtRisk > capCeiling) ||
       (pbHorizon > 0 && Number(circuitLeadTimeDays) > pbHorizon) ||
       subVerdicts.includes("CASH_STALLED")
@@ -4191,6 +4406,8 @@
       verdict = "CASH_STALLED";
     } else if (spofFuses.length > 0 || highResistanceHops.length > 0 || subVerdicts.includes("CLOSED_FRAGILE")) {
       verdict = "CLOSED_FRAGILE";
+    } else if (isInternalEnablerSatisfied) {
+      verdict = "INTERNAL_DEMAND_SATISFIED";
     } else {
       verdict = "CLOSED_PROFITABLE";
     }
@@ -4220,7 +4437,12 @@
       subIdeaIds: composedSubIds,
       hasExplicitFlows,
       flowCount: activeFlows.length,
-      stageAssignmentCount: ideaAssignments.length
+      stageAssignmentCount: ideaAssignments.length,
+      demandSatisfaction: isInternalEnablerSatisfied ? "internal_enabler" : (demandNodes.size > 0 ? "external" : "none"),
+      downstreamConsumerIds: downstreamConsumers,
+      bomCostMode: effBomMode,
+      bomDoubleCountWarning,
+      equipmentPerUnitFlows: equipPerUnitFlows
     };
     if (iid) memo.set(iid, result);
     return result;
@@ -4524,6 +4746,11 @@
 
   // ---------- PHASE 3: REVERSE-CIRCUIT SYNTHESIZER & CASH-CONVERSION CYCLE ENGINE ----------
 
+  const CIRCUIT_SHORT_TECH_ALLOWLIST = new Set([
+    "cnc", "pcb", "smt", "edi", "iot", "api", "bom", "gdp", "plc", "ble",
+    "lte", "gsm", "cpa", "3pl", "ehr", "bis", "wpc", "eta", "sim", "m2m",
+    "led", "cad", "cam", "cmm", "rfid", "ip65", "dg", "iso"
+  ]);
   const CIRCUIT_STOPWORDS = new Set([
     "a", "an", "and", "or", "the", "for", "with", "of", "in", "to",
     "on", "by", "per", "from", "into", "via", "is", "as",
@@ -4536,7 +4763,39 @@
     "data", "tool", "tools", "kit", "module", "portal", "equipment", "facility",
     "component", "components", "custom", "standard", "support",
     "type", "ii", "iii", "iv", "before", "after", "direct", "multi", "site",
-    "high", "low", "full", "core", "base", "tier", "grade", "level"
+    "high", "low", "full", "core", "base", "tier", "grade", "level",
+    "only", "monthly", "annual", "yearly", "weekly", "daily", "hour", "hours",
+    "price", "pricing", "cost", "costs", "bundle", "continuous", "ready", "signed",
+    "placeholder", "template", "subscription", "commercial", "operations",
+    "group", "chain", "plug", "play", "using", "based", "built", "real", "time",
+    "auto", "smart", "local", "global", "remote", "small", "medium", "large",
+    "enterprise", "startup", "seed", "series", "company", "business", "market",
+    "industry", "industrial", "regional", "b2b"
+  ]);
+  const CIRCUIT_BROAD_TECH_TOKENS = new Set([
+    "telemetry", "compliance", "audit", "cloud", "evidence", "monitoring",
+    "monitor", "alerts", "alert", "reports", "report", "software", "hardware",
+    "device", "devices", "network", "security", "access"
+  ]);
+  const PHYSICAL_IOT_MARKERS = new Set([
+    "cnc", "machining", "anodizing", "enclosure", "pcba", "pcb", "smt",
+    "sensor", "sensors", "probe", "probes", "fridge", "fridges", "freezer",
+    "freezers", "refrigerator", "cold", "coldchain", "compressor", "diesel",
+    "generator", "spindle", "vibration", "calibration", "ip65", "sim", "m2m",
+    "lorawan", "lte", "gsm", "kitting", "3pl", "fixture", "billet", "aluminum",
+    "thermal", "accelerometer", "pt100", "esp32", "sim7600", "pharma",
+    "reagent", "dg", "sheet", "metal", "hardware", "cryo", "cdsco", "iso17025"
+  ]);
+  const DIGITAL_GRC_MARKERS = new Set([
+    "soc2", "iso27001", "iam", "hipaa", "edi", "835", "clearinghouse", "dental",
+    "appeal", "denial", "cpa", "attestation", "saas", "devops", "aws", "gcp",
+    "azure", "cloudtrail", "okta", "github", "firewall", "posture", "grc",
+    "remittance", "ehr"
+  ]);
+  const GENERIC_LOCATION_WORDS = new Set([
+    "", "remote", "global", "direct", "regional", "hub", "worldwide", "online",
+    "local", "domestic", "international", "nationwide", "metro", "city", "area",
+    "region", "corridor", "market", "channel", "general", "any", "all"
   ]);
   const GENERIC_CIRCUIT_CATEGORIES = new Set(["", "general", "service_capability", "component", "other"]);
   const OPPOSING_DOMAIN_PAIRS = new Set([
@@ -4649,7 +4908,7 @@
     if (!cleaned) return [];
     const tokens = new Set();
     for (const tok of cleaned.split(/\s+/)) {
-      if (tok.length >= 2 && !CIRCUIT_STOPWORDS.has(tok)) {
+      if ((tok.length >= 4 || CIRCUIT_SHORT_TECH_ALLOWLIST.has(tok)) && !CIRCUIT_STOPWORDS.has(tok)) {
         tokens.add(tok);
       }
     }
@@ -4662,7 +4921,7 @@
       const set = new Set();
       for (const t of node.tokens) {
         const s = String(t || "").trim().toLowerCase();
-        if (s.length >= 2 && !CIRCUIT_STOPWORDS.has(s)) set.add(s);
+        if ((s.length >= 4 || CIRCUIT_SHORT_TECH_ALLOWLIST.has(s)) && !CIRCUIT_STOPWORDS.has(s)) set.add(s);
       }
       return Array.from(set).sort(_cmpStr);
     }
@@ -4695,6 +4954,88 @@
       parts.push(node.tags.filter((t) => t !== null && t !== undefined).map((t) => String(t)).join(" "));
     }
     return tokenizeCircuitText(parts.join(" "));
+  }
+
+  function _isTemplatePlaceholderUnit(obj) {
+    const tags = Array.isArray(obj?.tags) ? obj.tags.map((t) => String(t || "").trim().toLowerCase()) : [];
+    return tags.includes("template_placeholder");
+  }
+
+  function _inferCircuitVerticalBucket(node) {
+    const raw = ["name", "capabilityName", "needName", "outputCapability", "specs", "spec", "productOrReq", "whatItIs", "notes"]
+      .map((k) => String(node?.[k] || ""))
+      .join(" ");
+    const tags = (Array.isArray(node?.tags) ? node.tags : []).map((t) => String(t || "")).join(" ");
+    const words = new Set(`${raw} ${tags}`.toLowerCase().match(/[a-z0-9]+/g) || []);
+    let phys = 0;
+    let grc = 0;
+    for (const w of words) {
+      if (PHYSICAL_IOT_MARKERS.has(w)) phys += 1;
+      if (DIGITAL_GRC_MARKERS.has(w)) grc += 1;
+    }
+    if (phys > 0 && grc === 0) return "physical_iot_hw";
+    if (grc > 0 && phys === 0) return "digital_grc_saas";
+    const dom = String(node?.domain || node?.resourceDomain || node?.outputDomain || "").trim().toLowerCase();
+    if (dom === "physical" && grc === 0) return "physical_iot_hw";
+    return "general";
+  }
+
+  function _extractLocationTokens(node) {
+    const loc = String(node?.location || "").trim().toLowerCase();
+    const corr = String(node?.corridor || "").trim().toLowerCase();
+    const words = `${loc} ${corr}`.match(/[a-z0-9]+/g) || [];
+    const out = new Set();
+    for (const w of words) {
+      if (w.length >= 2 && !GENERIC_LOCATION_WORDS.has(w) && !CIRCUIT_STOPWORDS.has(w)) out.add(w);
+    }
+    return out;
+  }
+
+  const GEO_EXTRA_IGNORE = new Set([
+    "national", "regional", "domestic", "statewide", "city", "town", "metro",
+    "industrial", "estate", "phase", "plot", "park", "complex", "shipping", "pan",
+    "to", "of", "in", "at", "by", "on", "or", "and", "the", "ii", "iii", "iv"
+  ]);
+
+  function _inferCircuitGeoSignature(node) {
+    const loc = String(node?.location || "").trim().toLowerCase();
+    if (!loc) return new Set();
+    if (["remote", "global", "worldwide", "international", "national"].some((g) => loc.includes(g))) return new Set();
+    const out = new Set();
+    for (const w of loc.match(/[a-z0-9]+/g) || []) {
+      if (w.length >= 2 && !/^\d+$/.test(w) && !GENERIC_LOCATION_WORDS.has(w) && !GEO_EXTRA_IGNORE.has(w)) {
+        out.add(w);
+      }
+    }
+    return out;
+  }
+
+  function _areCircuitGeosCompatible(sigA, sigB) {
+    if (!sigA.size || !sigB.size) return true;
+    for (const w of sigA) {
+      if (sigB.has(w)) return true;
+    }
+    return false;
+  }
+
+  function _areCircuitNodesCompatible(sup, dem, matchedTokens, hasEqMatch) {
+    if (hasEqMatch) return true;
+    const sGeo = _inferCircuitGeoSignature(sup);
+    const dGeo = _inferCircuitGeoSignature(dem);
+    if (!_areCircuitGeosCompatible(sGeo, dGeo)) return false;
+    const sVert = _inferCircuitVerticalBucket(sup);
+    const dVert = _inferCircuitVerticalBucket(dem);
+    if (sVert !== "general" && dVert !== "general" && sVert !== dVert) return false;
+    const locOnly = new Set([..._extractLocationTokens(sup), ..._extractLocationTokens(dem)]);
+    const specificToks = matchedTokens.filter((t) => !CIRCUIT_BROAD_TECH_TOKENS.has(t) && !locOnly.has(t));
+    if (specificToks.length === 0) {
+      const nonLoc = matchedTokens.filter((t) => !locOnly.has(t));
+      if (nonLoc.length < 2) return false;
+      if (sVert === "general" || dVert === "general" || sVert !== dVert) return false;
+    }
+    const isOpposingDom = OPPOSING_DOMAIN_PAIRS.has(`${String(sup?.domain || "").toLowerCase()}|${String(dem?.domain || "").toLowerCase()}`);
+    if (isOpposingDom && specificToks.length < 2) return false;
+    return matchedTokens.length >= 1;
   }
 
   function _computeEntityTrustScorePure(ent, meta = null) {
@@ -4961,6 +5302,7 @@
     const agencyPool = [];
 
     for (const ent of sortedEnts) {
+      if (_isTemplatePlaceholderUnit(ent)) continue;
       const eid = String(ent.id).trim();
       const ename = String(ent.name || eid).trim();
       const role = String(ent.role || "Supplier").trim();
@@ -4969,6 +5311,7 @@
       const entTags = (Array.isArray(ent.tags) ? ent.tags : []).map((t) => String(t || "").trim()).filter(Boolean);
       const entLt = ent.leadTimeDays !== undefined ? ent.leadTimeDays : ent.lead_time_days;
       const corridor = String(ent.corridor || "").trim();
+      const location = String(ent.location || "").trim();
 
       const entCaps = Array.isArray(ent.capabilities) ? ent.capabilities : [];
       const entNeeds = Array.isArray(ent.needs) ? ent.needs : [];
@@ -5034,6 +5377,7 @@
             isBench: isUnused,
             isUnused,
             corridor,
+            location,
             stage
           });
         } else {
@@ -5060,6 +5404,7 @@
             trustScore: trust,
             tags: ctags,
             corridor,
+            location,
             stage: "distribution"
           });
         }
@@ -5089,6 +5434,7 @@
             trustScore: trust,
             tags: entTags,
             corridor,
+            location,
             stage: "distribution"
           });
         }
@@ -5121,6 +5467,9 @@
           stage: (role === "Financial Provider" || rg === "finance") ? "finance" : "distribution",
           trustScore: trust,
           corridor,
+          location,
+          notes: String(ent.notes || ""),
+          tags: entTags,
           domains: Array.from(agDomainsSet).sort(_cmpStr),
           tokens: agToks
         });
@@ -5133,6 +5482,7 @@
       .slice()
       .sort((a, b) => _cmpStr(String(a.id), String(b.id)));
     for (const res of sortedRess) {
+      if (_isTemplatePlaceholderUnit(res)) continue;
       const rid = String(res.id).trim();
       const rname = String(res.name || rid).trim();
       const cat = canonicalizeResourceCategory(res.category, "component");
@@ -5230,9 +5580,7 @@
         const sc = scoreReverseCircuitMatch(sup, dem, ctx, m);
         if (sc.compatibilityScore < minScore) continue;
         const hasEqMatch = Boolean(sup.equivalenceClassId && sup.equivalenceClassId === dem.equivalenceClassId);
-        const isOpposingDom = OPPOSING_DOMAIN_PAIRS.has(`${String(sup.domain || "").toLowerCase()}|${String(dem.domain || "").toLowerCase()}`);
-        const minTokReq = isOpposingDom ? 2 : 1;
-        if (sc.matchedTokens.length < minTokReq && !hasEqMatch) continue;
+        if (!_areCircuitNodesCompatible(sup, dem, sc.matchedTokens, hasEqMatch)) continue;
 
         const entry = { supply: sup, demand: dem, score: sc };
         if (!matchesByDemand.has(dem.unitKey)) matchesByDemand.set(dem.unitKey, []);
@@ -5280,8 +5628,11 @@
         if (comp.unitKey === supKey) continue;
         if (activeUnitPairs.has(`${comp.unitKey}||${supKey}`)) continue;
         const compToks = _extractCircuitNodeTokens(comp);
-        const sharesToken = compToks.some((t) => supToks.has(t) || demToks.has(t));
-        if (!sharesToken) continue;
+        const sharedComp = compToks.filter((t) => coreToks.has(t)).sort(_cmpStr);
+        const sharedDem = compToks.filter((t) => demToks.has(t)).sort(_cmpStr);
+        const compEq = Boolean(comp.equivalenceClassId && (comp.equivalenceClassId === sup.equivalenceClassId || comp.equivalenceClassId === dem.equivalenceClassId));
+        if (!_areCircuitNodesCompatible(comp, sup, sharedComp, compEq)) continue;
+        if (!_areCircuitNodesCompatible(comp, dem, sharedDem, compEq)) continue;
         if (comp.poolType === "provider" && !matchedProviders.length) matchedProviders.push(comp);
         else if (comp.poolType === "bench" && !matchedBench.length) matchedBench.push(comp);
         else if (comp.poolType === "sub_idea" && !matchedSubs.length) matchedSubs.push(comp);
@@ -5293,12 +5644,17 @@
       const demDom = String(dem.domain || "").toLowerCase();
       const supCorr = String(sup.corridor || "").toLowerCase();
       const demCorr = String(dem.corridor || "").toLowerCase();
+      const supGeo = _inferCircuitGeoSignature(sup);
+      const demGeo = _inferCircuitGeoSignature(dem);
+      const bpGeo = new Set([...supGeo, ...demGeo]);
       let bestAg = null;
       let bestAgR0 = -1;
       let bestAgR1 = 0;
 
       for (const ag of agencyPool) {
         if (usedEntIds.has(ag.entityId)) continue;
+        const agGeo = _inferCircuitGeoSignature(ag);
+        if (!_areCircuitGeosCompatible(bpGeo, agGeo)) continue;
         let tokHits = 0;
         for (const t of ag.tokens) {
           if (coreToks.has(t)) tokHits++;
@@ -5687,10 +6043,13 @@
 
     const daysSalesOutstanding = pyRound(buyerTermsDays * (1.0 - buyerDepositPct / 100.0), 2);
 
+    const equipFlowIdsCcc = new Set(
+      (Array.isArray(ev?.equipmentPerUnitFlows) ? ev.equipmentPerUnitFlows : []).map((ef) => String(ef?.flowId || ""))
+    );
     const inboundItems = [];
     for (const cf of ideaFlows) {
       const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
-      if (!SUPPLY_FLOW_TYPES.has(ft)) continue;
+      if (!SUPPLY_FLOW_TYPES.has(ft) || equipFlowIdsCcc.has(String(cf.id || ""))) continue;
       const w = Math.max(1, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
       const pt = _clampTermsDays(cf.paymentTermsDays !== undefined ? cf.paymentTermsDays : cf.payment_terms_days);
       const dep = _clampDepositPct(cf.upfrontDepositPct !== undefined ? cf.upfrontDepositPct : cf.upfront_deposit_pct);
@@ -6994,7 +7353,7 @@
       const vb = String(evBefore?.verdict || "");
       if (failoverUsed && va === vb && isBroken(va)) return 0;
       if (isBroken(va)) return monthlyGrossRev;
-      if (va === "CLOSED_FRAGILE" && vb === "CLOSED_PROFITABLE") return 0.25 * monthlyGrossRev;
+      if (va === "CLOSED_FRAGILE" && (vb === "CLOSED_PROFITABLE" || vb === "INTERNAL_DEMAND_SATISFIED")) return 0.25 * monthlyGrossRev;
       if (cleanShockType === "cost_spike") {
         return Math.max(0, (Number(evAfter.circuitVariableCost) - Number(evBefore.circuitVariableCost)) * monthlyUnits);
       }
@@ -7695,6 +8054,7 @@
     inferSequentialFallbackFlows,
     evaluateIdeaCircuit,
     evaluateAllCircuits,
+    classifySwapPoolHealth,
     simulateCircuitSwap,
     simulateNodeShock,
     computePortfolioSequencePlan,

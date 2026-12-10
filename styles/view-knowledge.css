@@ -508,6 +508,38 @@
   background: var(--verdict-closed-profitable-soft);
   border-color: var(--verdict-closed-profitable-border);
 }
+.kg-verdict-pill.is-internal-satisfied {
+  color: var(--verdict-internal-satisfied);
+  background: var(--verdict-internal-satisfied-soft);
+  border-color: var(--verdict-internal-satisfied-border);
+}
+.det-bom-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.det-guardrail-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--ink);
+  font-size: var(--text-xs);
+}
+.res-pool-single-unused {
+  border-color: var(--amber-border);
+}
 .kg-verdict-pill.is-closed-fragile {
   color: var(--verdict-closed-fragile);
   background: var(--verdict-closed-fragile-soft);

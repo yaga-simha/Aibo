@@ -38,8 +38,10 @@ import cache_store  # noqa: E402
 import db  # noqa: E402
 import domain_service  # noqa: E402
 import gap_planner  # noqa: E402
+import ingest_research  # noqa: E402
 import local_hygiene  # noqa: E402
 import reindex_all  # noqa: E402
+import research_queue  # noqa: E402
 import server  # noqa: E402
 
 NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -48,17 +50,24 @@ NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 class TestReleaseQualityAndCoverage(unittest.TestCase):
     def setUp(self) -> None:
         self._orig_paths = (db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR)
+        self._orig_outbox = research_queue.OUTBOX_DIR
+        self._orig_inbox = ingest_research.DEFAULT_INBOX_DIR
         self._tmpdir = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self._tmpdir.name)
         db.DATA_DIR = self.tmp_path
         db.DB_PATH = self.tmp_path / "aibo.db"
         db.SNAPSHOT_PATH = self.tmp_path / "aibo_snapshot.json"
         db.BACKUPS_DIR = self.tmp_path / "backups"
+        research_queue.OUTBOX_DIR = self.tmp_path / "outbox"
+        ingest_research.DEFAULT_INBOX_DIR = self.tmp_path / "inbox"
         db.reset_init_cache()
         db.init_db()
+        research_queue._ensure_outbox_dirs()
 
     def tearDown(self) -> None:
         db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR = self._orig_paths
+        research_queue.OUTBOX_DIR = self._orig_outbox
+        ingest_research.DEFAULT_INBOX_DIR = self._orig_inbox
         db.reset_init_cache()
         self._tmpdir.cleanup()
 

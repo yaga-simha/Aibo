@@ -341,6 +341,7 @@
 
   const CIRCUIT_VERDICT_META = Object.freeze({
     CLOSED_PROFITABLE: { label: "Closed · Profitable", cssClass: "is-closed-profitable" },
+    INTERNAL_DEMAND_SATISFIED: { label: "Closed · Internal Sub-Idea", cssClass: "is-internal-satisfied" },
     CLOSED_FRAGILE: { label: "Closed · Fragile", cssClass: "is-closed-fragile" },
     CASH_STALLED: { label: "Cash Stalled", cssClass: "is-cash-stalled" },
     OPEN_NO_SUPPLY: { label: "Open · No Supply", cssClass: "is-open-no-supply" },
@@ -1020,6 +1021,22 @@
     const missingHops = Array.isArray(defects.missingHops) ? defects.missingHops : [];
     const spofFuses = Array.isArray(defects.spofFuses) ? defects.spofFuses : [];
     const highResHops = Array.isArray(defects.highResistanceHops) ? defects.highResistanceHops : [];
+    const flowById = new Map((ctx.state?.circuitFlows || []).map((f) => [f.id, f]));
+    const resNameById = new Map((ctx.state?.resources || []).map((r) => [r.id, r.name || r.id]));
+    const eqNameById = new Map((ctx.state?.equivalenceClasses || []).map((e) => [e.id, e.name || e.id]));
+    const resolveFlowLabel = (fid) => {
+      const fl = flowById.get(fid);
+      if (!fl) return fid;
+      if (fl.label && String(fl.label).trim()) return String(fl.label).trim();
+      const resolveEnd = (t, id) => {
+        if (t === "entity") return entityById.get(id)?.name || id;
+        if (t === "resource") return resNameById.get(id) || id;
+        if (t === "equivalence_class") return eqNameById.get(id) || id;
+        if (t === "idea") return (ctx.state?.candidates || []).find((x) => x.id === id)?.name || id;
+        return id;
+      };
+      return `${resolveEnd(fl.fromNodeType, fl.fromNodeId)} → ${resolveEnd(fl.toNodeType, fl.toNodeId)}`;
+    };
     const defectBadgesHtml = [
       ...missingHops.map((mh) => {
         const msg = typeof mh === "string" ? humanizeToken(mh) : (mh.message || humanizeToken(mh.code || "Missing Hop"));
@@ -1030,7 +1047,11 @@
         return `<span class="mono-tag tag-amber">${ctx.escapeHtml(lbl)}</span>`;
       }),
       ...highResHops.map((hr) => {
-        const msg = typeof hr === "string" ? hr : (hr.message || hr.reason || humanizeToken(hr.code || "High Resistance"));
+        let msg = typeof hr === "string" ? hr : (hr.message || hr.reason || humanizeToken(hr.code || "High Resistance"));
+        const fid = (hr && typeof hr === "object" && (hr.flowId || hr.id)) || (msg.match(/'(cf-[^']+)'/) || [])[1] || "";
+        if (fid && msg.includes(fid)) {
+          msg = msg.replace(fid, resolveFlowLabel(fid));
+        }
         return `<span class="mono-tag tag-amber">${ctx.escapeHtml(msg)}</span>`;
       })
     ].join("");
@@ -1039,6 +1060,15 @@
       const sName = candNameById.get(sid) || sid;
       return `<a class="mono-tag tag-cyan" href="#/ideas/${encodeURIComponent(sid)}">${ico("layers", 11)} Sub-Idea: ${ctx.escapeHtml(sName)}</a>`;
     }).join("");
+    const downstreamConsumerChipsHtml = (circuitEval.downstreamConsumerIds || []).map((did) => {
+      const dName = candNameById.get(did) || did;
+      return `<a class="mono-tag tag-emerald" href="#/ideas/${encodeURIComponent(did)}">${ico("arrow-right", 11)} Feeds: ${ctx.escapeHtml(dName)}</a>`;
+    }).join("");
+    const activeBomMode = String(circuitEval.bomCostMode || econ.bomCostMode || "replace").toLowerCase() === "additive" ? "additive" : "replace";
+    const equipFlowDefects = highResHops.filter((hr) => hr && typeof hr === "object" && hr.code === "EQUIPMENT_AS_PER_UNIT_FLOW");
+    const bomDoubleCountWarn = circuitEval.bomDoubleCountWarning && circuitEval.bomDoubleCountWarning.detected
+      ? circuitEval.bomDoubleCountWarning
+      : null;
     const baseCapexCmp = circuitEval.baselineCapex ?? Number(econ.capex || 0);
     const baseVarCmp = circuitEval.baselineVariableCost ?? calc.variableCost;
     const baseGmCmp = circuitEval.baselineGrossMarginPct ?? calc.grossMarginPct;
@@ -1214,7 +1244,35 @@
           <span class="mono-tag">${circuitEval.flowCount || 0} ${circuitEval.hasExplicitFlows ? "Explicit" : "Inferred"} Flows · ${circuitEval.stageAssignmentCount || 0} Stage Slots</span>
           ${circuitEval.amortizedCapexSavings > 0 ? `<span class="mono-tag tag-emerald">Amortized Shared CapEx: -${ctx.formatCurrency(circuitEval.amortizedCapexSavings)}</span>` : ""}
           ${subIdeaChipsHtml}
+          ${downstreamConsumerChipsHtml}
         </div>
+
+        <div class="det-bom-mode-bar mt-8" id="detBomModeBar">
+          <div class="mono-dim micro-meta">
+            <strong>Supply Flow BOM Mode:</strong>
+            ${activeBomMode === "replace"
+              ? "Explicit vendor flows replace ballpark baseline BOM (prevents double-counting; sub-ideas stay additive)."
+              : "Explicit vendor flows add on top of baseline BOM."}
+          </div>
+          <div class="head-actions" role="group" aria-label="BOM Cost Mode">
+            <button type="button" class="btn btn-xs ${activeBomMode === "replace" ? "btn-primary" : "btn-ghost"} mono" data-det-bom-mode="replace" aria-pressed="${activeBomMode === "replace" ? "true" : "false"}">Flows Replace Baseline</button>
+            <button type="button" class="btn btn-xs ${activeBomMode === "additive" ? "btn-primary" : "btn-ghost"} mono" data-det-bom-mode="additive" aria-pressed="${activeBomMode === "additive" ? "true" : "false"}">Add to Baseline</button>
+          </div>
+        </div>
+
+        ${bomDoubleCountWarn ? `
+          <div class="det-guardrail-banner mt-8" id="detBomDoubleCountBanner" role="alert">
+            <span>${ico("alert", 13)} <strong>Possible BOM Double-Count:</strong> ${ctx.escapeHtml(bomDoubleCountWarn.message || "Explicit supply flows are being added on top of baseline BOM.")}</span>
+            <button type="button" class="btn btn-xs btn-primary mono" data-det-bom-mode="replace">Switch to Flows Replace Baseline</button>
+          </div>
+        ` : ""}
+
+        ${equipFlowDefects.map((eqd) => `
+          <div class="det-guardrail-banner mt-8" data-det-equip-guardrail="${ctx.escapeHtml(eqd.flowId || "")}" role="alert">
+            <span>${ico("alert", 13)} <strong>Equipment Wired as Per-Unit Material:</strong> ${ctx.escapeHtml(eqd.message || "Auto-routed to one-time CapEx so unit economics aren't distorted.")}</span>
+            ${eqd.flowId ? `<button type="button" class="btn btn-xs btn-primary mono" data-det-convert-cap-flow="${ctx.escapeHtml(eqd.flowId)}">Convert to Capital Flow</button>` : ""}
+          </div>
+        `).join("")}
 
         <div class="table-wrapper mt-12" tabindex="0" role="region" aria-label="Circuit vs Baseline Economics Comparison">
           <table class="data-table">
@@ -1290,7 +1348,7 @@
               <input type="number" id="detCccSupplierTerms" name="supplierTermsDays" min="0" max="365" step="1" value="${ctx.escapeHtml(String(curSupplierTerms))}" />
             </label>
             <label class="kg-ctrl-select"><span>Credit Line (${curSym})</span>
-              <input type="number" id="detCccCreditLine" name="creditLineUsd" min="0" step="100" value="${ctx.escapeHtml(String(curCreditLine))}" />
+              <input type="number" id="detCccCreditLine" name="creditLineUsd" min="0" step="any" value="${ctx.escapeHtml(String(typeof ctx.toDisplayMoney === "function" ? Math.round(ctx.toDisplayMoney(curCreditLine)) : curCreditLine))}" />
             </label>
             <label class="kg-ctrl-select"><span>Billing Cadence</span>
               <select id="detCccCadence" name="billingCadenceOverride">
@@ -1316,7 +1374,7 @@
             </select>
           </label>
           <label class="kg-ctrl-select"><span>Marginal Unit Cost (${curSym})</span>
-            <input type="number" id="detOutputUnitCost" min="0" step="1" value="${c.outputUnitCost != null ? ctx.escapeHtml(String(c.outputUnitCost)) : ""}" placeholder="Auto (${ctx.escapeHtml(String(circuitEval.circuitVariableCost ?? 0))})" aria-label="Marginal unit cost override" style="max-width:120px" />
+            <input type="number" id="detOutputUnitCost" min="0" step="any" value="${c.outputUnitCost != null ? ctx.escapeHtml(String(typeof ctx.toDisplayMoney === "function" ? ctx.toDisplayMoney(c.outputUnitCost) : c.outputUnitCost)) : ""}" placeholder="Auto (${ctx.escapeHtml(ctx.formatCurrency(circuitEval.circuitVariableCost ?? 0))})" aria-label="Marginal unit cost override" style="max-width:120px" />
           </label>
           <button type="submit" class="btn btn-sm btn-ghost mono" id="detSaveOutputDeclBtn">Save Output Declaration</button>
         </form>
@@ -1415,7 +1473,9 @@
                   const hop = hopBySaId.get(sa.id);
                   const calMeta = _calibrationBadgeMeta(hop?.calibrationStatus || "uncalibrated");
                   const isActualsOpen = openActualsForms.has(sa.id);
-                  const actCostVal = hop?.actualUnitCost != null ? String(hop.actualUnitCost) : "";
+                  const actCostVal = hop?.actualUnitCost != null
+                    ? String(typeof ctx.toDisplayMoney === "function" ? ctx.toDisplayMoney(hop.actualUnitCost) : hop.actualUnitCost)
+                    : "";
                   const actLeadVal = hop?.actualLeadDays != null ? String(hop.actualLeadDays) : "";
                   const actNoteVal = hop?.actualSourceNote || "";
                   const hasActuals = Boolean(hop && (hop.hasActualCost || hop.hasActualLead));
@@ -1440,7 +1500,7 @@
                       <form class="det-actuals-form" data-det-actuals-form="${ctx.escapeHtml(sa.id)}" ${isActualsOpen ? "" : "hidden"}>
                         <div class="det-actuals-grid">
                           <label class="kg-ctrl-select"><span>Actual Cost (${curSym})</span>
-                            <input type="number" name="actualUnitCost" min="0" step="0.01" value="${ctx.escapeHtml(actCostVal)}" placeholder="Modeled ${ctx.escapeHtml(String(sa.costEstimate || 0))}" />
+                            <input type="number" name="actualUnitCost" min="0" step="0.01" value="${ctx.escapeHtml(actCostVal)}" placeholder="Modeled ${ctx.escapeHtml(ctx.formatCurrency(sa.costEstimate || 0))}" />
                           </label>
                           <label class="kg-ctrl-select"><span>Actual Lead (d)</span>
                             <input type="number" name="actualLeadDays" min="0" step="0.1" value="${ctx.escapeHtml(actLeadVal)}" placeholder="Days" />
@@ -1705,6 +1765,38 @@
       }
     });
 
+    host.querySelectorAll("[data-det-bom-mode]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", async () => {
+        const mode = btn.dataset.detBomMode === "additive" ? "additive" : "replace";
+        const anyCtx = /** @type {any} */ (ctx);
+        if (typeof anyCtx.setIdeaBomCostMode === "function") {
+          await anyCtx.setIdeaBomCostMode(c.id, mode);
+        } else {
+          c.econ = { ...(c.econ || {}), bomCostMode: mode };
+          renderIdeaDetail(ctx, c.id);
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-det-convert-cap-flow]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", async () => {
+        const flowId = btn.dataset.detConvertCapFlow;
+        if (!flowId) return;
+        const cf = (ctx.state?.circuitFlows || []).find((f) => f && f.id === flowId);
+        const anyCtx = /** @type {any} */ (ctx);
+        if (cf && typeof anyCtx.wireCircuitFlow === "function") {
+          await anyCtx.wireCircuitFlow({
+            ...cf,
+            id: cf.id,
+            flowType: "capital",
+            billingCadence: "one_time"
+          });
+        }
+      });
+    });
+
     document.getElementById("detExportCircuitBtn")?.addEventListener("click", async () => {
       const anyCtx = /** @type {any} */ (ctx);
       if (typeof anyCtx.exportCircuitPack === "function") {
@@ -1762,8 +1854,9 @@
         const rawCost = String(costIn?.value ?? "").trim();
         const rawLead = String(leadIn?.value ?? "").trim();
         const rawNote = String(noteIn?.value ?? "").trim();
+        const fromDisp = (v) => (typeof (/** @type {any} */ (ctx)).fromDisplayMoney === "function" ? (/** @type {any} */ (ctx)).fromDisplayMoney(v) : v);
         const payload = {
-          ...(rawCost !== "" ? { actualUnitCost: Math.max(0, Number(rawCost)) } : {}),
+          ...(rawCost !== "" ? { actualUnitCost: Math.max(0, fromDisp(Number(rawCost))) } : {}),
           ...(rawLead !== "" ? { actualLeadDays: Math.max(0, Number(rawLead)) } : {}),
           ...(rawNote !== "" ? { actualSourceNote: rawNote } : {})
         };
@@ -1835,7 +1928,13 @@
         if (btIn) btIn.value = String(cleaned.buyerPaymentTermsDays ?? eff.buyerPaymentTermsDays ?? 0);
         if (bdIn) bdIn.value = String(cleaned.buyerDepositPct ?? eff.buyerDepositPct ?? 0);
         if (stIn) stIn.value = String(cleaned.supplierTermsDays ?? eff.supplierTermsDays ?? 0);
-        if (clIn) clIn.value = String(cleaned.creditLineUsd ?? eff.creditLineUsd ?? 0);
+        if (clIn) {
+          const rawLineUsd = cleaned.creditLineUsd ?? eff.creditLineUsd ?? 0;
+          const dispLine = typeof (/** @type {any} */ (ctx)).toDisplayMoney === "function"
+            ? Math.round((/** @type {any} */ (ctx)).toDisplayMoney(rawLineUsd))
+            : rawLineUsd;
+          clIn.value = String(dispLine);
+        }
         if (cdSel) cdSel.value = String(cleaned.billingCadenceOverride || eff.billingCadence || "one_time");
       }
 
@@ -1889,7 +1988,10 @@
       { id: "detCccBuyerTerms", key: "buyerPaymentTermsDays", evt: "input", parse: (v) => Math.max(0, Math.min(365, Number(v || 0) || 0)) },
       { id: "detCccBuyerDeposit", key: "buyerDepositPct", evt: "input", parse: (v) => Math.max(0, Math.min(100, Number(v || 0) || 0)) },
       { id: "detCccSupplierTerms", key: "supplierTermsDays", evt: "input", parse: (v) => Math.max(0, Math.min(365, Number(v || 0) || 0)) },
-      { id: "detCccCreditLine", key: "creditLineUsd", evt: "input", parse: (v) => Math.max(0, Number(v || 0) || 0) },
+      { id: "detCccCreditLine", key: "creditLineUsd", evt: "input", parse: (v) => {
+        const n = Math.max(0, Number(v || 0) || 0);
+        return typeof (/** @type {any} */ (ctx)).fromDisplayMoney === "function" ? (/** @type {any} */ (ctx)).fromDisplayMoney(n) : n;
+      } },
       { id: "detCccCadence", key: "billingCadenceOverride", evt: "change", parse: (v) => String(v || "one_time") }
     ];
 
@@ -1915,7 +2017,10 @@
       const outputCapability = (capEl?.value || "").trim();
       const outputDomain = (domEl?.value || "").trim();
       const rawCost = (costEl?.value || "").trim();
-      const outputUnitCost = rawCost === "" ? null : Math.max(0, Number(rawCost) || 0);
+      const rawNum = rawCost === "" ? null : Math.max(0, Number(rawCost) || 0);
+      const outputUnitCost = rawNum === null
+        ? null
+        : (typeof (/** @type {any} */ (ctx)).fromDisplayMoney === "function" ? (/** @type {any} */ (ctx)).fromDisplayMoney(rawNum) : rawNum);
       if (typeof ctx.saveIdeaOutputDecl === "function") {
         await ctx.saveIdeaOutputDecl(c.id, { outputCapability, outputDomain, outputUnitCost });
       }

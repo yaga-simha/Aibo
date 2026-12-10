@@ -669,13 +669,8 @@
       asset_domain: bucketize((u) => [[`dom::${u.resourceDomain}`, u.resourceDomain.toUpperCase()]])
     };
 
-    const swapPools = eqClasses.map((ec) => ({
-      id: ec.id,
-      name: ec.name,
-      domainKind: ec.domainKind || "provider",
-      description: ec.description || "",
-      switchingCriteria: ec.switchingCriteria || "",
-      members: (ec.members || []).map((m) => {
+    const swapPools = eqClasses.map((ec) => {
+      const members = (ec.members || []).map((m) => {
         const u = units.find((x) => x.unitType === m.memberType && x.id === m.memberId);
         const candFallback = !u && m.memberType === "idea" ? candMap.get(m.memberId) : null;
         return {
@@ -684,13 +679,48 @@
           roleOrCategory: u ? u.roleOrCategory : (m.memberType === "idea" ? (candFallback?.outputCapability || "Sub-Idea") : m.memberType),
           ideaCount: u ? u.ideaCount : 0
         };
-      }),
-      memberCount: (ec.members || []).length,
-      isSpof: (ec.members || []).length <= 1,
-      activeIdeaIds: [],
-      activeIdeaCount: 0,
-      stageAssignmentCount: 0
-    }));
+      });
+      const memberKeys = new Set(members.map((m) => `${m.memberType}:${m.memberId}`));
+      const depIdeaIds = new Set();
+      let saCount = 0;
+      for (const sa of stageAssignments) {
+        if (!sa || !sa.ideaId) continue;
+        const cand = candMap.get(sa.ideaId);
+        if (cand && String(cand.oppStatus || "").toLowerCase() === "killed") continue;
+        const matchesPool = sa.equivalenceClassId === ec.id
+          || (sa.assigneeType === "equivalence_class" && sa.assigneeId === ec.id)
+          || memberKeys.has(`${sa.assigneeType}:${sa.assigneeId}`);
+        if (matchesPool) {
+          depIdeaIds.add(sa.ideaId);
+          saCount += 1;
+        }
+      }
+      const health = eng && typeof eng.classifySwapPoolHealth === "function"
+        ? eng.classifySwapPoolHealth(members.length, depIdeaIds.size)
+        : (members.length === 0
+          ? { status: "empty", label: "Empty Pool", tone: "neutral", isSpof: false }
+          : (members.length === 1
+            ? (depIdeaIds.size >= 1
+              ? { status: "spof", label: "SPOF Risk", tone: "crimson", isSpof: true }
+              : { status: "single_unused", label: "Single-Source (0 Ideas)", tone: "amber", isSpof: false })
+            : { status: "redundant", label: "Redundant", tone: "emerald", isSpof: false }));
+      return {
+        id: ec.id,
+        name: ec.name,
+        domainKind: ec.domainKind || "provider",
+        description: ec.description || "",
+        switchingCriteria: ec.switchingCriteria || "",
+        members,
+        memberCount: members.length,
+        isSpof: Boolean(health.isSpof),
+        poolHealth: health.status,
+        poolHealthLabel: health.label,
+        poolHealthTone: health.tone,
+        activeIdeaIds: Array.from(depIdeaIds),
+        activeIdeaCount: depIdeaIds.size,
+        stageAssignmentCount: saCount
+      };
+    });
 
     return {
       ok: true,
@@ -994,16 +1024,40 @@
         </div>
       `;
     }
+    const eng = getEngine();
+    const resolvePoolHealth = (p) => {
+      if (p.poolHealth && p.poolHealthLabel) {
+        return {
+          status: p.poolHealth,
+          label: p.poolHealthLabel,
+          tone: p.poolHealthTone || (p.poolHealth === "spof" ? "crimson" : (p.poolHealth === "single_unused" ? "amber" : (p.poolHealth === "redundant" ? "emerald" : "neutral"))),
+          isSpof: Boolean(p.isSpof || p.poolHealth === "spof")
+        };
+      }
+      const mCnt = Number(p.memberCount ?? (p.members || []).length);
+      const depCnt = Number(p.activeIdeaCount ?? (p.activeIdeaIds || []).length);
+      if (eng && typeof eng.classifySwapPoolHealth === "function") {
+        return eng.classifySwapPoolHealth(mCnt, depCnt);
+      }
+      if (mCnt <= 0) return { status: "empty", label: "Empty Pool", tone: "neutral", isSpof: false };
+      if (mCnt === 1 && depCnt >= 1) return { status: "spof", label: "SPOF Risk", tone: "crimson", isSpof: true };
+      if (mCnt === 1) return { status: "single_unused", label: "Single-Source (0 Ideas)", tone: "amber", isSpof: false };
+      return { status: "redundant", label: "Redundant", tone: "emerald", isSpof: false };
+    };
     return `
       <div class="res-cards-grid">
-        ${pools.map((p) => `
-          <article class="panel res-pool-card ${p.isSpof ? "res-pool-spof" : ""}">
+        ${pools.map((p) => {
+          const ph = resolvePoolHealth(p);
+          const tagCls = ph.tone === "crimson" ? "tag-crimson" : (ph.tone === "amber" ? "tag-amber" : (ph.tone === "emerald" ? "tag-emerald" : ""));
+          const cardCls = ph.status === "spof" ? "res-pool-spof" : (ph.status === "single_unused" ? "res-pool-single-unused" : "");
+          return `
+          <article class="panel res-pool-card ${cardCls}" data-pool-health="${_esc(ctx, ph.status)}">
             <div class="res-card-head">
               <div>
                 <strong>${_ico("swap", 14)} ${_esc(ctx, p.name)}</strong>
                 <div class="mono-dim">${_esc(ctx, p.domainKind)} · ${p.memberCount} member(s) · ${p.activeIdeaCount || 0} idea(s)</div>
               </div>
-              <span class="tag ${p.isSpof ? "tag-crimson" : "tag-emerald"} mono">${p.isSpof ? "SPOF Risk" : "Redundant"}</span>
+              <span class="tag ${tagCls} mono" data-pool-health-badge="${_esc(ctx, ph.status)}">${_esc(ctx, ph.label)}</span>
             </div>
             ${p.description ? `<p class="res-card-summary">${_esc(ctx, p.description)}</p>` : ""}
             ${p.switchingCriteria ? `<div class="mono-dim res-pool-criteria"><strong>Switching Criteria:</strong> ${_esc(ctx, p.switchingCriteria)}</div>` : ""}
@@ -1022,8 +1076,8 @@
                 <button type="button" class="btn btn-xs btn-danger mono" data-res-del-pool="${_esc(ctx, p.id)}">Delete</button>
               </div>
             </div>
-          </article>
-        `).join("")}
+          </article>`;
+        }).join("")}
       </div>
     `;
   }
@@ -1174,10 +1228,11 @@
           : 0;
         const moqPoolingEligible = activeIdeaCount >= 2;
         const playbookParts = [];
+        const fmtAnnual = _fmtCurr(ctx, projectedAnnualSpendUsd);
         if (moqPoolingEligible) {
-          playbookParts.push(`Pool MOQ & volume rebates across ${activeIdeaCount} active ideas (${totalStageSlots} slots, $${Math.round(projectedAnnualSpendUsd).toLocaleString("en-US")}/yr).`);
+          playbookParts.push(`Pool MOQ & volume rebates across ${activeIdeaCount} active ideas (${totalStageSlots} slots, ${fmtAnnual}/yr).`);
         } else {
-          playbookParts.push(`Single-idea exposure ($${Math.round(projectedAnnualSpendUsd).toLocaleString("en-US")}/yr); pre-qualify backup peer before scaling.`);
+          playbookParts.push(`Single-idea exposure (${fmtAnnual}/yr); pre-qualify backup peer before scaling.`);
         }
         if (portfolioConcentrationPct >= 50) {
           playbookParts.push(`Concentration alert (${portfolioConcentrationPct}% of portfolio): add swap backup.`);

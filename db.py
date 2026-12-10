@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS self_graph (
     interests_json TEXT NOT NULL DEFAULT '[]',
     anti_goals_json TEXT NOT NULL DEFAULT '[]',
     ground_realities_note TEXT NOT NULL DEFAULT '',
+    currency_code TEXT NOT NULL DEFAULT 'USD',
+    fx_rate_to_usd REAL NOT NULL DEFAULT 1.0,
     updated_at TEXT NOT NULL
 );
 
@@ -986,6 +988,8 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
         ("interests_json TEXT NOT NULL DEFAULT '[]'", "interests_json"),
         ("anti_goals_json TEXT NOT NULL DEFAULT '[]'", "anti_goals_json"),
         ("ground_realities_note TEXT NOT NULL DEFAULT ''", "ground_realities_note"),
+        ("currency_code TEXT NOT NULL DEFAULT 'USD'", "currency_code"),
+        ("fx_rate_to_usd REAL NOT NULL DEFAULT 1.0", "fx_rate_to_usd"),
     ):
         if col_name not in sg_cols:
             conn.execute(f"ALTER TABLE self_graph ADD COLUMN {col_def}")
@@ -4470,8 +4474,27 @@ def _default_self_graph(meta: dict[str, Any] | None = None) -> dict[str, Any]:
         "interests": [],
         "antiGoals": [],
         "groundRealitiesNote": "",
+        "currencyCode": "USD",
+        "fxRateToUsd": 1.0,
         "updatedAt": "",
     }
+
+
+def _normalize_currency_code(raw: Any) -> str:
+    s = re.sub(r"[^A-Za-z]", "", str(raw or "USD")).upper()[:3]
+    return s if len(s) == 3 else "USD"
+
+
+def _normalize_fx_rate(raw: Any, code: str) -> float:
+    if code == "USD":
+        return 1.0
+    try:
+        v = float(raw)
+        if v > 0 and v < 1000000:
+            return round(v, 4)
+    except (TypeError, ValueError):
+        pass
+    return 1.0
 
 
 def _read_self_graph_from_conn(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -4502,6 +4525,8 @@ def _read_self_graph_from_conn(conn: sqlite3.Connection, meta: dict[str, Any] | 
         "interests": _jload(row["interests_json"], []) if "interests_json" in row_keys else [],
         "antiGoals": _jload(row["anti_goals_json"], []) if "anti_goals_json" in row_keys else [],
         "groundRealitiesNote": str(row["ground_realities_note"] or "") if "ground_realities_note" in row_keys else "",
+        "currencyCode": _normalize_currency_code(row["currency_code"]) if "currency_code" in row_keys else "USD",
+        "fxRateToUsd": _normalize_fx_rate(row["fx_rate_to_usd"], _normalize_currency_code(row["currency_code"])) if "fx_rate_to_usd" in row_keys and "currency_code" in row_keys else 1.0,
         "updatedAt": str(row["updated_at"] or ""),
     }
 
@@ -4527,13 +4552,15 @@ def _upsert_self_graph_row(
     interests = sg.get("interests") if isinstance(sg.get("interests"), list) else []
     anti_goals = sg.get("antiGoals") if isinstance(sg.get("antiGoals"), list) else (sg.get("anti_goals") if isinstance(sg.get("anti_goals"), list) else [])
     ground_note = str(sg.get("groundRealitiesNote") if sg.get("groundRealitiesNote") is not None else sg.get("ground_realities_note", "")).strip()
+    cur_code = _normalize_currency_code(sg.get("currencyCode") if sg.get("currencyCode") is not None else sg.get("currency_code", base.get("currencyCode", "USD")))
+    fx_rate = _normalize_fx_rate(sg.get("fxRateToUsd") if sg.get("fxRateToUsd") is not None else sg.get("fx_rate_to_usd", base.get("fxRateToUsd", 1.0)), cur_code)
 
     conn.execute(
         """INSERT INTO self_graph (
             id, capital_ceiling, runway_months, weekly_hours_available, payback_horizon_days,
             risk_tolerance, verifiable_skills_json, owned_assets_json, social_agency_json,
-            interests_json, anti_goals_json, ground_realities_note, updated_at
-        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            interests_json, anti_goals_json, ground_realities_note, currency_code, fx_rate_to_usd, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             capital_ceiling=excluded.capital_ceiling,
             runway_months=excluded.runway_months,
@@ -4546,6 +4573,8 @@ def _upsert_self_graph_row(
             interests_json=excluded.interests_json,
             anti_goals_json=excluded.anti_goals_json,
             ground_realities_note=excluded.ground_realities_note,
+            currency_code=excluded.currency_code,
+            fx_rate_to_usd=excluded.fx_rate_to_usd,
             updated_at=excluded.updated_at""",
         (
             cap,
@@ -4559,6 +4588,8 @@ def _upsert_self_graph_row(
             json.dumps(interests, ensure_ascii=False),
             json.dumps(anti_goals, ensure_ascii=False),
             ground_note,
+            cur_code,
+            fx_rate,
             ts,
         ),
     )
@@ -4578,6 +4609,9 @@ def _upsert_self_graph_row(
     return _read_self_graph_from_conn(conn, meta=meta)
 
 
+WORKSPACE_EVIDENCE_OPP_ID = "__workspace__"
+
+
 def _list_evidence_from_conn(conn: sqlite3.Connection, opportunity_id: str | None = None) -> list[dict[str, Any]]:
     tables = _existing_tables(conn)
     if "evidence_ledger" not in tables:
@@ -4593,8 +4627,9 @@ def _list_evidence_from_conn(conn: sqlite3.Connection, opportunity_id: str | Non
     out: list[dict[str, Any]] = []
     for r in rows:
         opp_id = str(r["opportunity_id"] or "").strip()
-        opp_ids = list(link_map.get(r["id"], []))
-        if opp_id and opp_id not in opp_ids:
+        is_ws = opp_id == WORKSPACE_EVIDENCE_OPP_ID
+        opp_ids = [x for x in link_map.get(r["id"], []) if x != WORKSPACE_EVIDENCE_OPP_ID]
+        if opp_id and not is_ws and opp_id not in opp_ids:
             opp_ids.insert(0, opp_id)
         if opportunity_id and opportunity_id not in opp_ids and opp_id != opportunity_id:
             continue
@@ -4605,6 +4640,7 @@ def _list_evidence_from_conn(conn: sqlite3.Connection, opportunity_id: str | Non
             "id": r["id"],
             "opportunityId": opp_id,
             "opportunityIds": opp_ids,
+            "scope": "workspace" if is_ws else "opportunity",
             "claim": r["claim"],
             "category": r["category"],
             "confidence": r["confidence"],
@@ -4628,6 +4664,8 @@ def _upsert_evidence_row(
     conn: sqlite3.Connection,
     ev: dict[str, Any],
     now: str | None = None,
+    *,
+    allow_workspace_scope: bool = False,
 ) -> str:
     ts = now or utc_now_iso()
     ev_id = str(ev.get("id") or f"ev-{uuid.uuid4().hex[:10]}").strip()
@@ -4635,13 +4673,17 @@ def _upsert_evidence_row(
     raw_oids_a = ev.get("opportunityIds")
     raw_oids_b = ev.get("opportunity_ids")
     raw_opp_ids: list[Any] = raw_oids_a if isinstance(raw_oids_a, list) else (raw_oids_b if isinstance(raw_oids_b, list) else [])
-    opp_ids = [str(x).strip() for x in raw_opp_ids if str(x).strip()]
-    if opp_id and opp_id not in opp_ids:
+    opp_ids = [str(x).strip() for x in raw_opp_ids if str(x).strip() and str(x).strip() != WORKSPACE_EVIDENCE_OPP_ID]
+    if opp_id and opp_id != WORKSPACE_EVIDENCE_OPP_ID and opp_id not in opp_ids:
         opp_ids.insert(0, opp_id)
-    elif not opp_id and opp_ids:
+    elif (not opp_id or opp_id == WORKSPACE_EVIDENCE_OPP_ID) and opp_ids:
         opp_id = opp_ids[0]
     if not opp_id:
-        raise ValueError("Evidence atom requires opportunity_id.")
+        scope_val = str(ev.get("scope") or "").strip().lower()
+        if allow_workspace_scope or scope_val == "workspace":
+            opp_id = WORKSPACE_EVIDENCE_OPP_ID
+        else:
+            raise ValueError("Evidence atom requires opportunity_id.")
 
     claim = str(ev.get("claim") or "").strip()
     if not claim:
@@ -4733,12 +4775,55 @@ def _upsert_evidence_row(
 
     conn.execute("DELETE FROM evidence_opportunity_links WHERE evidence_id = ?", (ev_id,))
     for oid in opp_ids:
+        if oid == WORKSPACE_EVIDENCE_OPP_ID:
+            continue
         conn.execute(
             """INSERT OR IGNORE INTO evidence_opportunity_links (evidence_id, opportunity_id)
                SELECT ?, ? WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
             (ev_id, oid, oid),
         )
     return ev_id
+
+
+def link_evidence_to_opportunities(
+    evidence_id: str,
+    opportunity_ids: list[str],
+    actor: str = "founder",
+) -> dict[str, Any]:
+    """Attach a workspace-scoped (or existing) evidence atom to one or more opportunities."""
+    eid = str(evidence_id or "").strip()
+    if not eid:
+        raise ValueError("evidence_id is required.")
+    clean_oids = list(dict.fromkeys(str(x).strip() for x in (opportunity_ids or []) if str(x).strip() and str(x).strip() != WORKSPACE_EVIDENCE_OPP_ID))
+    now = utc_now_iso()
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            row = conn.execute("SELECT * FROM evidence_ledger WHERE id = ?", (eid,)).fetchone()
+            if row is None:
+                raise KeyError(f"Evidence atom '{eid}' not found.")
+            valid_oids = [
+                oid
+                for oid in clean_oids
+                if conn.execute("SELECT 1 FROM ideas WHERE id = ?", (oid,)).fetchone() is not None
+            ]
+            if clean_oids and not valid_oids:
+                raise KeyError("None of the specified opportunity IDs exist in workspace.")
+            primary_opp = valid_oids[0] if valid_oids else WORKSPACE_EVIDENCE_OPP_ID
+            conn.execute(
+                "UPDATE evidence_ledger SET opportunity_id = ?, actor = ?, updated_at = ? WHERE id = ?",
+                (primary_opp, normalize_actor(actor), now, eid),
+            )
+            conn.execute("DELETE FROM evidence_opportunity_links WHERE evidence_id = ?", (eid,))
+            for oid in valid_oids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO evidence_opportunity_links (evidence_id, opportunity_id) VALUES (?, ?)",
+                    (eid, oid),
+                )
+            conn.commit()
+            export_snapshot(conn)
+            updated = next((e for e in _list_evidence_from_conn(conn) if e["id"] == eid), None)
+    return updated or {"id": eid, "opportunityId": primary_opp, "opportunityIds": valid_oids}
 
 
 def _list_validation_bets_from_conn(conn: sqlite3.Connection, opportunity_id: str | None = None) -> list[dict[str, Any]]:

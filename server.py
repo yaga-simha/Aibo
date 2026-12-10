@@ -1645,6 +1645,30 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
             return True
 
+        if path.startswith("/api/ideas/") and path.endswith("/bom-mode"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/bom-mode")]).strip("/")
+            bom_mode = str(body.get("bomCostMode") or body.get("bom_cost_mode") or "replace").strip().lower()
+            try:
+                res = domain_service.set_idea_bom_cost_mode(idea_id, bom_mode, actor=actor)
+                _invalidate_and_notify("set_idea_bom_cost_mode")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path.startswith("/api/evidence/") and path.endswith("/link-ideas"):
+            ev_id = urllib.parse.unquote(path[len("/api/evidence/") : -len("/link-ideas")]).strip("/")
+            raw_oids_a = body.get("opportunityIds")
+            raw_oids_b = body.get("opportunity_ids")
+            raw_oids: list[Any] = raw_oids_a if isinstance(raw_oids_a, list) else (raw_oids_b if isinstance(raw_oids_b, list) else [])
+            try:
+                res = domain_service.link_evidence_to_opportunities(ev_id, [str(x) for x in raw_oids], actor=actor)
+                _invalidate_and_notify("link_evidence_to_opportunities")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
         if path.startswith("/api/ideas/") and path.endswith("/cash-cycle/simulate"):
             idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/cash-cycle/simulate")]).strip("/")
             if "overrides" in body and body["overrides"] is not None and not isinstance(body["overrides"], dict):

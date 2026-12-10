@@ -5632,17 +5632,18 @@ async function main() {
           };
         },
         listCircuitTemplates: async () => ({ ok: true, templates: templateCatalog, count: 5 }),
-        instantiateCircuitTemplate: async (tplId) => {
-          templateCalls.push(tplId);
+        instantiateCircuitTemplate: async (tplIdOrPayload) => {
+          const tid = typeof tplIdOrPayload === "object" ? tplIdOrPayload.templateId : tplIdOrPayload;
+          templateCalls.push(tid);
           const newId = `opp-tpl-${templateCalls.length}`;
           ctx.state.candidates.push({
             id: newId,
-            name: `From ${tplId}`,
+            name: (typeof tplIdOrPayload === "object" && tplIdOrPayload.customTitle) || `From ${tid}`,
             track: "SaaS & Workflow",
             oppStatus: "exploring",
             econ: { sellPrice: 500, landedBom: 25, capex: 1200, targetMonthlyUnits: 10 },
           });
-          return { ok: true, templateId: tplId, ideaId: newId, idea: { id: newId } };
+          return { ok: true, templateId: tid, ideaId: newId, idea: { id: newId } };
         },
       },
     });
@@ -5659,7 +5660,13 @@ async function main() {
     tplSelect.value = "micro_saas_zero_egress";
     tplBtn.click();
     await new Promise((r) => setImmediate(r));
-    assert.deepEqual(templateCalls, ["micro_saas_zero_egress"], "Clicking #kgFromTemplateBtn must call ctx.instantiateCircuitTemplate");
+    const tplDlg = sb.document.getElementById("templateInstantiateDialog");
+    assert.ok(tplDlg && tplDlg.open, "Clicking #kgFromTemplateBtn must open #templateInstantiateDialog pre-instantiation modal");
+    const tplTitleIn = sb.document.getElementById("tplIdeaTitle");
+    tplTitleIn.value = "Zero-Egress Audit Collector";
+    sb.document.getElementById("templateInstantiateForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(templateCalls, ["micro_saas_zero_egress"], "Submitting #templateInstantiateForm must call ctx.instantiateCircuitTemplate");
     assert.equal(patEl.querySelector("#kgCanvasStage").getAttribute("data-kg-mode"), "focus", "Template instantiation must focus newly created circuit");
 
     // Switch back to circuit mode to inspect all portfolio nodes
@@ -6101,6 +6108,381 @@ async function main() {
     const resHost = sb.document.getElementById("resourcesRoot");
     assert.ok(!resHost.innerHTML.includes("NO_CORE_BUILD"), "Resources Radar must humanize NO_CORE_BUILD");
     assert.ok(!resHost.innerHTML.includes("(entity:"), "Resources Radar must not leak raw (entity:...) IDs");
+  });
+
+  // ── 44. Entity Modal: Above-the-Fold Cap/Need Builder, Clean Placeholders & Sticky Footers ──
+  await runTest("44. Entity modal: above-the-fold Cap/Need builder, clean placeholders & sticky dialog footers", async () => {
+    const html = fs.readFileSync(path.join(APP_DIR, "index.html"), "utf8");
+    const overlayCss = fs.readFileSync(path.join(APP_DIR, "styles", "overlays-motion.css"), "utf8");
+    assert.ok(/\.modal-form\s+\.dialog-actions\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0/s.test(overlayCss), ".modal-form .dialog-actions must be sticky at bottom: 0 across all dialogs");
+    assert.ok(html.includes('id="entCapNeedBuilder"'), "Entity dialog must render #entCapNeedBuilder above the fold");
+    assert.ok(html.includes('id="entAddCapBtn"') && html.includes('id="entAddNeedBtn"'), "Entity dialog must render inline + Add buttons for capabilities & needs");
+    const capPos = html.indexOf('id="entCapNeedBuilder"');
+    const advPos = html.indexOf('id="entAdvancedDrawer"');
+    assert.ok(capPos > 0 && advPos > capPos, "#entCapNeedBuilder must appear ABOVE #entAdvancedDrawer");
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    const appSrc = fs.readFileSync(path.join(APP_DIR, "app.js"), "utf8");
+    assert.ok(!appSrc.includes(': "1–10 pcs"'), 'openEntityModal must not pre-fill literal "1–10 pcs" into #entMoq');
+    assert.ok(!appSrc.includes('document.getElementById("entLocation").value = existing ? existing.location : "Remote / Global"'), "openEntityModal must not pre-fill literal 'Remote / Global'");
+  });
+
+  // ── 45. 3-State (+ Empty) Swap Pool Health Badges (No False-Green Unused Single-Source) ──
+  await runTest("45. 3-state swap pool health badges in Resources Hub (SPOF / Single-Source / Empty / Redundant)", async () => {
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    loadScript(sb, "resources.js");
+    const ctx = buildMockCtx(sb, {
+      state: {
+        candidates: [{ id: "opp-a", name: "Active Venture", oppStatus: "exploring", econ: { sellPrice: 200 } }],
+        entities: [
+          { id: "ent-1", name: "Vendor One", role: "Supplier" },
+          { id: "ent-2", name: "Vendor Two", role: "Supplier" },
+          { id: "ent-3", name: "Field Installer Solo", role: "Service Provider" },
+        ],
+        resources: [],
+        equivalenceClasses: [
+          { id: "eq-spof", name: "Active Single Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-1" }] },
+          { id: "eq-unused", name: "Unused Single Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-3" }] },
+          { id: "eq-empty", name: "Empty Pool", domainKind: "provider", members: [] },
+          { id: "eq-red", name: "Redundant Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-1" }, { memberType: "entity", memberId: "ent-2" }] },
+        ],
+        stageAssignments: [
+          { id: "sa-1", ideaId: "opp-a", stage: "build", assigneeType: "entity", assigneeId: "ent-1", equivalenceClassId: "eq-spof" },
+        ],
+      },
+    });
+    sb.VentureResources.renderResources(ctx, { hubTab: "pools" });
+    const resHost = sb.document.getElementById("resourcesRoot");
+    assert.ok(resHost.innerHTML.includes('data-pool-health-badge="spof">SPOF Risk<'), "Active 1-member pool must render crimson SPOF Risk");
+    assert.ok(resHost.innerHTML.includes('data-pool-health-badge="single_unused">Single-Source (0 Ideas)<'), "Unused 1-member pool must render amber Single-Source (0 Ideas), never false-green Redundant");
+    assert.ok(resHost.innerHTML.includes('data-pool-health-badge="empty">Empty Pool<'), "0-member pool must render Empty Pool");
+    assert.ok(resHost.innerHTML.includes('data-pool-health-badge="redundant">Redundant<'), "2+-member pool must render emerald Redundant");
+  });
+
+  // ── 46. Unified Searchable Multi-Select Picker (#/thoughts 30+ items & #/patterns Derive from Nodes) ──
+  await runTest("46. Searchable multi-select picker in #/thoughts (no 24-item cutoff) and #/patterns Derive from Nodes modal", async () => {
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    loadScript(sb, "circuit_graph.js");
+    loadScript(sb, "knowledge_ui.js");
+
+    // Mount lightweight test version of AiboMultiPicker (verifying integration contract)
+    const entities = Array.from({ length: 32 }, (_, i) => ({
+      id: `ent-p-${i + 1}`,
+      name: i === 31 ? "Zeta Precision Sensors" : `Vendor Unit ${i + 1}`,
+      role: "Supplier",
+    }));
+    const derivedCalls = [];
+    const ctx = buildMockCtx(sb, {
+      state: {
+        candidates: [{ id: "opp-sub", name: "Core Telemetry Sub-Idea", oppStatus: "exploring", outputCapability: "Core Telemetry" }],
+        entities,
+        resources: [],
+        equivalenceClasses: [],
+        thoughts: [],
+        ideaLinks: [],
+      },
+      extra: {
+        deriveIdeaFromNodes: async (payload) => {
+          derivedCalls.push(payload);
+          return { ok: true, ideaId: "opp-derived-1", idea: { id: "opp-derived-1", name: payload.title } };
+        },
+        mountMultiPicker: (container, cfg) => {
+          const sel = new Set(cfg.selectedKeys || []);
+          container.innerHTML = `<div class="aibo-picker"><input type="search" id="${cfg.searchId || ""}" class="aibo-picker-search" /><div class="aibo-picker-list">${(cfg.items || []).map((it) => `<label class="aibo-picker-opt"><input type="checkbox" name="${cfg.inputName || "pick"}" value="${it.key}" ${sel.has(it.key) ? "checked" : ""} /><span>${it.label}</span></label>`).join("")}</div></div>`;
+          container.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+            chk.addEventListener("change", () => {
+              if (chk.checked) sel.add(chk.value);
+              else sel.delete(chk.value);
+              cfg.onChange?.([...sel]);
+            });
+          });
+          const api = { getSelectedKeys: () => [...sel] };
+          container._aiboPicker = api;
+          return api;
+        },
+      },
+    });
+    sb.VentureKnowledgeUI.renderThoughtsView(ctx, {});
+    const thHost = sb.document.getElementById("thoughtsViewHost");
+    const thSearch = thHost.querySelector("#thResPickerSearch");
+    assert.ok(thSearch, "#/thoughts composer must render searchable #thResPickerSearch");
+    assert.ok(thHost.innerHTML.includes("Zeta Precision Sensors"), "32nd (newest) participant must be visible and searchable with zero 24-chip truncation");
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patHost = sb.document.getElementById("patternsViewHost");
+    const drvBtn = patHost.querySelector("#kgDeriveNodesBtn");
+    assert.ok(drvBtn, "#/patterns must render #kgDeriveNodesBtn");
+    drvBtn.click();
+    const drvDlg = sb.document.getElementById("deriveNodesDialog");
+    assert.ok(drvDlg && drvDlg.open, "Clicking #kgDeriveNodesBtn must open #deriveNodesDialog");
+    const chk = drvDlg.querySelector('input[value="entity:ent-p-32"]');
+    assert.ok(chk, "#deriveNodesDialog must include 32nd entity in searchable picker");
+    chk.checked = true;
+    chk.dispatchEvent(new MockEvent("change", { bubbles: true }));
+    sb.document.getElementById("deriveTitleInput").value = "Composed Sensor Stack";
+    sb.document.getElementById("deriveNodesForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(derivedCalls.length, 1);
+    assert.equal(derivedCalls[0].title, "Composed Sensor Stack");
+    assert.ok(derivedCalls[0].nodeKeys.includes("entity:ent-p-32"));
+  });
+
+  // ── 47. Multi-Currency Self-Graph Modal & Native Conversion (EUR / JPY / USD via Intl) ──
+  await runTest("47. Multi-currency Self-Graph modal converts display currency <-> canonical USD cleanly", async () => {
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    loadScript(sb, "decision_ui.js");
+    let savedPayload = null;
+    const ctx = buildMockCtx(sb, {
+      state: {
+        selfGraph: { capitalCeiling: 24000, runwayMonths: 24, weeklyHoursAvailable: 18, paybackHorizonDays: 45, riskTolerance: "balanced", currencyCode: "EUR", fxRateToUsd: 0.92 },
+      },
+      extra: {
+        currencyCode: "EUR",
+        currencySymbol: "€",
+        fxRateToUsd: 0.92,
+        getSupportedCurrencies: () => ({
+          presets: [
+            { code: "USD", symbol: "$", label: "US Dollar", locale: "en-US", defaultFxToUsd: 1, isPreset: true },
+            { code: "EUR", symbol: "€", label: "Euro", locale: "de-DE", defaultFxToUsd: 0.92, isPreset: true },
+            { code: "JPY", symbol: "¥", label: "Japanese Yen", locale: "ja-JP", defaultFxToUsd: 150, isPreset: true },
+          ],
+          others: [],
+          all: [
+            { code: "USD", symbol: "$", label: "US Dollar", locale: "en-US", defaultFxToUsd: 1, isPreset: true },
+            { code: "EUR", symbol: "€", label: "Euro", locale: "de-DE", defaultFxToUsd: 0.92, isPreset: true },
+            { code: "JPY", symbol: "¥", label: "Japanese Yen", locale: "ja-JP", defaultFxToUsd: 150, isPreset: true },
+          ],
+        }),
+      },
+    });
+    sb.VentureDecisionUI.syncFilterStateFromSelfGraph(ctx.state.selfGraph);
+    sb.VentureDecisionUI.openSelfGraphModal(ctx, {
+      onSaveSelfGraph: async (p) => { savedPayload = p; },
+    });
+    assert.equal(sb.document.getElementById("sgCurrencyCode").value, "EUR");
+    assert.equal(Number(sb.document.getElementById("sgCap").value), Math.round(24000 * 0.92));
+    // Switch to JPY (150) -> enter 3,000,000 JPY -> saves canonical $20,000 USD!
+    sb.document.getElementById("sgCurrencyCode").value = "JPY";
+    sb.document.getElementById("sgCurrencyCode").onchange();
+    assert.equal(Number(sb.document.getElementById("sgFxRate").value), 150);
+    sb.document.getElementById("sgCap").value = "3000000";
+    sb.document.getElementById("selfGraphForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(savedPayload, "Submitting #selfGraphForm must invoke onSaveSelfGraph");
+    assert.equal(savedPayload.currencyCode, "JPY");
+    assert.equal(savedPayload.fxRateToUsd, 150);
+    assert.equal(savedPayload.capitalCeiling, 20000, "3,000,000 JPY @ 150 must persist as canonical 20000 USD");
+  });
+
+  // ── 48. Idea Detail: INTERNAL_DEMAND_SATISFIED, BOM Mode Toggle & Equipment 1-Click Convert ──
+  await runTest("48. Idea Detail renders INTERNAL_DEMAND_SATISFIED, BOM mode toggle & 1-click Convert to Capital Flow", async () => {
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    loadScript(sb, "idea_detail.js");
+
+    const bomModeCalls = [];
+    const wireCalls = [];
+    const coreCand = {
+      id: "opp-core-1",
+      name: "MetricCore Telemetry Box",
+      track: "Hybrid HW/SW System",
+      oppStatus: "exploring",
+      outputCapability: "IP65 Telemetry Core",
+      outputDomain: "physical",
+      econ: { sellPrice: 0, landedBom: 55, capex: 1200, targetMonthlyUnits: 20, bomCostMode: "additive" },
+    };
+    const vertCand = {
+      id: "opp-vert-1",
+      name: "ColdChain MedLab",
+      track: "Hybrid HW/SW System",
+      oppStatus: "exploring",
+      econ: { sellPrice: 240, landedBom: 20, capex: 1000, targetMonthlyUnits: 20 },
+    };
+    const ctx = buildMockCtx(sb, {
+      state: {
+        candidates: [coreCand, vertCand],
+        entities: [
+          { id: "ent-smt", name: "Metro SMT", role: "Supplier", leadTimeDays: 7 },
+          { id: "ent-buy", name: "Alpine Clinics", role: "Buyer", leadTimeDays: 2 },
+        ],
+        resources: [
+          { id: "res-jig", name: "Calibration Jig", category: "equipment", resourceDomain: "physical", unitCost: 450, isStandalone: true },
+        ],
+        stageAssignments: [
+          { id: "sa-1", ideaId: "opp-core-1", stage: "sourcing", assigneeType: "entity", assigneeId: "ent-smt", sequenceStep: 1 },
+          { id: "sa-2", ideaId: "opp-vert-1", stage: "build", assigneeType: "idea", assigneeId: "opp-core-1", sequenceStep: 2 },
+          { id: "sa-3", ideaId: "opp-vert-1", stage: "distribution", assigneeType: "entity", assigneeId: "ent-buy", sequenceStep: 5 },
+        ],
+        circuitFlows: [
+          { id: "cf-smt", ideaId: "opp-core-1", fromNodeType: "entity", fromNodeId: "ent-smt", toNodeType: "idea", toNodeId: "opp-core-1", flowType: "material", stage: "sourcing", unitValueUsd: 40, latencyDays: 7 },
+          { id: "cf-jig", ideaId: "opp-core-1", fromNodeType: "resource", fromNodeId: "res-jig", toNodeType: "idea", toNodeId: "opp-core-1", flowType: "material", stage: "prototype", unitValueUsd: 450, latencyDays: 2 },
+          { id: "cf-rev", ideaId: "opp-vert-1", fromNodeType: "idea", fromNodeId: "opp-vert-1", toNodeType: "entity", toNodeId: "ent-buy", flowType: "revenue", stage: "distribution", unitValueUsd: 240, latencyDays: 2 },
+        ],
+      },
+      extra: {
+        setIdeaBomCostMode: async (id, mode) => { bomModeCalls.push({ id, mode }); return { ok: true }; },
+        wireCircuitFlow: async (payload) => { wireCalls.push(payload); return { ok: true }; },
+      },
+    });
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, "opp-core-1");
+    const detHost = sb.document.getElementById("ideaDetailRoot");
+    assert.ok(detHost.innerHTML.includes("Feeds: ColdChain MedLab"), "Internal enabler must display clickable downstream consumer chip");
+    assert.ok(detHost.querySelector("#detBomModeBar"), "Idea Detail must render #detBomModeBar");
+    assert.ok(detHost.querySelector("#detBomDoubleCountBanner"), "Additive mode with explicit flows must render #detBomDoubleCountBanner");
+    const convBtn = detHost.querySelector('[data-det-convert-cap-flow="cf-jig"]');
+    assert.ok(convBtn, "Equipment material flow must render 1-click Convert to Capital Flow button");
+    convBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 1);
+    assert.equal(wireCalls[0].flowType, "capital");
+    assert.equal(wireCalls[0].billingCadence, "one_time");
+
+    detHost.querySelector('[data-det-bom-mode="replace"]').click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(bomModeCalls, [{ id: "opp-core-1", mode: "replace" }]);
+  });
+
+  // ── 49. #/queue Flicker-Free Auto-Pilot Save, Humanized Alerts & Workspace Evidence Linking ──
+  await runTest("49. #/queue: flicker-free Auto-Pilot save, humanized alert titles & Workspace Evidence Link-to-Idea flow", async () => {
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    loadScript(sb, "queue_ui.js");
+
+    const linkedCalls = [];
+    sb.fetch = async (url, init) => {
+      if (String(url).includes("/api/research/autopilot") && init?.method === "PUT") {
+        const body = JSON.parse(init.body || "{}");
+        return { ok: true, json: async () => ({ ok: true, autopilotConfig: { enabled: true, ...body } }) };
+      }
+      if (String(url).includes("/api/research/queue")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            jobs: [],
+            summary: { active: 0, completed: 1, failed: 0, deadLetter: 0, byRunner: { gemini_app: 0, antigravity: 0, any: 0 }, todayTotal: 1, todayAntigravity: 1 },
+            unreadAlerts: [{ id: "al-1", jobId: "job-1", severity: "medium", code: "VERIFIED_FINDING", opportunityId: "opp-xyz-1", title: "opp-xyz-1 updated", message: "Verified pricing for opp-xyz-1" }],
+            autopilotConfig: { enabled: false, defaultTargetRunner: "gemini_app", maxJobsPerDay: 12, maxAntigravityJobsPerDay: 3, maxChainDepth: 2 },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true, automation: { mcpRegistered: true, sidecar: { installed: true }, binaries: { agy: true } } }) };
+    };
+
+    const ctx = buildMockCtx(sb, {
+      state: {
+        candidates: [{ id: "opp-xyz-1", name: "Cold-Room Telemetry Unit", oppStatus: "exploring" }],
+        evidenceLedger: [
+          { id: "ev-ws-1", opportunityId: "__workspace__", scope: "workspace", claim: "Radio type approval required for cellular hardware", category: "regulatory", confidence: "Verified", riskWeight: 5 },
+        ],
+      },
+      extra: {
+        linkEvidenceToOpportunities: async (evId, oppIds) => { linkedCalls.push({ evId, oppIds }); return { ok: true }; },
+        mountMultiPicker: (container, cfg) => {
+          const sel = new Set(cfg.selectedKeys || []);
+          container.innerHTML = (cfg.items || []).map((it) => `<label><input type="checkbox" value="${it.key}" />${it.label}</label>`).join("");
+          container.querySelectorAll("input").forEach((inp) => inp.addEventListener("change", () => { if (inp.checked) sel.add(inp.value); else sel.delete(inp.value); }));
+          container._aiboPicker = { getSelectedKeys: () => [...sel] };
+          return container._aiboPicker;
+        },
+      },
+    });
+
+    await sb.VentureQueueUI.renderQueueView(ctx, {});
+    const qHost = sb.document.getElementById("queueViewHost");
+    assert.ok(qHost.innerHTML.includes("Cold-Room Telemetry Unit"), "Queue alerts must humanize opp-xyz-1 to its readable idea title");
+    assert.ok(!qHost.querySelector(".rq-alert-row").innerHTML.includes(">opp-xyz-1<"), "Alert row must not display raw opp-xyz-1 ID");
+
+    // Workspace evidence panel + Link to Idea(s)
+    const wsPanel = qHost.querySelector("#rqWorkspaceEvidencePanel");
+    assert.ok(wsPanel, "#/queue must render #rqWorkspaceEvidencePanel for __workspace__ evidence atoms");
+    wsPanel.querySelector('[data-rq-ev-link-toggle="ev-ws-1"]').click();
+    const evChk = wsPanel.querySelector('[data-rq-ev-picker="ev-ws-1"] input');
+    evChk.checked = true;
+    evChk.dispatchEvent(new MockEvent("change", { bubbles: true }));
+    wsPanel.querySelector('[data-rq-ev-link-save="ev-ws-1"]').click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(linkedCalls, [{ evId: "ev-ws-1", oppIds: ["opp-xyz-1"] }]);
+
+    // Flicker-free Auto-Pilot save: immediately paints saved values without reverting to gemini_app / 12 / 3
+    qHost.querySelector("#rqAutopilotSettingsBtn").click();
+    await new Promise((r) => setImmediate(r));
+    qHost.querySelector("#apDefaultRunner").value = "antigravity";
+    qHost.querySelector("#apMaxDay").value = "20";
+    qHost.querySelector("#apMaxAgyDay").value = "12";
+    qHost.querySelector("#rqAutopilotForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(qHost.querySelector("#apDefaultRunner").value, "antigravity", "Default runner must remain antigravity immediately after save (zero revert flicker)");
+    assert.equal(qHost.querySelector("#apMaxDay").value, "20");
+    assert.equal(qHost.querySelector("#apMaxAgyDay").value, "12");
+  });
+
+  // ── 50. #/patterns Scope Filter (Active Circuits vs All Nodes on 50-node workspace) ──
+  await runTest("50. #/patterns scope filter hides unlinked bench singletons on dense 50-node workspace", async () => {
+    const sb = createSandbox();
+    loadScript(sb, "icons.js");
+    loadScript(sb, "engine.js");
+    loadScript(sb, "circuit_graph.js");
+    loadScript(sb, "knowledge_ui.js");
+
+    const entities = [
+      { id: "ent-active-s", name: "Active Supplier", role: "Supplier" },
+      { id: "ent-active-b", name: "Active Buyer", role: "Buyer" },
+      ...Array.from({ length: 44 }, (_, i) => ({ id: `ent-bench-${i}`, name: `Bench Unit ${i}`, role: "Supplier" })),
+    ];
+    const ctx = buildMockCtx(sb, {
+      state: {
+        candidates: [{ id: "opp-1", name: "Active Circuit", oppStatus: "exploring", econ: { sellPrice: 200, landedBom: 40 } }],
+        entities,
+        resources: [],
+        equivalenceClasses: [],
+        stageAssignments: [
+          { id: "sa-1", ideaId: "opp-1", stage: "sourcing", assigneeType: "entity", assigneeId: "ent-active-s" },
+          { id: "sa-2", ideaId: "opp-1", stage: "distribution", assigneeType: "entity", assigneeId: "ent-active-b" },
+        ],
+        circuitFlows: [
+          { id: "cf-1", ideaId: "opp-1", fromNodeType: "entity", fromNodeId: "ent-active-s", toNodeType: "idea", toNodeId: "opp-1", flowType: "material", unitValueUsd: 40 },
+          { id: "cf-2", ideaId: "opp-1", fromNodeType: "idea", fromNodeId: "opp-1", toNodeType: "entity", toNodeId: "ent-active-b", flowType: "revenue", unitValueUsd: 200 },
+        ],
+      },
+    });
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patHost = sb.document.getElementById("patternsViewHost");
+    const scopeSel = patHost.querySelector("#kgScopeSelect");
+    assert.ok(scopeSel, "#/patterns circuit mode must render #kgScopeSelect");
+    assert.equal(scopeSel.value, "active_circuits", "Dense 47-node workspace must default to active_circuits scope");
+    const activeNodesCount = patHost.querySelectorAll(".kg-semantic-mirror .kg-node").length;
+    assert.equal(activeNodesCount, 3, "Active Circuits scope must hide 44 unlinked bench nodes");
+    scopeSel.value = "all";
+    scopeSel.dispatchEvent(new MockEvent("change", { bubbles: true }));
+    const allNodesCount = patHost.querySelectorAll(".kg-semantic-mirror .kg-node").length;
+    assert.equal(allNodesCount, 47, "Switching #kgScopeSelect to 'all' must show all 47 nodes");
+  });
+
+  // ── 51. Overview Anti-Goals #5+ Expandable Pill & Zero Hardcoded Colors Outside tokens.css ──
+  await runTest("51. Overview anti-goals #5+ pill contract & zero hardcoded hex/rgba outside styles/tokens.css", async () => {
+    const appSrc = fs.readFileSync(path.join(APP_DIR, "app.js"), "utf8");
+    assert.ok(appSrc.includes("dashAntiGoalsMoreBtn"), "app.js must render interactive #dashAntiGoalsMoreBtn for anti-goals #5+");
+    const stylesDir = path.join(APP_DIR, "styles");
+    const colorPattern = /(#[0-9a-fA-F]{3,8}\b|rgba?\s*\()/;
+    for (const fn of fs.readdirSync(stylesDir)) {
+      if (!fn.endsWith(".css") || fn === "tokens.css") continue;
+      const body = fs.readFileSync(path.join(stylesDir, fn), "utf8");
+      const lines = body.split("\n");
+      lines.forEach((line, idx) => {
+        const clean = line.replace(/\/\*.*?\*\//g, "");
+        assert.ok(!colorPattern.test(clean), `Hardcoded color literal forbidden outside tokens.css: styles/${fn}:${idx + 1}: ${line.trim()}`);
+      });
+    }
   });
 
   console.log(JSON.stringify({

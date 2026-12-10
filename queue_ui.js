@@ -475,6 +475,22 @@
   function _paintQueueView(host, ctx, callbacks, qData, wData) {
 
     const jobs = (qData && qData.jobs) || [];
+    const oppMap = new Map((ctx?.state?.candidates || []).map((c) => [c.id, c.name || c.title || c.id]));
+    const humanizeOppText = (rawText) => {
+      let s = String(rawText || "");
+      for (const [oid, title] of oppMap.entries()) {
+        if (oid && title && oid !== title && s.includes(oid)) {
+          s = s.split(oid).join(title);
+        }
+      }
+      return s;
+    };
+    const workspaceEvidence = (ctx?.state?.evidenceLedger || []).filter(
+      (ev) => ev && (ev.scope === "workspace" || ev.opportunityId === "__workspace__")
+    );
+    const activeIdeasForLink = (ctx?.state?.candidates || []).filter(
+      (c) => c && String(c.oppStatus || "").toLowerCase() !== "killed" && c.reviewStatus !== "dismissed"
+    );
     const summary = (qData && qData.summary) || (ctx?.state?.researchQueueSummary) || {
       queued: 0, leased: 0, running: 0, completed: 0, failed: 0, deadLetter: 0, active: 0,
       unreadAlerts: 0, highAlerts: 0, byRunner: { gemini_app: 0, antigravity: 0, any: 0 },
@@ -674,22 +690,62 @@
             <button type="button" class="btn btn-sm btn-ghost mono" id="rqAckAllAlertsBtn">Acknowledge All</button>
           </div>
           <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
-            ${alerts.map((al) => `
+            ${alerts.map((al) => {
+              const alOppName = al.opportunityId ? (oppMap.get(al.opportunityId) || "") : "";
+              const cleanTitle = humanizeOppText(al.title || "");
+              const cleanMsg = humanizeOppText(al.message || "");
+              return `
               <div class="${al.severity === "high" ? "kt-conflict-box" : "alert-banner alert-amber"} rq-alert-row">
                 <div style="flex:1">
                   <div class="chip-grid">
                     <span class="mono-tag ${al.severity === "high" ? "tag-crimson" : "tag-amber"}">${_esc(ctx, _humanizeToken(al.code || "Alert"))}</span>
-                    <strong>${_esc(ctx, al.title || "")}</strong>
+                    <strong>${_esc(ctx, cleanTitle)}</strong>
                   </div>
-                  <div class="mt-4">${_esc(ctx, al.message || "")}</div>
+                  <div class="mt-4">${_esc(ctx, cleanMsg)}</div>
                 </div>
                 <div class="head-actions">
-                  ${al.opportunityId ? `<button type="button" class="btn btn-sm btn-ghost mono" data-rq-open-opp="${_esc(ctx, al.opportunityId)}">Open Idea</button>` : ""}
+                  ${al.opportunityId ? `<button type="button" class="btn btn-sm btn-ghost mono" data-rq-open-opp="${_esc(ctx, al.opportunityId)}" title="Open ${_esc(ctx, alOppName || al.opportunityId)}">Open ${alOppName ? _esc(ctx, alOppName.slice(0, 26)) : "Idea"}</button>` : ""}
                   ${al.code === "RECOMMEND_KILL" && al.opportunityId ? `<button type="button" class="btn btn-sm btn-danger mono" data-rq-kill-opp="${_esc(ctx, al.opportunityId)}">Review &amp; Kill</button>` : ""}
                   <button type="button" class="btn btn-sm btn-ghost mono" data-rq-ack-job="${_esc(ctx, al.jobId)}" data-rq-ack-id="${_esc(ctx, al.id || "")}">Ack</button>
                 </div>
-              </div>
-            `).join("")}
+              </div>`;
+            }).join("")}
+          </div>
+        </section>` : ""}
+
+      ${workspaceEvidence.length ? `
+        <section class="panel mt-12" id="rqWorkspaceEvidencePanel" aria-labelledby="rqWorkspaceEvHeading">
+          <div class="panel-head">
+            <div>
+              <h2 id="rqWorkspaceEvHeading">${_ico("book", 15)} Workspace Research Findings (Unlinked · ${workspaceEvidence.length})</h2>
+              <p class="panel-sub">Standalone regulatory, pricing, and ecosystem findings ingested without a specific idea. Link them to one or more ideas to boost confidence &amp; VoI scoring.</p>
+            </div>
+          </div>
+          <div class="mt-8" style="display:flex;flex-direction:column;gap:8px">
+            ${workspaceEvidence.map((ev) => {
+              const confTone = ev.confidence === "Verified" ? "tag-emerald" : (ev.confidence === "Contradicted" ? "tag-crimson" : "tag-amber");
+              return `
+                <article class="kv-box rq-ws-ev-card" data-ws-ev-id="${_esc(ctx, ev.id)}">
+                  <div class="rq-job-head">
+                    <div class="chip-grid">
+                      <span class="mono-tag ${confTone}">${_esc(ctx, ev.confidence || "Assumed")}</span>
+                      <span class="mono-tag">${_esc(ctx, _humanizeToken(ev.category || "regulatory"))}</span>
+                      <span class="mono-tag tag-cyan">Risk ${Number(ev.riskWeight || 3)}/5</span>
+                      ${ev.sourceUrl ? `<a class="mono-tag" href="${_esc(ctx, ev.sourceUrl)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ""}
+                    </div>
+                    <button type="button" class="btn btn-xs btn-primary mono" data-rq-ev-link-toggle="${_esc(ctx, ev.id)}">Link to Idea(s)</button>
+                  </div>
+                  <div class="mt-4">${_esc(ctx, ev.claim || "")}</div>
+                  <div class="mt-8 hidden" data-rq-ev-link-box="${_esc(ctx, ev.id)}">
+                    <div data-rq-ev-picker="${_esc(ctx, ev.id)}"></div>
+                    <div class="head-actions mt-8">
+                      <button type="button" class="btn btn-xs btn-primary mono" data-rq-ev-link-save="${_esc(ctx, ev.id)}">Save Idea Links</button>
+                      <button type="button" class="btn btn-xs btn-ghost mono" data-rq-ev-link-cancel="${_esc(ctx, ev.id)}">Cancel</button>
+                    </div>
+                  </div>
+                </article>
+              `;
+            }).join("")}
           </div>
         </section>` : ""}
 
@@ -710,7 +766,6 @@
 
       <div class="rq-job-list mt-12">
         ${filtered.length ? filtered.map((j) => {
-          const oppMap = new Map((ctx?.state?.candidates || []).map((c) => [c.id, c.name || c.title || c.id]));
           const oppLabel = j.opportunityId ? (oppMap.get(j.opportunityId) || j.opportunityId) : "";
           const cs = j.commitSummary || {};
           const jp = (j.params && typeof j.params === "object") ? j.params : {};
@@ -791,15 +846,20 @@
       _paintQueueView(host, ctx, callbacks, queueUiState.lastData, queueUiState.lastWorkers);
     }));
     document.getElementById("rqAutopilotToggleBtn")?.addEventListener("click", async () => {
+      const nextEnabled = !cfg.enabled;
       const res = await fetch("/api/research/autopilot", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: !cfg.enabled }),
+        body: JSON.stringify({ enabled: nextEnabled }),
       });
       if (res.ok) {
-        _toast(`Auto-Pilot ${!cfg.enabled ? "enabled" : "paused"}.`, "ok");
+        const out = await res.json().catch(() => ({}));
+        const savedCfg = out?.autopilotConfig || { ...cfg, enabled: nextEnabled };
+        queueUiState.lastData = { ...(queueUiState.lastData || {}), autopilotConfig: savedCfg };
+        if (ctx?.state) ctx.state.autopilotConfig = savedCfg;
+        _paintQueueView(host, ctx, callbacks, queueUiState.lastData, queueUiState.lastWorkers);
+        _toast(`Auto-Pilot ${savedCfg.enabled ? "enabled" : "paused"}.`, "ok");
         if (callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
-        renderQueueView(ctx, callbacks);
       }
     });
     document.getElementById("rqAutopilotSettingsBtn")?.addEventListener("click", () => {
@@ -855,10 +915,62 @@
         body: JSON.stringify(patch),
       });
       if (res.ok) {
+        const out = await res.json().catch(() => ({}));
+        const savedCfg = out?.autopilotConfig || { ...cfg, ...patch };
+        queueUiState.lastData = { ...(queueUiState.lastData || {}), autopilotConfig: savedCfg };
+        if (ctx?.state) ctx.state.autopilotConfig = savedCfg;
+        _paintQueueView(host, ctx, callbacks, queueUiState.lastData, queueUiState.lastWorkers);
         _toast("Saved Auto-Pilot & quota rules.", "ok");
         if (callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
-        renderQueueView(ctx, callbacks);
       }
+    });
+
+    const mountPickerFn = ctx?.mountMultiPicker || root.AiboMultiPicker?.mount;
+    host.querySelectorAll("[data-rq-ev-link-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const evId = btn.dataset.rqEvLinkToggle;
+        const box = host.querySelector(`[data-rq-ev-link-box="${evId}"]`);
+        const pickerHost = host.querySelector(`[data-rq-ev-picker="${evId}"]`);
+        if (!box) return;
+        const opening = box.classList.contains("hidden");
+        box.classList.toggle("hidden", !opening);
+        if (opening && pickerHost && !pickerHost._aiboPicker && typeof mountPickerFn === "function") {
+          mountPickerFn(pickerHost, {
+            items: activeIdeasForLink.map((c) => ({
+              key: c.id,
+              label: c.name || c.id,
+              sublabel: c.track || "",
+              group: "idea"
+            })),
+            selectedKeys: [],
+            placeholder: "Search ideas to link this finding…",
+            emptyText: "No active ideas found."
+          });
+        }
+      });
+    });
+    host.querySelectorAll("[data-rq-ev-link-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const box = host.querySelector(`[data-rq-ev-link-box="${btn.dataset.rqEvLinkCancel}"]`);
+        if (box) box.classList.add("hidden");
+      });
+    });
+    host.querySelectorAll("[data-rq-ev-link-save]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const evId = btn.dataset.rqEvLinkSave;
+        const pickerHost = host.querySelector(`[data-rq-ev-picker="${evId}"]`);
+        const selectedIds = pickerHost?._aiboPicker?.getSelectedKeys ? pickerHost._aiboPicker.getSelectedKeys() : [];
+        if (!selectedIds.length) {
+          _toast("Select at least one idea to link.", "warn");
+          return;
+        }
+        if (typeof ctx?.linkEvidenceToOpportunities === "function") {
+          const out = await ctx.linkEvidenceToOpportunities(evId, selectedIds);
+          if (out && out.ok) {
+            renderQueueView(callbacks?.getFreshCtx?.() || ctx, callbacks);
+          }
+        }
+      });
     });
     document.getElementById("rqAckAllAlertsBtn")?.addEventListener("click", async () => {
       await fetch("/api/research/alerts/ack-all", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

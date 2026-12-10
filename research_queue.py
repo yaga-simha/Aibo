@@ -851,17 +851,36 @@ def _extract_commit_alerts(
 ) -> list[dict[str, Any]]:
     alerts: list[dict[str, Any]] = []
     opp_id = str(commit_summary.get("opportunityId") or job.get("opportunityId") or "")
+    st_now = db.read_state_readonly()
+    opp_title_map = {
+        str(c.get("id") or ""): str(c.get("name") or c.get("title") or c.get("id") or "")
+        for c in (st_now.get("candidates") or [])
+        if isinstance(c, dict) and c.get("id")
+    }
+    ev_claim_map = {
+        str(e.get("id") or ""): str(e.get("claim") or "")
+        for e in (st_now.get("evidenceLedger") or [])
+        if isinstance(e, dict) and e.get("id")
+    }
+
+    def _opp_label(oid: str) -> str:
+        return opp_title_map.get(oid) or oid
+
+    def _ev_label(eid: str) -> str:
+        cl = ev_claim_map.get(eid) or ""
+        return f'"{cl[:52]}…"' if len(cl) > 52 else (f'"{cl}"' if cl else eid)
 
     for c in preview.get("contradictions") or []:
         if str(c.get("existingConfidence") or "") == "Verified":
+            ex_id = str(c.get("existingId") or "")
             alerts.append({
                 "id": f"al-{uuid.uuid4().hex[:8]}",
                 "severity": "high",
                 "code": "VERIFIED_CONTRADICTION",
                 "opportunityId": opp_id,
-                "evidenceId": str(c.get("existingId") or ""),
-                "title": "Collision with Verified Claim",
-                "message": f"Incoming finding contradicts Verified [{c.get('existingId')}]: {str(c.get('incomingClaim') or '')[:140]}",
+                "evidenceId": ex_id,
+                "title": f"Collision with Verified Claim ({_opp_label(opp_id)})" if opp_id else "Collision with Verified Claim",
+                "message": f"Incoming finding contradicts Verified {_ev_label(ex_id)}: {str(c.get('incomingClaim') or '')[:140]}",
                 "reason": str(c.get("reason") or ""),
                 "acknowledged": False,
             })
@@ -873,13 +892,14 @@ def _extract_commit_alerts(
             "code": "RECOMMEND_KILL",
             "opportunityId": opp_id,
             "evidenceId": str(job.get("evidenceId") or ""),
-            "title": "Gemini Recommends Killing Opportunity",
+            "title": f"Recommend Kill: {_opp_label(opp_id)}" if opp_id else "Gemini Recommends Killing Opportunity",
             "message": str(commit_summary.get("recommendedKillReason") or "Kill threshold reached based on new evidence."),
             "acknowledged": False,
         })
 
     flipped = commit_summary.get("flippedAssumedIds") or []
     if flipped:
+        flipped_labels = [_ev_label(str(fid)) for fid in flipped[:3]]
         alerts.append({
             "id": f"al-{uuid.uuid4().hex[:8]}",
             "severity": "warn",
@@ -887,12 +907,13 @@ def _extract_commit_alerts(
             "opportunityId": opp_id,
             "evidenceId": str(flipped[0]),
             "title": f"{len(flipped)} Assumption(s) Flipped to Contradicted",
-            "message": f"Updated {', '.join(flipped[:4])} to Contradicted based on disconfirming evidence.",
+            "message": f"Updated {', '.join(flipped_labels)} to Contradicted based on disconfirming evidence.",
             "acknowledged": False,
         })
 
     created_opps = commit_summary.get("createdOpportunityIds") or []
     if created_opps:
+        opp_labels = [_opp_label(str(cid)) for cid in created_opps[:4]]
         alerts.append({
             "id": f"al-{uuid.uuid4().hex[:8]}",
             "severity": "info",
@@ -900,7 +921,20 @@ def _extract_commit_alerts(
             "opportunityId": str(created_opps[0]),
             "evidenceId": "",
             "title": f"Synthesized {len(created_opps)} New Opportunity(ies)",
-            "message": f"Created {', '.join(created_opps[:4])} automatically.",
+            "message": f"Created {', '.join(opp_labels)} automatically.",
+            "acknowledged": False,
+        })
+
+    ws_ev_cnt = int(commit_summary.get("workspaceEvidenceCount") or 0)
+    if ws_ev_cnt > 0:
+        alerts.append({
+            "id": f"al-{uuid.uuid4().hex[:8]}",
+            "severity": "info",
+            "code": "WORKSPACE_EVIDENCE_READY",
+            "opportunityId": "",
+            "evidenceId": str((commit_summary.get("createdEvidenceIds") or [""])[0]),
+            "title": f"Saved {ws_ev_cnt} Workspace Research Finding(s)",
+            "message": f"Captured {ws_ev_cnt} standalone research evidence atom(s) — link them to relevant ideas in Workspace Findings below.",
             "acknowledged": False,
         })
     return alerts

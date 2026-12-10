@@ -373,11 +373,18 @@ dialog::backdrop {
 }
 
 .modal-form {
-  padding: 14px 16px 16px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 16px 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.modal-form:not(:has(.dialog-actions)) {
+  padding-bottom: 16px;
 }
 
 .form-grid-2 {
@@ -485,25 +492,124 @@ dialog::backdrop {
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 12px 16px;
   border-top: 1px solid var(--border);
-  background: var(--elevated);
+  background: var(--surface);
+  flex-shrink: 0;
 }
 
 .modal-form .dialog-actions {
-  margin: 4px -16px -16px;
-}
-
-/* Self-Graph Dialog Sticky Footer (prevents scrolled content peeking beneath footer) */
-#selfGraphDialog .dialog-actions,
-#selfGraphDialog .modal-form .dialog-actions {
   position: sticky;
   bottom: 0;
   z-index: 4;
+  margin: 6px -16px 0;
   background: var(--surface);
   box-shadow: 0 -10px 20px var(--surface);
   padding-bottom: 12px;
+}
+
+/* Inline Capability & Need Row Builder (Entity Modal) */
+.cap-builder-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.cap-builder-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cap-builder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cap-builder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cap-builder-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px 74px auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.cap-builder-row input,
+.cap-builder-row select {
+  min-width: 0;
+  width: 100%;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  color: var(--ink);
+  padding: 5px 7px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-family: inherit;
+}
+
+/* Pre-Instantiation Template Slot Mapper */
+.tpl-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tpl-slot-row {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tpl-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tpl-slot-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.tpl-slot-controls select,
+.tpl-slot-controls input {
+  min-width: 0;
+  width: 100%;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  color: var(--ink);
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 720px) {
+  .cap-builder-grid,
+  .tpl-slot-controls {
+    grid-template-columns: 1fr;
+  }
 }
 
 .quick-view-body {

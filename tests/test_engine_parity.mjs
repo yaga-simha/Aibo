@@ -1394,6 +1394,108 @@ print(json.dumps({
     assert.ok(!(hasCnc && hasDentalOrSoc2), `Hardware/CNC must never match Dental EDI or SOC2: ${bp.proposedTitle}`);
   }
 
+  // Overhaul Parity Block: INTERNAL_DEMAND_SATISFIED, bomCostMode (replace vs additive), EQUIPMENT_AS_PER_UNIT_FLOW, 3-state Swap Pool Health, & Reverse-Circuit Gating
+  const overhaulPy = `
+import json, meta_loader
+meta = meta_loader.load_meta_bundle()
+oh_ctx = {
+    "meta": meta,
+    "selfGraph": {"capitalCeiling": 24000, "weeklyHoursAvailable": 18, "paybackHorizonDays": 60, "riskTolerance": "balanced"},
+    "profile": {"hardCap": 24000},
+    "entities": [
+        {"id": "oh-smt", "name": "Metro SMT Assembly", "role": "Supplier", "location": "Munich, Germany", "leadTimeDays": 8, "minUnitPrice": 35, "capabilities": [{"direction": "provides", "name": "4-Layer Telemetry PCBA ($35/mo, assembly only)"}]},
+        {"id": "oh-buy", "name": "Alpine Diagnostic Labs", "role": "Buyer", "location": "Munich, Germany", "leadTimeDays": 2, "budgetSignal": 240, "needs": [{"direction": "needs", "name": "Automated Cold-Room Telemetry Logging"}]},
+        {"id": "oh-tpl", "name": "Placeholder Vendor", "role": "Supplier", "tags": ["template_placeholder"], "capabilities": [{"direction": "provides", "name": "Automated Cold-Room Telemetry Logging"}]},
+        {"id": "oh-sim", "name": "Cellular M2M IoT SIM", "role": "Supplier", "location": "Zurich, Switzerland", "capabilities": [{"direction": "provides", "name": "M2M IoT SIM ($3/mo, data only)"}]},
+        {"id": "oh-grc", "name": "Cloud Compliance SaaS Buyer", "role": "Buyer", "location": "Austin, Texas", "needs": [{"direction": "needs", "name": "SOC2 Drift Evidence Export ($500/mo, read-only)"}]},
+    ],
+    "resources": [
+        {"id": "oh-jig", "name": "Automated Calibration Jig", "category": "equipment", "resourceDomain": "physical", "unitCost": 450, "isStandalone": True},
+    ],
+    "equivalenceClasses": [],
+    "candidates": [
+        {
+            "id": "oh-core",
+            "name": "MetricCore Telemetry Box",
+            "track": "Hybrid HW/SW System",
+            "oppStatus": "exploring",
+            "outputCapability": "IP65 4G Telemetry Hardware Core",
+            "outputDomain": "physical",
+            "requiredWeeklyHours": 6,
+            "econ": {"sellPrice": 0, "landedBom": 55, "capex": 1200, "targetMonthlyUnits": 25},
+        },
+        {
+            "id": "oh-vert-replace",
+            "name": "ColdChain Alpha (Replace BOM)",
+            "track": "Hybrid HW/SW System",
+            "oppStatus": "exploring",
+            "requiredWeeklyHours": 6,
+            "econ": {"sellPrice": 240, "landedBom": 55, "capex": 1000, "targetMonthlyUnits": 20, "bomCostMode": "replace"},
+        },
+        {
+            "id": "oh-vert-add",
+            "name": "ColdChain Beta (Additive BOM)",
+            "track": "Hybrid HW/SW System",
+            "oppStatus": "exploring",
+            "requiredWeeklyHours": 6,
+            "econ": {"sellPrice": 240, "landedBom": 55, "capex": 1000, "targetMonthlyUnits": 20, "bomCostMode": "additive"},
+        },
+    ],
+    "stageAssignments": [
+        {"id": "sa-c1", "ideaId": "oh-core", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "oh-smt", "sequenceStep": 1, "costEstimate": 35},
+        {"id": "sa-c2", "ideaId": "oh-core", "stage": "prototype", "assigneeType": "resource", "assigneeId": "oh-jig", "sequenceStep": 2, "costEstimate": 450},
+        {"id": "sa-r1", "ideaId": "oh-vert-replace", "stage": "build", "assigneeType": "idea", "assigneeId": "oh-core", "sequenceStep": 2},
+        {"id": "sa-r2", "ideaId": "oh-vert-replace", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "oh-smt", "sequenceStep": 1, "costEstimate": 35},
+        {"id": "sa-r3", "ideaId": "oh-vert-replace", "stage": "distribution", "assigneeType": "entity", "assigneeId": "oh-buy", "sequenceStep": 5},
+        {"id": "sa-a1", "ideaId": "oh-vert-add", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "oh-smt", "sequenceStep": 1, "costEstimate": 35},
+        {"id": "sa-a2", "ideaId": "oh-vert-add", "stage": "distribution", "assigneeType": "entity", "assigneeId": "oh-buy", "sequenceStep": 5},
+    ],
+    "circuitFlows": [
+        {"id": "cf-c-smt", "ideaId": "oh-core", "fromNodeType": "entity", "fromNodeId": "oh-smt", "toNodeType": "idea", "toNodeId": "oh-core", "flowType": "material", "stage": "sourcing", "unitValueUsd": 35, "latencyDays": 8},
+        {"id": "cf-c-jig", "ideaId": "oh-core", "fromNodeType": "resource", "fromNodeId": "oh-jig", "toNodeType": "idea", "toNodeId": "oh-core", "flowType": "material", "stage": "prototype", "unitValueUsd": 450, "latencyDays": 2},
+        {"id": "cf-r-core", "ideaId": "oh-vert-replace", "fromNodeType": "idea", "fromNodeId": "oh-core", "toNodeType": "idea", "toNodeId": "oh-vert-replace", "flowType": "material", "stage": "build", "unitValueUsd": 35, "latencyDays": 8},
+        {"id": "cf-r-smt", "ideaId": "oh-vert-replace", "fromNodeType": "entity", "fromNodeId": "oh-smt", "toNodeType": "idea", "toNodeId": "oh-vert-replace", "flowType": "material", "stage": "sourcing", "unitValueUsd": 15, "latencyDays": 3},
+        {"id": "cf-r-rev", "ideaId": "oh-vert-replace", "fromNodeType": "idea", "fromNodeId": "oh-vert-replace", "toNodeType": "entity", "toNodeId": "oh-buy", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 240, "latencyDays": 2},
+        {"id": "cf-a-smt", "ideaId": "oh-vert-add", "fromNodeType": "entity", "fromNodeId": "oh-smt", "toNodeType": "idea", "toNodeId": "oh-vert-add", "flowType": "material", "stage": "sourcing", "unitValueUsd": 35, "latencyDays": 8},
+        {"id": "cf-a-rev", "ideaId": "oh-vert-add", "fromNodeType": "idea", "fromNodeId": "oh-vert-add", "toNodeType": "entity", "toNodeId": "oh-buy", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 240, "latencyDays": 2},
+    ],
+}
+oh_ctx_clean = {**oh_ctx, "circuitFlows": [{**f, "flowType": "capital", "billingCadence": "one_time"} if f["id"] == "cf-c-jig" else f for f in oh_ctx["circuitFlows"]]}
+print(json.dumps({
+    "ohCtx": oh_ctx,
+    "ohCtxClean": oh_ctx_clean,
+    "evalEquip": meta_loader.evaluate_all_circuits(oh_ctx),
+    "evalClean": meta_loader.evaluate_all_circuits(oh_ctx_clean),
+    "cccCore": meta_loader.simulate_cash_conversion_cycle(oh_ctx["candidates"][0], oh_ctx, None, meta),
+    "reverseGating": meta_loader.synthesize_reverse_circuits_pure(oh_ctx, {"limit": 12, "minScore": 0}, meta),
+    "poolHealth": [
+        meta_loader.classify_swap_pool_health(0, 0),
+        meta_loader.classify_swap_pool_health(1, 0),
+        meta_loader.classify_swap_pool_health(1, 2),
+        meta_loader.classify_swap_pool_health(2, 0),
+        meta_loader.classify_swap_pool_health(3, 2),
+    ],
+}, ensure_ascii=False))
+`;
+  const oh = JSON.parse(execFileSync("python3", ["-c", overhaulPy], { cwd: APP_DIR, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 }));
+  assert.deepEqual(fromVm(Engine.evaluateAllCircuits(oh.ohCtx)), oh.evalEquip, "Overhaul equipment guardrail & replace/additive BOM parity");
+  assert.deepEqual(fromVm(Engine.evaluateAllCircuits(oh.ohCtxClean)), oh.evalClean, "Overhaul INTERNAL_DEMAND_SATISFIED parity");
+  assert.deepEqual(fromVm(Engine.simulateCashConversionCycle(oh.ohCtx.candidates[0], oh.ohCtx, null, meta)), oh.cccCore, "Overhaul equipment CCC exclusion parity");
+  assert.deepEqual(fromVm(Engine.synthesizeReverseCircuitsPure(oh.ohCtx, { limit: 12, minScore: 0 })), oh.reverseGating, "Overhaul reverse-circuit placeholder/vertical/geo gating parity");
+  assert.deepEqual([
+    fromVm(Engine.classifySwapPoolHealth(0, 0)),
+    fromVm(Engine.classifySwapPoolHealth(1, 0)),
+    fromVm(Engine.classifySwapPoolHealth(1, 2)),
+    fromVm(Engine.classifySwapPoolHealth(2, 0)),
+    fromVm(Engine.classifySwapPoolHealth(3, 2)),
+  ], oh.poolHealth, "Overhaul 3-state classifySwapPoolHealth parity");
+  assert.equal(oh.evalClean["oh-core"].verdict, "INTERNAL_DEMAND_SATISFIED");
+  assert.equal(oh.evalClean["oh-vert-replace"].verdict, "CLOSED_PROFITABLE");
+  assert.equal(oh.evalClean["oh-vert-replace"].circuitDirectBom, 50, "replace mode = sub-idea ($35) + explicit external flow ($15), replacing ballpark baseline ($55)");
+  assert.equal(oh.evalClean["oh-vert-add"].circuitDirectBom, 90);
+  assert.equal(oh.evalClean["oh-vert-add"].bomDoubleCountWarning.detected, true);
+  assert.equal(oh.reverseGating.length, 0, "Placeholder, M2M<->SOC2, and mismatched pairs must all be filtered out");
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,
@@ -1407,6 +1509,7 @@ print(json.dumps({
     cccCasesVerified: 7,
     phase4ShockCasesVerified: 9,
     phase4SequencerCasesVerified: 4,
+    overhaulVectorsVerified: 8,
     maxDiff: 0,
   }, null, 2));
 }
