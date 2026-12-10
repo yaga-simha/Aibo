@@ -5334,17 +5334,50 @@ async function main() {
     sb.document.getElementById("detCccResetBtn").click();
     assert.match(sb.document.getElementById("detCashCycleLive").textContent, /CASH_STALLED/, "Reset must restore baseline CASH_STALLED");
 
-    // 4) P4 Graveyard Salvage card & actions
-    sb.VentureDecisionUI.renderGraveyardView(ctx, {});
+    // 4) P4 Graveyard Salvage card & actions (including fresh-ctx stateRevision update after async recycle)
+    let currentGrvRev = 1;
+    let freshGrvCtx = { ...ctx, stateRevision: 1 };
+    const grvCallbacks = {
+      getFreshCtx: () => freshGrvCtx,
+      onRecycleOpportunity: async (oppId) => {
+        recycledCalls.push(oppId);
+        currentGrvRev = 2;
+        const updatedCandidates = freshGrvCtx.state.candidates.map((cand) => (
+          cand.id === oppId
+            ? {
+                ...cand,
+                killReason: "Updated via fresh ctx after recycle",
+                salvageManifest: { ...cand.salvageManifest, salvagedAssignmentCount: 3, freedCapitalUsd: 2500 },
+              }
+            : cand
+        ));
+        freshGrvCtx = makeSampleDecisionContext(sb, {
+          candidates: updatedCandidates,
+          entities: ctx.state.entities,
+          resources: ctx.state.resources,
+          stageAssignments: ctx.state.stageAssignments,
+          circuitFlows: ctx.state.circuitFlows,
+          ctxExtras: { onRestoreOpportunity: ctx.onRestoreOpportunity },
+        });
+        freshGrvCtx.stateRevision = currentGrvRev;
+        return { ok: true, salvageManifest: updatedCandidates[1].salvageManifest };
+      },
+      onRestoreOpportunity: ctx.onRestoreOpportunity,
+    };
+    sb.VentureDecisionUI.renderGraveyardView(freshGrvCtx, grvCallbacks);
     const grvRoot = sb.document.getElementById("graveyardRoot");
     assert.match(grvRoot.textContent, /Salvaged Assets & Bench Reuse/, "Graveyard card must show Salvaged Assets & Bench Reuse badge");
     assert.match(grvRoot.textContent, /2 salvaged slots/, "Graveyard card must show salvaged assignment count");
     const recycleBtn = grvRoot.querySelector('[data-recycle-opp="opp-killed-ui"]');
-    const restoreBtn = grvRoot.querySelector('[data-restore-opp="opp-killed-ui"]');
-    assert.ok(recycleBtn && restoreBtn, "Graveyard card must render [data-recycle-opp] and [data-restore-opp]");
+    assert.ok(recycleBtn, "Graveyard card must render [data-recycle-opp]");
     recycleBtn.click();
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(recycledCalls, ["opp-killed-ui"]);
+    assert.match(grvRoot.textContent, /Updated via fresh ctx after recycle/, "Post-recycle renderGraveyardView must use fresh ctx/revision");
+    assert.match(grvRoot.textContent, /3 salvaged slots/, "Post-recycle renderGraveyardView must use fresh ctx/revision (3 salvaged slots)");
+    assert.match(grvRoot.textContent, /\$2,500/, "Post-recycle renderGraveyardView must show fresh freedCapitalUsd ($2,500)");
+    const restoreBtn = grvRoot.querySelector('[data-restore-opp="opp-killed-ui"]');
+    assert.ok(restoreBtn, "Graveyard card must render [data-restore-opp]");
     restoreBtn.click();
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(restoredCalls, ["opp-killed-ui"]);
