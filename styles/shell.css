@@ -319,7 +319,7 @@
   }
 
   #syncPill {
-    max-width: 120px;
+    max-width: 168px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -493,7 +493,8 @@
 .cfb-val-pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
+  min-block-size: 24px;
+  padding: 2px 9px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--elevated);
@@ -526,7 +527,9 @@
 .constraint-slider {
   accent-color: var(--cyan);
   width: clamp(80px, 7.5vw, 120px);
-  height: 4px;
+  min-block-size: 24px;
+  height: 24px;
+  background: transparent;
   cursor: pointer;
 }
 

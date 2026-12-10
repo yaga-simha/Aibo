@@ -1256,7 +1256,7 @@
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="add-thought">${_ico("plus", 12)} Thought</button>
         <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="derive-idea">${_ico("lightbulb", 12)} Derive Idea</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="wire-flow">${_ico("arrow-right", 12)} Wire Flow -&gt;</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="wire-flow">${_ico("arrow-right", 12)} Wire Flow</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="swap-equiv">${_ico("swap", 12)} Swap Equivalent</button>
       `;
     }
@@ -2325,17 +2325,17 @@
           <h1 id="patternsHeading">Patterns &amp; Revenue Circuit Canvas</h1>
           <p class="panel-sub">Design composable revenue circuits, inspect continuity verdicts, cluster ecosystem resources, and derive new ideas directly on the graph.</p>
         </div>
-        <div class="head-actions">
+        <div class="head-actions pat-head-actions">
           <div class="kg-template-picker">
             <select id="kgFromTemplateSelect" aria-label="Select starter circuit template">
               ${tplOptions.map((t) => `<option value="${_esc(ctx, t.id)}">${_esc(ctx, t.title || t.id)}</option>`).join("")}
             </select>
-            <button type="button" class="btn btn-sm btn-primary mono" id="kgFromTemplateBtn">${_ico("plus", 13)} + From Circuit Template</button>
+            <button type="button" class="btn btn-sm btn-primary mono" id="kgFromTemplateBtn">${_ico("plus", 13)} From Template</button>
           </div>
-          <button type="button" class="btn btn-sm ${patternUiState.reverseSynthOpen ? "btn-primary" : "btn-ghost"} kg-reverse-synth-trigger" id="kgReverseSynthBtn" aria-expanded="${patternUiState.reverseSynthOpen ? "true" : "false"}">${_ico("sparkles", 13)} Reverse-Synthesize from Bench</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">${_ico("refresh", 13)} Import Gemma Synergies</button>
+          <button type="button" class="btn btn-sm ${patternUiState.reverseSynthOpen ? "btn-primary" : "btn-ghost"} kg-reverse-synth-trigger" id="kgReverseSynthBtn" aria-expanded="${patternUiState.reverseSynthOpen ? "true" : "false"}">${_ico("sparkles", 13)} Reverse-Synthesize</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">${_ico("refresh", 13)} Gemma Sync</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patNewLinkBtn">+ Cross-Link</button>
-          <button type="button" class="btn btn-sm btn-ai" id="patAskGeminiBtn" title="1-click enqueue into Research Queue">${_ico("sparkle", 14)} Analyze Patterns with Gemini</button>
+          <button type="button" class="btn btn-sm btn-ai" id="patAskGeminiBtn" title="1-click enqueue into Research Queue">${_ico("sparkle", 14)} Analyze w/ Gemini</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patInspectPromptBtn" title="Inspect or copy prompt manually">${_ico("eye", 14)} Prompt</button>
         </div>
       </div>
@@ -2344,11 +2344,11 @@
         ${patternUiState.reverseSynthOpen ? _renderReverseSynthDrawerInnerHtml(ctx, synthBlueprints) : ""}
       </section>
 
-      <section class="panel mt-12">
-        <div class="panel-head">
+      <section class="panel kg-canvas-panel mt-8">
+        <div class="panel-head kg-panel-head-compact">
           <div>
             <h2>Composable Revenue Circuit &amp; Ecosystem Canvas</h2>
-            <p class="panel-sub">Click any node for in-situ authoring &amp; edge wiring, Shift+Click to multi-select, or drag nodes to pin coordinates.</p>
+            <p class="panel-sub">Click a node for in-situ authoring &amp; wiring, Shift+Click to multi-select, drag to pin coordinates.</p>
           </div>
           <div class="chip-grid">
             ${model.mode === "constellation" ? `<button type="button" class="btn btn-sm ${patternUiState.constellationShowAll ? "btn-primary" : "btn-ghost"} mono" id="patConstellationToggleBtn">${patternUiState.constellationShowAll ? `All (${totalGraphNodes})` : "Top Linked (20)"}</button>` : ""}
@@ -2897,6 +2897,10 @@
       document.getElementById("kgNodeDrawerCloseBtn")?.addEventListener("click", () => {
         patternUiState.drawerOpen = false;
         patternUiState.drawerQuickMode = "";
+        patternUiState.selectedNodeKeys = [];
+        patternUiState.activeNodeKey = null;
+        patternUiState.wirePopoverOpen = false;
+        patternUiState.lastSwapPreview = null;
         refreshCanvasOverlays();
       });
 
@@ -3468,8 +3472,33 @@
       patternUiState.zoom = 1;
       patternUiState.panX = 0;
       patternUiState.panY = 0;
+      patternUiState.selectedNodeKeys = [];
+      patternUiState.activeNodeKey = null;
+      patternUiState.drawerOpen = false;
+      patternUiState.drawerQuickMode = "";
+      patternUiState.wirePopoverOpen = false;
+      patternUiState.lastSwapPreview = null;
+      patternUiState.shockOverlay = null;
       renderPatternsView(ctx, callbacks);
     };
+    if (typeof document !== "undefined" && !patternUiState._escDismissBound) {
+      patternUiState._escDismissBound = true;
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Escape") return;
+        const hasOverlay = patternUiState.drawerOpen || patternUiState.wirePopoverOpen || (patternUiState.selectedNodeKeys || []).length > 0;
+        if (!hasOverlay || !document.getElementById("kgCanvasStage")) return;
+        patternUiState.drawerOpen = false;
+        patternUiState.drawerQuickMode = "";
+        patternUiState.wirePopoverOpen = false;
+        patternUiState.selectedNodeKeys = [];
+        patternUiState.activeNodeKey = null;
+        patternUiState.lastSwapPreview = null;
+        if (typeof patternUiState._refreshOverlaysFn === "function") {
+          patternUiState._refreshOverlaysFn();
+        }
+      });
+    }
+    patternUiState._refreshOverlaysFn = refreshCanvasOverlays;
     document.getElementById("kgModeCircuitBtn")?.addEventListener("click", () => switchMode("circuit"));
     document.getElementById("kgModeConstellationBtn")?.addEventListener("click", () => switchMode("constellation"));
     document.getElementById("kgModeQuadBtn")?.addEventListener("click", () => switchMode("quadrants"));

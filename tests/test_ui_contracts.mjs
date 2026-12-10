@@ -5928,6 +5928,97 @@ async function main() {
     assert.equal(offPack?.rootIdeaId, "opp-p4-1");
   });
 
+  // --------------------------------------------------------------------------
+  // 42. UI/UX Polish Pass Regression Contracts (Sequencer SVG, Resources Pills/Drawer, Canvas Bar, Queue Instant Paint)
+  // --------------------------------------------------------------------------
+  await runTest("42. UI/UX Polish: Sequencer SVG tokens, Resources slide-over/pills, Canvas dismissal & Queue instant paint", async () => {
+    const componentsCss = readAppFile("styles/components.css");
+    const tasksCss = readAppFile("styles/view-tasks-eco.css");
+    const knowledgeCss = readAppFile("styles/view-knowledge.css");
+    const shellCss = readAppFile("styles/shell.css");
+
+    // 1) Shared pill, compact button, filter-pill & horizontal row-actions rules exist
+    for (const sel of [".btn-xs", ".tag,", ".tag-violet", ".filter-pill", ".row-actions", ".table-wrap", ".empty-state", ".kpi-lbl"]) {
+      assert.ok(componentsCss.includes(sel), `styles/components.css must define ${sel}`);
+    }
+    // 2) Resources slide-over backdrop, compact 6-up KPI strip, styled inputs & blast card rules exist
+    for (const sel of ["#resHubKpiStrip", ".res-search-input", ".res-dossier-backdrop", ".res-blast-card", ".res-blast-rows"]) {
+      assert.ok(tasksCss.includes(sel), `styles/view-tasks-eco.css must define ${sel}`);
+    }
+    // 3) Portfolio Sequencer KPIs, 2-col body grid & token-driven SVG classes exist
+    for (const sel of [".pat-seq-kpis", ".pat-seq-body-grid", ".pat-seq-area.is-surplus", ".pat-seq-curve.is-surplus", ".pat-seq-zero-line", ".pat-seq-axis-lbl"]) {
+      assert.ok(knowledgeCss.includes(sel), `styles/view-knowledge.css must define ${sel}`);
+    }
+    // 4) Constraint filter bar target size >= 24px
+    assert.match(shellCss, /\.cfb-val-pill\s*\{[^}]*min-block-size:\s*24px;/s, ".cfb-val-pill must enforce >= 24px target height");
+    assert.match(shellCss, /\.constraint-slider\s*\{[^}]*min-block-size:\s*24px;/s, ".constraint-slider must enforce >= 24px target height");
+
+    // 5) Zero double-prefix strings or sample typo
+    const knowSrc = readAppFile("knowledge_ui.js");
+    assert.ok(!knowSrc.includes("+ From Circuit Template"), "knowledge_ui.js must not duplicate + prefix on template button");
+    assert.ok(!knowSrc.includes("Wire Flow -&gt;"), "knowledge_ui.js must not duplicate arrow suffix on Wire Flow button");
+    const sampleSeed = readAppFile("data/sample_decision_seed.json");
+    assert.ok(!sampleSeed.includes("recovery recovery"), "sample_decision_seed.json must not contain duplicate 'recovery recovery'");
+
+    // 6) Closing #kgNodeDrawer or switching mode dismisses #kgFloatingActionBar cleanly
+    const sb = createSandbox({
+      fetchHandler: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, jobs: [], workers: [] }) }),
+    });
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js", "resources.js", "queue_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+    const ctx = makeSampleDecisionContext(sb, {
+      entities: [{ id: "ent-u-1", name: "Alpha 3PL", role: "Supply Chain Manager", status: "Active", capabilities: [{ id: "cap-1", name: "Kitting", kind: "provides", category: "ops" }] }],
+      stageAssignments: [{ id: "sa-u-1", ideaId: "opp-1", stage: "fulfillment", assigneeType: "entity", assigneeId: "ent-u-1", roleInStage: "3PL" }],
+    });
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patEl = sb.document.getElementById("patternsViewHost");
+    const mirrorNode = patEl.querySelector('.kg-semantic-mirror .kg-node[data-kg-key="entity:ent-u-1"]');
+    assert.ok(mirrorNode, "Mirror node must render for entity:ent-u-1");
+    mirrorNode.click();
+    assert.equal(patEl.querySelector("#kgFloatingActionBar").hidden, false, "Selecting node opens #kgFloatingActionBar");
+    assert.equal(patEl.querySelector("#kgNodeDrawer").hidden, false, "Selecting node opens #kgNodeDrawer");
+    patEl.querySelector("#kgNodeDrawerCloseBtn").click();
+    assert.equal(patEl.querySelector("#kgNodeDrawer").hidden, true, "Closing drawer hides #kgNodeDrawer");
+    assert.equal(patEl.querySelector("#kgFloatingActionBar").hidden, true, "Closing drawer must also dismiss #kgFloatingActionBar");
+
+    // Re-select then switch mode -> floating action bar clears
+    patEl.querySelector('.kg-semantic-mirror .kg-node[data-kg-key="entity:ent-u-1"]').click();
+    assert.equal(patEl.querySelector("#kgFloatingActionBar").hidden, false);
+    patEl.querySelector("#kgModeConstellationBtn").click();
+    assert.equal(patEl.querySelector("#kgFloatingActionBar").hidden, true, "Switching canvas mode must clear stale #kgFloatingActionBar");
+
+    // 7) Embedded Kill Tree omits redundant Open Full Dossier link
+    const sampleOppId = ctx.state.candidates[0].id;
+    const standaloneKt = sb.VentureDecisionUI.renderAssumptionKillTreeHtml(ctx, sampleOppId);
+    const embeddedKt = sb.VentureDecisionUI.renderAssumptionKillTreeHtml(ctx, sampleOppId, { embeddedInDossier: true });
+    assert.ok(standaloneKt.includes("data-kt-open-dossier"), "Standalone Kill Tree keeps Open Full Dossier link");
+    assert.ok(!embeddedKt.includes("data-kt-open-dossier"), "Embedded Idea Detail Kill Tree omits redundant Open Full Dossier link");
+
+    // 8) Resources Dossier renders backdrop alongside #resDrilldownPanel
+    sb.VentureResources.renderResources(ctx, { selectedUnitKey: "entity:ent-u-1" });
+    const resEl = sb.document.getElementById("resourcesRoot");
+    assert.ok(resEl.querySelector("#resDrilldownBackdrop"), "Resources Dossier must render #resDrilldownBackdrop");
+    assert.ok(resEl.querySelector("#resDrilldownPanel"), "Resources Dossier must render #resDrilldownPanel");
+    resEl.querySelector("#resDrilldownBackdrop").click();
+    assert.equal(resEl.querySelector("#resDrilldownPanel"), null, "Clicking #resDrilldownBackdrop must close the Unit Dossier");
+
+    // 9) #/queue renders synchronously before async /api/research/workers fetch resolves (no blank flash)
+    let resolveDelayedFetch;
+    const sbQueue = createSandbox({
+      fetchHandler: () => new Promise((resolve) => {
+        resolveDelayedFetch = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, jobs: [], workers: [] }) });
+      }),
+    });
+    runScripts(sbQueue, ["icons.js", "spline.js", "engine.js", "decision_ui.js", "queue_ui.js"]);
+    sbQueue.VentureEngine.configureMeta(meta);
+    const qCtx = makeSampleDecisionContext(sbQueue);
+    const pendingRender = sbQueue.VentureQueueUI.renderQueueView(qCtx, {});
+    const qHost = sbQueue.document.getElementById("queueViewHost");
+    assert.ok(qHost.querySelector("#queueViewHeading"), "#/queue must paint #queueViewHeading synchronously before network fetch resolves");
+    if (resolveDelayedFetch) resolveDelayedFetch();
+    await pendingRender;
+  });
+
   console.log(JSON.stringify({
     ok: true,
     testsPassed: results.length,

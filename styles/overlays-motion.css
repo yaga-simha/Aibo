@@ -276,6 +276,10 @@ dialog::backdrop {
   .tab-panel.active .rq-lane-card:nth-child(6),
   .tab-panel.active .idea-tile:nth-child(6) { animation-delay: 200ms; }
 
+  .tab-panel.active #resHubKpiStrip .kpi-tile {
+    animation: none;
+  }
+
   .tab-panel.active .spark-line {
     animation: sparkDraw 540ms var(--ease-g2) both;
   }

@@ -795,6 +795,28 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 }
 
 /* ==================== UNIFIED RESOURCES & ECOSYSTEM HUB ==================== */
+#resHubKpiStrip {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+#resHubKpiStrip .kpi-tile {
+  padding: 10px 12px;
+  gap: 3px;
+  animation: none;
+}
+#resHubKpiStrip .kpi-val {
+  font-size: var(--text-lg);
+}
+@media (max-width: 1120px) {
+  #resHubKpiStrip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  #resHubKpiStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .res-hub-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -828,12 +850,40 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 8px 10px;
+  margin-bottom: 12px;
 }
 .res-search-input {
   flex: 1 1 240px;
   min-width: 180px;
+  min-block-size: 32px;
+  padding: 6px 10px;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+.res-search-input::placeholder {
+  color: var(--muted);
+}
+.res-search-input:focus {
+  outline: none;
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px var(--cyan-soft);
+}
+.res-toolbar select {
+  min-block-size: 32px;
+  padding: 5px 10px;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  cursor: pointer;
 }
 .res-view-toggle {
   display: inline-flex;
@@ -843,16 +893,81 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-block-size: 28px;
+  padding: 2px 4px;
   font-size: var(--text-2xs);
   color: var(--muted);
+  white-space: nowrap;
   cursor: pointer;
 }
 .res-subfilter-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   margin-bottom: 12px;
+}
+.res-compare-check {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  color: var(--ink);
+}
+.res-compare-check input[type="checkbox"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.res-card-head .tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.res-idea-link {
+  color: var(--cyan);
+  text-decoration: none;
+}
+.res-idea-link:hover {
+  text-decoration: underline;
+}
+.res-pager {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+.res-pool-criteria,
+.res-compare-list,
+.res-sem-note {
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+.res-radar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.res-hub-body {
+  min-width: 0;
+}
+#resUnifiedTable {
+  width: 100%;
+  min-width: 0;
+}
+#resUnifiedTable th:first-child,
+#resUnifiedTable td:first-child {
+  width: 25%;
+}
+#resUnifiedTable td:nth-child(3) .tag,
+#resUnifiedTable td:nth-child(5) .tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+#resUnifiedTable th:last-child,
+#resUnifiedTable td:last-child {
+  white-space: nowrap;
+  width: 1%;
 }
 .res-compare-hint {
   margin-left: auto;
@@ -1000,20 +1115,53 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
   background: var(--surface-2);
   font-size: var(--text-xs);
 }
+.res-dossier-backdrop {
+  position: fixed;
+  inset: 53px 0 0 0;
+  z-index: 84;
+  background: var(--backdrop-scrim);
+  backdrop-filter: blur(2px);
+}
 .res-dossier-panel {
-  margin-top: 16px;
-  border-color: color-mix(in oklab, var(--cyan) 50%, var(--border));
+  position: fixed;
+  top: 53px;
+  right: 0;
+  bottom: 0;
+  z-index: 86;
+  width: min(700px, 94vw);
+  margin: 0;
+  border-radius: var(--radius) 0 0 var(--radius);
+  border-color: color-mix(in oklab, var(--cyan) 50%, var(--border-strong));
+  border-left-width: 2px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.res-dossier-panel .res-dossier-head {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.res-dossier-panel .res-dossier-head .row-actions {
+  flex-wrap: wrap;
 }
 .res-dossier-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 16px;
-  margin-top: 12px;
+  margin-top: 4px;
 }
 .res-dossier-block {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 .res-dossier-block h3 {
   margin: 4px 0 0;
@@ -1031,8 +1179,49 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 }
 .res-inline-cap-row {
   display: grid;
-  grid-template-columns: 140px 1fr 140px auto;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  align-items: center;
   gap: 6px;
+}
+.res-inline-cap-row #resInlineCapKind {
+  grid-column: 1 / 2;
+}
+.res-inline-cap-row #resInlineCapCat {
+  grid-column: 2 / 3;
+}
+.res-inline-cap-row #resInlineCapName {
+  grid-column: 1 / 2;
+}
+.res-inline-cap-row button[type="submit"] {
+  grid-column: 2 / 3;
+  width: 100%;
+  min-block-size: 32px;
+}
+.res-inline-cap-row input,
+.res-inline-cap-row select {
+  min-width: 0;
+  width: 100%;
+  min-block-size: 32px;
+  padding: 5px 9px;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: var(--text-xs);
+}
+.res-inline-cap-row input::placeholder {
+  color: var(--muted);
+}
+.res-inline-cap-row input:focus,
+.res-inline-cap-row select:focus {
+  outline: none;
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px var(--cyan-soft);
+}
+@media (max-width: 640px) {
+  .res-inline-cap-row {
+    grid-template-columns: 1fr;
+  }
 }
 .res-idea-timeline-card {
   padding: 10px;
@@ -1089,13 +1278,20 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 .res-bp-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 12px 14px;
+  padding: 11px 13px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   border-left: 3px solid var(--tone-synth-accent);
   background: var(--elevated);
+}
+
+.res-bp-matches {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--text-xs);
 }
 
 .res-bp-head {
@@ -1331,8 +1527,13 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 }
 
 /* Phase 4: Resource Blast Radius & Failover Diagnostic */
-.res-blast-panel {
-  margin-top: 12px;
+.res-blast-result[hidden] {
+  display: none;
+}
+
+.res-blast-panel,
+.res-blast-card {
+  margin-top: 4px;
   padding: 10px 12px;
   border: 1px solid var(--crimson-border);
   border-radius: var(--radius-sm);
@@ -1357,7 +1558,8 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
   font-size: var(--text-2xs);
 }
 
-.res-blast-list {
+.res-blast-list,
+.res-blast-rows {
   display: flex;
   flex-direction: column;
   gap: 6px;

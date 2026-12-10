@@ -1321,9 +1321,79 @@
   function _syncZoomClasses(cy) {
     if (!cy || cy.destroyed?.()) return 1;
     const z = cy.zoom();
-    cy.nodes().toggleClass("is-zoomed-out", z < 0.72);
-    cy.edges().toggleClass("is-zoomed-in", z >= 1.25);
+    cy.nodes().forEach((cn) => {
+      const isIdea = cn.data("nodeType") === "idea" || Boolean(cn.data("isCompound"));
+      cn.toggleClass("is-zoomed-out", !isIdea && z < 0.42);
+    });
+    cy.edges().toggleClass("is-zoomed-in", false);
     return z;
+  }
+
+  function _packDisconnectedComponentsLandscape(cy, pinnedNodes) {
+    if (!cy || cy.destroyed?.() || typeof cy.elements !== "function") return;
+    const pinnedSet = new Set();
+    if (pinnedNodes && typeof pinnedNodes.forEach === "function") {
+      pinnedNodes.forEach((n) => pinnedSet.add(n.id()));
+    }
+    const rawComps = cy.elements().components?.() || [];
+    if (rawComps.length <= 1) return;
+
+    const multiComps = [];
+    const singletons = [];
+    for (const comp of rawComps) {
+      const nodes = comp.nodes().filter((n) => !n.data("isCompound") && n.style("display") !== "none");
+      if (!nodes.length) continue;
+      let hasPinned = false;
+      nodes.forEach((n) => { if (pinnedSet.has(n.id())) hasPinned = true; });
+      if (hasPinned) continue;
+      const bb = nodes.boundingBox({ includeLabels: false, includeOverlays: false });
+      const item = { nodes, count: nodes.length, bb, w: Math.max(84, bb.w), h: Math.max(64, bb.h) };
+      if (nodes.length > 1) multiComps.push(item);
+      else singletons.push(item);
+    }
+    if (multiComps.length + singletons.length <= 1) return;
+
+    multiComps.sort((a, b) => b.count - a.count || b.w - a.w);
+    const canvasW = typeof cy.width === "function" && cy.width() > 300 ? cy.width() : 1080;
+    const targetRowW = Math.max(920, canvasW * 1.15);
+    const gapX = 68;
+    const gapY = 64;
+
+    let curX = 0;
+    let curY = 0;
+    let rowH = 0;
+    for (const item of multiComps) {
+      if (curX > 0 && curX + item.w > targetRowW) {
+        curX = 0;
+        curY += rowH + gapY;
+        rowH = 0;
+      }
+      const dx = curX - item.bb.x1;
+      const dy = curY - item.bb.y1;
+      item.nodes.forEach((n) => {
+        const p = n.position();
+        n.position({ x: p.x + dx, y: p.y + dy });
+      });
+      curX += item.w + gapX;
+      rowH = Math.max(rowH, item.h);
+    }
+
+    if (singletons.length) {
+      let sx = 0;
+      const syStart = multiComps.length ? curY + rowH + 56 : 0;
+      let sy = syStart;
+      const cellW = 132;
+      const cellH = 82;
+      const maxCols = Math.max(4, Math.floor(targetRowW / cellW));
+      singletons.forEach((item, idx) => {
+        const col = idx % maxCols;
+        const row = Math.floor(idx / maxCols);
+        sx = col * cellW;
+        sy = syStart + row * cellH;
+        const n = item.nodes[0];
+        if (n) n.position({ x: sx + 40, y: sy + 30 });
+      });
+    }
   }
 
   function _buildCytoscapeStylesheet(tok) {
@@ -1349,8 +1419,10 @@
           "text-valign": "bottom",
           "text-halign": "center",
           "text-margin-y": 6,
+          "text-max-width": "122px",
+          "text-wrap": "ellipsis",
           "text-background-color": lblBg,
-          "text-background-opacity": 0.9,
+          "text-background-opacity": 0.92,
           "text-background-padding": "3px",
           "text-background-shape": "roundrectangle",
           "background-color": bg,
@@ -1511,10 +1583,13 @@
           "target-arrow-shape": "triangle",
           "curve-style": "bezier",
           "font-size": 11,
-          color: t.muted || ink,
+          "text-max-width": "116px",
+          "text-wrap": "ellipsis",
+          color: t.ink || ink,
           "text-background-color": lblBg,
-          "text-background-opacity": 0.85,
-          "text-background-padding": "2px",
+          "text-background-opacity": 0.94,
+          "text-background-padding": "3px",
+          "text-background-shape": "roundrectangle",
           label: ""
         }
       },
@@ -1547,8 +1622,8 @@
         style: { opacity: 0.14 }
       },
       {
-        selector: "edge.is-highlighted, edge.is-zoomed-in",
-        style: { opacity: 0.96, label: "data(label)" }
+        selector: "edge.is-highlighted, edge:selected",
+        style: { opacity: 0.98, width: 2.8, label: "data(label)", "z-index": 20 }
       },
       {
         selector: "edge.is-shock-tripped",
@@ -1948,12 +2023,28 @@
 
       const allPinned = model.nodes.length > 0 && model.nodes.every((n) => Boolean(n.pinnedPosition));
       /** @type {Record<string, any>} */
-      let layoutOpts = { name: "preset", fit: true, padding: 36 };
+      let layoutOpts = { name: "preset", fit: true, padding: 44 };
       if (model.mode !== "quadrants" && !allPinned) {
-        if ((model.mode === "circuit" || model.mode === "focus") && _dagreRegistered) {
-          layoutOpts = { name: "dagre", rankDir: "LR", nodeSep: 44, rankSep: 84, edgeSep: 20, padding: 36, fit: true, animate: false };
+        if (model.mode === "focus" && _dagreRegistered) {
+          layoutOpts = { name: "dagre", rankDir: "LR", nodeSep: 64, rankSep: 132, edgeSep: 28, padding: 56, fit: true, animate: false };
+        } else if (model.mode === "circuit" && _dagreRegistered) {
+          layoutOpts = { name: "dagre", rankDir: "LR", nodeSep: 38, rankSep: 92, edgeSep: 18, padding: 44, fit: true, animate: false };
         } else if (model.mode === "constellation") {
-          layoutOpts = { name: "cose", animate: false, fit: true, padding: 40, nodeRepulsion: 5500, idealEdgeLength: 110 };
+          const boxW = Math.max(1080, (cyHost.clientWidth || 1100) * 1.15);
+          const boxH = Math.max(520, cyHost.clientHeight || 540);
+          layoutOpts = {
+            name: "cose",
+            animate: false,
+            fit: true,
+            padding: 48,
+            nodeRepulsion: 12000,
+            idealEdgeLength: 145,
+            gravity: 0.25,
+            componentSpacing: 90,
+            nodeOverlap: 24,
+            numIter: 350,
+            boundingBox: { x1: 0, y1: 0, w: boxW, h: boxH }
+          };
         }
       }
 
@@ -1989,12 +2080,20 @@
       const layout = cy.layout(layoutOpts);
       layout.on("layoutstop", () => {
         if (pinnedNodes.length > 0) pinnedNodes.unlock();
+        if (model.mode === "circuit" && !allPinned) {
+          _packDisconnectedComponentsLandscape(cy, pinnedNodes);
+          cy.fit(undefined, 44);
+        }
         if (pendingInitialZoom !== null) {
           const targetZoom = pendingInitialZoom;
           pendingInitialZoom = null;
           cy.zoom(targetZoom);
+        } else if (model.mode === "focus" && cy.zoom() > 1.32) {
+          cy.zoom({ level: 1.25, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+          cy.center();
         }
         zoomLevel = _syncZoomClasses(cy);
+        if (typeof cb.onZoomChange === "function") cb.onZoomChange(zoomLevel);
       });
       layout.run();
       zoomLevel = _syncZoomClasses(cy);
@@ -2011,6 +2110,17 @@
       cy.on("mouseout", "node", () => {
         cy.elements().removeClass("is-dimmed is-highlighted");
         setHighlight(null);
+      });
+
+      cy.on("mouseover", "edge", (ev) => {
+        const ce = ev.target;
+        const hood = ce.connectedNodes().union(ce);
+        cy.elements().not(hood).addClass("is-dimmed");
+        hood.addClass("is-highlighted");
+      });
+
+      cy.on("mouseout", "edge", () => {
+        cy.elements().removeClass("is-dimmed is-highlighted");
       });
 
       cy.on("tap", "node", (ev) => {

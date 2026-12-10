@@ -2266,7 +2266,7 @@
   }
 
   // ---------- 4. ASSUMPTION / KILL TREE (DRAWER + DETAIL) ----------
-  function renderAssumptionKillTreeHtml(ctx, oppId) {
+  function renderAssumptionKillTreeHtml(ctx, oppId, opts = {}) {
     const all = _evalAllOpportunities(ctx);
     const item = all.find((x) => x.candidate.id === oppId);
     if (!item) return "";
@@ -2393,7 +2393,7 @@
               <button type="button" class="btn btn-sm btn-ghost" data-kt-add-ev="${_esc(ctx, oppId)}">+ Evidence</button>
               <button type="button" class="btn btn-sm btn-ghost" data-kt-add-bet="${_esc(ctx, oppId)}">+ Bet</button>
               <button type="button" class="btn btn-sm btn-ghost" data-kt-add-link="${_esc(ctx, oppId)}">${_ico("link", 13)} + Link</button>
-              <a class="btn btn-sm btn-ghost" href="#/ideas/${_esc(ctx, oppId)}" data-kt-open-dossier="1">Open Full Dossier →</a>
+              ${opts && opts.embeddedInDossier ? "" : `<a class="btn btn-sm btn-ghost" href="#/ideas/${_esc(ctx, oppId)}" data-kt-open-dossier="1">Open Full Dossier →</a>`}
             </div>
           </div>
         </div>

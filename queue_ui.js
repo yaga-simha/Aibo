@@ -26,6 +26,7 @@
     lastData: null,
     lastWorkers: null,
     lastPlanPreview: null,
+    _renderSeq: 0,
   };
 
   function _esc(ctx, v) {
@@ -449,6 +450,10 @@
   async function renderQueueView(ctx, callbacks) {
     const host = document.getElementById("queueViewHost");
     if (!host) return;
+    const seq = ++queueUiState._renderSeq;
+
+    // Instant first paint from cached/workspace state so #/queue never flashes blank while /api/research/workers resolves
+    _paintQueueView(host, ctx, callbacks, queueUiState.lastData, queueUiState.lastWorkers);
 
     let qData = queueUiState.lastData;
     let wData = queueUiState.lastWorkers;
@@ -462,6 +467,12 @@
       queueUiState.lastData = qData;
       queueUiState.lastWorkers = wData;
     } catch (_) {}
+
+    if (seq !== queueUiState._renderSeq) return;
+    _paintQueueView(host, ctx, callbacks, qData, wData);
+  }
+
+  function _paintQueueView(host, ctx, callbacks, qData, wData) {
 
     const jobs = (qData && qData.jobs) || [];
     const summary = (qData && qData.summary) || (ctx?.state?.researchQueueSummary) || {
@@ -534,7 +545,7 @@
             </ol>
             <div class="rq-lane-actions">
               <button type="button" class="btn btn-sm btn-ai mono" data-rq-run-agy="1">${_ico("play", 12)} Run Antigravity Now</button>
-              <button type="button" class="btn btn-sm btn-ghost mono" data-rq-custom-job="1">${_ico("plus", 12)} Custom Job</button>
+              <button type="button" class="btn btn-sm btn-ghost mono" data-rq-open-rules="1">${_ico("sliders", 12)} Quota Rules</button>
             </div>
           </article>
         </div>
@@ -775,6 +786,10 @@
     host.querySelectorAll("[data-rq-copy-batch]").forEach((btn) => btn.addEventListener("click", handleCopyGeminiBatch));
     host.querySelectorAll("[data-rq-run-agy]").forEach((btn) => btn.addEventListener("click", handleRunAntigravityNow));
     host.querySelectorAll("[data-rq-custom-job]").forEach((btn) => btn.addEventListener("click", () => openCustomResearchModal(ctx, callbacks)));
+    host.querySelectorAll("[data-rq-open-rules]").forEach((btn) => btn.addEventListener("click", () => {
+      queueUiState.showAutopilotPanel = true;
+      _paintQueueView(host, ctx, callbacks, queueUiState.lastData, queueUiState.lastWorkers);
+    }));
     document.getElementById("rqAutopilotToggleBtn")?.addEventListener("click", async () => {
       const res = await fetch("/api/research/autopilot", {
         method: "PUT",

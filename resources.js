@@ -869,8 +869,10 @@
                     </div>
                   </td>
                   <td>
-                    <span class="tag ${depBadgeTone(u.ideaCount)} mono">${u.ideaCount} idea${u.ideaCount === 1 ? "" : "s"}</span>
-                    ${u.totalStageUsages > u.ideaCount ? `<span class="tag tag-violet mono" title="Repeats across multiple stages inside an idea">${u.totalStageUsages} stage slots</span>` : ""}
+                    <div class="res-pill-wrap">
+                      <span class="tag ${depBadgeTone(u.ideaCount)} mono">${u.ideaCount} idea${u.ideaCount === 1 ? "" : "s"}</span>
+                      ${u.totalStageUsages > u.ideaCount ? `<span class="tag tag-violet mono" title="Repeats across multiple stages inside an idea">${u.totalStageUsages} stage slots</span>` : ""}
+                    </div>
                   </td>
                   <td>${poolHtml}</td>
                   <td>
@@ -1681,6 +1683,7 @@
       : null;
 
     return `
+      <div class="res-dossier-backdrop" id="resDrilldownBackdrop" aria-hidden="true"></div>
       <aside class="panel res-dossier-panel" id="resDrilldownPanel" aria-label="Standalone Resource Unit Dossier">
         <div class="res-dossier-head">
           <div>
@@ -2100,11 +2103,21 @@
       });
     });
 
-    document.getElementById("resCloseDrilldownBtn")?.addEventListener("click", () => {
+    const closeDossier = () => {
       localState.selectedUnitKey = null;
       localState.blastResultByUnitKey = null;
       renderResources(latestCtx);
-    });
+    };
+    document.getElementById("resCloseDrilldownBtn")?.addEventListener("click", closeDossier);
+    document.getElementById("resDrilldownBackdrop")?.addEventListener("click", closeDossier);
+    if (localState.selectedUnitKey && typeof document !== "undefined" && !localState._escBound) {
+      localState._escBound = true;
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && localState.selectedUnitKey && document.getElementById("resDrilldownPanel")) {
+          closeDossier();
+        }
+      });
+    }
 
     document.getElementById("resUnitBlastRadiusBtn")?.addEventListener("click", async () => {
       const btn = document.getElementById("resUnitBlastRadiusBtn");

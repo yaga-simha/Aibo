@@ -173,7 +173,7 @@
 .harness-v { color: var(--ink); font-weight: 600; }
 
 .exec-brief-panel {
-  border-top: 2px solid var(--cyan);
+  border-top: 2px solid color-mix(in oklab, var(--cyan) 50%, var(--border-strong));
 }
 
 .exec-brief-prose {

@@ -1482,7 +1482,7 @@
             <span class="mono-pill ${contraCount ? "tag-crimson" : highRiskGapCount ? "tag-amber" : "tag-emerald"}">${ctx.escapeHtml(ktSummaryPill)}</span>
           </summary>
           <div class="dossier-drawer-body" id="detKillTreePanel">
-            ${root.VentureDecisionUI.renderAssumptionKillTreeHtml(ctx, c.id)}
+            ${root.VentureDecisionUI.renderAssumptionKillTreeHtml(ctx, c.id, { embeddedInDossier: true })}
           </div>
         </details>` : ""}
 

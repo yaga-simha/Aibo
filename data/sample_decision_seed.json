@@ -168,7 +168,7 @@
         "customerWorkflow": [
           "1. Import weekly clearinghouse EDI 835 denial remittance batch.",
           "2. Review AI-drafted payer appeal rationale paired with attached chart codes.",
-          "3. Submit appeal packet and track recovery recovery rate automatically."
+          "3. Submit appeal packet and track recovery rate automatically."
         ],
         "replaces": "Manual billing coordinator letter drafting or expensive percentage-of-collections RCM agencies."
       }
