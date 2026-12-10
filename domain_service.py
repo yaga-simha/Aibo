@@ -12,6 +12,7 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import math
 import re
 import uuid
 from typing import Any
@@ -53,6 +54,9 @@ VALID_LINK_RELATIONS = (
     "funds",
     "manages_supply_for",
     "reusable_for",
+    "about_resource",
+    "composes_idea",
+    "flows_into",
 )
 
 
@@ -237,6 +241,9 @@ def project_opportunity(
         "evidenceIds": [a["id"] for a in linked_atoms],
         "betIds": [b["id"] for b in linked_bets],
         "leverageTags": list(c.get("leverageTags") or []),
+        "outputCapability": str(c.get("outputCapability") or ""),
+        "outputDomain": str(c.get("outputDomain") or ""),
+        "outputUnitCost": c.get("outputUnitCost"),
     }
 
 
@@ -502,6 +509,24 @@ def build_merged_candidate(payload: dict[str, Any], prev: dict[str, Any] | None 
         merged["killCriteria"] = payload.get("kill_criteria", payload.get("killCriteria")) or []
     if "leverage_tags" in payload or "leverageTags" in payload:
         merged["leverageTags"] = payload.get("leverage_tags", payload.get("leverageTags")) or []
+    if "outputCapability" in payload or "output_capability" in payload:
+        raw_oc = payload.get("outputCapability") if "outputCapability" in payload else payload.get("output_capability")
+        merged["outputCapability"] = str(raw_oc or "").strip()
+    if "outputDomain" in payload or "output_domain" in payload:
+        raw_od = str(
+            (payload.get("outputDomain") if "outputDomain" in payload else payload.get("output_domain")) or ""
+        ).strip().lower()
+        merged["outputDomain"] = raw_od if raw_od in ("", "physical", "financial", "digital", "operational") else ""
+    if "outputUnitCost" in payload or "output_unit_cost" in payload:
+        raw_ouc = payload.get("outputUnitCost") if "outputUnitCost" in payload else payload.get("output_unit_cost")
+        if raw_ouc is None or str(raw_ouc).strip() == "":
+            merged["outputUnitCost"] = None
+        else:
+            try:
+                ouc_val = float(raw_ouc)
+                merged["outputUnitCost"] = max(0.0, ouc_val) if math.isfinite(ouc_val) else None
+            except (TypeError, ValueError):
+                merged["outputUnitCost"] = None
 
     status = _norm_opp_status(payload.get("status") or payload.get("oppStatus") or merged.get("oppStatus"), str(merged.get("reviewStatus") or "inbox"))
     kill_reason = str(payload.get("kill_reason") if "kill_reason" in payload else (payload.get("killReason") if "killReason" in payload else merged.get("killReason", ""))).strip()
@@ -856,6 +881,16 @@ def promote_thought_to_opportunity(
         opp_payload["payback_days"] = ov["paybackDays"]
     if isinstance(ov.get("econ"), dict):
         opp_payload["econ"] = ov["econ"]
+    for src_k, dst_k in (
+        ("outputCapability", "outputCapability"),
+        ("output_capability", "outputCapability"),
+        ("outputDomain", "outputDomain"),
+        ("output_domain", "outputDomain"),
+        ("outputUnitCost", "outputUnitCost"),
+        ("output_unit_cost", "outputUnitCost"),
+    ):
+        if src_k in ov:
+            opp_payload[dst_k] = ov[src_k]
 
     opp_res = upsert_opportunity(opp_payload, actor=actor)
 
@@ -877,6 +912,68 @@ def promote_thought_to_opportunity(
         "strength": max(3, int(th.get("energyScore") or 4)),
         "origin": "manual",
     })
+
+    inherited_links: list[dict[str, Any]] = []
+    inherited_assignments: list[dict[str, Any]] = []
+    raw_lrk = th.get("linkedResourceKeys") or []
+    if raw_lrk:
+        state_now = db.read_state_readonly()
+        ent_map = {str(e["id"]): e for e in (state_now.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+        res_map = {str(r["id"]): r for r in (state_now.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+        meta_b = meta_loader.load_meta_bundle()
+        for rk in raw_lrk:
+            if ":" not in str(rk):
+                continue
+            t_type, t_id = str(rk).split(":", 1)
+            t_type = t_type.strip().lower()
+            t_id = t_id.strip()
+            if not t_id or t_type not in ("entity", "resource", "equivalence_class", "idea"):
+                continue
+            if t_type == "idea" and t_id == opp_id:
+                continue
+            inh_lk = db.upsert_idea_link({
+                "sourceType": t_type,
+                "sourceId": t_id,
+                "targetType": "idea",
+                "targetId": opp_id,
+                "relation": "reusable_for",
+                "note": f"Inherited from promoted thought '{th['title']}'",
+                "strength": max(3, int(th.get("energyScore") or 4)),
+                "origin": "manual",
+            })
+            inherited_links.append(inh_lk)
+            if t_type == "entity" and t_id in ent_map:
+                ent = ent_map[t_id]
+                rg = meta_loader.classify_entity_role_group(ent.get("role"), meta=meta_b)
+                is_demand = ent.get("role") in ("Buyer", "Customer", "Client", "Integrator") or rg == "demand"
+                stage = "distribution" if is_demand else ("finance" if rg == "finance" else ("fulfillment" if rg == "supply_chain" else "sourcing"))
+                step = 4 if is_demand else (3 if rg in ("finance", "supply_chain") else 1)
+                sa = db.upsert_stage_assignment({
+                    "ideaId": opp_id,
+                    "stage": stage,
+                    "sequenceStep": step,
+                    "assigneeType": "entity",
+                    "assigneeId": t_id,
+                    "roleInStage": str(ent.get("role") or "Inherited participant"),
+                    "notes": f"Inherited from promoted thought {thought_id}",
+                })
+                inherited_assignments.append(sa)
+            elif t_type == "resource" and t_id in res_map:
+                res = res_map[t_id]
+                cat = meta_loader.canonicalize_resource_category(res.get("category"), default="component")
+                rdom = meta_loader.infer_resource_domain(cat, res.get("resourceDomain") or "")
+                stage = "finance" if rdom == "financial" else ("prototype" if cat in ("equipment", "facility", "capital_facility") else "build")
+                sa = db.upsert_stage_assignment({
+                    "ideaId": opp_id,
+                    "stage": stage,
+                    "sequenceStep": 2,
+                    "assigneeType": "resource",
+                    "assigneeId": t_id,
+                    "roleInStage": cat,
+                    "costEstimate": float(res.get("unitCost") or 0),
+                    "notes": f"Inherited from promoted thought {thought_id}",
+                })
+                inherited_assignments.append(sa)
 
     seeded_evidence: list[dict[str, Any]] = []
     if len(db.list_evidence(opp_id)) == 0:
@@ -916,6 +1013,8 @@ def promote_thought_to_opportunity(
         "thought": updated_th,
         "opportunity": opp_view,
         "link": link_rec,
+        "inheritedLinks": inherited_links,
+        "inheritedStageAssignments": inherited_assignments,
         "seededEvidence": seeded_evidence,
     }
 
@@ -1541,15 +1640,25 @@ def _build_pattern_summary(
     }
 
 
-def analyze_patterns() -> dict[str, Any]:
+def build_patterns_payload() -> dict[str, Any]:
     ds = get_decision_state()
+    state = db.read_state_readonly()
+    ctx = _build_circuit_context(state=state)
+    circuit_evals = meta_loader.evaluate_all_circuits(ctx)
     return {
         "ok": True,
         "patterns": ds["patternSummary"],
         "ideaLinks": ds["ideaLinks"],
         "thoughts": ds["thoughts"],
+        "circuitEvaluations": circuit_evals,
+        "circuitFlows": state.get("circuitFlows") or [],
+        "canvasLayouts": state.get("canvasLayouts") or {},
         "stats": ds["stats"],
     }
+
+
+def analyze_patterns() -> dict[str, Any]:
+    return build_patterns_payload()
 
 
 # ---------------------------------------------------------------------------
@@ -2519,9 +2628,9 @@ def delete_stage_assignment(assignment_id: str, actor: str = "founder") -> bool:
 
 
 def reuse_unit_in_idea(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
-    """1-click Pick Up & Reuse an existing participant, capability, or resource into a target idea & stage."""
+    """1-click Pick Up & Reuse an existing participant, capability, resource, or sub-idea into a target idea & stage."""
     unit_type = str(payload.get("unitType") or payload.get("unit_type") or "entity").strip().lower()
-    if unit_type not in ("entity", "resource", "equivalence_class"):
+    if unit_type not in ("entity", "resource", "equivalence_class", "idea"):
         unit_type = "entity"
     unit_id = str(payload.get("unitId") or payload.get("unit_id") or "").strip()
     target_idea_id = str(payload.get("targetIdeaId") or payload.get("target_idea_id") or payload.get("ideaId") or "").strip()
@@ -2578,3 +2687,673 @@ def swap_stage_assignment(
         details=res,
     )
     return res
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Composable Revenue Circuits, Economics Sync, Swap Preview & Layouts
+# ---------------------------------------------------------------------------
+
+
+def _build_circuit_context(
+    state: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    m = meta or meta_loader.load_meta_bundle()
+    st = state if state is not None else db.read_state_readonly()
+    return {
+        "candidates": st.get("candidates") or [],
+        "entities": st.get("entities") or [],
+        "resources": st.get("resources") or [],
+        "equivalenceClasses": st.get("equivalenceClasses") or [],
+        "stageAssignments": st.get("stageAssignments") or [],
+        "circuitFlows": st.get("circuitFlows") or [],
+        "profile": st.get("profile"),
+        "selfGraph": st.get("selfGraph"),
+        "meta": m,
+    }
+
+
+def get_idea_circuit(idea_id: str) -> dict[str, Any]:
+    iid = str(idea_id or "").strip()
+    if not iid:
+        raise ValueError("idea_id is required.")
+    state = db.read_state_readonly()
+    cands = state.get("candidates") or []
+    cand = next((c for c in cands if c.get("id") == iid), None)
+    if cand is None:
+        raise KeyError(f"Idea '{iid}' not found.")
+
+    ctx = _build_circuit_context(state=state)
+    all_evals = meta_loader.evaluate_all_circuits(ctx)
+    evaluation = all_evals.get(iid) or meta_loader.evaluate_idea_circuit(cand, ctx)
+    explicit_flows = [cf for cf in (state.get("circuitFlows") or []) if cf.get("ideaId") == iid]
+    idea_sas = [sa for sa in (state.get("stageAssignments") or []) if sa.get("ideaId") == iid]
+
+    entities_by_id = {str(e["id"]): e for e in (state.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    resources_by_id = {str(r["id"]): r for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    ideas_by_id = {str(c["id"]): c for c in cands if isinstance(c, dict) and c.get("id")}
+
+    inferred_flows = (
+        []
+        if explicit_flows
+        else meta_loader.infer_sequential_fallback_flows(
+            iid,
+            idea_sas,
+            entities_by_id=entities_by_id,
+            resources_by_id=resources_by_id,
+            ideas_by_id=ideas_by_id,
+            meta=ctx["meta"],
+        )
+    )
+
+    raw_econ = copy.deepcopy(cand.get("econ") or {})
+    baseline_econ = {
+        **raw_econ,
+        "baselineCapex": evaluation["baselineCapex"],
+        "baselineVariableCost": evaluation["baselineVariableCost"],
+        "baselineLeadTimeDays": evaluation["baselineLeadTimeDays"],
+        "baselineGrossMarginPct": evaluation["baselineGrossMarginPct"],
+        "baselineBreakEvenUnitsMo": evaluation["baselineBreakEvenUnitsMo"],
+    }
+
+    sub_ideas: list[dict[str, Any]] = []
+    for sub_id in evaluation.get("subIdeaIds") or []:
+        sub_c = ideas_by_id.get(sub_id)
+        sub_ev = all_evals.get(sub_id)
+        if sub_c is None:
+            continue
+        sub_ideas.append({
+            "id": sub_id,
+            "title": str(sub_c.get("name") or sub_id),
+            "outputCapability": str(sub_c.get("outputCapability") or ""),
+            "outputDomain": str(sub_c.get("outputDomain") or ""),
+            "outputUnitCost": sub_c.get("outputUnitCost"),
+            "verdict": (sub_ev or {}).get("verdict") or "OPEN_NO_SUPPLY",
+            "circuitCapex": (sub_ev or {}).get("circuitCapex", 0),
+            "circuitVariableCost": (sub_ev or {}).get("circuitVariableCost", 0),
+            "circuitLeadTimeDays": (sub_ev or {}).get("circuitLeadTimeDays", 0),
+        })
+
+    return {
+        "ok": True,
+        "ideaId": iid,
+        "idea": {
+            "id": iid,
+            "title": str(cand.get("name") or iid),
+            "outputCapability": str(cand.get("outputCapability") or ""),
+            "outputDomain": str(cand.get("outputDomain") or ""),
+            "outputUnitCost": cand.get("outputUnitCost"),
+        },
+        "evaluation": evaluation,
+        "baselineEcon": baseline_econ,
+        "circuitFlows": explicit_flows,
+        "inferredFlows": inferred_flows,
+        "stageAssignments": idea_sas,
+        "subIdeas": sub_ideas,
+    }
+
+
+def sync_circuit_economics(idea_id: str, actor: str = "founder") -> dict[str, Any]:
+    iid = str(idea_id or "").strip()
+    if not iid:
+        raise ValueError("idea_id is required.")
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == iid), None)
+    if cand is None:
+        raise KeyError(f"Idea '{iid}' not found.")
+
+    ctx = _build_circuit_context(state=state)
+    ev = meta_loader.evaluate_idea_circuit(cand, ctx)
+    econ = dict(cand.get("econ") or {})
+
+    raw_synced_capex = econ.get("lastSyncedCircuitCapex")
+    raw_pre_capex = econ.get("lastSyncedPreSyncCapex")
+    raw_capex = float(econ.get("capex") or 0)
+    pre_capex = (
+        float(raw_pre_capex)
+        if (raw_synced_capex is not None and raw_pre_capex is not None and raw_capex == float(raw_synced_capex))
+        else raw_capex
+    )
+
+    raw_synced_bom = econ.get("lastSyncedCircuitDirectBom")
+    raw_pre_bom = econ.get("lastSyncedPreSyncBom")
+    raw_bom = float(econ.get("landedBom") or 0)
+    pre_bom = (
+        float(raw_pre_bom)
+        if (raw_synced_bom is not None and raw_pre_bom is not None and raw_bom == float(raw_synced_bom))
+        else raw_bom
+    )
+
+    new_econ = {
+        **econ,
+        "lastSyncedPreSyncCapex": pre_capex,
+        "lastSyncedPreSyncBom": pre_bom,
+        "capex": ev["circuitCapex"],
+        "landedBom": ev["circuitDirectBom"],
+        "lastSyncedCircuitCapex": ev["circuitCapex"],
+        "lastSyncedCircuitDirectBom": ev["circuitDirectBom"],
+    }
+
+    db.upsert_idea({**cand, "econ": new_econ}, prepend=False)
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="sync_circuit_economics",
+        dry_run=False,
+        affected_count=1,
+        summary=(
+            f"Synced circuit economics onto '{cand.get('name') or iid}' "
+            f"(CapEx ${ev['circuitCapex']:,}, BOM ${ev['circuitDirectBom']:,})."
+        ),
+        details={
+            "ideaId": iid,
+            "circuitCapex": ev["circuitCapex"],
+            "circuitDirectBom": ev["circuitDirectBom"],
+            "preSyncCapex": pre_capex,
+            "preSyncBom": pre_bom,
+        },
+    )
+
+    circuit_res = get_idea_circuit(iid)
+    ds = get_decision_state()
+    opp_view = next((o for o in ds["opportunities"] if o["id"] == iid), None)
+    return {
+        "ok": True,
+        "ideaId": iid,
+        "econ": new_econ,
+        "evaluation": circuit_res["evaluation"],
+        "opportunity": opp_view,
+    }
+
+
+def list_circuit_flows(idea_id: str | None = None) -> list[dict[str, Any]]:
+    return db.list_circuit_flows(idea_id=idea_id)
+
+
+def upsert_circuit_flow(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Circuit flow payload must be a JSON object.")
+    saved = db.upsert_circuit_flow(payload)
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="upsert_circuit_flow",
+        dry_run=False,
+        affected_count=1,
+        summary=(
+            f"Wired {saved['flowType']} flow {saved['fromNodeType']}:{saved['fromNodeId']} "
+            f"-> {saved['toNodeType']}:{saved['toNodeId']} in {saved['ideaId']} [{saved['stage']}]."
+        ),
+        details={"flowId": saved["id"], "ideaId": saved["ideaId"], "flowType": saved["flowType"], "stage": saved["stage"]},
+    )
+    circuit_res = get_idea_circuit(saved["ideaId"])
+    return {
+        "ok": True,
+        "circuitFlow": saved,
+        "evaluation": circuit_res["evaluation"],
+    }
+
+
+def delete_circuit_flow(flow_id: str, actor: str = "founder") -> bool:
+    ok = db.delete_circuit_flow(flow_id)
+    if ok:
+        db.record_agent_run(
+            actor=db.normalize_actor(actor, default="founder"),
+            action="delete_circuit_flow",
+            dry_run=False,
+            affected_count=1,
+            summary=f"Deleted circuit flow {flow_id}.",
+            details={"flowId": flow_id},
+        )
+    return ok
+
+
+def preview_circuit_swap(assignment_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read-only, zero-mutation Before/After simulation of swapping an assignment."""
+    if payload is not None and not isinstance(payload, dict):
+        raise ValueError("Swap preview payload must be a JSON object.")
+    body = payload or {}
+    new_id = str(body.get("newAssigneeId") or body.get("new_assignee_id") or "").strip()
+    if not new_id:
+        raise ValueError("newAssigneeId is required for swap preview.")
+    new_type = str(body.get("newAssigneeType") or body.get("new_assignee_type") or "entity").strip().lower()
+    scope = str(body.get("cascadeScope") or body.get("cascade_scope") or "single").strip().lower()
+
+    ctx = _build_circuit_context()
+    res = meta_loader.simulate_circuit_swap(
+        assignment_id,
+        new_assignee_id=new_id,
+        new_assignee_type=new_type,
+        cascade_scope=scope,
+        context=ctx,
+    )
+    if not res.get("ok") and not res.get("wouldCreateCycle") and res.get("error"):
+        raise KeyError(str(res["error"]))
+    return res
+
+
+def derive_idea_from_nodes(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    """Derive a new OpportunityNode + stage assignments + circuit flows + links from mixed nodeKeys."""
+    if not isinstance(payload, dict):
+        raise ValueError("Derive payload must be a JSON object.")
+    raw_keys = payload.get("nodeKeys") if "nodeKeys" in payload else payload.get("node_keys")
+    if not isinstance(raw_keys, list) or not raw_keys:
+        raise ValueError("nodeKeys must be a non-empty array of '<type>:<id>' strings.")
+
+    valid_node_types = ("entity", "resource", "equivalence_class", "idea", "thought")
+    parsed_nodes: list[tuple[str, str]] = []
+    seen_nodes: set[tuple[str, str]] = set()
+    for raw_k in raw_keys:
+        s = str(raw_k or "").strip()
+        if ":" not in s:
+            raise ValueError(f"Invalid nodeKey '{s}' (expected '<type>:<id>').")
+        nt, ni = s.split(":", 1)
+        nt_clean = nt.strip().lower()
+        ni_clean = ni.strip()
+        if nt_clean not in valid_node_types or not ni_clean:
+            raise ValueError(f"Invalid nodeKey '{s}' (unsupported node type '{nt_clean}').")
+        pair = (nt_clean, ni_clean)
+        if pair not in seen_nodes:
+            seen_nodes.add(pair)
+            parsed_nodes.append(pair)
+
+    state = db.read_state_readonly()
+    meta = meta_loader.load_meta_bundle()
+    ent_by_id = {str(e["id"]): e for e in (state.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    res_by_id = {str(r["id"]): r for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    eq_by_id = {str(ec["id"]): ec for ec in (state.get("equivalenceClasses") or []) if isinstance(ec, dict) and ec.get("id")}
+    cand_by_id = {str(c["id"]): c for c in (state.get("candidates") or []) if isinstance(c, dict) and c.get("id")}
+    th_by_id = {str(t["id"]): t for t in (state.get("thoughts") or []) if isinstance(t, dict) and t.get("id")}
+
+    labels: list[str] = []
+    demand_buyer_names: list[str] = []
+    has_physical = False
+    candidate_sub_ideas: list[str] = []
+
+    for nt, ni in parsed_nodes:
+        if nt == "entity":
+            ent = ent_by_id.get(ni)
+            if ent is None:
+                raise KeyError(f"Entity '{ni}' not found.")
+            labels.append(str(ent.get("name") or ni))
+            rg = meta_loader.classify_entity_role_group(ent.get("role"), meta=meta)
+            if ent.get("role") in ("Buyer", "Customer", "Client", "Integrator") or rg == "demand":
+                demand_buyer_names.append(str(ent.get("name") or ni))
+        elif nt == "resource":
+            res = res_by_id.get(ni)
+            if res is None:
+                raise KeyError(f"Resource '{ni}' not found.")
+            labels.append(str(res.get("name") or ni))
+            if meta_loader.infer_resource_domain(res.get("category"), res.get("resourceDomain") or "") == "physical":
+                has_physical = True
+        elif nt == "equivalence_class":
+            ec = eq_by_id.get(ni)
+            if ec is None:
+                raise KeyError(f"Equivalence class '{ni}' not found.")
+            labels.append(str(ec.get("name") or ni))
+            for mem in ec.get("members") or []:
+                if mem.get("memberType") == "idea" and mem.get("memberId"):
+                    candidate_sub_ideas.append(str(mem["memberId"]))
+        elif nt == "idea":
+            cand = cand_by_id.get(ni)
+            if cand is None:
+                raise KeyError(f"Idea '{ni}' not found.")
+            labels.append(str(cand.get("name") or ni))
+            candidate_sub_ideas.append(ni)
+        elif nt == "thought":
+            th = th_by_id.get(ni)
+            if th is None:
+                raise KeyError(f"Thought '{ni}' not found.")
+            labels.append(str(th.get("title") or ni))
+
+    opp_id = str(payload.get("id") or f"opp-drv-{uuid.uuid4().hex[:8]}").strip()
+    if opp_id in candidate_sub_ideas:
+        raise ValueError(f"Circular idea composition rejected: {opp_id} -> {opp_id}")
+    if opp_id in cand_by_id and candidate_sub_ideas:
+        with db.get_connection() as conn:
+            db.detect_idea_dag_cycle(conn, candidate_edges=[(sid, opp_id) for sid in candidate_sub_ideas])
+
+    inferred_track = "Hardware & IoT" if has_physical else "SaaS & Workflow"
+    track = str(payload.get("track") or inferred_track).strip() or inferred_track
+    default_title = f"Circuit: {' + '.join(labels[:3])}"[:96] if labels else "Derived Revenue Circuit"
+    title = str(payload.get("title") or default_title).strip()
+    raw_buyer = str(payload.get("targetBuyer") or payload.get("target_buyer") or "").strip()
+    target_buyer = raw_buyer or (f"{demand_buyer_names[0]}" if demand_buyer_names else _default_buyer_for_track(track))
+    raw_prob = str(payload.get("problemStatement") or payload.get("problem_statement") or "").strip()
+    problem_statement = raw_prob or f"Composable revenue circuit integrating {', '.join(labels[:6])}."
+
+    override_stage = (
+        meta_loader.normalize_idea_stage(payload.get("stage"), meta=meta, default="build")
+        if payload.get("stage")
+        else ""
+    )
+    raw_ft = str(payload.get("flowType") or payload.get("flow_type") or "").strip().lower()
+    if raw_ft and raw_ft not in db.VALID_FLOW_TYPES:
+        raise ValueError(f"Invalid flowType '{raw_ft}' (expected one of {db.VALID_FLOW_TYPES}).")
+
+    opp_payload: dict[str, Any] = {
+        "id": opp_id,
+        "title": title,
+        "problem_statement": problem_statement,
+        "target_buyer": target_buyer,
+        "track": track,
+        "status": str(payload.get("status") or "exploring"),
+        "kill_criteria": payload.get("killCriteria") or payload.get("kill_criteria") or [
+            {"id": "kc-1", "criterion": "Fewer than 2 target buyers confirm paid demand for the integrated circuit", "triggered": False}
+        ],
+    }
+    for src_k, dst_k in (
+        ("outputCapability", "outputCapability"),
+        ("output_capability", "outputCapability"),
+        ("outputDomain", "outputDomain"),
+        ("output_domain", "outputDomain"),
+        ("outputUnitCost", "outputUnitCost"),
+        ("output_unit_cost", "outputUnitCost"),
+    ):
+        if src_k in payload:
+            opp_payload[dst_k] = payload[src_k]
+
+    opp_res = upsert_opportunity(opp_payload, actor=actor)
+
+    created_sas: list[dict[str, Any]] = []
+    created_flows: list[dict[str, Any]] = []
+    created_links: list[dict[str, Any]] = []
+    wired_nodes: set[tuple[str, str]] = set()
+
+    def _wire_entity(eid: str) -> None:
+        if ("entity", eid) in wired_nodes or eid not in ent_by_id:
+            return
+        wired_nodes.add(("entity", eid))
+        ent = ent_by_id[eid]
+        role = str(ent.get("role") or "Supplier")
+        rg = meta_loader.classify_entity_role_group(role, meta=meta)
+        is_demand = role in ("Buyer", "Customer", "Client", "Integrator") or rg == "demand"
+        stage = override_stage or ("distribution" if is_demand else ("finance" if rg == "finance" else ("fulfillment" if rg == "supply_chain" else "sourcing")))
+        step = 4 if is_demand else (3 if rg in ("finance", "supply_chain") else 1)
+        sa = db.upsert_stage_assignment({
+            "ideaId": opp_id,
+            "stage": stage,
+            "sequenceStep": step,
+            "assigneeType": "entity",
+            "assigneeId": eid,
+            "roleInStage": role,
+            "notes": "Derived via circuit selection",
+        })
+        created_sas.append(sa)
+        lat = max(0.0, float(ent.get("leadTimeDays") or 0))
+        if is_demand:
+            uv = max(0.0, float(ent.get("budgetSignal") or ent.get("minUnitPrice") or (opp_res["candidate"].get("econ") or {}).get("sellPrice") or 0))
+            cf = db.upsert_circuit_flow({
+                "ideaId": opp_id,
+                "fromNodeType": "idea",
+                "fromNodeId": opp_id,
+                "toNodeType": "entity",
+                "toNodeId": eid,
+                "flowType": "revenue",
+                "stage": stage,
+                "label": f"{role}: {ent.get('name') or eid}",
+                "unitValueUsd": uv,
+                "latencyDays": lat,
+            })
+        else:
+            ft = raw_ft or ("capital" if rg == "finance" else ("agency" if rg in ("enabling", "supply_chain") else "material"))
+            uv = max(0.0, float(ent.get("minUnitPrice") or 0))
+            cf = db.upsert_circuit_flow({
+                "ideaId": opp_id,
+                "fromNodeType": "entity",
+                "fromNodeId": eid,
+                "toNodeType": "idea",
+                "toNodeId": opp_id,
+                "flowType": ft,
+                "stage": stage,
+                "label": f"{role}: {ent.get('name') or eid}",
+                "unitValueUsd": uv,
+                "latencyDays": lat,
+            })
+        created_flows.append(cf)
+
+    def _wire_resource(rid: str) -> None:
+        if ("resource", rid) in wired_nodes or rid not in res_by_id:
+            return
+        wired_nodes.add(("resource", rid))
+        res = res_by_id[rid]
+        cat = meta_loader.canonicalize_resource_category(res.get("category"), default="component")
+        rdom = meta_loader.infer_resource_domain(cat, res.get("resourceDomain") or "")
+        stage = override_stage or ("finance" if rdom == "financial" else ("prototype" if cat in ("equipment", "facility", "capital_facility") else "build"))
+        uc = max(0.0, float(res.get("unitCost") or 0))
+        sa = db.upsert_stage_assignment({
+            "ideaId": opp_id,
+            "stage": stage,
+            "sequenceStep": 2,
+            "assigneeType": "resource",
+            "assigneeId": rid,
+            "roleInStage": cat,
+            "costEstimate": uc,
+            "notes": "Derived via circuit selection",
+        })
+        created_sas.append(sa)
+        ft = raw_ft or ("capital" if rdom == "financial" else ("data" if rdom == "digital" else "material"))
+        cf = db.upsert_circuit_flow({
+            "ideaId": opp_id,
+            "fromNodeType": "resource",
+            "fromNodeId": rid,
+            "toNodeType": "idea",
+            "toNodeId": opp_id,
+            "flowType": ft,
+            "stage": stage,
+            "label": str(res.get("name") or rid),
+            "unitValueUsd": uc,
+            "latencyDays": 0,
+        })
+        created_flows.append(cf)
+
+    def _wire_eq_class(ecid: str) -> None:
+        if ("equivalence_class", ecid) in wired_nodes or ecid not in eq_by_id:
+            return
+        wired_nodes.add(("equivalence_class", ecid))
+        ec = eq_by_id[ecid]
+        dk = str(ec.get("domainKind") or "provider").strip().lower()
+        is_demand = dk == "buyer_segment"
+        stage = override_stage or ("distribution" if is_demand else ("finance" if dk == "financial_resource" else ("fulfillment" if dk == "supply_chain" else "sourcing")))
+        sa = db.upsert_stage_assignment({
+            "ideaId": opp_id,
+            "stage": stage,
+            "sequenceStep": 4 if is_demand else 2,
+            "assigneeType": "equivalence_class",
+            "assigneeId": ecid,
+            "equivalenceClassId": ecid,
+            "roleInStage": str(ec.get("name") or dk),
+            "notes": "Derived via circuit selection",
+        })
+        created_sas.append(sa)
+        if is_demand:
+            cf = db.upsert_circuit_flow({
+                "ideaId": opp_id,
+                "fromNodeType": "idea",
+                "fromNodeId": opp_id,
+                "toNodeType": "equivalence_class",
+                "toNodeId": ecid,
+                "flowType": "revenue",
+                "stage": stage,
+                "label": str(ec.get("name") or ecid),
+            })
+        else:
+            ft = raw_ft or ("capital" if dk == "financial_resource" else ("agency" if dk in ("supply_chain", "provider") else "material"))
+            cf = db.upsert_circuit_flow({
+                "ideaId": opp_id,
+                "fromNodeType": "equivalence_class",
+                "fromNodeId": ecid,
+                "toNodeType": "idea",
+                "toNodeId": opp_id,
+                "flowType": ft,
+                "stage": stage,
+                "label": str(ec.get("name") or ecid),
+            })
+        created_flows.append(cf)
+
+    def _wire_sub_idea(sub_id: str) -> None:
+        if ("idea", sub_id) in wired_nodes or sub_id not in cand_by_id or sub_id == opp_id:
+            return
+        wired_nodes.add(("idea", sub_id))
+        sub_c = cand_by_id[sub_id]
+        stage = override_stage or "build"
+        sub_dom = str(sub_c.get("outputDomain") or "").strip().lower()
+        raw_ouc = sub_c.get("outputUnitCost")
+        uv = max(0.0, float(raw_ouc)) if raw_ouc is not None else 0.0
+        sa = db.upsert_stage_assignment({
+            "ideaId": opp_id,
+            "stage": stage,
+            "sequenceStep": 2,
+            "assigneeType": "idea",
+            "assigneeId": sub_id,
+            "roleInStage": str(sub_c.get("outputCapability") or sub_c.get("name") or "Sub-Idea"),
+            "costEstimate": uv,
+            "notes": "Derived sub-idea composition",
+        })
+        created_sas.append(sa)
+        ft = raw_ft or ("capital" if sub_dom == "financial" else ("data" if sub_dom == "digital" else ("agency" if sub_dom == "operational" else "material")))
+        cf = db.upsert_circuit_flow({
+            "ideaId": opp_id,
+            "fromNodeType": "idea",
+            "fromNodeId": sub_id,
+            "toNodeType": "idea",
+            "toNodeId": opp_id,
+            "flowType": ft,
+            "stage": stage,
+            "label": str(sub_c.get("outputCapability") or sub_c.get("name") or sub_id),
+            "unitValueUsd": uv,
+            "latencyDays": 0,
+        })
+        created_flows.append(cf)
+        lk = db.upsert_idea_link({
+            "sourceType": "idea",
+            "sourceId": sub_id,
+            "targetType": "idea",
+            "targetId": opp_id,
+            "relation": "composes_idea",
+            "note": f"Sub-idea '{sub_c.get('name') or sub_id}' composed into '{title}'",
+            "strength": 4,
+            "origin": "manual",
+        })
+        created_links.append(lk)
+
+    for nt, ni in parsed_nodes:
+        if nt == "entity":
+            _wire_entity(ni)
+        elif nt == "resource":
+            _wire_resource(ni)
+        elif nt == "equivalence_class":
+            _wire_eq_class(ni)
+        elif nt == "idea":
+            _wire_sub_idea(ni)
+        elif nt == "thought":
+            th = th_by_id[ni]
+            lk = db.upsert_idea_link({
+                "sourceType": "thought",
+                "sourceId": ni,
+                "targetType": "idea",
+                "targetId": opp_id,
+                "relation": "inspired_by",
+                "note": f"Derived from thought '{th.get('title') or ni}'",
+                "strength": max(3, int(th.get("energyScore") or 4)),
+                "origin": "manual",
+            })
+            created_links.append(lk)
+            linked_ids = list(dict.fromkeys([*(th.get("linkedIdeaIds") or []), opp_id]))
+            db.upsert_thought({**th, "linkedIdeaIds": linked_ids})
+            for rk in th.get("linkedResourceKeys") or []:
+                if ":" not in str(rk):
+                    continue
+                rt, ri = str(rk).split(":", 1)
+                rt_c = rt.strip().lower()
+                ri_c = ri.strip()
+                if not ri_c or rt_c not in ("entity", "resource", "equivalence_class", "idea"):
+                    continue
+                if rt_c == "idea" and ri_c == opp_id:
+                    continue
+                inh_lk = db.upsert_idea_link({
+                    "sourceType": rt_c,
+                    "sourceId": ri_c,
+                    "targetType": "idea",
+                    "targetId": opp_id,
+                    "relation": "reusable_for",
+                    "note": f"Inherited from thought '{th.get('title') or ni}'",
+                    "strength": 3,
+                    "origin": "manual",
+                })
+                created_links.append(inh_lk)
+                if rt_c == "entity":
+                    _wire_entity(ri_c)
+                elif rt_c == "resource":
+                    _wire_resource(ri_c)
+
+    if len(db.list_evidence(opp_id)) == 0:
+        for cat, rw, claim in (
+            ("demand", 5, "Target buyers experience acute recurring pain solved by this integrated circuit."),
+            ("feasibility", 4, "All wired circuit stages and partners can execute within target cost and lead time."),
+        ):
+            upsert_evidence(
+                {
+                    "opportunityId": opp_id,
+                    "opportunityIds": [opp_id],
+                    "claim": claim,
+                    "category": cat,
+                    "confidence": "Unknown",
+                    "riskWeight": rw,
+                    "evidenceMode": "market" if cat == "demand" else "desk",
+                    "stance": "neutral",
+                },
+                actor=actor,
+                auto_detect_contradictions=False,
+            )
+
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="derive_idea_from_nodes",
+        dry_run=False,
+        affected_count=1 + len(created_sas) + len(created_flows),
+        summary=f"Derived idea '{title}' ({opp_id}) from {len(parsed_nodes)} node(s).",
+        details={"ideaId": opp_id, "nodeKeys": [f"{nt}:{ni}" for nt, ni in parsed_nodes]},
+    )
+
+    circuit_res = get_idea_circuit(opp_id)
+    ds = get_decision_state()
+    opp_view = next((o for o in ds["opportunities"] if o["id"] == opp_id), opp_res["opportunity"])
+    return {
+        "ok": True,
+        "idea": opp_view,
+        "stageAssignments": created_sas,
+        "circuitFlows": created_flows,
+        "links": created_links,
+        "evaluation": circuit_res["evaluation"],
+    }
+
+
+def get_canvas_layouts(view_key: str | None = None) -> dict[str, Any]:
+    clean_vk = str(view_key or "").strip() or None
+    layouts = db.get_canvas_layouts(view_key=clean_vk)
+    return {
+        "ok": True,
+        "viewKey": clean_vk,
+        "layouts": layouts,
+    }
+
+
+def save_canvas_layout(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Canvas layout payload must be a JSON object.")
+    view_key = str(payload.get("viewKey") or payload.get("view_key") or "").strip()
+    positions = payload.get("positions")
+    reset = bool(payload.get("reset", False))
+    res = db.save_canvas_layout(view_key, positions=positions, reset=reset)
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="save_canvas_layout",
+        dry_run=False,
+        affected_count=int(res["count"]),
+        summary=f"{'Reset' if reset else 'Saved'} canvas layout '{view_key}' ({res['count']} pinned node(s)).",
+        details={"viewKey": view_key, "reset": reset, "count": res["count"]},
+    )
+    return res
+

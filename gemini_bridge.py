@@ -89,7 +89,115 @@ def _format_known_resources_block() -> str:
         m_cnt = len(eq.get("members") or [])
         lines.append(f"  - [SWAP POOL {eq['id']}] ({eq.get('domainKind') or 'provider'} · {m_cnt} member(s)): {eq.get('name')}")
     if not lines:
-        return "  - (None cataloged yet — emit discovered_entities[], discovered_resources[], and equivalence_classes[] in schema_version 1.4 JSON.)"
+        return "  - (None cataloged yet — emit discovered_entities[], discovered_resources[], and equivalence_classes[] in schema_version 1.5 JSON.)"
+    return "\n".join(lines)
+
+
+def _format_circuit_continuity_block(
+    opportunity_ids: list[str] | None = None,
+    state: dict[str, Any] | None = None,
+) -> str:
+    """Summarize Circuit Continuity Verdicts, CapEx amortization, and open wires for prompt injection."""
+    try:
+        st = state if state is not None else db.read_state_readonly()
+        ctx = domain_service._build_circuit_context(state=st)
+        all_evals = meta_loader.evaluate_all_circuits(ctx)
+    except Exception:
+        return "  - (No active circuits evaluated yet — wire stage assignments or circuit_flows[] in schema 1.5.)"
+
+    cands = st.get("candidates") or []
+    cand_by_id = {str(c.get("id") or ""): c for c in cands if isinstance(c, dict) and c.get("id")}
+    target_ids = (
+        [str(oid).strip() for oid in opportunity_ids if str(oid).strip() in all_evals]
+        if opportunity_ids
+        else [
+            str(c.get("id") or "")
+            for c in cands
+            if c.get("id") and str(c.get("oppStatus") or "").lower() != "killed" and str(c.get("reviewStatus") or "").lower() != "dismissed"
+        ][:10]
+    )
+    if not target_ids:
+        return "  - (No active circuits evaluated yet — wire stage assignments or circuit_flows[] in schema 1.5.)"
+
+    lines: list[str] = []
+    for iid in target_ids:
+        ev = all_evals.get(iid)
+        if not ev:
+            continue
+        title = str((cand_by_id.get(iid) or {}).get("name") or iid)
+        defs = ev.get("circuitDefects") or {}
+        missing = [str(m.get("code") or "") for m in (defs.get("missingHops") or []) if m.get("code")]
+        spofs = [str(s.get("poolName") or s.get("poolId") or "") for s in (defs.get("spofFuses") or [])]
+        hr = [str(h.get("code") or "") for h in (defs.get("highResistanceHops") or []) if h.get("code")]
+        defect_bits: list[str] = []
+        if missing:
+            defect_bits.append("OpenWires=" + ",".join(missing))
+        if spofs:
+            defect_bits.append("SPOFs=" + ",".join(spofs[:3]))
+        if hr:
+            defect_bits.append("HighResistance=" + ",".join(hr[:3]))
+        subs = ev.get("subIdeaIds") or []
+        if subs:
+            defect_bits.append("SubIdeas=" + ",".join(subs[:3]))
+        defect_txt = " | ".join(defect_bits) if defect_bits else "All hops closed & redundant"
+        lines.append(
+            f"  - [{iid}] {title}: Verdict=`{ev['verdict']}` · CircuitCapEx=${ev['circuitCapex']:,} · "
+            f"VarCost=${ev['circuitVariableCost']:,} · Lead={ev['circuitLeadTimeDays']}d · "
+            f"ImpliedGM={ev['impliedGrossMarginPct']}% · {defect_txt}"
+        )
+    return "\n".join(lines) if lines else "  - (No active circuits evaluated yet — wire stage assignments or circuit_flows[] in schema 1.5.)"
+
+
+def _format_focus_subgraph_block(
+    focus_node_key: str | None = None,
+    focus_subgraph_keys: list[str] | None = None,
+    state: dict[str, Any] | None = None,
+) -> str:
+    """Summarize focused canvas node / selected multi-node subgraph for custom investigation prompts."""
+    fnk = str(focus_node_key or "").strip()
+    sub_keys = [str(x).strip() for x in (focus_subgraph_keys or []) if str(x).strip()]
+    keys = list(dict.fromkeys(([fnk] if fnk else []) + sub_keys))
+    if not keys:
+        return "  - (Workspace-wide scope — no specific canvas node or subgraph focused.)"
+
+    try:
+        st = state if state is not None else db.read_state_readonly()
+    except Exception:
+        st = {}
+
+    cand_map = {str(c.get("id")): c for c in (st.get("candidates") or []) if isinstance(c, dict) and c.get("id")}
+    ent_map = {str(e.get("id")): e for e in (st.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    res_map = {str(r.get("id")): r for r in (st.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    eq_map = {str(ec.get("id")): ec for ec in (st.get("equivalenceClasses") or []) if isinstance(ec, dict) and ec.get("id")}
+    th_map = {str(t.get("id")): t for t in (st.get("thoughts") or []) if isinstance(t, dict) and t.get("id")}
+
+    lines: list[str] = []
+    if fnk:
+        lines.append(f"  - **Primary Focus Node:** `{fnk}`")
+    for nk in keys[:16]:
+        if ":" not in nk:
+            lines.append(f"  - `{nk}`")
+            continue
+        ntype, nid = nk.split(":", 1)
+        nt = ntype.strip().lower()
+        ni = nid.strip()
+        if nt == "idea" and ni in cand_map:
+            c = cand_map[ni]
+            lines.append(f"  - `[idea:{ni}]` {c.get('name')} (status={c.get('oppStatus')}, cap={c.get('outputCapability') or 'n/a'})")
+        elif nt == "entity" and ni in ent_map:
+            e = ent_map[ni]
+            lines.append(f"  - `[entity:{ni}]` {e.get('name')} ({e.get('role')}, lead={e.get('leadTimeDays')}d)")
+        elif nt == "resource" and ni in res_map:
+            r = res_map[ni]
+            lines.append(f"  - `[resource:{ni}]` {r.get('name')} ({r.get('resourceDomain')}/{r.get('category')}, ${r.get('unitCost') or 0})")
+        elif nt == "equivalence_class" and ni in eq_map:
+            ec = eq_map[ni]
+            lines.append(f"  - `[equivalence_class:{ni}]` {ec.get('name')} ({len(ec.get('members') or [])} members)")
+        elif nt == "thought" and ni in th_map:
+            th = th_map[ni]
+            lines.append(f"  - `[thought:{ni}]` {th.get('title')} ({th.get('kind')})")
+        else:
+            lines.append(f"  - `{nk}`")
     return "\n".join(lines)
 
 
@@ -232,6 +340,8 @@ def compile_research_prompt(
             "gaps_block": "\n".join(gap_lines),
             "existing_beliefs_block": "\n".join(belief_rows),
             "known_resources_block": _format_known_resources_block(),
+            "circuit_continuity_block": _format_circuit_continuity_block(opportunity_ids=[opportunity_id]),
+            "focus_subgraph_block": _format_focus_subgraph_block(),
             "schema_block": schema_str,
         },
     )
@@ -245,7 +355,7 @@ def compile_research_prompt(
         "focusEvidenceId": focus_belief_id,
         "beliefId": focus_belief_id,
         "gapCount": len(gaps),
-        "schemaVersion": "1.2",
+        "schemaVersion": "1.5",
         "promptText": rendered_tpl["rendered"],
     }
 
@@ -337,8 +447,8 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "errors": ["Root payload must be a JSON object."], "warnings": [], "normalized": None}
 
     sv = str(payload.get("schema_version") or "").strip()
-    if sv and sv not in ("1.0", "1.1", "1.2", "1.3", "1.4"):
-        errors.append(f"Unsupported schema_version '{sv}' (expected '1.0', '1.1', '1.2', '1.3', or '1.4').")
+    if sv and sv not in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5"):
+        errors.append(f"Unsupported schema_version '{sv}' (expected '1.0', '1.1', '1.2', '1.3', '1.4', or '1.5').")
     elif not sv:
         warnings.append("Missing schema_version; defaulting to '1.2'.")
 
@@ -405,6 +515,17 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             errors.append(f"new_opportunities[{idx}].problem_statement must be >= 10 chars.")
         if len(buyer) < 3:
             errors.append(f"new_opportunities[{idx}].target_buyer must be >= 3 chars.")
+        raw_out_dom = str(no.get("output_domain") if "output_domain" in no else (no.get("outputDomain") or "")).strip().lower()
+        if raw_out_dom and raw_out_dom not in ("physical", "financial", "digital", "operational"):
+            errors.append(f"new_opportunities[{idx}].output_domain '{raw_out_dom}' invalid.")
+            raw_out_dom = ""
+        raw_ouc = no.get("output_unit_cost") if "output_unit_cost" in no else no.get("outputUnitCost")
+        out_unit_cost: float | None = None
+        if raw_ouc is not None and raw_ouc != "":
+            if isinstance(raw_ouc, bool) or not isinstance(raw_ouc, (int, float)) or float(raw_ouc) < 0:
+                errors.append(f"new_opportunities[{idx}].output_unit_cost must be >= 0.")
+            else:
+                out_unit_cost = float(raw_ouc)
         norm_new_opps.append({
             "id": str(no.get("id") or f"opp-gem-{uuid.uuid4().hex[:6]}").strip(),
             "title": title,
@@ -417,6 +538,9 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             "kill_criteria": [str(x).strip() for x in (no.get("kill_criteria") or []) if str(x).strip()],
             "leverage_tags": [str(x).strip().lower() for x in (no.get("leverage_tags") or []) if str(x).strip()],
             "source_thought_ids": [str(x).strip() for x in (no.get("source_thought_ids") or []) if str(x).strip()],
+            "outputCapability": str(no.get("output_capability") if "output_capability" in no else (no.get("outputCapability") or "")).strip(),
+            "outputDomain": raw_out_dom,
+            "outputUnitCost": out_unit_cost,
         })
 
     links_raw = payload.get("suggested_links") or []
@@ -471,6 +595,32 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         if len(eq_name) < 2:
             errors.append(f"equivalence_classes[{idx}].name must be >= 2 characters.")
             continue
+        norm_eq_members: list[dict[str, Any]] = []
+        raw_eq_mems = eq.get("members")
+        if raw_eq_mems is not None:
+            if not isinstance(raw_eq_mems, list):
+                errors.append(f"equivalence_classes[{idx}].members must be an array.")
+            else:
+                for midx, mem in enumerate(raw_eq_mems):
+                    if not isinstance(mem, dict):
+                        errors.append(f"equivalence_classes[{idx}].members[{midx}] must be an object.")
+                        continue
+                    mtype = str(mem.get("member_type") or mem.get("memberType") or "entity").strip().lower()
+                    mid_v = str(mem.get("member_id") or mem.get("memberId") or "").strip()
+                    if mtype not in ("entity", "resource", "idea"):
+                        errors.append(f"equivalence_classes[{idx}].members[{midx}].member_type '{mtype}' invalid (expected entity|resource|idea).")
+                        continue
+                    if not mid_v:
+                        errors.append(f"equivalence_classes[{idx}].members[{midx}].member_id is required.")
+                        continue
+                    raw_rank = mem.get("rank_order") if mem.get("rank_order") is not None else (mem.get("rankOrder") if mem.get("rankOrder") is not None else mem.get("priorityRank"))
+                    rank_val = int(raw_rank) if isinstance(raw_rank, (int, float)) and not isinstance(raw_rank, bool) else midx
+                    norm_eq_members.append({
+                        "memberType": mtype,
+                        "memberId": mid_v,
+                        "rankOrder": rank_val,
+                        "fitNote": str(mem.get("fit_note") or mem.get("fitNote") or "").strip(),
+                    })
         norm_eq_classes.append({
             "id": str(eq.get("id") or "").strip(),
             "name": eq_name,
@@ -481,6 +631,8 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             "tags": [str(t).strip().lower() for t in (eq.get("tags") or []) if str(t).strip()],
             "memberEntityIds": [str(x).strip() for x in (eq.get("member_entity_ids") or eq.get("memberEntityIds") or []) if str(x).strip()],
             "memberResourceIds": [str(x).strip() for x in (eq.get("member_resource_ids") or eq.get("memberResourceIds") or []) if str(x).strip()],
+            "memberIdeaIds": [str(x).strip() for x in (eq.get("member_idea_ids") or eq.get("memberIdeaIds") or []) if str(x).strip()],
+            "members": norm_eq_members,
         })
 
     raw_disc_ents = payload.get("discovered_entities") or []
@@ -634,7 +786,79 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             "notes": str(dr.get("notes") or "").strip(),
         })
 
-    has_resource_payload = bool(norm_disc_ents or norm_disc_res or norm_eq_classes)
+    # Optional v1.5 circuit_flows & idea_as_resource_assignments
+    raw_cfs = payload.get("circuit_flows") or []
+    if raw_cfs and not isinstance(raw_cfs, list):
+        errors.append("'circuit_flows' must be an array when provided.")
+        raw_cfs = []
+    norm_circuit_flows: list[dict[str, Any]] = []
+    for idx, cf in enumerate(raw_cfs):
+        if not isinstance(cf, dict):
+            errors.append(f"circuit_flows[{idx}] must be an object.")
+            continue
+        fnt = str(cf.get("from_node_type") or cf.get("fromNodeType") or "").strip().lower()
+        tnt = str(cf.get("to_node_type") or cf.get("toNodeType") or "").strip().lower()
+        fni = str(cf.get("from_node_id") or cf.get("fromNodeId") or "").strip()
+        tni = str(cf.get("to_node_id") or cf.get("toNodeId") or "").strip()
+        if fnt not in db.VALID_CIRCUIT_NODE_TYPES:
+            errors.append(f"circuit_flows[{idx}].from_node_type '{fnt}' invalid (expected one of {db.VALID_CIRCUIT_NODE_TYPES}).")
+        if tnt not in db.VALID_CIRCUIT_NODE_TYPES:
+            errors.append(f"circuit_flows[{idx}].to_node_type '{tnt}' invalid (expected one of {db.VALID_CIRCUIT_NODE_TYPES}).")
+        if not fni or not tni:
+            errors.append(f"circuit_flows[{idx}] requires non-empty from_node_id and to_node_id.")
+        if fnt == tnt and fni and fni == tni:
+            errors.append(f"circuit_flows[{idx}] cannot be a self-loop.")
+        ft = str(cf.get("flow_type") or cf.get("flowType") or "material").strip().lower()
+        if ft not in db.VALID_FLOW_TYPES:
+            errors.append(f"circuit_flows[{idx}].flow_type '{ft}' invalid (expected one of {db.VALID_FLOW_TYPES}).")
+            ft = "material"
+        cf_stage = meta_loader.normalize_idea_stage(cf.get("stage"), meta=meta_bundle, default="build")
+        raw_uv = cf.get("unit_value_usd") if "unit_value_usd" in cf else cf.get("unitValueUsd", 0)
+        raw_lat = cf.get("latency_days") if "latency_days" in cf else cf.get("latencyDays", 0)
+        norm_circuit_flows.append({
+            "id": str(cf.get("id") or "").strip(),
+            "ideaId": str(cf.get("idea_id") or cf.get("ideaId") or "").strip(),
+            "fromNodeType": fnt,
+            "fromNodeId": fni,
+            "toNodeType": tnt,
+            "toNodeId": tni,
+            "flowType": ft,
+            "stage": cf_stage,
+            "label": str(cf.get("label") or "").strip(),
+            "unitValueUsd": max(0.0, float(raw_uv or 0)),
+            "latencyDays": max(0.0, float(raw_lat or 0)),
+            "notes": str(cf.get("notes") or "").strip(),
+        })
+
+    raw_iars = payload.get("idea_as_resource_assignments") or []
+    if raw_iars and not isinstance(raw_iars, list):
+        errors.append("'idea_as_resource_assignments' must be an array when provided.")
+        raw_iars = []
+    norm_idea_as_res: list[dict[str, Any]] = []
+    for idx, iar in enumerate(raw_iars):
+        if not isinstance(iar, dict):
+            errors.append(f"idea_as_resource_assignments[{idx}] must be an object.")
+            continue
+        sub_id = str(iar.get("sub_idea_id") or iar.get("subIdeaId") or iar.get("assignee_id") or iar.get("assigneeId") or "").strip()
+        if not sub_id:
+            errors.append(f"idea_as_resource_assignments[{idx}].sub_idea_id is required.")
+            continue
+        target_iid = str(iar.get("idea_id") or iar.get("ideaId") or iar.get("target_idea_id") or "").strip()
+        iar_stage = meta_loader.normalize_idea_stage(iar.get("stage"), meta=meta_bundle, default="build")
+        norm_idea_as_res.append({
+            "id": str(iar.get("id") or "").strip(),
+            "ideaId": target_iid,
+            "subIdeaId": sub_id,
+            "stage": iar_stage,
+            "sequenceStep": max(1, min(10, int(iar.get("sequence_step") or iar.get("sequenceStep") or 2))),
+            "roleInStage": str(iar.get("role_in_stage") or iar.get("roleInStage") or "").strip(),
+            "equivalenceClassId": str(iar.get("equivalence_class_id") or iar.get("equivalenceClassId") or "").strip(),
+            "isSwappable": bool(iar.get("is_swappable", iar.get("isSwappable", True))),
+            "costEstimate": max(0.0, float(iar.get("cost_estimate") or iar.get("costEstimate") or 0)),
+            "notes": str(iar.get("notes") or "").strip(),
+        })
+
+    has_resource_payload = bool(norm_disc_ents or norm_disc_res or norm_eq_classes or norm_circuit_flows or norm_idea_as_res)
 
     opp_id = str(payload.get("target_opportunity_id") or "").strip()
     if not opp_id and belief_id:
@@ -642,7 +866,27 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         if ex_belief and ex_belief.get("opportunityId"):
             opp_id = str(ex_belief["opportunityId"])
     if not opp_id and not norm_new_opps and not norm_links and not has_resource_payload:
-        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities, suggested_links, discovered_entities/resources, or a known belief_id).")
+        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities, suggested_links, discovered_entities/resources, circuit_flows, or a known belief_id).")
+
+    # Intra-payload DAG cycle check across idea_as_resource_assignments & circuit_flows
+    fallback_opp = opp_id or (norm_new_opps[0]["id"] if norm_new_opps else "")
+    intra_edges: list[tuple[str, str]] = []
+    for iar in norm_idea_as_res:
+        tgt_i = iar["ideaId"] or fallback_opp
+        if tgt_i and iar["subIdeaId"] == tgt_i:
+            errors.append(f"Circular idea composition rejected: {tgt_i} -> {tgt_i}")
+        elif tgt_i:
+            intra_edges.append((iar["subIdeaId"], tgt_i))
+    for cf in norm_circuit_flows:
+        cf_i = cf["ideaId"] or fallback_opp
+        if cf["fromNodeType"] == "idea" and cf["toNodeType"] == "idea" and cf["fromNodeId"] and cf["toNodeId"]:
+            intra_edges.append((cf["fromNodeId"], cf["toNodeId"]))
+        elif cf["fromNodeType"] == "idea" and cf_i and cf["fromNodeId"] != cf_i and cf["flowType"] != "revenue":
+            intra_edges.append((cf["fromNodeId"], cf_i))
+    if intra_edges:
+        cyc = meta_loader.find_idea_cycle_path(intra_edges, None)
+        if cyc:
+            errors.append(f"Circular idea composition rejected: {' -> '.join(cyc)}")
 
     atoms = payload.get("evidence_atoms")
     if atoms is None:
@@ -829,6 +1073,8 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         "discovered_entities": norm_disc_ents,
         "discovered_resources": norm_disc_res,
         "equivalence_classes": norm_eq_classes,
+        "circuit_flows": norm_circuit_flows,
+        "idea_as_resource_assignments": norm_idea_as_res,
     }
     return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings, "normalized": normalized}
 
@@ -1162,6 +1408,82 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
         for ec in (state_now.get("equivalenceClasses") or [])
         if ec.get("id")
     }
+
+    # Full workspace + incoming DAG cycle validation
+    g_edges: list[tuple[str, str]] = []
+    eq_members_map: dict[str, list[tuple[str, str]]] = {}
+    eq_key_to_id: dict[str, str] = {}
+    for ec in state_now.get("equivalenceClasses") or []:
+        ecid = str(ec.get("id") or "").strip()
+        if not ecid:
+            continue
+        eq_key_to_id[ecid] = ecid
+        if ec.get("name"):
+            eq_key_to_id[str(ec["name"]).strip().lower()] = ecid
+        mems = [(str(m.get("memberType") or "entity"), str(m.get("memberId") or "")) for m in (ec.get("members") or []) if m.get("memberId")]
+        eq_members_map[ecid] = mems
+    for eq in norm.get("equivalence_classes") or []:
+        eq_id_raw = str(eq.get("id") or "").strip()
+        eq_nm_low = str(eq.get("name") or "").strip().lower()
+        eq_resolved = eq_id_raw or eq_key_to_id.get(eq_nm_low) or f"__new_eq__:{eq_nm_low}"
+        if eq_id_raw:
+            eq_key_to_id[eq_id_raw] = eq_resolved
+        if eq_nm_low:
+            eq_key_to_id[eq_nm_low] = eq_resolved
+        mems = list(eq_members_map.get(eq_resolved, []))
+        for mid in eq.get("memberIdeaIds") or []:
+            mems.append(("idea", str(mid)))
+        for m in eq.get("members") or []:
+            mems.append((str(m.get("memberType") or "entity"), str(m.get("memberId") or "")))
+        eq_members_map[eq_resolved] = mems
+
+    for sa in state_now.get("stageAssignments") or []:
+        sa_iid = str(sa.get("ideaId") or "").strip()
+        atype = str(sa.get("assigneeType") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or "").strip()
+        eq_id = str(sa.get("equivalenceClassId") or "").strip()
+        if atype == "idea" and aid and sa_iid:
+            g_edges.append((aid, sa_iid))
+        for peq in ([aid] if atype == "equivalence_class" and aid else []) + ([eq_id] if eq_id else []):
+            resolved_peq = eq_key_to_id.get(peq, eq_key_to_id.get(peq.lower(), peq))
+            for mt, mid in eq_members_map.get(resolved_peq, []):
+                if mt == "idea" and mid and sa_iid:
+                    g_edges.append((mid, sa_iid))
+
+    fallback_target_opp = opp_id or (new_opps[0]["id"] if new_opps else "")
+    for iar in norm.get("idea_as_resource_assignments") or []:
+        tgt_i = iar.get("ideaId") or fallback_target_opp
+        sub_i = iar.get("subIdeaId") or ""
+        if tgt_i and sub_i:
+            g_edges.append((sub_i, tgt_i))
+        peq = str(iar.get("equivalenceClassId") or "").strip()
+        if peq and tgt_i:
+            resolved_peq = eq_key_to_id.get(peq, eq_key_to_id.get(peq.lower(), peq))
+            for mt, mid in eq_members_map.get(resolved_peq, []):
+                if mt == "idea" and mid:
+                    g_edges.append((mid, tgt_i))
+
+    for cf in [*(state_now.get("circuitFlows") or []), *(norm.get("circuit_flows") or [])]:
+        cf_iid = str(cf.get("ideaId") or "").strip() or fallback_target_opp
+        ft = str(cf.get("flowType") or "material").strip().lower()
+        fnt = str(cf.get("fromNodeType") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or "").strip()
+        tnt = str(cf.get("toNodeType") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or "").strip()
+        if fnt == "idea" and tnt == "idea" and fni and tni:
+            g_edges.append((fni, tni))
+        elif fnt == "idea" and fni and cf_iid and fni != cf_iid and ft != "revenue":
+            g_edges.append((fni, cf_iid))
+
+    cycle_path = meta_loader.find_idea_cycle_path(g_edges, None)
+    if cycle_path:
+        return {
+            "ok": False,
+            "errors": [f"Circular idea composition rejected: {' -> '.join(cycle_path)}"],
+            "warnings": warnings,
+            "preview": None,
+        }
+
     resource_preview = {
         "entities": [
             {
@@ -1211,6 +1533,26 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
                 ),
             }
             for eq in (norm.get("equivalence_classes") or [])
+        ],
+        "circuitFlows": [
+            {
+                "ideaId": cf.get("ideaId") or fallback_target_opp,
+                "from": f"{cf['fromNodeType']}:{cf['fromNodeId']}",
+                "to": f"{cf['toNodeType']}:{cf['toNodeId']}",
+                "flowType": cf["flowType"],
+                "stage": cf["stage"],
+                "unitValueUsd": cf["unitValueUsd"],
+                "latencyDays": cf["latencyDays"],
+            }
+            for cf in (norm.get("circuit_flows") or [])
+        ],
+        "ideaAsResourceAssignments": [
+            {
+                "ideaId": iar.get("ideaId") or fallback_target_opp,
+                "subIdeaId": iar["subIdeaId"],
+                "stage": iar["stage"],
+            }
+            for iar in (norm.get("idea_as_resource_assignments") or [])
         ],
     }
 
@@ -1281,6 +1623,7 @@ def commit_gemini_ingestion(
         with db.get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE;")
             try:
+                opp_alias_map: dict[str, str] = {cid: cid for cid in cand_map}
                 for idx, no in enumerate(norm.get("new_opportunities") or []):
                     kc_list = [{"id": f"kc-{i + 1}", "criterion": c, "triggered": False} for i, c in enumerate(no.get("kill_criteria") or [])]
                     oid_new, merged_cand, _ = domain_service.build_merged_candidate(
@@ -1296,11 +1639,15 @@ def commit_gemini_ingestion(
                             "payback_days": no["payback_days"],
                             "kill_criteria": kc_list,
                             "leverage_tags": no.get("leverage_tags") or [],
+                            "outputCapability": no.get("outputCapability") or "",
+                            "outputDomain": no.get("outputDomain") or "",
+                            "outputUnitCost": no.get("outputUnitCost"),
                         },
                         prev=cand_map.get(no["id"]),
                     )
                     db._upsert_idea_row(conn, merged_cand, sort_order=idx, now=now, profile=profile_before, meta=meta_bundle)
                     cand_map[oid_new] = merged_cand
+                    opp_alias_map[no["id"]] = oid_new
                     created_opps.append(oid_new)
                     for src_tid in no.get("source_thought_ids") or []:
                         th_match = existing_thoughts.get(src_tid)
@@ -1427,6 +1774,7 @@ def commit_gemini_ingestion(
                 committed_eq_ids: list[str] = []
                 committed_ent_ids: list[str] = []
                 committed_res_ids: list[str] = []
+                committed_cf_ids: list[str] = []
                 committed_cap_count = 0
                 committed_need_count = 0
                 committed_sa_count = 0
@@ -1448,10 +1796,15 @@ def commit_gemini_ingestion(
                     if e.get("id") and e.get("name")
                 }
 
+                pending_eq_members: list[tuple[str, dict[str, Any]]] = []
                 for eq_obj in norm.get("equivalence_classes") or []:
                     orig_eq_id = str(eq_obj.get("id") or "").strip()
                     eq_nm_low = str(eq_obj.get("name") or "").strip().lower()
-                    resolved_eq_payload = dict(eq_obj)
+                    resolved_eq_payload = {
+                        k: v
+                        for k, v in eq_obj.items()
+                        if k not in ("memberEntityIds", "memberResourceIds", "memberIdeaIds", "members")
+                    }
                     if not orig_eq_id and eq_nm_low in eq_alias_map:
                         resolved_eq_payload["id"] = eq_alias_map[eq_nm_low]
                     saved_eq_id = db._upsert_equivalence_class_row(conn, resolved_eq_payload, now=now)
@@ -1460,6 +1813,7 @@ def commit_gemini_ingestion(
                         eq_alias_map[orig_eq_id] = saved_eq_id
                     if eq_nm_low:
                         eq_alias_map[eq_nm_low] = saved_eq_id
+                    pending_eq_members.append((saved_eq_id, eq_obj))
 
                 for de in norm.get("discovered_entities") or []:
                     orig_eid = str(de.get("id") or "").strip()
@@ -1568,7 +1922,7 @@ def commit_gemini_ingestion(
                                 now=now,
                             )
                     for su in dr.get("stageUsages") or []:
-                        su_opp = su.get("opportunityId") or opp_id
+                        su_opp = opp_alias_map.get(str(su.get("opportunityId") or ""), str(su.get("opportunityId") or "")) or opp_id
                         if su_opp and su_opp in cand_map:
                             db._upsert_stage_assignment_row(
                                 conn,
@@ -1588,15 +1942,87 @@ def commit_gemini_ingestion(
                             )
                             committed_sa_count += 1
 
+                def _resolve_node_id(ntype: str, nid: str) -> str:
+                    if ntype == "idea":
+                        return opp_alias_map.get(nid, nid)
+                    if ntype == "entity":
+                        return ent_alias_map.get(nid, nid)
+                    if ntype == "resource":
+                        return res_alias_map.get(nid, nid)
+                    if ntype == "equivalence_class":
+                        return eq_alias_map.get(nid, eq_alias_map.get(nid.lower(), nid))
+                    return nid
+
+                for saved_eq_id, eq_obj in pending_eq_members:
+                    for idx_m, eid_m in enumerate(eq_obj.get("memberEntityIds") or []):
+                        db._upsert_equivalence_member_row(conn, saved_eq_id, "entity", str(ent_alias_map.get(eid_m) or eid_m), rank_order=idx_m, now=now)
+                    for idx_m, rid_m in enumerate(eq_obj.get("memberResourceIds") or []):
+                        db._upsert_equivalence_member_row(conn, saved_eq_id, "resource", str(res_alias_map.get(rid_m) or rid_m), rank_order=idx_m, now=now)
+                    for idx_m, iid_m in enumerate(eq_obj.get("memberIdeaIds") or []):
+                        db._upsert_equivalence_member_row(conn, saved_eq_id, "idea", str(opp_alias_map.get(iid_m) or iid_m), rank_order=idx_m, now=now)
+                    for idx_m, mem in enumerate(eq_obj.get("members") or []):
+                        mtype = str(mem.get("memberType") or "entity")
+                        mid_resolved = _resolve_node_id(mtype, str(mem.get("memberId") or ""))
+                        db._upsert_equivalence_member_row(
+                            conn,
+                            saved_eq_id,
+                            mtype,
+                            mid_resolved,
+                            rank_order=int(mem.get("rankOrder", idx_m)),
+                            fit_note=str(mem.get("fitNote") or ""),
+                            now=now,
+                        )
+
+                for iar in norm.get("idea_as_resource_assignments") or []:
+                    target_iid = opp_alias_map.get(iar["ideaId"], iar["ideaId"]) or opp_id
+                    sub_iid = opp_alias_map.get(iar["subIdeaId"], iar["subIdeaId"])
+                    mapped_eq = eq_alias_map.get(iar.get("equivalenceClassId") or "", eq_alias_map.get(str(iar.get("equivalenceClassId") or "").lower(), iar.get("equivalenceClassId") or ""))
+                    if target_iid and target_iid in cand_map:
+                        db._upsert_stage_assignment_row(
+                            conn,
+                            {
+                                "id": iar.get("id") or "",
+                                "ideaId": target_iid,
+                                "stage": iar["stage"],
+                                "sequenceStep": iar.get("sequenceStep", 2),
+                                "assigneeType": "idea",
+                                "assigneeId": sub_iid,
+                                "roleInStage": iar.get("roleInStage") or "",
+                                "equivalenceClassId": mapped_eq,
+                                "isSwappable": iar.get("isSwappable", True),
+                                "costEstimate": iar.get("costEstimate", 0),
+                                "notes": iar.get("notes") or "",
+                            },
+                            now=now,
+                        )
+                        committed_sa_count += 1
+
+                for cf in norm.get("circuit_flows") or []:
+                    cf_iid = opp_alias_map.get(cf["ideaId"], cf["ideaId"]) or opp_id
+                    if cf_iid and cf_iid in cand_map:
+                        saved_cf_id = db._upsert_circuit_flow_row(
+                            conn,
+                            {
+                                **cf,
+                                "ideaId": cf_iid,
+                                "fromNodeId": _resolve_node_id(cf["fromNodeType"], cf["fromNodeId"]),
+                                "toNodeId": _resolve_node_id(cf["toNodeType"], cf["toNodeId"]),
+                            },
+                            now=now,
+                        )
+                        committed_cf_ids.append(saved_cf_id)
+
                 for lk in norm.get("suggested_links") or []:
-                    src_id_m = ent_alias_map.get(lk["sourceId"], res_alias_map.get(lk["sourceId"], eq_alias_map.get(lk["sourceId"], lk["sourceId"])))
-                    tgt_id_m = ent_alias_map.get(lk["targetId"], res_alias_map.get(lk["targetId"], eq_alias_map.get(lk["targetId"], lk["targetId"])))
+                    src_id_m = _resolve_node_id(lk["sourceType"], lk["sourceId"])
+                    tgt_id_m = _resolve_node_id(lk["targetType"], lk["targetId"])
                     lk_id = db._upsert_idea_link_row(
                         conn,
                         {**lk, "sourceId": src_id_m, "targetId": tgt_id_m, "origin": "gemini"},
                         now=now,
                     )
                     created_links.append({"id": lk_id})
+
+                db.detect_idea_dag_cycle(conn)
 
                 if create_bets and opp_id:
                     for b in norm.get("suggested_validation_bets") or []:
@@ -1640,11 +2066,12 @@ def commit_gemini_ingestion(
                         + len(committed_ent_ids)
                         + len(committed_res_ids)
                         + len(committed_eq_ids)
+                        + len(committed_cf_ids)
                     ),
                     summary=(
                         f"Ingested {len(committed_atoms)} Evidence atom(s), {len(created_opps)} new idea(s), {len(created_links)} link(s), "
-                        f"{len(committed_ent_ids)} participant(s), {len(committed_res_ids)} resource(s), {len(committed_eq_ids)} swap pool(s); "
-                        f"flagged {len(preview['contradictions'])} contradiction(s)."
+                        f"{len(committed_ent_ids)} participant(s), {len(committed_res_ids)} resource(s), {len(committed_eq_ids)} swap pool(s), "
+                        f"{len(committed_cf_ids)} circuit flow(s); flagged {len(preview['contradictions'])} contradiction(s)."
                     ),
                     details={
                         "opportunityId": opp_id,
@@ -1655,6 +2082,7 @@ def commit_gemini_ingestion(
                         "discoveredEntityIds": committed_ent_ids,
                         "discoveredResourceIds": committed_res_ids,
                         "equivalenceClassIds": committed_eq_ids,
+                        "createdCircuitFlowIds": committed_cf_ids,
                         "contradictions": preview["contradictions"],
                         "flippedAssumedIds": flipped_ids,
                         "triggeredKillCriteria": triggered_kc_ids,
@@ -1694,6 +2122,8 @@ def commit_gemini_ingestion(
             "equivalenceClassesCount": len(committed_eq_ids),
             "equivalenceClassIds": committed_eq_ids,
             "stageAssignmentsCount": committed_sa_count,
+            "circuitFlowsCount": len(committed_cf_ids),
+            "createdCircuitFlowIds": committed_cf_ids,
             "syntheticNextGapEvidenceId": synthetic_next_gap_ev_id,
             "syntheticNextGapMode": synthetic_next_gap_mode,
             "recommendKill": preview["recommendKill"],
@@ -1777,6 +2207,8 @@ def compile_thought_synthesis_prompt(
             "thoughts_block": "\n".join(th_lines),
             "existing_opps_block": "\n".join(existing_opps),
             "known_resources_block": _format_known_resources_block(),
+            "circuit_continuity_block": _format_circuit_continuity_block(),
+            "focus_subgraph_block": _format_focus_subgraph_block(),
             "first_thought_id": first_tid,
             "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
         },
@@ -1786,7 +2218,7 @@ def compile_thought_synthesis_prompt(
         "mode": "thought_synthesis",
         "templatePath": rendered_tpl["path"],
         "thoughtCount": len(chosen),
-        "schemaVersion": "1.2",
+        "schemaVersion": "1.5",
         "promptText": rendered_tpl["rendered"],
     }
 
@@ -1830,6 +2262,8 @@ def compile_pattern_synthesis_prompt(
             "existing_links_block": "\n".join(link_lines),
             "graveyard_block": "\n".join(dead_lines),
             "known_resources_block": _format_known_resources_block(),
+            "circuit_continuity_block": _format_circuit_continuity_block(opportunity_ids=[o["id"] for o in opps] if opps else None),
+            "focus_subgraph_block": _format_focus_subgraph_block(),
             "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
         },
     )
@@ -1838,7 +2272,7 @@ def compile_pattern_synthesis_prompt(
         "mode": "pattern_synthesis",
         "templatePath": rendered_tpl["path"],
         "opportunityCount": len(opps),
-        "schemaVersion": "1.2",
+        "schemaVersion": "1.5",
         "promptText": rendered_tpl["rendered"],
     }
 
@@ -1847,6 +2281,8 @@ def compile_custom_research_prompt(
     brief: str,
     opportunity_id: str | None = None,
     constraint_overrides: dict[str, Any] | None = None,
+    focus_node_key: str | None = None,
+    focus_subgraph_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compile a founder-authored custom research brief with active Self-Graph and optional Opportunity context."""
     clean_brief = str(brief or "").strip()
@@ -1888,6 +2324,11 @@ def compile_custom_research_prompt(
             "ground_realities_note": str(sg.get("groundRealitiesNote") or "").strip() or "None",
             "target_opportunity_block": opp_block,
             "known_resources_block": _format_known_resources_block(),
+            "circuit_continuity_block": _format_circuit_continuity_block(opportunity_ids=[oid] if oid else None),
+            "focus_subgraph_block": _format_focus_subgraph_block(
+                focus_node_key=focus_node_key,
+                focus_subgraph_keys=focus_subgraph_keys,
+            ),
             "research_brief": clean_brief,
             "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
         },
@@ -1897,7 +2338,7 @@ def compile_custom_research_prompt(
         "mode": "custom",
         "templatePath": rendered_tpl["path"],
         "opportunityId": oid,
-        "schemaVersion": "1.2",
+        "schemaVersion": "1.5",
         "promptText": rendered_tpl["rendered"],
     }
 
@@ -1923,7 +2364,15 @@ def compile_autonomous_job_prompt(job: dict[str, Any]) -> str:
         elif jtype == "custom":
             brief = str(params.get("customBrief") or params.get("brief") or job.get("title") or "").strip()
             if brief:
-                inner_prompt = compile_custom_research_prompt(brief, opportunity_id=opp_id or None)["promptText"]
+                focus_node_k = str(params.get("focusNodeKey") or params.get("focus_node_key") or "").strip() or None
+                raw_sub_k = params.get("focusSubgraphKeys") or params.get("focus_subgraph_keys")
+                focus_sub_k = [str(x).strip() for x in raw_sub_k if str(x).strip()] if isinstance(raw_sub_k, list) else None
+                inner_prompt = compile_custom_research_prompt(
+                    brief,
+                    opportunity_id=opp_id or None,
+                    focus_node_key=focus_node_k,
+                    focus_subgraph_keys=focus_sub_k,
+                )["promptText"]
         elif jtype == "gap_6d_shard":
             inner_prompt = str(params.get("workerPrompt") or inner_prompt or "").strip()
     except Exception:

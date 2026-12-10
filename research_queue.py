@@ -91,22 +91,32 @@ def _compute_dedup_key(
     params: dict[str, Any] | None = None,
 ) -> str:
     jt = str(job_type or "research_gap").strip().lower()
+    p = params or {}
+    focus_node = str(p.get("focusNodeKey") or p.get("focus_node_key") or "").strip()
+    raw_sub = p.get("focusSubgraphKeys") or p.get("focus_subgraph_keys") or []
+    focus_sub = sorted({str(x).strip() for x in raw_sub if str(x).strip()}) if isinstance(raw_sub, list) else []
+    fg_suffix = ""
+    if focus_node or focus_sub:
+        fg_digest = hashlib.sha1(f"{focus_node}|{','.join(focus_sub)}".encode()).hexdigest()[:10]
+        fg_suffix = f":fg-{fg_digest}"
+
     if jt in ("research_gap", "ask_gemini", "log_validation_bet"):
-        return f"{jt}:{opportunity_id}:{evidence_id or 'auto'}"
+        return f"{jt}:{opportunity_id}:{evidence_id or 'auto'}{fg_suffix}"
     if jt == "synthesize_thoughts":
         tids = sorted({str(x).strip() for x in (thought_ids or []) if str(x).strip()})
         digest = hashlib.sha1(",".join(tids).encode("utf-8")).hexdigest()[:12] if tids else "all"
-        return f"synthesize_thoughts:{digest}"
+        return f"synthesize_thoughts:{digest}{fg_suffix}"
     if jt == "analyze_patterns":
         oids = sorted({str(x).strip() for x in (opportunity_ids or []) if str(x).strip()})
         digest = hashlib.sha1(",".join(oids).encode("utf-8")).hexdigest()[:12] if oids else "portfolio"
-        return f"analyze_patterns:{digest}"
+        return f"analyze_patterns:{digest}{fg_suffix}"
     if jt == "gap_6d_shard":
-        p = params or {}
         reg = str(p.get("regimeCode") or "shard").strip().lower()
         cell = str(p.get("cell") or "auto").strip().lower()
         return f"gap_6d_shard:{reg}:{cell}"
-    digest = hashlib.sha1(f"{opportunity_id}|{custom_brief.strip().lower()}".encode()).hexdigest()[:12]
+    digest = hashlib.sha1(
+        f"{opportunity_id}|{custom_brief.strip().lower()}|{focus_node}|{','.join(focus_sub)}".encode()
+    ).hexdigest()[:12]
     return f"custom:{digest}"
 
 
@@ -365,7 +375,7 @@ def _compile_initial_prompt_for_enqueue(
             compiled["promptText"],
             f"{label}: {opp_title[:56]}",
             str(compiled.get("focusEvidenceId") or evidence_id or ""),
-            str(compiled.get("schemaVersion") or "1.2"),
+            str(compiled.get("schemaVersion") or "1.5"),
         )
     if jt == "synthesize_thoughts":
         compiled = gemini_bridge.compile_thought_synthesis_prompt(thought_ids=thought_ids or None)
@@ -374,7 +384,7 @@ def _compile_initial_prompt_for_enqueue(
             compiled["promptText"],
             f"Synthesize {cnt} Thought(s) into Opportunities",
             "",
-            str(compiled.get("schemaVersion") or "1.2"),
+            str(compiled.get("schemaVersion") or "1.5"),
         )
     if jt == "analyze_patterns":
         compiled = gemini_bridge.compile_pattern_synthesis_prompt(opportunity_ids=opportunity_ids or None)
@@ -383,7 +393,7 @@ def _compile_initial_prompt_for_enqueue(
             compiled["promptText"],
             f"Portfolio Pattern Synthesis ({cnt} active ideas)",
             "",
-            str(compiled.get("schemaVersion") or "1.2"),
+            str(compiled.get("schemaVersion") or "1.5"),
         )
     if jt == "gap_6d_shard":
         worker_prompt = str(params.get("workerPrompt") or "").strip()
@@ -406,13 +416,21 @@ def _compile_initial_prompt_for_enqueue(
             "1.0",
         )
     if jt == "custom":
-        compiled = gemini_bridge.compile_custom_research_prompt(custom_brief, opportunity_id=opportunity_id or None)
+        focus_node_k = str(params.get("focusNodeKey") or params.get("focus_node_key") or "").strip() or None
+        raw_sub_k = params.get("focusSubgraphKeys") or params.get("focus_subgraph_keys")
+        focus_sub_k = [str(x).strip() for x in raw_sub_k if str(x).strip()] if isinstance(raw_sub_k, list) else None
+        compiled = gemini_bridge.compile_custom_research_prompt(
+            custom_brief,
+            opportunity_id=opportunity_id or None,
+            focus_node_key=focus_node_k,
+            focus_subgraph_keys=focus_sub_k,
+        )
         short = custom_brief.strip().splitlines()[0][:64]
         return (
             compiled["promptText"],
             f"Custom Research: {short}",
             "",
-            str(compiled.get("schemaVersion") or "1.2"),
+            str(compiled.get("schemaVersion") or "1.5"),
         )
     raise ValueError(f"Unsupported job_type '{job_type}'. Expected one of {VALID_JOB_TYPES}.")
 
@@ -433,6 +451,8 @@ def enqueue_job(
     actor: str = "founder",
     params: dict[str, Any] | None = None,
     force: bool = False,
+    focus_node_key: str | None = None,
+    focus_subgraph_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     """Compile and enqueue a research job into SQLite + outbox/ mirror."""
     jt = str(job_type or "research_gap").strip().lower()
@@ -449,6 +469,16 @@ def enqueue_job(
     extra_params = dict(params) if isinstance(params, dict) else {}
     if custom_brief:
         extra_params["customBrief"] = str(custom_brief).strip()
+    clean_focus_node = str(
+        focus_node_key if focus_node_key is not None else (extra_params.get("focusNodeKey") or extra_params.get("focus_node_key") or "")
+    ).strip()
+    if clean_focus_node:
+        extra_params["focusNodeKey"] = clean_focus_node
+    raw_sub = focus_subgraph_keys if focus_subgraph_keys is not None else (extra_params.get("focusSubgraphKeys") or extra_params.get("focus_subgraph_keys"))
+    if isinstance(raw_sub, list):
+        clean_sub = [str(x).strip() for x in raw_sub if str(x).strip()]
+        if clean_sub:
+            extra_params["focusSubgraphKeys"] = clean_sub
 
     cfg = db.get_autopilot_config()
     runner = _normalize_target_runner(target_runner, default=str(cfg.get("defaultTargetRunner") or "gemini_app"))
@@ -1224,9 +1254,14 @@ def retry_job(
         if existing_job is None:
             raise KeyError(f"Research job '{jid}' not found.")
         if str(existing_job.get("jobType") or "") == "custom":
+            raw_ex_p = existing_job.get("params")
+            ex_p: dict[str, Any] = raw_ex_p if isinstance(raw_ex_p, dict) else {}
+            raw_sub_list = ex_p.get("focusSubgraphKeys")
             compiled = gemini_bridge.compile_custom_research_prompt(
                 brief_override,
                 opportunity_id=str(existing_job.get("opportunityId") or "") or None,
+                focus_node_key=str(ex_p.get("focusNodeKey") or "") or None,
+                focus_subgraph_keys=[str(x) for x in raw_sub_list] if isinstance(raw_sub_list, list) else None,
             )
             compiled_prompt = str(compiled.get("promptText") or "")
             compiled_title = f"Custom Research: {brief_override.splitlines()[0][:64]}"
@@ -1312,9 +1347,14 @@ def update_job_params(
         if existing_job is None:
             raise KeyError(f"Research job '{jid}' not found.")
         if str(existing_job.get("jobType") or "") == "custom":
+            raw_ex_p = existing_job.get("params")
+            ex_p: dict[str, Any] = raw_ex_p if isinstance(raw_ex_p, dict) else {}
+            raw_sub_list = ex_p.get("focusSubgraphKeys")
             compiled = gemini_bridge.compile_custom_research_prompt(
                 brief_override,
                 opportunity_id=str(existing_job.get("opportunityId") or "") or None,
+                focus_node_key=str(ex_p.get("focusNodeKey") or "") or None,
+                focus_subgraph_keys=[str(x) for x in raw_sub_list] if isinstance(raw_sub_list, list) else None,
             )
             compiled_prompt = str(compiled.get("promptText") or "")
             compiled_title = f"Custom Research: {brief_override.splitlines()[0][:64]}"

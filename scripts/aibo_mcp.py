@@ -5,7 +5,7 @@ Bridges external agents (Antigravity Scheduled Tasks, agy CLI, Gemini CLI, local
 directly to Aibo HTTP API (http://127.0.0.1:8790) with transparent SQLite fallback so
 scheduled research runs 24/7 even when server.py is not running.
 
-Exposed MCP Tools (20):
+Exposed MCP Tools (26):
   Queue Lifecycle (6):
     1. aibo_list_research_queue
     2. aibo_claim_next_research_job
@@ -23,13 +23,20 @@ Exposed MCP Tools (20):
   Direct Knowledge Writes (2):
    13. aibo_upsert_evidence_or_bet
    14. aibo_ingest_research
+  Resources, Swap Pools & Composable Circuits (6):
+   15. aibo_query_resources_and_entities
+   16. aibo_upsert_resource_or_entity
+   17. aibo_swap_or_reuse_resource
+   18. aibo_get_idea_circuit
+   19. aibo_wire_circuit_flow
+   20. aibo_derive_idea_from_resources
   Preserved Legacy Tools (6):
-   15. vos_get_capabilities
-   16. vos_query_ideas
-   17. vos_get_idea_dossier
-   18. vos_log_belief_update
-   19. vos_log_buyer_signal
-   20. vos_get_agent_runs
+   21. vos_get_capabilities
+   22. vos_query_ideas
+   23. vos_get_idea_dossier
+   24. vos_log_belief_update
+   25. vos_log_buyer_signal
+   26. vos_get_agent_runs
 
 Usage:
   python3 scripts/aibo_mcp.py [--base-url http://127.0.0.1:8790] [--actor antigravity]
@@ -146,6 +153,8 @@ TOOLS: list[dict[str, Any]] = [
                 "priority": {"type": "number"},
                 "target_runner": {"type": "string", "enum": TARGET_RUNNER_ENUM},
                 "parent_job_id": {"type": "string"},
+                "focus_node_key": {"type": "string"},
+                "focus_subgraph_keys": {"type": "array", "items": {"type": "string"}},
                 "force": {"type": "boolean", "default": False},
                 "actor": {"type": "string", "enum": ACTOR_ENUM},
             },
@@ -285,7 +294,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "aibo_ingest_research",
-        "description": "Standalone atomic validation/ingestion of a Schema v1.0-v1.4 research payload for ad-hoc interactive sessions not tied to a queued job.",
+        "description": "Standalone atomic validation/ingestion of a Schema v1.0-v1.5 research payload for ad-hoc interactive sessions not tied to a queued job.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -345,9 +354,9 @@ TOOLS: list[dict[str, Any]] = [
                 "action": {"type": "string", "enum": ["reuse", "swap"]},
                 "assignment_id": {"type": "string", "description": "Required when action='swap'."},
                 "new_assignee_id": {"type": "string", "description": "Required when action='swap'."},
-                "new_assignee_type": {"type": "string", "enum": ["entity", "resource"], "default": "entity"},
+                "new_assignee_type": {"type": "string", "enum": ["entity", "resource", "idea"], "default": "entity"},
                 "cascade_scope": {"type": "string", "enum": ["single", "idea", "workspace"], "default": "single"},
-                "unit_type": {"type": "string", "enum": ["entity", "resource", "equivalence_class"], "default": "entity"},
+                "unit_type": {"type": "string", "enum": ["entity", "resource", "equivalence_class", "idea"], "default": "entity"},
                 "unit_id": {"type": "string", "description": "Required when action='reuse'."},
                 "target_idea_id": {"type": "string", "description": "Required when action='reuse'."},
                 "stage": {"type": "string", "default": "sourcing"},
@@ -361,6 +370,63 @@ TOOLS: list[dict[str, Any]] = [
                 "actor": {"type": "string", "enum": ACTOR_ENUM},
             },
             "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_get_idea_circuit",
+        "description": "Evaluate an idea's directed revenue circuit, Continuity Verdict, circuit defects (missingHops, spofFuses, highResistanceHops), shared CapEx amortization, implied P&L, circuit flows, stage assignments, and composed sub-ideas.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "string", "description": "Target idea/opportunity ID."},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "required": ["opportunity_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_wire_circuit_flow",
+        "description": "Create or update a directed circuit flow (agency, material, data, capital, or revenue) between ecosystem nodes or sub-ideas for an idea, rejecting DAG cycles and returning updated Circuit Continuity evaluation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "idea_id": {"type": "string"},
+                "from_node_type": {"type": "string", "enum": list(db.VALID_CIRCUIT_NODE_TYPES)},
+                "from_node_id": {"type": "string"},
+                "to_node_type": {"type": "string", "enum": list(db.VALID_CIRCUIT_NODE_TYPES)},
+                "to_node_id": {"type": "string"},
+                "flow_type": {"type": "string", "enum": list(db.VALID_FLOW_TYPES)},
+                "stage": {"type": "string"},
+                "label": {"type": "string"},
+                "unit_value_usd": {"type": "number", "minimum": 0},
+                "latency_days": {"type": "number", "minimum": 0},
+                "notes": {"type": "string"},
+                "job_id": {"type": "string"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["idea_id", "from_node_type", "from_node_id", "to_node_type", "to_node_id", "flow_type", "stage"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_derive_idea_from_resources",
+        "description": "Derive a new OpportunityNode directly from selected resource, entity, swap pool, sub-idea, or thought node keys (<type>:<id>), automatically wiring stage assignments, circuit flows, cross-links, and starter beliefs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node_keys": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "title": {"type": "string"},
+                "track": {"type": "string"},
+                "target_buyer": {"type": "string"},
+                "problem_statement": {"type": "string"},
+                "stage": {"type": "string"},
+                "flow_type": {"type": "string", "enum": list(db.VALID_FLOW_TYPES)},
+                "job_id": {"type": "string"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["node_keys"],
             "additionalProperties": False,
         },
     },
@@ -562,6 +628,8 @@ class VentureOSBridge:
             parent_job_id=str(args.get("parent_job_id") or ""),
             actor=actor,
             force=bool(args.get("force", False)),
+            focus_node_key=args.get("focus_node_key"),
+            focus_subgraph_keys=args.get("focus_subgraph_keys"),
         )
 
     def aibo_submit_research_result(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -879,6 +947,75 @@ class VentureOSBridge:
         )
         return res
 
+    def aibo_get_idea_circuit(self, args: dict[str, Any]) -> dict[str, Any]:
+        opp_id = str(args.get("opportunity_id") or "").strip()
+        if not opp_id:
+            raise ValueError("opportunity_id is required.")
+        res = self._http_json("GET", f"/api/ideas/{urllib.parse.quote(opp_id, safe='')}/circuit")
+        if not (isinstance(res, dict) and res.get("ok")):
+            res = domain_service.get_idea_circuit(opp_id)
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_get_idea_circuit",
+            summary=f"Evaluated circuit for '{opp_id}' -> {(res.get('evaluation') or {}).get('verdict')}",
+            details={"opportunityId": opp_id, "verdict": (res.get("evaluation") or {}).get("verdict")},
+            actor=self.default_actor,
+        )
+        return res
+
+    def aibo_wire_circuit_flow(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        payload: dict[str, Any] = {
+            "ideaId": str(args.get("idea_id") or "").strip(),
+            "fromNodeType": str(args.get("from_node_type") or "").strip().lower(),
+            "fromNodeId": str(args.get("from_node_id") or "").strip(),
+            "toNodeType": str(args.get("to_node_type") or "").strip().lower(),
+            "toNodeId": str(args.get("to_node_id") or "").strip(),
+            "flowType": str(args.get("flow_type") or "material").strip().lower(),
+            "stage": str(args.get("stage") or "build").strip(),
+            "label": str(args.get("label") or "").strip(),
+            "unitValueUsd": float(args.get("unit_value_usd") or 0),
+            "latencyDays": float(args.get("latency_days") or 0),
+            "notes": str(args.get("notes") or "").strip(),
+        }
+        res = self._http_json("POST", "/api/circuit-flows", body=payload, actor=actor)
+        if not (isinstance(res, dict) and res.get("ok")):
+            res = domain_service.upsert_circuit_flow(payload, actor=actor)
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_wire_circuit_flow",
+            summary=f"Wired {payload['flowType']} flow in {payload['ideaId']} [{payload['stage']}]",
+            details={"ideaId": payload["ideaId"], "flowType": payload["flowType"]},
+            actor=actor,
+        )
+        return res
+
+    def aibo_derive_idea_from_resources(self, args: dict[str, Any]) -> dict[str, Any]:
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        payload: dict[str, Any] = {"nodeKeys": args.get("node_keys") or []}
+        for arg_k, pay_k in (
+            ("title", "title"),
+            ("track", "track"),
+            ("target_buyer", "targetBuyer"),
+            ("problem_statement", "problemStatement"),
+            ("stage", "stage"),
+            ("flow_type", "flowType"),
+        ):
+            if args.get(arg_k) is not None and str(args.get(arg_k)).strip() != "":
+                payload[pay_k] = args.get(arg_k)
+        res = self._http_json("POST", "/api/ideas/derive-from-nodes", body=payload, actor=actor)
+        if not (isinstance(res, dict) and res.get("ok")):
+            res = domain_service.derive_idea_from_nodes(payload, actor=actor)
+        derived_id = (res.get("idea") or {}).get("id")
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_derive_idea_from_resources",
+            summary=f"Derived idea '{derived_id}' from {len(payload['nodeKeys'])} node(s)",
+            details={"derivedIdeaId": derived_id},
+            actor=actor,
+        )
+        return res
+
     # ---------------- Preserved Legacy Tools (6) ----------------
 
     def vos_get_capabilities(self, _args: dict[str, Any]) -> dict[str, Any]:
@@ -1183,6 +1320,9 @@ class VentureOSBridge:
             "aibo_query_resources_and_entities": self.aibo_query_resources_and_entities,
             "aibo_upsert_resource_or_entity": self.aibo_upsert_resource_or_entity,
             "aibo_swap_or_reuse_resource": self.aibo_swap_or_reuse_resource,
+            "aibo_get_idea_circuit": self.aibo_get_idea_circuit,
+            "aibo_wire_circuit_flow": self.aibo_wire_circuit_flow,
+            "aibo_derive_idea_from_resources": self.aibo_derive_idea_from_resources,
             "vos_get_capabilities": self.vos_get_capabilities,
             "vos_query_ideas": self.vos_query_ideas,
             "vos_get_idea_dossier": self.vos_get_idea_dossier,
@@ -1316,12 +1456,12 @@ def run_self_test(base_url: str, actor: str) -> int:
 
     disc_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 12, "method": "server/discover"}, bridge)
     assert disc_resp and disc_resp["result"]["protocolVersion"] == PROTOCOL_VERSION
-    assert len(disc_resp["result"]["tools"]) == 23
+    assert len(disc_resp["result"]["tools"]) == 26
 
     list_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bridge)
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 23, f"Expected 23 tools, got {len(tool_names)}: {tool_names}"
+    assert len(tool_names) == 26, f"Expected 26 tools, got {len(tool_names)}: {tool_names}"
     for req_t in (
         "aibo_claim_next_research_job",
         "aibo_submit_research_result",
@@ -1329,6 +1469,9 @@ def run_self_test(base_url: str, actor: str) -> int:
         "aibo_query_resources_and_entities",
         "aibo_upsert_resource_or_entity",
         "aibo_swap_or_reuse_resource",
+        "aibo_get_idea_circuit",
+        "aibo_wire_circuit_flow",
+        "aibo_derive_idea_from_resources",
         "vos_get_capabilities",
         "vos_log_buyer_signal",
     ):
@@ -1418,6 +1561,30 @@ def run_self_test(base_url: str, actor: str) -> int:
             rg_mcp = _call("aibo_query_resources_and_entities", {"include_clusters": True, "job_id": jid})
             assert rg_mcp["ok"] is True and len(rg_mcp["units"]) >= 2
 
+            # Phase 2 Circuit MCP tools check (24-26)
+            circ = _call("aibo_get_idea_circuit", {"opportunity_id": "opp-soc2-drift", "job_id": jid})
+            assert circ["ok"] is True and circ["evaluation"]["ideaId"] == "opp-soc2-drift"
+            wired = _call("aibo_wire_circuit_flow", {
+                "idea_id": "opp-soc2-drift",
+                "from_node_type": "entity",
+                "from_node_id": ent_b["id"],
+                "to_node_type": "idea",
+                "to_node_id": "opp-soc2-drift",
+                "flow_type": "agency",
+                "stage": "build",
+                "unit_value_usd": 45,
+                "latency_days": 5,
+                "job_id": jid,
+            })
+            assert wired["ok"] is True and wired["circuitFlow"]["flowType"] == "agency"
+            derived = _call("aibo_derive_idea_from_resources", {
+                "node_keys": [f"entity:{ent_b['id']}", "idea:opp-soc2-drift"],
+                "title": "MCP Derived Composable Circuit",
+                "job_id": jid,
+            })
+            assert derived["ok"] is True and derived["idea"]["id"]
+            assert len(derived["circuitFlows"]) >= 2
+
             enq2 = _call("aibo_enqueue_research_job", {"job_type": "custom", "custom_brief": "Check SOC2 audit pricing tiers", "target_runner": "antigravity"})
             clm2 = _call("aibo_claim_next_research_job", {"worker_id": "self-test-worker", "job_id": enq2["job"]["id"]})
             assert _call("aibo_fail_research_job", {"job_id": clm2["jobId"], "lease_token": clm2["leaseToken"], "error_message": "Self-test fail", "retryable": False})["status"] == "failed"
@@ -1447,7 +1614,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Aibo Stdio JSON-RPC 2.0 MCP Server (stdlib only).")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"HTTP server base URL (default: {DEFAULT_BASE_URL}).")
     parser.add_argument("--actor", default="antigravity", help="Default actor for agent_runs traceability (default: antigravity).")
-    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 20-tool self-test (zero live DB mutation) and exit.")
+    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 26-tool self-test (zero live DB mutation) and exit.")
     args = parser.parse_args(argv)
 
     if args.self_test:
