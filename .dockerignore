@@ -31,6 +31,7 @@
 !ecosystem.js
 !decision_ui.js
 !knowledge_ui.js
+!circuit_graph.js
 !queue_ui.js
 !wiki_ui.js
 !demo_tour.js
@@ -43,6 +44,8 @@ styles/*
 !assets
 assets/*
 !assets/aibo_logo.svg
+!assets/vendor
+!assets/vendor/*
 
 # Declarative meta rules, prompt templates & immutable blank-slate/sample seeds
 !meta

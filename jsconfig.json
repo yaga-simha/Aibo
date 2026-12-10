@@ -28,6 +28,7 @@
     "resources.js",
     "ecosystem.js",
     "idea_detail.js",
+    "circuit_graph.js",
     "demo_tour.js"
   ]
 }

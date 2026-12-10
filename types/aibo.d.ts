@@ -81,6 +81,7 @@ interface ThoughtRecord {
   energyScore?: number;
   status?: string;
   linkedIdeaIds?: string[];
+  linkedResourceKeys?: string[];
   promotedIdeaId?: string;
   [key: string]: any;
 }
@@ -146,6 +147,10 @@ interface UnitEcon {
   initialInventory?: number;
   scrapPct?: number;
   liquidationPct?: number;
+  lastSyncedCircuitCapex?: number | null;
+  lastSyncedCircuitDirectBom?: number | null;
+  lastSyncedPreSyncCapex?: number | null;
+  lastSyncedPreSyncBom?: number | null;
   [key: string]: any;
 }
 
@@ -165,6 +170,9 @@ interface Candidate {
   resources?: Record<string, any>;
   killCriteria?: Array<Record<string, any> | string>;
   killReason?: string;
+  outputCapability?: string;
+  outputDomain?: string;
+  outputUnitCost?: number | null;
   [key: string]: any;
 }
 
@@ -209,6 +217,8 @@ interface AiboState {
   resources?: Array<Record<string, any>>;
   equivalenceClasses?: Array<Record<string, any>>;
   stageAssignments?: Array<Record<string, any>>;
+  circuitFlows?: CircuitFlow[];
+  canvasLayouts?: CanvasLayout[];
   autopilotConfig?: AutopilotConfig;
   researchQueueSummary?: Record<string, any>;
   unreadResearchAlerts?: Array<Record<string, any>>;
@@ -245,13 +255,151 @@ interface Window {
   VentureEcosystem?: Record<string, any>;
   VentureDecisionUI?: Record<string, any>;
   VentureKnowledgeUI?: Record<string, any>;
+  VentureCircuitGraph?: VentureCircuitGraphApi;
   VentureQueueUI?: Record<string, any>;
   VentureWikiUI?: Record<string, any>;
   VentureDemoTour?: Record<string, any>;
   VentureAppHooks?: Record<string, any>;
+  cytoscape?: any;
+  cytoscapeDagre?: any;
+  dagre?: any;
   SEED_DATA?: AiboState;
   [key: string]: any;
 }
+
+interface IdeaCircuitDefects {
+  missingHops: string[];
+  spofFuses: Array<Record<string, any>>;
+  highResistanceHops: Array<Record<string, any>>;
+}
+
+interface IdeaCircuitEvaluation {
+  ideaId: string;
+  verdict: "CLOSED_PROFITABLE" | "CLOSED_FRAGILE" | "CASH_STALLED" | "OPEN_NO_SUPPLY" | "OPEN_NO_DEMAND" | string;
+  circuitDefects: IdeaCircuitDefects;
+  circuitCapex: number;
+  circuitDirectBom: number;
+  circuitVariableCost: number;
+  circuitLeadTimeDays: number;
+  amortizedCapexSavings: number;
+  impliedContributionMargin: number;
+  impliedGrossMarginPct: number;
+  impliedBreakEvenUnitsMo: number | null;
+  circuitTotalCapitalAtRisk: number;
+  baselineCapex?: number;
+  baselineVariableCost?: number;
+  baselineLeadTimeDays?: number;
+  baselineGrossMarginPct?: number;
+  baselineBreakEvenUnitsMo?: number | null;
+  subIdeaIds: string[];
+  hasExplicitFlows: boolean;
+  flowCount: number;
+  stageAssignmentCount: number;
+}
+
+interface CircuitFlow {
+  id: string;
+  ideaId: string;
+  fromNodeType: "entity" | "resource" | "equivalence_class" | "idea" | "thought" | string;
+  fromNodeId: string;
+  toNodeType: "entity" | "resource" | "equivalence_class" | "idea" | "thought" | string;
+  toNodeId: string;
+  flowType: "agency" | "material" | "data" | "capital" | "revenue" | string;
+  stage: string;
+  label?: string;
+  unitValueUsd?: number;
+  latencyDays?: number;
+  notes?: string;
+  isInferred?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+interface CanvasLayout {
+  viewKey: string;
+  nodeKey: string;
+  x: number;
+  y: number;
+  pinned?: boolean;
+  updatedAt?: string;
+}
+
+interface CircuitSwapPreview {
+  ok: boolean;
+  assignmentId: string;
+  cascadeScope: "single" | "idea" | "workspace" | string;
+  oldAssignee: Record<string, any>;
+  newAssignee: Record<string, any>;
+  wouldCreateCycle: boolean;
+  cycleError?: string;
+  affectedAssignmentIds: string[];
+  affectedIdeaIds: string[];
+  before: Record<string, any>;
+  after: Record<string, any>;
+  deltas: Record<string, any>;
+}
+
+interface CanvasNode {
+  nodeKey: string;
+  type: string;
+  id: string;
+  label: string;
+  shortLabel: string;
+  status: string;
+  verdict?: string;
+  x?: number;
+  y?: number;
+  degree?: number;
+  pinnedPosition?: { x: number; y: number } | null;
+  parentCompoundId?: string | null;
+  metrics?: Record<string, number>;
+  [key: string]: any;
+}
+
+interface CanvasEdge {
+  id: string;
+  sourceKey: string;
+  targetKey: string;
+  flowType?: string;
+  relation?: string;
+  label?: string;
+  isCircuitFlow?: boolean;
+  isInferred?: boolean;
+  [key: string]: any;
+}
+
+interface CanvasCompound {
+  id: string;
+  key: string;
+  label: string;
+  memberKeys: string[];
+  collapsed: boolean;
+  count: number;
+}
+
+interface CanvasModel {
+  mode: "circuit" | "constellation" | "quadrants" | "focus" | string;
+  focusIdeaId: string;
+  viewKey: string;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  compounds: CanvasCompound[];
+  quadrantBounds: Record<string, any>;
+  circuitVerdictByIdea: Record<string, IdeaCircuitEvaluation>;
+  metrics: Record<string, number>;
+}
+
+interface VentureCircuitGraphApi {
+  readonly KG_METRICS: Record<string, { label: string; short: string }>;
+  readonly CANONICAL_STAGE_ORDER: Record<string, number>;
+  readonly FLOW_TYPES: readonly string[];
+  readonly VERDICT_META: Record<string, { label: string; cssClass: string; token: string }>;
+  buildCanvasModel(ctx: UiContext, pat?: Record<string, any> | null, uiState?: Record<string, any> | null): CanvasModel;
+  mountOrUpdate(containerEl: HTMLElement | null, model: CanvasModel, callbacks?: Record<string, any>): Record<string, any> | null;
+}
+
+declare var cytoscape: any;
+declare var cytoscapeDagre: any;
 
 // Minimal UMD / Node interop declarations for browser-first dual-mode modules (no @types/node required).
 declare var module: { exports: any } | undefined;
