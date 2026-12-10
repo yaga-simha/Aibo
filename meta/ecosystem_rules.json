@@ -64,6 +64,10 @@
     { "key": "finance", "label": "Capital, Credit & Billing", "shortLabel": "Finance", "defaultStep": 2, "description": "Working capital, equipment leasing, grants, and payment rails." },
     { "key": "support", "label": "Support & Retention", "shortLabel": "Support", "defaultStep": 5, "description": "Ongoing SLA maintenance, spares, upgrades, and renewals." }
   ],
+  "stageAliases": {
+    "validation": "pilot",
+    "sales": "distribution"
+  },
   "resourceDomains": ["physical", "financial", "digital", "operational"],
   "resourceCategories": {
     "physical": ["equipment", "raw_material", "component", "facility"],

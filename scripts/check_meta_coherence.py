@@ -83,6 +83,31 @@ def check_meta_coherence() -> dict[str, Any]:
     if "SAFE_TARGET" not in allowed_alive or "LIVING_FLOOR" not in allowed_alive:
         errors.append(f"STRONG_CONTENDER.allowedConservativeAlive expected SAFE_TARGET/LIVING_FLOOR, got {allowed_alive}")
 
+    # 6. Ecosystem stage & stageAliases coherence
+    eco = meta.get("ecosystemRules") or {}
+    raw_stages = eco.get("ideaStages") or []
+    stage_keys = [str(st.get("key") or "").strip() for st in raw_stages if isinstance(st, dict) and str(st.get("key") or "").strip()]
+    stage_key_set = set(stage_keys)
+    if tuple(stage_keys) != tuple(db.VALID_IDEA_STAGES):
+        errors.append(
+            f"ecosystemRules.ideaStages keys {stage_keys} do not match db.VALID_IDEA_STAGES {list(db.VALID_IDEA_STAGES)}"
+        )
+    stage_aliases = eco.get("stageAliases")
+    if stage_aliases is not None:
+        if not isinstance(stage_aliases, dict):
+            errors.append("ecosystemRules.stageAliases must be an object mapping alias -> canonical stage key")
+        else:
+            for alias_k, target_v in stage_aliases.items():
+                ak = str(alias_k or "").strip()
+                tv = str(target_v or "").strip()
+                if not ak:
+                    errors.append("ecosystemRules.stageAliases contains an empty alias key")
+                    continue
+                if ak in stage_key_set:
+                    errors.append(f"ecosystemRules.stageAliases['{ak}'] shadows canonical ideaStages key")
+                if tv not in stage_key_set:
+                    errors.append(f"ecosystemRules.stageAliases['{ak}'] target '{tv}' is not in ideaStages[].key")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
