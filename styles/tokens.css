@@ -222,6 +222,41 @@
   --cl-9-fill: light-dark(var(--cl-9-fill-light), var(--cl-9-fill-dark));
   --cl-9-ink: light-dark(var(--cl-9-ink-light), var(--cl-9-ink-dark));
 
+  /* Phase 2: Composable Circuit Verdicts, Typed Flow Colors & Canvas Surfaces */
+  --verdict-closed-profitable: light-dark(var(--emerald-light), var(--emerald-dark));
+  --verdict-closed-profitable-soft: light-dark(var(--emerald-soft-light), var(--emerald-soft-dark));
+  --verdict-closed-profitable-border: light-dark(var(--emerald-border-light), var(--emerald-border-dark));
+  --verdict-closed-fragile: light-dark(var(--amber-light), var(--amber-dark));
+  --verdict-closed-fragile-soft: light-dark(var(--amber-soft-light), var(--amber-soft-dark));
+  --verdict-closed-fragile-border: light-dark(var(--amber-border-light), var(--amber-border-dark));
+  --verdict-cash-stalled: light-dark(var(--crimson-light), var(--crimson-dark));
+  --verdict-cash-stalled-soft: light-dark(var(--crimson-soft-light), var(--crimson-soft-dark));
+  --verdict-cash-stalled-border: light-dark(var(--crimson-border-light), var(--crimson-border-dark));
+  --verdict-open-supply: light-dark(var(--crimson-light), var(--crimson-dark));
+  --verdict-open-supply-soft: light-dark(var(--crimson-soft-light), var(--crimson-soft-dark));
+  --verdict-open-supply-border: light-dark(var(--crimson-border-light), var(--crimson-border-dark));
+  --verdict-open-demand: light-dark(var(--amber-light), var(--amber-dark));
+  --verdict-open-demand-soft: light-dark(var(--amber-soft-light), var(--amber-soft-dark));
+  --verdict-open-demand-border: light-dark(var(--amber-border-light), var(--amber-border-dark));
+
+  --flow-agency: light-dark(var(--violet-light), var(--violet-dark));
+  --flow-material: light-dark(var(--cyan-light), var(--cyan-dark));
+  --flow-data: light-dark(#0369A1, #38BDF8);
+  --flow-capital: light-dark(var(--amber-light), var(--amber-dark));
+  --flow-revenue: light-dark(var(--emerald-light), var(--emerald-dark));
+
+  --kg-drawer-bg: light-dark(rgba(255, 255, 255, 0.96), rgba(15, 19, 28, 0.96));
+  --kg-drawer-border: light-dark(var(--border-strong-light), var(--border-strong-dark));
+  --kg-pill-bar-bg: light-dark(rgba(255, 255, 255, 0.94), rgba(21, 27, 40, 0.94));
+  --kg-pill-bar-border: light-dark(var(--border-strong-light), var(--border-strong-dark));
+  --kg-wire-popover-bg: light-dark(rgba(255, 255, 255, 0.98), rgba(21, 27, 40, 0.98));
+  --kg-compound-bg: light-dark(rgba(37, 99, 235, 0.05), rgba(96, 165, 250, 0.07));
+  --kg-compound-border: light-dark(rgba(29, 78, 216, 0.28), rgba(96, 165, 250, 0.34));
+  --kg-compound-label-bg: light-dark(rgba(238, 242, 248, 0.92), rgba(21, 27, 40, 0.92));
+  --kg-node-bg: light-dark(#FFFFFF, #151B28);
+  --kg-node-border: light-dark(rgba(15, 23, 42, 0.28), rgba(255, 255, 255, 0.26));
+  --kg-label-bg: light-dark(rgba(255, 255, 255, 0.90), rgba(15, 19, 28, 0.90));
+
   /* Geometry & Motion */
   --radius: 12px;
   --radius-sm: 8px;
