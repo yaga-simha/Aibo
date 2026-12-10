@@ -350,8 +350,8 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertIsNone(sub.get("chainedJob"), "Must not auto-chain when chain_depth >= maxChainDepth")
 
     def test_05_mcp_20_tools_stdio_and_streamable_http_with_auth(self):
-        # 1. Verify 29 tools via aibo_mcp dispatch
-        self.assertEqual(len(aibo_mcp.TOOLS), 29)
+        # 1. Verify 32 tools via aibo_mcp dispatch
+        self.assertEqual(len(aibo_mcp.TOOLS), 32)
         bridge = aibo_mcp.VentureOSBridge(use_http=False)
 
         # Enqueue an antigravity job and claim via MCP
@@ -619,7 +619,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
                 self.assertIn("portfolioLeverage", lev_data)
                 self.assertIn("salvageManifest", lev_data)
 
-            # Authorized POST /mcp -> 200 with 29 tools
+            # Authorized POST /mcp -> 200 with 32 tools
             req_auth = Request(
                 f"http://127.0.0.1:{port}/mcp",
                 data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
@@ -632,12 +632,15 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             with NO_PROXY_OPENER.open(req_auth, timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 body = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(len(body["result"]["tools"]), 29)
+                self.assertEqual(len(body["result"]["tools"]), 32)
                 tool_names = {t["name"] for t in body["result"]["tools"]}
                 for new_tool in (
                     "aibo_synthesize_reverse_circuits",
                     "aibo_simulate_cash_cycle",
                     "aibo_get_portfolio_leverage_and_salvage",
+                    "aibo_simulate_node_shock",
+                    "aibo_plan_portfolio_sequence",
+                    "aibo_log_circuit_actuals_and_variance",
                 ):
                     self.assertIn(new_tool, tool_names)
 

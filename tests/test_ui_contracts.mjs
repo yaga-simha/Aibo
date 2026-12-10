@@ -4213,7 +4213,7 @@ async function main() {
     runScripts(sbApp, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js", "wiki_ui.js", "demo_tour.js", "app.js"]);
     for (let i = 0; i < 40; i += 1) {
       await new Promise((r) => setImmediate(r));
-      if (sbApp.VentureAppHooks) break;
+      if (sbApp.document.getElementById("cfbCapRange")) break;
     }
     sbApp.VentureAppHooks().switchTab("ideas");
     const autoBtn = sbApp.document.querySelector('#atlasFilterDrawer [data-filter="automation"]');
@@ -5402,6 +5402,530 @@ async function main() {
     assert.equal(autopilotPosts.length, 1);
     assert.equal(autopilotPosts[0].autoEnqueueCircuitDefects, true);
     assert.equal(autopilotPosts[0].circuitDefectLimit, 6);
+  });
+
+  // --------------------------------------------------------------------------
+  // 41. Phase 4 UI Contracts: Shock Simulator + Cytoscape Overlay,
+  //     Resources Blast Radius, Portfolio Sequencer, Calibration & Templates
+  // --------------------------------------------------------------------------
+  await runTest("41. Phase 4 UI: Shock Simulator, Blast Radius, Portfolio Sequencer, Calibration & Templates", async () => {
+    const shockSimCalls = [];
+    const shockApplyCalls = [];
+    const seqPlanCalls = [];
+    const actualsCalls = [];
+    const templateCalls = [];
+
+    const sb = createSandbox({
+      fetchHandler: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+    });
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "resources.js", "idea_detail.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    let capturedCyStyle = null;
+    sb.cytoscape = (cfg) => {
+      capturedCyStyle = cfg.style;
+      const noopCol = {
+        length: 0,
+        filter: () => noopCol,
+        lock: () => {},
+        unlock: () => {},
+        not: () => noopCol,
+        addClass: () => noopCol,
+        removeClass: () => noopCol,
+        toggleClass: () => noopCol,
+        forEach: () => {},
+        map: () => [],
+      };
+      return {
+        nodes: () => noopCol,
+        edges: () => noopCol,
+        elements: () => noopCol,
+        layout: () => ({ on: () => {}, run: () => {} }),
+        on: () => {},
+        zoom: () => 1,
+        width: () => 960,
+        height: () => 560,
+        style: () => {},
+        fit: () => {},
+        center: () => {},
+        destroyed: () => false,
+        destroy: () => {},
+      };
+    };
+
+    const templateCatalog = [
+      { id: "micro_saas_zero_egress", title: "B2B Micro-SaaS Zero-Egress" },
+      { id: "hardware_3pl_subscription", title: "Hardware-as-a-Service + 3PL Fulfillment" },
+      { id: "concierge_to_software_swap", title: "Concierge Agency -> Internal Software Build-vs.-Buy Swap" },
+      { id: "agency_arbitrage_channel", title: "Partner Referral & Service Arbitrage" },
+      { id: "platform_enabler_vertical", title: "Reusable Enabler Sub-Idea -> Vertical Stack" },
+    ];
+
+    const stateCandidates = [
+      {
+        id: "opp-p4-1",
+        name: "P4 Sensor Rig",
+        track: "Connected Hardware & IoT",
+        oppStatus: "validating",
+        reviewStatus: "shortlisted",
+        timeToCash: "14 days",
+        requiredWeeklyHours: 8,
+        whatItIs: "Sensor rig with CNC housing.",
+        buyer: "OEM Ops ($1,200/u)",
+        econ: { sellPrice: 1200, landedBom: 200, scrapPct: 0, capex: 2000, targetMonthlyUnits: 10 },
+        killCriteria: [],
+      },
+      {
+        id: "opp-p4-2",
+        name: "P4 Unmitigated Idea",
+        track: "SaaS & Workflow",
+        oppStatus: "exploring",
+        reviewStatus: "inbox",
+        timeToCash: "10 days",
+        requiredWeeklyHours: 6,
+        whatItIs: "Single-vendor workflow.",
+        buyer: "Ops ($600/mo)",
+        econ: { sellPrice: 600, landedBom: 50, scrapPct: 0, capex: 800, targetMonthlyUnits: 10 },
+        killCriteria: [],
+      },
+    ];
+
+    const stateAssignments = [
+      {
+        id: "sa-p4-cnc",
+        ideaId: "opp-p4-1",
+        stage: "sourcing",
+        sequenceStep: 1,
+        assigneeType: "entity",
+        assigneeId: "ent-p4-cnc",
+        equivalenceClassId: "eq-p4-pool",
+        costEstimate: 100,
+        status: "active",
+      },
+      {
+        id: "sa-p4-buy1",
+        ideaId: "opp-p4-1",
+        stage: "distribution",
+        sequenceStep: 2,
+        assigneeType: "entity",
+        assigneeId: "ent-p4-buy",
+        costEstimate: 0,
+        status: "active",
+      },
+      {
+        id: "sa-p4-spof",
+        ideaId: "opp-p4-2",
+        stage: "sourcing",
+        sequenceStep: 1,
+        assigneeType: "entity",
+        assigneeId: "ent-p4-spof",
+        costEstimate: 80,
+        status: "active",
+      },
+      {
+        id: "sa-p4-buy2",
+        ideaId: "opp-p4-2",
+        stage: "distribution",
+        sequenceStep: 2,
+        assigneeType: "entity",
+        assigneeId: "ent-p4-buy",
+        costEstimate: 0,
+        status: "active",
+      },
+    ];
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: stateCandidates,
+      entities: [
+        { id: "ent-p4-cnc", name: "Primary CNC Vendor", role: "Vendor", leadTimeDays: 5, minUnitPrice: 100 },
+        { id: "ent-p4-bak", name: "Backup CNC Vendor", role: "Vendor", leadTimeDays: 4, minUnitPrice: 110 },
+        { id: "ent-p4-spof", name: "SPOF Sole Vendor", role: "Vendor", leadTimeDays: 6, minUnitPrice: 80 },
+        { id: "ent-p4-buy", name: "Commercial Buyer", role: "Buyer", leadTimeDays: 1, minUnitPrice: 0 },
+      ],
+      equivalenceClasses: [
+        {
+          id: "eq-p4-pool",
+          name: "CNC Swap Pool",
+          domainKind: "provider",
+          members: [
+            { memberType: "entity", memberId: "ent-p4-cnc", rankOrder: 1 },
+            { memberType: "entity", memberId: "ent-p4-bak", rankOrder: 2 },
+          ],
+        },
+      ],
+      stageAssignments: stateAssignments,
+      selfGraph: { capitalCeiling: 15000, weeklyHoursAvailable: 20, paybackHorizonDays: 60 },
+      ctxExtras: {
+        simulateNodeShock: async (nodeType, nodeId, shockType, magnitude, autoFailover) => {
+          shockSimCalls.push({ nodeType, nodeId, shockType, magnitude, autoFailover });
+          return sb.VentureEngine.simulateNodeShock(nodeType, nodeId, shockType, magnitude, autoFailover, {
+            candidates: ctx.state.candidates,
+            entities: ctx.state.entities,
+            resources: ctx.state.resources,
+            equivalenceClasses: ctx.state.equivalenceClasses,
+            stageAssignments: ctx.state.stageAssignments,
+            circuitFlows: ctx.state.circuitFlows,
+            selfGraph: ctx.selfGraph,
+            profile: ctx.state.profile,
+            meta,
+          });
+        },
+        applyShockFailover: async (nodeType, nodeId, shockType, magnitude) => {
+          shockApplyCalls.push({ nodeType, nodeId, shockType, magnitude });
+          const sa = ctx.state.stageAssignments.find((s) => s.id === "sa-p4-cnc");
+          if (sa) sa.assigneeId = "ent-p4-bak";
+          return { ok: true, swappedCount: 1 };
+        },
+        planPortfolioSequence: async (opts) => {
+          seqPlanCalls.push(opts);
+          return sb.VentureEngine.computePortfolioSequencePlan(
+            {
+              candidates: ctx.state.candidates,
+              entities: ctx.state.entities,
+              resources: ctx.state.resources,
+              equivalenceClasses: ctx.state.equivalenceClasses,
+              stageAssignments: ctx.state.stageAssignments,
+              circuitFlows: ctx.state.circuitFlows,
+              selfGraph: ctx.selfGraph,
+              profile: ctx.state.profile,
+              meta,
+            },
+            opts,
+            meta
+          );
+        },
+        recordStageActuals: async (saId, payload) => {
+          actualsCalls.push({ saId, payload });
+          const sa = ctx.state.stageAssignments.find((s) => s.id === saId);
+          if (sa) {
+            if (payload.actualUnitCost !== undefined) sa.actualUnitCost = payload.actualUnitCost;
+            if (payload.actualLeadDays !== undefined) sa.actualLeadDays = payload.actualLeadDays;
+            if (payload.actualSourceNote !== undefined) sa.actualSourceNote = payload.actualSourceNote;
+            sa.actualVerifiedAt = "2026-12-10T15:00:00Z";
+          }
+          return {
+            ok: true,
+            assignment: sa,
+            variance: {
+              ok: true,
+              ideaId: sa?.ideaId || "opp-p4-1",
+              calibrationPct: 100,
+              totalModeledCostUsd: 100,
+              totalActualOrEstCostUsd: Number(sa?.actualUnitCost ?? 100),
+              netCostDriftPct: Number(sa?.actualUnitCost ?? 100) - 100,
+              netLeadTimeDriftDays: 0,
+              hops: [
+                {
+                  assignmentId: saId,
+                  modeledCostUsd: 100,
+                  actualUnitCost: sa?.actualUnitCost ?? null,
+                  actualLeadDays: sa?.actualLeadDays ?? null,
+                  actualSourceNote: sa?.actualSourceNote || "",
+                  hasActualCost: sa?.actualUnitCost != null,
+                  hasActualLead: sa?.actualLeadDays != null,
+                  costVariancePct: Number(sa?.actualUnitCost ?? 100) - 100,
+                  leadTimeVarianceDays: 0,
+                  calibrationStatus: Number(sa?.actualUnitCost ?? 100) > 110 ? "cost_overrun" : "verified_on_track",
+                },
+              ],
+            },
+          };
+        },
+        listCircuitTemplates: async () => ({ ok: true, templates: templateCatalog, count: 5 }),
+        instantiateCircuitTemplate: async (tplId) => {
+          templateCalls.push(tplId);
+          const newId = `opp-tpl-${templateCalls.length}`;
+          ctx.state.candidates.push({
+            id: newId,
+            name: `From ${tplId}`,
+            track: "SaaS & Workflow",
+            oppStatus: "exploring",
+            econ: { sellPrice: 500, landedBom: 25, capex: 1200, targetMonthlyUnits: 10 },
+          });
+          return { ok: true, templateId: tplId, ideaId: newId, idea: { id: newId } };
+        },
+      },
+    });
+
+    // 1) Render #/patterns: verify Templates toolbar, Sequence Planner drawer + spline, Cytoscape shock styles & drawer shock panel
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    await new Promise((r) => setImmediate(r));
+    const patEl = sb.document.getElementById("patternsViewHost");
+
+    const tplSelect = patEl.querySelector("#kgFromTemplateSelect");
+    const tplBtn = patEl.querySelector("#kgFromTemplateBtn");
+    assert.ok(tplSelect && tplBtn, "#kgFromTemplateSelect and #kgFromTemplateBtn must render");
+    assert.equal(tplSelect.options.length, 5, "Template picker must list all 5 circuit templates");
+    tplSelect.value = "micro_saas_zero_egress";
+    tplBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(templateCalls, ["micro_saas_zero_egress"], "Clicking #kgFromTemplateBtn must call ctx.instantiateCircuitTemplate");
+    assert.equal(patEl.querySelector("#kgCanvasStage").getAttribute("data-kg-mode"), "focus", "Template instantiation must focus newly created circuit");
+
+    // Switch back to circuit mode to inspect all portfolio nodes
+    patEl.querySelector("#kgModeCircuitBtn").click();
+
+    // Check Cytoscape stylesheet shock selectors & zero color-mix()
+    assert.ok(Array.isArray(capturedCyStyle) && capturedCyStyle.length > 0, "Cytoscape stylesheet must be captured");
+    const cyStyleStr = JSON.stringify(capturedCyStyle);
+    assert.ok(cyStyleStr.includes("node.is-shock-tripped"), "Cytoscape style must define node.is-shock-tripped");
+    assert.ok(cyStyleStr.includes("node.is-shock-mitigated"), "Cytoscape style must define node.is-shock-mitigated");
+    assert.ok(cyStyleStr.includes("edge.is-shock-tripped"), "Cytoscape style must define edge.is-shock-tripped");
+    assert.ok(cyStyleStr.includes("edge.is-shock-mitigated"), "Cytoscape style must define edge.is-shock-mitigated");
+    assert.ok(!cyStyleStr.includes("color-mix("), "Cytoscape canvas stylesheet must contain zero color-mix() strings");
+
+    // Select SPOF vendor -> trigger Offline shock -> semantic mirror data-kg-shock="tripped"
+    patEl.querySelector('.kg-node[data-kg-key="entity:ent-p4-spof"]').click();
+    const shockPanel = patEl.querySelector("#kgDrawerShockPanel");
+    assert.ok(shockPanel, "#kgDrawerShockPanel must render inside #kgNodeDrawer");
+    shockPanel.querySelector('[data-kg-shock="offline"]').click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(shockSimCalls.length, 1);
+    const trippedMirrorNode = patEl.querySelector('.kg-semantic-mirror .kg-node[data-kg-key="idea:opp-p4-2"]');
+    assert.equal(trippedMirrorNode?.getAttribute("data-kg-shock"), "tripped", "Unmitigated SPOF offline shock must mark downstream idea data-kg-shock='tripped'");
+    assert.ok(trippedMirrorNode?.classList.contains("is-shock-tripped"), "Mirror node must carry is-shock-tripped class");
+    assert.equal(patEl.querySelector("#kgShockApplyFailoverBtn")?.disabled, true, "Apply Failover Swaps must be disabled when failoverPlan is empty");
+
+    // Clear shock overlay, then select CNC vendor with Swap Pool -> mitigated + Apply Failover Swaps
+    patEl.querySelector("#kgShockClearBtn").click();
+    assert.equal(patEl.querySelector('.kg-semantic-mirror .kg-node[data-kg-shock]'), null, "Clearing shock overlay must remove data-kg-shock attributes");
+    patEl.querySelector('.kg-node[data-kg-key="entity:ent-p4-cnc"]').click();
+    patEl.querySelector('#kgDrawerShockPanel [data-kg-shock="offline"]').click();
+    await new Promise((r) => setImmediate(r));
+    const mitigatedMirrorNode = patEl.querySelector('.kg-semantic-mirror .kg-node[data-kg-key="idea:opp-p4-1"]');
+    assert.equal(mitigatedMirrorNode?.getAttribute("data-kg-shock"), "mitigated", "Swap-Pool-mitigated node must carry data-kg-shock='mitigated'");
+    assert.ok(mitigatedMirrorNode?.classList.contains("is-shock-mitigated"), "Mirror node must carry is-shock-mitigated class");
+    const applyFailBtn = patEl.querySelector("#kgShockApplyFailoverBtn");
+    assert.ok(applyFailBtn && !applyFailBtn.disabled, "#kgShockApplyFailoverBtn must be enabled when Swap Pool failover exists");
+    applyFailBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(shockApplyCalls.length, 1, "Clicking #kgShockApplyFailoverBtn must invoke ctx.applyShockFailover");
+
+    // Verify Idea node drawer shows #kgDrawerCalibrationPill & #kgDrawerLogActualsBtn
+    patEl.querySelector('.kg-node[data-kg-key="idea:opp-p4-1"]').click();
+    const kgCalPill = patEl.querySelector("#kgDrawerCalibrationPill");
+    const kgLogActBtn = patEl.querySelector("#kgDrawerLogActualsBtn");
+    assert.ok(kgCalPill, "#kgDrawerCalibrationPill must render in Idea drawer");
+    assert.ok(kgLogActBtn, "#kgDrawerLogActualsBtn must render in Idea drawer");
+    kgLogActBtn.click();
+    assert.ok(patEl.querySelector("#kgDrawerActualsForm"), "Clicking #kgDrawerLogActualsBtn must open #kgDrawerActualsForm");
+
+    // Verify Portfolio Launch Sequencer drawer + controls + spline cash curve
+    const seqDrawer = patEl.querySelector("#patSequencePlannerDrawer");
+    assert.ok(seqDrawer, "#patSequencePlannerDrawer must render in #/patterns");
+    const seqHorizon = seqDrawer.querySelector("#patSeqHorizonSelect");
+    const seqMaxConc = seqDrawer.querySelector("#patSeqMaxConcurrentSelect");
+    const seqReinvest = seqDrawer.querySelector("#patSeqReinvestToggle");
+    assert.ok(seqHorizon && seqMaxConc && seqReinvest, "Sequencer controls must render");
+    assert.ok(seqDrawer.querySelector("svg path"), "Sequencer must render cumulative cash curve SVG via spline.js");
+    seqHorizon.value = "18";
+    seqHorizon.dispatchEvent(new MockEvent("change", { bubbles: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(seqPlanCalls.some((o) => o.horizonMonths === 18), "Changing #patSeqHorizonSelect must invoke planPortfolioSequence with horizonMonths=18");
+
+    const seqMaxConc2 = patEl.querySelector("#patSeqMaxConcurrentSelect");
+    seqMaxConc2.value = "3";
+    seqMaxConc2.dispatchEvent(new MockEvent("change", { bubbles: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(seqPlanCalls.some((o) => o.maxConcurrentIdeas === 3), "Changing #patSeqMaxConcurrentSelect must invoke planPortfolioSequence with maxConcurrentIdeas=3");
+
+    const seqReinvest2 = patEl.querySelector("#patSeqReinvestToggle");
+    seqReinvest2.checked = false;
+    seqReinvest2.dispatchEvent(new MockEvent("change", { bubbles: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(seqPlanCalls.some((o) => o.reinvestSurplus === false), "Toggling #patSeqReinvestToggle off must invoke planPortfolioSequence with reinvestSurplus=false");
+
+    // 2) Verify #/resources Unit Dossier #resUnitBlastRadiusBtn -> #resUnitBlastResult
+    ctx.resourceGraph = sb.VentureResources.buildClientFallbackGraph(ctx);
+    sb.VentureResources.renderResources(ctx, { hubTab: "directory", selectedUnitKey: "entity:ent-p4-spof" });
+    const resHost = sb.document.getElementById("resourcesRoot");
+    const blastBtn = resHost.querySelector("#resUnitBlastRadiusBtn");
+    assert.ok(blastBtn, "#resUnitBlastRadiusBtn must render in #/resources Unit Dossier");
+    blastBtn.click();
+    await new Promise((r) => setImmediate(r));
+    const blastResult = resHost.querySelector("#resUnitBlastResult");
+    assert.ok(blastResult, "Clicking #resUnitBlastRadiusBtn must render #resUnitBlastResult");
+    assert.match(blastResult.textContent, /Blast Score/i);
+
+    // 3) Verify #/ideas/<id> #detCircuitCalibrationPill & [data-det-actuals-form]
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, "opp-p4-1");
+    const detRoot = sb.document.getElementById("ideaDetailRoot");
+    const detCalPill = detRoot.querySelector("#detCircuitCalibrationPill");
+    assert.ok(detCalPill, "#detCircuitCalibrationPill must render in Idea Detail");
+    assert.match(detCalPill.textContent, /Calibration \d+%/);
+
+    const detToggleBtn = detRoot.querySelector('[data-det-actuals-toggle="sa-p4-cnc"]');
+    const detForm = detRoot.querySelector('[data-det-actuals-form="sa-p4-cnc"]');
+    assert.ok(detToggleBtn && detForm, "Stage row must render actuals toggle and [data-det-actuals-form]");
+    assert.equal(detForm.hidden, true, "Actuals form starts hidden");
+    detToggleBtn.click();
+    assert.equal(detForm.hidden, false, "Clicking toggle reveals [data-det-actuals-form]");
+    detForm.querySelector('input[name="actualUnitCost"]').value = "145";
+    detForm.querySelector('input[name="actualLeadDays"]').value = "6";
+    detForm.querySelector('input[name="actualSourceNote"]').value = "UI Contract RFQ";
+    detForm.dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(actualsCalls.length, 1, "Submitting [data-det-actuals-form] must invoke ctx.recordStageActuals");
+    assert.equal(actualsCalls[0].saId, "sa-p4-cnc");
+    assert.equal(actualsCalls[0].payload.actualUnitCost, 145);
+    assert.match(sb.document.getElementById("detCircuitCalibrationPill").textContent, /Calibration 100%/, "Calibration pill must live-update to 100%");
+
+    // 4) Exercise REAL app.js Phase 4 buildUiCtx() adapters (both local-disk fetch + offline Engine/UI fallback)
+    const appPosts = [];
+    const appGets = [];
+    const mockAppDiskState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 15000 },
+      selfGraph: { id: "default", capitalCeiling: 15000, runwayMonths: 9, weeklyHoursAvailable: 20, paybackHorizonDays: 60, riskTolerance: "balanced", verifiableSkills: [], ownedAssets: [], socialAgency: [], interests: [], antiGoals: [] },
+      candidates: JSON.parse(JSON.stringify(stateCandidates.slice(0, 2))),
+      entities: [
+        { id: "ent-p4-cnc", name: "Primary CNC Vendor", role: "Vendor", leadTimeDays: 5, minUnitPrice: 100 },
+        { id: "ent-p4-bak", name: "Backup CNC Vendor", role: "Vendor", leadTimeDays: 4, minUnitPrice: 110 },
+        { id: "ent-p4-spof", name: "SPOF Sole Vendor", role: "Vendor", leadTimeDays: 6, minUnitPrice: 80 },
+        { id: "ent-p4-buy", name: "Commercial Buyer", role: "Buyer", leadTimeDays: 1, minUnitPrice: 0 },
+      ],
+      resources: [],
+      equivalenceClasses: [
+        { id: "eq-p4-pool", name: "CNC Swap Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-p4-cnc", rankOrder: 1 }, { memberType: "entity", memberId: "ent-p4-bak", rankOrder: 2 }] },
+      ],
+      stageAssignments: JSON.parse(JSON.stringify(stateAssignments)).map((sa) => (sa.id === "sa-p4-cnc" ? { ...sa, assigneeId: "ent-p4-cnc" } : sa)),
+      circuitFlows: [],
+      evidenceLedger: [],
+      validationBets: [],
+      thoughts: [],
+      ideaLinks: [],
+      buyers: [],
+      experiments: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+
+    const sbApp = createSandbox({
+      fetchHandler: async (url, opts) => {
+        const u = String(url);
+        const m = String(opts?.method || "GET").toUpperCase();
+        if (m === "POST") {
+          appPosts.push({ url: u, body: opts?.body ? JSON.parse(opts.body) : null });
+        } else {
+          appGets.push(u);
+        }
+        if (u === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (u.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (u.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (u.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (u.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-p4-app"' }, json: async () => ({ ok: true, exists: true, state: mockAppDiskState }) };
+        if (u.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        if (u === "/api/resources/shock-simulate") return { ok: true, status: 200, json: async () => ({ ok: true, blastRadiusScore: 25, affectedIdeaIds: ["opp-p4-1"], failoverPlan: [{ assignmentId: "sa-p4-cnc", newAssigneeId: "ent-p4-bak" }] }) };
+        if (u === "/api/resources/shock-apply-failover") return { ok: true, status: 200, json: async () => ({ ok: true, swappedCount: 1, swappedIds: ["sa-p4-cnc"] }) };
+        if (u === "/api/portfolio/sequence-plan") return { ok: true, status: 200, json: async () => ({ ok: true, selectedSequence: [], excludedIdeas: [], monthByMonthTimeline: [], totalHorizonNetProfitUsd: 0 }) };
+        if (u === "/api/circuits/from-template") return { ok: true, status: 201, json: async () => ({ ok: true, ideaId: "opp-tpl-app-1", idea: { id: "opp-tpl-app-1", name: "App Tpl" } }) };
+        if (u === "/api/ideas/opp-p4-1/circuit/export") return { ok: true, status: 200, json: async () => ({ ok: true, schemaVersion: "circuit_pack_1.0", rootIdeaId: "opp-p4-1", ideas: [{ id: "opp-p4-1" }] }) };
+        if (u === "/api/ideas/opp-p4-1/variance") return { ok: true, status: 200, json: async () => ({ ok: true, ideaId: "opp-p4-1", calibrationPct: 100, netCostDriftPct: 0, hops: [] }) };
+        if (u.startsWith("/api/stage-assignments/") && u.endsWith("/actuals")) return { ok: true, status: 200, json: async () => ({ ok: true, assignment: { id: "sa-p4-cnc", actualUnitCost: 115 }, variance: { ok: true, ideaId: "opp-p4-1", calibrationPct: 100, hops: [] } }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sbApp, ["icons.js", "spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js", "wiki_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sbApp.document.getElementById("cfbCapRange")) break;
+    }
+    const appCtx = sbApp.VentureAppHooks().buildUiCtx();
+
+    // Positional + object simulateNodeShock via real app.js
+    await appCtx.simulateNodeShock("entity", "ent-p4-cnc", "cost_spike", 40, true);
+    await appCtx.simulateNodeShock({ nodeType: "entity", nodeId: "ent-p4-spof", shockType: "offline", magnitude: 0, autoFailover: false });
+    const shockPosts = appPosts.filter((p) => p.url === "/api/resources/shock-simulate");
+    assert.equal(shockPosts.length, 2, "Real app.js simulateNodeShock must POST /api/resources/shock-simulate for positional & object calls");
+    assert.deepEqual(shockPosts[0].body, { nodeType: "entity", nodeId: "ent-p4-cnc", shockType: "cost_spike", magnitude: 40, autoFailover: true });
+    assert.deepEqual(shockPosts[1].body, { nodeType: "entity", nodeId: "ent-p4-spof", shockType: "offline", magnitude: 0, autoFailover: false });
+
+    // Positional + object applyShockFailover via real app.js
+    await appCtx.applyShockFailover("entity", "ent-p4-cnc", "offline", 0);
+    await appCtx.applyShockFailover({ nodeType: "entity", nodeId: "ent-p4-cnc", shockType: "offline", assignmentIds: ["sa-p4-cnc"] });
+    const failPosts = appPosts.filter((p) => p.url === "/api/resources/shock-apply-failover");
+    assert.equal(failPosts.length, 2);
+    assert.deepEqual(failPosts[0].body, { nodeType: "entity", nodeId: "ent-p4-cnc", shockType: "offline", magnitude: 0 });
+    assert.deepEqual(failPosts[1].body.assignmentIds, ["sa-p4-cnc"]);
+
+    // planPortfolioSequence preserving maxConcurrentIdeas & reinvestSurplus
+    await appCtx.planPortfolioSequence({ horizonMonths: 18, maxConcurrentIdeas: 3, reinvestSurplus: false });
+    const seqPost = appPosts.find((p) => p.url === "/api/portfolio/sequence-plan");
+    assert.deepEqual(seqPost?.body, { horizonMonths: 18, maxConcurrentIdeas: 3, reinvestSurplus: false });
+
+    // instantiateCircuitTemplate with string & object customTitle
+    await appCtx.instantiateCircuitTemplate("micro_saas_zero_egress");
+    await appCtx.instantiateCircuitTemplate({ templateId: "hardware_3pl_subscription", customTitle: "Custom Rig" });
+    const tplPosts = appPosts.filter((p) => p.url === "/api/circuits/from-template");
+    assert.equal(tplPosts.length, 2);
+    assert.deepEqual(tplPosts[0].body, { templateId: "micro_saas_zero_egress" });
+    assert.deepEqual(tplPosts[1].body, { templateId: "hardware_3pl_subscription", customTitle: "Custom Rig" });
+
+    // recordStageActuals & getIdeaVariance
+    await appCtx.recordStageActuals("sa-p4-cnc", { actualUnitCost: 115, actualSourceNote: "App Adapter RFQ" });
+    assert.ok(appPosts.some((p) => p.url === "/api/stage-assignments/sa-p4-cnc/actuals" && p.body.actualUnitCost === 115));
+    const appVar = await appCtx.getIdeaVariance("opp-p4-1");
+    assert.equal(appVar?.calibrationPct, 100);
+
+    // exportCircuitPack returns circuit_pack_1.0 with zero double-download when opts.download is omitted
+    let anchorCreatedCount = 0;
+    const origCreateEl = sbApp.document.createElement.bind(sbApp.document);
+    sbApp.document.createElement = (tag) => {
+      if (String(tag).toLowerCase() === "a") anchorCreatedCount += 1;
+      return origCreateEl(tag);
+    };
+    sbApp.URL = { createObjectURL: () => "blob:test", revokeObjectURL: () => {} };
+    const exportedPack = await appCtx.exportCircuitPack("opp-p4-1");
+    assert.equal(exportedPack?.schemaVersion, "circuit_pack_1.0");
+    assert.equal(anchorCreatedCount, 0, "app.js exportCircuitPack without opts.download=true must not create an <a> download");
+
+    // Offline / non-local-disk Engine & UI fallbacks via real app.js
+    const sbOffline = createSandbox({
+      fetchHandler: async () => { throw new Error("offline"); },
+    });
+    runScripts(sbOffline, ["icons.js", "spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js", "wiki_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sbOffline.document.getElementById("cfbCapRange")) break;
+    }
+    for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+    const offHooks = sbOffline.VentureAppHooks();
+    const offState = offHooks.getState();
+    offState.candidates = sbOffline.JSON.parse(JSON.stringify(mockAppDiskState.candidates));
+    offState.entities = sbOffline.JSON.parse(JSON.stringify(mockAppDiskState.entities));
+    offState.equivalenceClasses = sbOffline.JSON.parse(JSON.stringify(mockAppDiskState.equivalenceClasses));
+    offState.stageAssignments = sbOffline.JSON.parse(JSON.stringify(mockAppDiskState.stageAssignments));
+    const offCtx = offHooks.buildUiCtx();
+
+    const offShock = await offCtx.simulateNodeShock("entity", "ent-p4-cnc", "offline", 0, true);
+    assert.equal(offShock?.ok, true);
+    assert.equal(offShock?.failoverPlan?.length, 1);
+
+    const offFail = await offCtx.applyShockFailover("entity", "ent-p4-cnc", "offline", 0);
+    assert.equal(offFail?.ok, true);
+    assert.equal(offFail?.swappedCount, 1);
+    assert.equal(offState.stageAssignments.find((s) => s.id === "sa-p4-cnc")?.assigneeId, "ent-p4-bak");
+
+    const offSeq = await offCtx.planPortfolioSequence({ horizonMonths: 12, maxConcurrentIdeas: 2, reinvestSurplus: true });
+    assert.equal(offSeq?.ok, true);
+    assert.ok(Array.isArray(offSeq?.selectedSequence));
+
+    const offAct = await offCtx.recordStageActuals("sa-p4-spof", { actualUnitCost: 95 });
+    assert.equal(offAct?.ok, true);
+    assert.equal(offAct?.variance?.ideaId, "opp-p4-2");
+    const offVar = await offCtx.getIdeaVariance("opp-p4-2");
+    assert.equal(offVar?.calibrationPct, 100);
+
+    const offPack = await offCtx.exportCircuitPack("opp-p4-1");
+    assert.equal(offPack?.schemaVersion, "circuit_pack_1.0");
+    assert.equal(offPack?.rootIdeaId, "opp-p4-1");
   });
 
   console.log(JSON.stringify({

@@ -4022,68 +4022,166 @@ Regards,
       stageAssignments: state.stageAssignments || [],
       circuitFlows: state.circuitFlows || [],
       equivalenceClasses: state.equivalenceClasses || [],
-      selfGraph: getEffectiveSelfGraph()
+      selfGraph: getEffectiveSelfGraph(),
+      profile: state.profile || {},
+      evidenceLedger: state.evidence || [],
+      evidence: state.evidence || [],
+      validationBets: state.validationBets || [],
+      buyers: state.buyers || [],
+      experiments: state.experiments || [],
+      meta: activeMeta
     };
   }
 
-  async function simulateNodeShock(payload = {}) {
-    const req = {
-      nodeId: String(payload?.nodeId || "").trim(),
-      nodeType: String(payload?.nodeType || "entity").trim(),
-      shockMode: String(payload?.shockMode || "offline").trim(),
-      shockMagnitude: Number.isFinite(Number(payload?.shockMagnitude))
-        ? Number(payload.shockMagnitude)
-        : 0.4
+  function _normalizeShockRequest(nodeTypeOrPayload, nodeId, shockType = "offline", magnitude = 0, autoFailover = true) {
+    let raw = {};
+    if (nodeTypeOrPayload && typeof nodeTypeOrPayload === "object") {
+      raw = nodeTypeOrPayload;
+    } else {
+      raw = {
+        nodeType: nodeTypeOrPayload,
+        nodeId,
+        shockType,
+        magnitude,
+        autoFailover
+      };
+    }
+    const cleanNodeType = String(raw.nodeType ?? raw.node_type ?? "entity").trim().toLowerCase();
+    const cleanNodeId = String(raw.nodeId ?? raw.node_id ?? "").trim();
+    const rawShock = String(raw.shockType ?? raw.shock_type ?? raw.shockMode ?? "offline").trim().toLowerCase();
+    const cleanShockType = rawShock === "lead_delay" ? "latency_shock" : rawShock;
+    const rawMag = raw.magnitude ?? raw.shockMagnitude ?? 0;
+    const cleanMag = Number.isFinite(Number(rawMag)) ? Number(rawMag) : 0;
+    const rawAf = raw.autoFailover ?? raw.auto_failover;
+    const cleanAf = rawAf === undefined || rawAf === null ? true : Boolean(rawAf);
+    const rawAssignIds = Array.isArray(raw.assignmentIds)
+      ? raw.assignmentIds
+      : (Array.isArray(raw.assignment_ids) ? raw.assignment_ids : null);
+    return {
+      nodeType: cleanNodeType,
+      nodeId: cleanNodeId,
+      shockType: cleanShockType,
+      magnitude: cleanShockType === "offline" ? 0 : cleanMag,
+      autoFailover: cleanAf,
+      ...(rawAssignIds ? { assignmentIds: rawAssignIds } : {})
     };
+  }
+
+  async function simulateNodeShock(nodeTypeOrPayload, nodeId, shockType = "offline", magnitude = 0, autoFailover = true) {
+    const req = _normalizeShockRequest(nodeTypeOrPayload, nodeId, shockType, magnitude, autoFailover);
     if (!req.nodeId) return { ok: false, error: "nodeId is required" };
-    if (storageMode !== "local-disk") {
-      if (Engine?.simulateNodeShock) {
-        return Engine.simulateNodeShock(req, _buildLocalGraphInput(), activeMeta);
+    const body = {
+      nodeType: req.nodeType,
+      nodeId: req.nodeId,
+      shockType: req.shockType,
+      magnitude: req.magnitude,
+      autoFailover: req.autoFailover
+    };
+    const runEngineFallback = () => {
+      if (Engine && typeof Engine.simulateNodeShock === "function") {
+        return Engine.simulateNodeShock(
+          body.nodeType,
+          body.nodeId,
+          body.shockType,
+          body.magnitude,
+          body.autoFailover,
+          _buildLocalGraphInput()
+        );
       }
       return null;
+    };
+    if (storageMode !== "local-disk") {
+      return runEngineFallback();
     }
     try {
       const res = await fetch("/api/resources/shock-simulate", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
-        body: JSON.stringify(req)
+        body: JSON.stringify(body)
       });
       const out = await res.json().catch(() => null);
       if (res.ok && out) return out;
-      if (Engine?.simulateNodeShock) {
-        return Engine.simulateNodeShock(req, _buildLocalGraphInput(), activeMeta);
-      }
-      return out || { ok: false, error: `HTTP ${res.status}` };
+      return runEngineFallback() || out || { ok: false, error: `HTTP ${res.status}` };
     } catch (err) {
-      if (Engine?.simulateNodeShock) {
-        return Engine.simulateNodeShock(req, _buildLocalGraphInput(), activeMeta);
-      }
-      return { ok: false, error: err?.message || "Shock simulation failed." };
+      return runEngineFallback() || { ok: false, error: err?.message || "Shock simulation failed." };
     }
   }
 
-  async function applyShockFailover(payload = {}) {
-    const stageAssignmentId = String(payload?.stageAssignmentId || "").trim();
-    const newAssigneeId = String(payload?.newAssigneeId || "").trim();
-    if (!stageAssignmentId || !newAssigneeId) {
-      return { ok: false, error: "stageAssignmentId and newAssigneeId are required" };
-    }
+  async function applyShockFailover(nodeTypeOrPayload, nodeId, shockType = "offline", magnitude = 0, assignmentIds = null) {
+    const base = _normalizeShockRequest(nodeTypeOrPayload, nodeId, shockType, magnitude, true);
+    const assignFilter = Array.isArray(assignmentIds)
+      ? assignmentIds
+      : (Array.isArray(base.assignmentIds) ? base.assignmentIds : null);
+    if (!base.nodeId) return { ok: false, error: "nodeId is required" };
     const body = {
-      stageAssignmentId,
-      newAssigneeId,
-      newAssigneeType: String(payload?.newAssigneeType || "entity"),
-      ...(payload?.note ? { note: String(payload.note) } : {})
+      nodeType: base.nodeType,
+      nodeId: base.nodeId,
+      shockType: base.shockType,
+      magnitude: base.magnitude,
+      ...(assignFilter ? { assignmentIds: assignFilter } : {})
     };
     if (storageMode !== "local-disk") {
-      const row = (state.stageAssignments || []).find((sa) => sa.id === stageAssignmentId);
-      if (!row) return { ok: false, error: "Stage assignment not found" };
-      row.assigneeId = newAssigneeId;
-      row.assigneeType = body.newAssigneeType;
-      if (body.note) row.notes = `${row.notes ? row.notes + " · " : ""}${body.note}`;
-      recomputeAll();
-      renderActiveRoute();
-      showVentureToast("Applied circuit failover in local demo state.", "ok");
-      return { ok: true, applied: true, stageAssignmentId, newAssigneeId, localDemo: true };
+      if (!Engine || typeof Engine.simulateNodeShock !== "function") {
+        return { ok: false, error: "Engine.simulateNodeShock is unavailable in offline mode." };
+      }
+      const sim = Engine.simulateNodeShock(
+        body.nodeType,
+        body.nodeId,
+        body.shockType,
+        body.magnitude,
+        true,
+        _buildLocalGraphInput()
+      );
+      let plan = Array.isArray(sim?.failoverPlan) ? sim.failoverPlan : [];
+      if (assignFilter && assignFilter.length) {
+        const allow = new Set(assignFilter.map((x) => String(x || "").trim()).filter(Boolean));
+        plan = plan.filter((fp) => allow.has(String(fp.assignmentId || "")));
+      }
+      const swaps = [];
+      const swappedIds = [];
+      const affectedIdeaIds = new Set();
+      const swapByIdeaOld = new Map();
+      const noteTag = `Chaos failover from ${body.nodeType}:${body.nodeId}`;
+      for (const fp of plan) {
+        const sa = (state.stageAssignments || []).find((row) => row.id === fp.assignmentId);
+        if (!sa || !fp.newAssigneeId) continue;
+        sa.assigneeType = fp.newAssigneeType || "entity";
+        sa.assigneeId = fp.newAssigneeId;
+        sa.notes = sa.notes ? `${sa.notes} · ${noteTag}` : noteTag;
+        swaps.push(fp);
+        swappedIds.push(sa.id);
+        if (sa.ideaId) affectedIdeaIds.add(sa.ideaId);
+        swapByIdeaOld.set(`${fp.ideaId}||${fp.oldAssigneeType}||${fp.oldAssigneeId}`, [
+          fp.newAssigneeType || "entity",
+          fp.newAssigneeId
+        ]);
+      }
+      if (swapByIdeaOld.size > 0 && Array.isArray(state.circuitFlows)) {
+        for (const cf of state.circuitFlows) {
+          if (!cf || typeof cf !== "object") continue;
+          const fSwap = swapByIdeaOld.get(`${cf.ideaId}||${cf.fromNodeType}||${cf.fromNodeId}`);
+          if (fSwap) {
+            cf.fromNodeType = fSwap[0];
+            cf.fromNodeId = fSwap[1];
+          }
+          const tSwap = swapByIdeaOld.get(`${cf.ideaId}||${cf.toNodeType}||${cf.toNodeId}`);
+          if (tSwap) {
+            cf.toNodeType = tSwap[0];
+            cf.toNodeId = tSwap[1];
+          }
+        }
+      }
+      renderAll();
+      showVentureToast(`Applied ${swaps.length} Swap Pool failover(s) in local demo state.`, "ok");
+      return {
+        ok: true,
+        swappedCount: swaps.length,
+        swaps,
+        swappedIds,
+        affectedIdeaIds: Array.from(affectedIdeaIds),
+        simulation: sim,
+        localDemo: true
+      };
     }
     const res = await fetch("/api/resources/shock-apply-failover", {
       method: "POST",
@@ -4096,24 +4194,30 @@ Regards,
       return { ok: false, error: out.error || `HTTP ${res.status}` };
     }
     await syncStateFromDisk({ forceRefresh: true });
-    setSyncPill("ok", `FAILOVER · ${newAssigneeId}`);
+    setSyncPill("ok", `FAILOVER · ${body.nodeId}`);
     showVentureToast("Applied circuit failover and refreshed dependency graph.", "ok");
     return out;
   }
 
   async function planPortfolioSequence(opts = {}) {
+    const rawH = opts?.horizonMonths;
+    const rawConc = opts?.maxConcurrentIdeas ?? opts?.maxConcurrent;
+    const rawReinv = opts?.reinvestSurplus ?? opts?.reinvestCash;
+    const rawInc = opts?.includeIdeaIds;
     const req = {
-      horizonMonths: Number.isFinite(Number(opts?.horizonMonths)) ? Number(opts.horizonMonths) : 12,
-      maxConcurrent: Number.isFinite(Number(opts?.maxConcurrent)) ? Number(opts.maxConcurrent) : 2,
-      reinvestCash: opts?.reinvestCash !== false,
-      ...(Array.isArray(opts?.prioritizeIds) ? { prioritizeIds: opts.prioritizeIds } : {}),
-      ...(Array.isArray(opts?.excludeIds) ? { excludeIds: opts.excludeIds } : {})
+      horizonMonths: Number.isFinite(Number(rawH)) ? Number(rawH) : 12,
+      maxConcurrentIdeas: Number.isFinite(Number(rawConc)) ? Number(rawConc) : 2,
+      reinvestSurplus: rawReinv === undefined || rawReinv === null ? true : Boolean(rawReinv),
+      ...(Array.isArray(rawInc) && rawInc.length ? { includeIdeaIds: rawInc } : {})
     };
-    if (storageMode !== "local-disk") {
-      if (Engine?.planPortfolioSequence) {
-        return Engine.planPortfolioSequence(_buildLocalGraphInput(), req, activeMeta);
+    const runEngineFallback = () => {
+      if (Engine && typeof Engine.computePortfolioSequencePlan === "function") {
+        return Engine.computePortfolioSequencePlan(_buildLocalGraphInput(), req, activeMeta);
       }
       return null;
+    };
+    if (storageMode !== "local-disk") {
+      return runEngineFallback();
     }
     try {
       const res = await fetch("/api/portfolio/sequence-plan", {
@@ -4123,15 +4227,9 @@ Regards,
       });
       const out = await res.json().catch(() => null);
       if (res.ok && out) return out;
-      if (Engine?.planPortfolioSequence) {
-        return Engine.planPortfolioSequence(_buildLocalGraphInput(), req, activeMeta);
-      }
-      return out;
+      return runEngineFallback() || out;
     } catch (_) {
-      if (Engine?.planPortfolioSequence) {
-        return Engine.planPortfolioSequence(_buildLocalGraphInput(), req, activeMeta);
-      }
-      return null;
+      return runEngineFallback();
     }
   }
 
@@ -4154,12 +4252,9 @@ Regards,
       if (body.actualLeadDays !== undefined) row.actualLeadDays = body.actualLeadDays;
       if (body.actualSourceNote !== undefined) row.actualSourceNote = body.actualSourceNote;
       row.actualVerifiedAt = body.actualVerifiedAt || new Date().toISOString();
-      recomputeAll();
-      renderActiveRoute();
+      renderAll();
       showVentureToast("Recorded verified stage actuals.", "ok");
-      const variance = Engine?.computeCircuitVariance
-        ? Engine.computeCircuitVariance(row.ideaId, _buildLocalGraphInput(), activeMeta)
-        : null;
+      const variance = window.VentureIdeaDetail?.computeClientCircuitVariance?.(row.ideaId, buildUiCtx()) || null;
       return { ok: true, assignment: row, variance, localDemo: true };
     }
     const res = await fetch(`/api/stage-assignments/${encodeURIComponent(stageAssignmentId)}/actuals`, {
@@ -4180,17 +4275,13 @@ Regards,
   async function getIdeaVariance(ideaId) {
     if (!ideaId) return null;
     if (storageMode !== "local-disk") {
-      return Engine?.computeCircuitVariance
-        ? Engine.computeCircuitVariance(ideaId, _buildLocalGraphInput(), activeMeta)
-        : null;
+      return window.VentureIdeaDetail?.computeClientCircuitVariance?.(ideaId, buildUiCtx()) || null;
     }
     try {
       const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/variance`, { cache: "no-store" });
       if (res.ok) return await res.json().catch(() => null);
     } catch (_) {}
-    return Engine?.computeCircuitVariance
-      ? Engine.computeCircuitVariance(ideaId, _buildLocalGraphInput(), activeMeta)
-      : null;
+    return window.VentureIdeaDetail?.computeClientCircuitVariance?.(ideaId, buildUiCtx()) || null;
   }
 
   async function listCircuitTemplates() {
@@ -4199,38 +4290,71 @@ Regards,
         const res = await fetch("/api/circuits/templates", { cache: "no-store" });
         if (res.ok) {
           const out = await res.json().catch(() => null);
-          if (out && Array.isArray(out.templates)) return out.templates;
+          if (out && Array.isArray(out.templates)) {
+            return {
+              ok: true,
+              version: String(out.version || "1.0.0"),
+              templates: out.templates,
+              count: out.templates.length
+            };
+          }
         }
       } catch (_) {}
     }
-    const metaTpls = activeMeta?.circuitTemplates?.templates;
-    if (Array.isArray(metaTpls) && metaTpls.length) return metaTpls;
+    const metaData = activeMeta?.circuitTemplates;
+    if (metaData && Array.isArray(metaData.templates) && metaData.templates.length) {
+      return {
+        ok: true,
+        version: String(metaData.version || "1.0.0"),
+        templates: metaData.templates,
+        count: metaData.templates.length
+      };
+    }
     try {
       const res = await fetch("./meta/circuit_templates.json", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (data && Array.isArray(data.templates)) return data.templates;
+        if (data && Array.isArray(data.templates)) {
+          return {
+            ok: true,
+            version: String(data.version || "1.0.0"),
+            templates: data.templates,
+            count: data.templates.length
+          };
+        }
       }
     } catch (_) {}
-    return [];
+    return { ok: true, version: "1.0.0", templates: [], count: 0 };
   }
 
-  async function instantiateCircuitTemplate(payload = {}) {
-    const templateId = String(payload?.templateId || "").trim();
+  async function instantiateCircuitTemplate(templateIdOrPayload, customTitle = "", overrides = null) {
+    let raw = {};
+    if (templateIdOrPayload && typeof templateIdOrPayload === "object") {
+      raw = templateIdOrPayload;
+    } else {
+      raw = {
+        templateId: templateIdOrPayload,
+        customTitle,
+        overrides
+      };
+    }
+    const templateId = String(raw.templateId ?? raw.template_id ?? "").trim();
     if (!templateId) return { ok: false, error: "templateId is required" };
     if (storageMode !== "local-disk") {
       showVentureToast("Instantiating circuit templates requires local-disk SQLite mode.", "warn");
       return { ok: false, error: "Requires local-disk mode" };
     }
+    const cleanCustomTitle = String(raw.customTitle ?? raw.custom_title ?? raw.title ?? "").trim();
+    const cleanOverrides = raw.overrides && typeof raw.overrides === "object" && !Array.isArray(raw.overrides)
+      ? raw.overrides
+      : null;
     const res = await fetch("/api/circuits/from-template", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
       body: JSON.stringify({
         templateId,
-        ...(payload?.title ? { title: String(payload.title) } : {}),
-        ...(payload?.ideaId ? { ideaId: String(payload.ideaId) } : {}),
-        ...(payload?.targetBuyer ? { targetBuyer: String(payload.targetBuyer) } : {}),
-        ...(payload?.status ? { status: String(payload.status) } : {})
+        ...(cleanCustomTitle ? { customTitle: cleanCustomTitle } : {}),
+        ...(cleanOverrides ? { overrides: cleanOverrides } : {})
       })
     });
     const out = await res.json().catch(() => ({}));
@@ -4239,7 +4363,7 @@ Regards,
       return { ok: false, error: out.error || `HTTP ${res.status}` };
     }
     await syncStateFromDisk({ forceRefresh: true });
-    const label = out.opportunity?.name || out.ideaId || templateId;
+    const label = out.idea?.name || out.opportunity?.name || out.ideaId || templateId;
     setSyncPill("ok", `TEMPLATE · ${out.ideaId || label}`);
     showVentureToast(`Instantiated circuit template "${label}".`, "ok");
     return out;
@@ -4255,24 +4379,74 @@ Regards,
       } catch (_) {}
     }
     if (!pack) {
-      const opp = (state.candidates || []).find((c) => c.id === ideaId) || null;
-      const stageAssignments = (state.stageAssignments || []).filter((sa) => sa.ideaId === ideaId);
-      const circuitFlows = (state.circuitFlows || []).filter((cf) => cf.ideaId === ideaId);
-      const entIds = new Set(stageAssignments.filter((sa) => sa.assigneeType === "entity").map((sa) => sa.assigneeId));
-      const resIds = new Set(stageAssignments.filter((sa) => sa.assigneeType === "resource").map((sa) => sa.assigneeId));
+      const candById = new Map((state.candidates || []).map((c) => [c.id, c]));
+      const eqById = new Map((state.equivalenceClasses || []).map((ec) => [ec.id, ec]));
+      const allSas = state.stageAssignments || [];
+      const allFlows = state.circuitFlows || [];
+      const collectedIdeas = new Set([ideaId]);
+      const queue = [ideaId];
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        for (const sa of allSas) {
+          if (sa?.ideaId !== cur) continue;
+          if (sa.assigneeType === "idea" && candById.has(sa.assigneeId) && !collectedIdeas.has(sa.assigneeId)) {
+            collectedIdeas.add(sa.assigneeId);
+            queue.push(sa.assigneeId);
+          }
+          const pools = [sa.assigneeType === "equivalence_class" ? sa.assigneeId : "", sa.equivalenceClassId || ""].filter(Boolean);
+          for (const pid of pools) {
+            const ec = eqById.get(pid);
+            for (const mem of ec?.members || []) {
+              if (mem?.memberType === "idea" && candById.has(mem.memberId) && !collectedIdeas.has(mem.memberId)) {
+                collectedIdeas.add(mem.memberId);
+                queue.push(mem.memberId);
+              }
+            }
+          }
+        }
+        for (const cf of allFlows) {
+          if (cf?.ideaId !== cur || cf.flowType === "revenue") continue;
+          for (const [tk, ik] of [["fromNodeType", "fromNodeId"], ["toNodeType", "toNodeId"]]) {
+            if (cf[tk] === "idea" && candById.has(cf[ik]) && !collectedIdeas.has(cf[ik])) {
+              collectedIdeas.add(cf[ik]);
+              queue.push(cf[ik]);
+            }
+          }
+        }
+      }
+      const orderedIdeaIds = [ideaId, ...Array.from(collectedIdeas).filter((x) => x !== ideaId).sort()];
+      const stageAssignments = allSas.filter((sa) => collectedIdeas.has(sa?.ideaId));
+      const circuitFlows = allFlows.filter((cf) => collectedIdeas.has(cf?.ideaId));
+      const entIds = new Set();
+      const resIds = new Set();
+      const eqIds = new Set();
+      for (const sa of stageAssignments) {
+        if (sa.assigneeType === "entity" && sa.assigneeId) entIds.add(sa.assigneeId);
+        else if (sa.assigneeType === "resource" && sa.assigneeId) resIds.add(sa.assigneeId);
+        else if (sa.assigneeType === "equivalence_class" && sa.assigneeId) eqIds.add(sa.assigneeId);
+        if (sa.equivalenceClassId) eqIds.add(sa.equivalenceClassId);
+      }
+      for (const cf of circuitFlows) {
+        for (const [tk, ik] of [["fromNodeType", "fromNodeId"], ["toNodeType", "toNodeId"]]) {
+          if (cf[tk] === "entity" && cf[ik]) entIds.add(cf[ik]);
+          else if (cf[tk] === "resource" && cf[ik]) resIds.add(cf[ik]);
+          else if (cf[tk] === "equivalence_class" && cf[ik]) eqIds.add(cf[ik]);
+        }
+      }
       pack = {
         ok: true,
-        schemaVersion: "circuit_pack_v1",
+        schemaVersion: "circuit_pack_1.0",
         exportedAt: new Date().toISOString(),
-        ideaId,
-        opportunity: opp,
-        stageAssignments,
-        circuitFlows,
+        rootIdeaId: ideaId,
+        ideas: orderedIdeaIds.map((id) => candById.get(id)).filter(Boolean),
         entities: (state.entities || []).filter((e) => entIds.has(e.id)),
-        resources: (state.resources || []).filter((r) => resIds.has(r.id))
+        resources: (state.resources || []).filter((r) => resIds.has(r.id)),
+        equivalenceClasses: (state.equivalenceClasses || []).filter((ec) => eqIds.has(ec.id)),
+        stageAssignments,
+        circuitFlows
       };
     }
-    if (opts?.download !== false && typeof document !== "undefined" && typeof URL?.createObjectURL === "function") {
+    if (opts?.download === true && typeof document !== "undefined" && typeof URL?.createObjectURL === "function") {
       try {
         const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);

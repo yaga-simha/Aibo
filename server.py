@@ -796,525 +796,556 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
             return
         self._serve_static_file(path, head_only=True)
 
+    def _handle_get_system_and_state(
+        self,
+        path: str,
+        qs: dict[str, list[str]],
+        force_refresh: bool,
+    ) -> bool:
+        if path == "/api/health":
+            stats = db.get_stats()
+            self._send_json({
+                "ok": True,
+                "service": "aibo",
+                "version": APP_VERSION,
+                "pid": os.getpid(),
+                "uptimeSec": round(time.monotonic() - _SERVER_START_MONO, 1),
+                "workspaceId": WORKSPACE_ID,
+                "appDir": str(APP_DIR),
+                "dbPath": str(db.DB_PATH),
+                "stats": stats,
+                "cache": SERVER_CACHE.status(str(db.DB_PATH)),
+            })
+            return True
+
+        if path == "/api/ready":
+            is_ready, payload = _check_readiness()
+            self._send_json(payload, status=200 if is_ready else 503)
+            return True
+
+        if path == "/api/meta":
+            self._send_cached_json(
+                "meta",
+                lambda: {"ok": True, "meta": meta_loader.load_meta_bundle(), "workspaceId": WORKSPACE_ID},
+                force_refresh=force_refresh,
+                sig_getter=_meta_cache_sig,
+            )
+            return True
+
+        if path == "/api/capabilities":
+            self._send_cached_json(
+                "capabilities",
+                lambda: {
+                    "ok": True,
+                    "capabilities": meta_loader.load_capabilities(),
+                    "stats": db.get_stats(),
+                    "workspaceId": WORKSPACE_ID,
+                },
+                force_refresh=force_refresh,
+                sig_getter=_capabilities_cache_sig,
+            )
+            return True
+
+        if path == "/api/docs":
+            self._send_json({"ok": True, "docs": _list_docs_catalog()}, cache_control="no-cache")
+            return True
+
+        if path.startswith("/api/docs/") and path.count("/") == 3:
+            slug = urllib.parse.unquote(path[len("/api/docs/") :]).strip().lower()
+            item = _DOC_BY_SLUG.get(slug)
+            if not item:
+                self._send_json({"ok": False, "error": f"Unknown documentation slug '{slug}'."}, status=404)
+                return True
+            doc_path = APP_DIR / item["path"]
+            if not doc_path.is_file():
+                self._send_json({"ok": False, "error": f"Documentation file '{item['path']}' not found."}, status=404)
+                return True
+            st = doc_path.stat()
+            md_text = doc_path.read_text(encoding="utf-8")
+            self._send_json(
+                {
+                    "ok": True,
+                    "doc": {
+                        "slug": item["slug"],
+                        "title": item["title"],
+                        "path": item["path"],
+                        "badge": item["badge"],
+                        "markdown": md_text,
+                        "sizeBytes": int(st.st_size),
+                        "updatedAt": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).isoformat(timespec="seconds"),
+                    },
+                },
+                cache_control="no-cache",
+            )
+            return True
+
+        if path == "/api/state":
+            self._send_cached_json(
+                "state",
+                lambda: {"ok": True, "exists": True, "state": db.get_full_state(), "workspaceId": WORKSPACE_ID},
+                force_refresh=force_refresh,
+            )
+            return True
+
+        if path == "/api/cache/status":
+            st_entry, _ = SERVER_CACHE.get_or_build(
+                "state",
+                lambda: {"ok": True, "exists": True, "state": db.get_full_state(), "workspaceId": WORKSPACE_ID},
+                db_scope=str(db.DB_PATH),
+                sig_getter=db.get_db_file_signature,
+            )
+            rs_entry, _ = SERVER_CACHE.get_or_build(
+                "resources",
+                lambda: (lambda items: {"ok": True, "resources": items, "count": len(items)})(db.list_resources()),
+                db_scope=str(db.DB_PATH),
+                sig_getter=db.get_db_file_signature,
+            )
+            cands = ((st_entry.data or {}).get("state") or {}).get("candidates") or []
+            self._send_json({
+                "ok": True,
+                "workspaceId": WORKSPACE_ID,
+                "stateEtag": st_entry.etag,
+                "resourcesEtag": rs_entry.etag,
+                "ideasCount": len(cands),
+                "cache": SERVER_CACHE.status(str(db.DB_PATH)),
+            })
+            return True
+
+        if path == "/api/research-cursor":
+            cur_path = APP_DIR / "research" / "research_cursor.json"
+            if not cur_path.is_file():
+                self._send_json({"ok": True, "exists": False, "cursor": None})
+                return True
+            cur_obj = json.loads(cur_path.read_text(encoding="utf-8"))
+            self._send_json({"ok": True, "exists": True, "cursor": cur_obj})
+            return True
+
+        if path == "/api/clusters":
+            self._send_cached_json(
+                "clusters",
+                lambda: {"ok": True, **db.get_cluster_summary()},
+                force_refresh=force_refresh,
+            )
+            return True
+
+        if path == "/api/entities":
+            role_filter = str((qs.get("role") or [""])[0] or "").strip()
+            items = db.list_entities(role=role_filter or None)
+            self._send_json({"ok": True, "entities": items, "count": len(items)})
+            return True
+
+        if path == "/api/belief-updates":
+            limit = int((qs.get("limit") or ["100"])[0] or 100)
+            items = db.list_belief_updates(limit=limit)
+            self._send_json({"ok": True, "beliefUpdates": items, "count": len(items)})
+            return True
+
+        if path == "/api/agent-runs":
+            limit = int((qs.get("limit") or ["50"])[0] or 50)
+            actor = str((qs.get("actor") or [""])[0] or "").strip() or None
+            action = str((qs.get("action") or [""])[0] or "").strip() or None
+            runs = db.list_agent_runs(limit=limit, actor=actor, action=action)
+            self._send_json({"ok": True, "agentRuns": runs, "count": len(runs)})
+            return True
+
+        if path in ("/api/gaps", "/api/gaps/6d"):
+            count = int((qs.get("count") or ["40"])[0] or 40)
+            shards = int((qs.get("shards") or ["8"])[0] or 8)
+            bins = int((qs.get("bins") or ["5"])[0] or 5)
+            plan = gap_planner.compute_6d_gap_plan(count=count, shards=shards, bins=bins)
+            self._send_json(plan)
+            return True
+
+        if path == "/api/gemma/status":
+            ollama_url = str((qs.get("ollamaUrl") or [local_hygiene.DEFAULT_OLLAMA_URL])[0])
+            embed_model = str((qs.get("embedModel") or [""])[0] or "").strip() or None
+            llm_model = str((qs.get("llmModel") or [""])[0] or "").strip() or None
+            memory_profile = str((qs.get("profile") or qs.get("memoryProfile") or ["auto"])[0] or "auto").strip()
+            st = local_hygiene.check_ollama_status(
+                ollama_url=ollama_url,
+                embed_model=embed_model,
+                llm_model=llm_model,
+                memory_profile=memory_profile,
+            )
+            self._send_json(st)
+            return True
+
+        if path == "/api/hygiene/report":
+            if not HYGIENE_REPORT_PATH.is_file():
+                self._send_json(
+                    {
+                        "ok": True,
+                        "available": False,
+                        "wedges": [],
+                        "wedgeChampions": [],
+                        "correlatedPairs": [],
+                        "nearDuplicates": [],
+                        "knockoutSuspects": [],
+                        "resourceCanonicalization": {"proposedFamilies": []},
+                    },
+                    cache_control="no-cache",
+                )
+                return True
+            raw_txt = HYGIENE_REPORT_PATH.read_text(encoding="utf-8")
+            obj = json.loads(raw_txt)
+            if isinstance(obj, dict):
+                obj.setdefault("ok", True)
+                obj["available"] = True
+            self._send_json(obj, cache_control="no-cache")
+            return True
+
+        if path == "/api/events":
+            self._serve_sse_events()
+            return True
+
+        return False
+
+    def _handle_get_resources_and_circuits(
+        self,
+        path: str,
+        qs: dict[str, list[str]],
+        force_refresh: bool,
+    ) -> bool:
+        if path == "/api/resources":
+            self._send_cached_json(
+                "resources",
+                lambda: (lambda items: {"ok": True, "resources": items, "count": len(items)})(db.list_resources()),
+                force_refresh=force_refresh,
+            )
+            return True
+
+        if path == "/api/resources/graph":
+            filters = {
+                "domain": str((qs.get("domain") or [""])[0] or "").strip(),
+                "roleGroup": str((qs.get("roleGroup") or [""])[0] or "").strip(),
+                "ideaId": str((qs.get("ideaId") or [""])[0] or "").strip(),
+                "q": str((qs.get("q") or [""])[0] or "").strip(),
+            }
+            include_rev = str((qs.get("includeReverseCircuits") or qs.get("include_reverse_circuits") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+            if not any(filters.values()) and not include_rev:
+                self._send_cached_json(
+                    "resources_graph",
+                    lambda: domain_service.get_resource_graph(None),
+                    force_refresh=force_refresh,
+                )
+            else:
+                graph = domain_service.get_resource_graph(filters if any(filters.values()) else None)
+                if include_rev and "reverseCircuits" not in graph:
+                    synth = domain_service.synthesize_reverse_circuits(domain_filter=filters["domain"])
+                    graph["reverseCircuits"] = synth.get("blueprints") or []
+                self._send_json(graph, cache_control="no-cache")
+            return True
+
+        if path == "/api/resources/reverse-circuits":
+            try:
+                limit_val = int((qs.get("limit") or ["10"])[0] or 10)
+                include_bench = str((qs.get("includeBenchOnly") or qs.get("include_bench_only") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                min_score_val = float((qs.get("minScore") or qs.get("min_score") or ["25.0"])[0] or 25.0)
+                domain_val = str((qs.get("domain") or qs.get("domainFilter") or [""])[0] or "").strip()
+                category_val = str((qs.get("category") or qs.get("categoryFilter") or [""])[0] or "").strip()
+            except (ValueError, TypeError) as exc:
+                self._send_json({"ok": False, "error": f"Invalid reverse-circuits query parameter: {exc}"}, status=400)
+                return True
+            res = domain_service.synthesize_reverse_circuits(
+                limit=limit_val,
+                include_bench_only=include_bench,
+                min_score=min_score_val,
+                domain_filter=domain_val,
+                category_filter=category_val,
+            )
+            self._send_json(res, cache_control="no-cache")
+            return True
+
+        if path == "/api/resources/portfolio-leverage":
+            self._send_cached_json(
+                "portfolio_leverage",
+                domain_service.compute_portfolio_agency_leverage,
+                force_refresh=force_refresh,
+            )
+            return True
+
+        if path == "/api/portfolio/sequence-plan":
+            try:
+                seq_opts = _parse_sequence_plan_options(qs)
+                self._send_json(domain_service.plan_portfolio_sequence(options=seq_opts), cache_control="no-cache")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            except (ValueError, TypeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path == "/api/circuits/templates":
+            self._send_json(domain_service.list_circuit_templates(), cache_control="no-cache")
+            return True
+
+        if path.startswith("/api/resources/units/") and path.count("/") == 5:
+            parts_u = path[len("/api/resources/units/") :].split("/")
+            utype = urllib.parse.unquote(parts_u[0]).strip()
+            uid = urllib.parse.unquote(parts_u[1]).strip()
+            try:
+                self._send_json(domain_service.get_unit_dossier(utype, uid), cache_control="no-cache")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path == "/api/equivalence-classes":
+            dk = str((qs.get("domainKind") or [""])[0] or "").strip() or None
+            items = db.list_equivalence_classes()
+            if dk:
+                items = [x for x in items if x.get("domainKind") == dk]
+            self._send_json({"ok": True, "equivalenceClasses": items, "count": len(items)}, cache_control="no-cache")
+            return True
+
+        if path == "/api/stage-assignments":
+            iid = str((qs.get("ideaId") or [""])[0] or "").strip() or None
+            atype = str((qs.get("assigneeType") or [""])[0] or "").strip() or None
+            aid = str((qs.get("assigneeId") or [""])[0] or "").strip() or None
+            items = db.list_stage_assignments(idea_id=iid, assignee_type=atype, assignee_id=aid)
+            self._send_json({"ok": True, "stageAssignments": items, "count": len(items)}, cache_control="no-cache")
+            return True
+
+        if path == "/api/circuit-flows":
+            iid = str((qs.get("ideaId") or qs.get("idea_id") or [""])[0] or "").strip() or None
+            try:
+                items = domain_service.list_circuit_flows(idea_id=iid)
+                self._send_json({"ok": True, "circuitFlows": items, "count": len(items)}, cache_control="no-cache")
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path == "/api/canvas-layout":
+            vk = str((qs.get("viewKey") or qs.get("view_key") or [""])[0] or "").strip() or None
+            self._send_json(domain_service.get_canvas_layouts(view_key=vk), cache_control="no-cache")
+            return True
+
+        return False
+
+    def _handle_get_ideas_and_research(
+        self,
+        path: str,
+        qs: dict[str, list[str]],
+        force_refresh: bool,
+    ) -> bool:
+        if path == "/api/decision/state":
+            overrides = _parse_constraint_overrides(qs)
+            if overrides is None:
+                self._send_cached_json(
+                    "decision_state",
+                    lambda: domain_service.get_decision_state(constraint_overrides=None),
+                    force_refresh=force_refresh,
+                )
+            else:
+                ds = domain_service.get_decision_state(constraint_overrides=overrides)
+                self._send_json(ds, cache_control="no-cache")
+            return True
+
+        if path.startswith("/api/decision/opportunities/") and path.endswith("/salvage"):
+            opp_id = urllib.parse.unquote(path[len("/api/decision/opportunities/") : -len("/salvage")]).strip("/")
+            try:
+                self._send_json(domain_service.get_opportunity_salvage_manifest(opp_id), cache_control="no-cache")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path == "/api/prompts/templates":
+            self._send_json({"ok": True, "templates": prompt_templates.list_templates()}, cache_control="no-cache")
+            return True
+
+        if path == "/api/gemini/prompt":
+            opp_id = str((qs.get("opportunityId") or [""])[0] or "").strip()
+            if not opp_id:
+                self._send_json({"ok": False, "error": "opportunityId query parameter is required."}, status=400)
+                return True
+            ev_id = str((qs.get("evidenceId") or [""])[0] or "").strip() or None
+            p_mode = str((qs.get("mode") or ["research_gap"])[0] or "research_gap").strip()
+            try:
+                overrides = _parse_constraint_overrides(qs)
+            except (ValueError, TypeError) as exc:
+                self._send_json({"ok": False, "error": f"Invalid constraint override parameter: {exc}"}, status=400)
+                return True
+            try:
+                out = gemini_bridge.compile_research_prompt(
+                    opp_id,
+                    focus_evidence_id=ev_id,
+                    mode=p_mode,
+                    constraint_overrides=overrides,
+                )
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return True
+            self._send_json(out, cache_control="no-cache")
+            return True
+
+        if path == "/api/search":
+            q = str((qs.get("q") or [""])[0] or "")
+            types_raw = [x.strip() for x in str((qs.get("types") or [""])[0] or "").split(",") if x.strip()]
+            tags_raw = [x.strip() for x in str((qs.get("tags") or [""])[0] or "").split(",") if x.strip()]
+            limit_val = int((qs.get("limit") or ["40"])[0] or 40)
+            self._send_json(domain_service.search_workspace(q, types=types_raw or None, tags=tags_raw or None, limit=limit_val), cache_control="no-cache")
+            return True
+
+        if path == "/api/patterns":
+            self._send_cached_json(
+                "patterns",
+                domain_service.analyze_patterns,
+                force_refresh=force_refresh,
+            )
+            return True
+
+        if path == "/api/thoughts":
+            st_f = str((qs.get("status") or [""])[0] or "").strip() or None
+            kd_f = str((qs.get("kind") or [""])[0] or "").strip() or None
+            items = domain_service.list_thoughts(status=st_f, kind=kd_f)
+            self._send_json({"ok": True, "thoughts": items}, cache_control="no-cache")
+            return True
+
+        if path == "/api/links":
+            item_id = str((qs.get("itemId") or qs.get("opportunityId") or [""])[0] or "").strip() or None
+            items = domain_service.list_idea_links(item_id=item_id)
+            self._send_json({"ok": True, "links": items}, cache_control="no-cache")
+            return True
+
+        if path == "/api/research/queue":
+            st_f = str((qs.get("status") or [""])[0] or "").strip() or None
+            jt_f = str((qs.get("jobType") or qs.get("job_type") or [""])[0] or "").strip() or None
+            tr_f = str((qs.get("targetRunner") or qs.get("target_runner") or [""])[0] or "").strip() or None
+            opp_f = str((qs.get("opportunityId") or qs.get("opportunity_id") or [""])[0] or "").strip() or None
+            lim_f = int((qs.get("limit") or ["100"])[0] or 100)
+            inc_p = str((qs.get("includePrompt") or [""])[0]).lower() in ("1", "true", "yes")
+            jobs = db.list_research_jobs(
+                status=st_f,
+                job_type=jt_f,
+                target_runner=tr_f,
+                opportunity_id=opp_f,
+                limit=lim_f,
+                include_prompt=inc_p,
+            )
+            self._send_json(
+                {
+                    "ok": True,
+                    "jobs": jobs,
+                    "summary": db.get_research_queue_summary(),
+                    "unreadAlerts": db.list_unread_research_alerts(limit=50),
+                    "workers": db.list_worker_heartbeats(),
+                    "autopilotConfig": db.get_autopilot_config(),
+                    "geminiAppBatchPrompt": research_queue.build_gemini_app_batch_prompt(max_jobs=3),
+                    "bridgeDirName": "research_bridge",
+                    "outboxDirName": "research_bridge/outbox",
+                    "inboxDirName": "research_bridge/inbox",
+                },
+                cache_control="no-cache",
+            )
+            return True
+
+        if path.startswith("/api/research/queue/") and path.count("/") == 4:
+            jid = urllib.parse.unquote(path[len("/api/research/queue/") :]).strip("/")
+            job = db.get_research_job(jid, include_events=True, include_prompt=True)
+            if job is None:
+                self._send_json({"ok": False, "error": f"Research job '{jid}' not found."}, status=404)
+                return True
+            self._send_json({"ok": True, "job": job}, cache_control="no-cache")
+            return True
+
+        if path == "/api/research/autopilot":
+            self._send_json(
+                {
+                    "ok": True,
+                    "autopilotConfig": db.get_autopilot_config(),
+                    "summary": db.get_research_queue_summary(),
+                },
+                cache_control="no-cache",
+            )
+            return True
+
+        if path == "/api/research/workers":
+            agy_models = research_worker.list_agy_models(use_cache=True, timeout_sec=3)
+            ap_cfg = db.get_autopilot_config()
+            rec_model = research_worker.resolve_default_agy_model(
+                configured_model=str(ap_cfg.get("model") or ""),
+                available_models=agy_models,
+            )
+            self._send_json(
+                {
+                    "ok": True,
+                    "workers": db.list_worker_heartbeats(),
+                    "automation": setup_automation.get_automation_status(),
+                    "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
+                    "lastError": _LAST_WORKER_ERROR,
+                    "agyModels": agy_models,
+                    "recommendedAgyModel": rec_model,
+                },
+                cache_control="no-cache",
+            )
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/circuit/export"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit/export")]).strip("/")
+            try:
+                self._send_json(domain_service.export_circuit_pack(idea_id), cache_control="no-store")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/variance"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/variance")]).strip("/")
+            try:
+                self._send_json(domain_service.compute_circuit_variance(idea_id), cache_control="no-cache")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/circuit"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit")]).strip("/")
+            try:
+                self._send_json(domain_service.get_idea_circuit(idea_id), cache_control="no-cache")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/cash-cycle"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/cash-cycle")]).strip("/")
+            try:
+                raw_map = {k: vals[0] for k, vals in qs.items() if vals}
+                cc_overrides = _parse_cash_cycle_overrides(raw_map)
+                self._send_json(domain_service.get_idea_cash_cycle(idea_id, overrides=cc_overrides), cache_control="no-cache")
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            except (ValueError, TypeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/links"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
+            state = db.read_state_readonly()
+            cand = next((c for c in (state.get("candidates") or []) if c.get("id") == idea_id), None)
+            self._send_json({"ok": True, "ideaId": idea_id, "links": (cand.get("linkedEntities") or []) if cand else []})
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/notes"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/notes")]).strip("/")
+            notes = db.list_notes(idea_id)
+            self._send_json({"ok": True, "ideaId": idea_id, "notes": notes})
+            return True
+
+        return False
+
     def do_GET(self) -> None:
         path, qs = self._clean_path()
         force_refresh = str((qs.get("refresh") or [""])[0]).lower() in ("1", "true", "yes")
         try:
-            if path == "/api/health":
-                stats = db.get_stats()
-                self._send_json({
-                    "ok": True,
-                    "service": "aibo",
-                    "version": APP_VERSION,
-                    "pid": os.getpid(),
-                    "uptimeSec": round(time.monotonic() - _SERVER_START_MONO, 1),
-                    "workspaceId": WORKSPACE_ID,
-                    "appDir": str(APP_DIR),
-                    "dbPath": str(db.DB_PATH),
-                    "stats": stats,
-                    "cache": SERVER_CACHE.status(str(db.DB_PATH)),
-                })
-                return
-
-            if path == "/api/ready":
-                is_ready, payload = _check_readiness()
-                self._send_json(payload, status=200 if is_ready else 503)
-                return
-
-            if path == "/api/meta":
-                self._send_cached_json(
-                    "meta",
-                    lambda: {"ok": True, "meta": meta_loader.load_meta_bundle(), "workspaceId": WORKSPACE_ID},
-                    force_refresh=force_refresh,
-                    sig_getter=_meta_cache_sig,
-                )
-                return
-
-            if path == "/api/capabilities":
-                self._send_cached_json(
-                    "capabilities",
-                    lambda: {
-                        "ok": True,
-                        "capabilities": meta_loader.load_capabilities(),
-                        "stats": db.get_stats(),
-                        "workspaceId": WORKSPACE_ID,
-                    },
-                    force_refresh=force_refresh,
-                    sig_getter=_capabilities_cache_sig,
-                )
-                return
-
-            if path == "/api/docs":
-                self._send_json({"ok": True, "docs": _list_docs_catalog()}, cache_control="no-cache")
-                return
-
-            if path.startswith("/api/docs/") and path.count("/") == 3:
-                slug = urllib.parse.unquote(path[len("/api/docs/") :]).strip().lower()
-                item = _DOC_BY_SLUG.get(slug)
-                if not item:
-                    self._send_json({"ok": False, "error": f"Unknown documentation slug '{slug}'."}, status=404)
-                    return
-                doc_path = APP_DIR / item["path"]
-                if not doc_path.is_file():
-                    self._send_json({"ok": False, "error": f"Documentation file '{item['path']}' not found."}, status=404)
-                    return
-                st = doc_path.stat()
-                md_text = doc_path.read_text(encoding="utf-8")
-                self._send_json(
-                    {
-                        "ok": True,
-                        "doc": {
-                            "slug": item["slug"],
-                            "title": item["title"],
-                            "path": item["path"],
-                            "badge": item["badge"],
-                            "markdown": md_text,
-                            "sizeBytes": int(st.st_size),
-                            "updatedAt": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).isoformat(timespec="seconds"),
-                        },
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path == "/api/state":
-                self._send_cached_json(
-                    "state",
-                    lambda: {"ok": True, "exists": True, "state": db.get_full_state(), "workspaceId": WORKSPACE_ID},
-                    force_refresh=force_refresh,
-                )
-                return
-
-            if path == "/api/cache/status":
-                st_entry, _ = SERVER_CACHE.get_or_build(
-                    "state",
-                    lambda: {"ok": True, "exists": True, "state": db.get_full_state(), "workspaceId": WORKSPACE_ID},
-                    db_scope=str(db.DB_PATH),
-                    sig_getter=db.get_db_file_signature,
-                )
-                rs_entry, _ = SERVER_CACHE.get_or_build(
-                    "resources",
-                    lambda: (lambda items: {"ok": True, "resources": items, "count": len(items)})(db.list_resources()),
-                    db_scope=str(db.DB_PATH),
-                    sig_getter=db.get_db_file_signature,
-                )
-                cands = ((st_entry.data or {}).get("state") or {}).get("candidates") or []
-                self._send_json({
-                    "ok": True,
-                    "workspaceId": WORKSPACE_ID,
-                    "stateEtag": st_entry.etag,
-                    "resourcesEtag": rs_entry.etag,
-                    "ideasCount": len(cands),
-                    "cache": SERVER_CACHE.status(str(db.DB_PATH)),
-                })
-                return
-
-            if path == "/api/research-cursor":
-                cur_path = APP_DIR / "research" / "research_cursor.json"
-                if not cur_path.is_file():
-                    self._send_json({"ok": True, "exists": False, "cursor": None})
-                    return
-                cur_obj = json.loads(cur_path.read_text(encoding="utf-8"))
-                self._send_json({"ok": True, "exists": True, "cursor": cur_obj})
-                return
-
-            if path == "/api/clusters":
-                self._send_cached_json(
-                    "clusters",
-                    lambda: {"ok": True, **db.get_cluster_summary()},
-                    force_refresh=force_refresh,
-                )
-                return
-
-            if path == "/api/resources":
-                self._send_cached_json(
-                    "resources",
-                    lambda: (lambda items: {"ok": True, "resources": items, "count": len(items)})(db.list_resources()),
-                    force_refresh=force_refresh,
-                )
-                return
-
-            if path == "/api/resources/graph":
-                filters = {
-                    "domain": str((qs.get("domain") or [""])[0] or "").strip(),
-                    "roleGroup": str((qs.get("roleGroup") or [""])[0] or "").strip(),
-                    "ideaId": str((qs.get("ideaId") or [""])[0] or "").strip(),
-                    "q": str((qs.get("q") or [""])[0] or "").strip(),
-                }
-                include_rev = str((qs.get("includeReverseCircuits") or qs.get("include_reverse_circuits") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
-                if not any(filters.values()) and not include_rev:
-                    self._send_cached_json(
-                        "resources_graph",
-                        lambda: domain_service.get_resource_graph(None),
-                        force_refresh=force_refresh,
-                    )
-                else:
-                    graph = domain_service.get_resource_graph(filters if any(filters.values()) else None)
-                    if include_rev and "reverseCircuits" not in graph:
-                        synth = domain_service.synthesize_reverse_circuits(domain_filter=filters["domain"])
-                        graph["reverseCircuits"] = synth.get("blueprints") or []
-                    self._send_json(graph, cache_control="no-cache")
-                return
-
-            if path == "/api/resources/reverse-circuits":
-                try:
-                    limit_val = int((qs.get("limit") or ["10"])[0] or 10)
-                    include_bench = str((qs.get("includeBenchOnly") or qs.get("include_bench_only") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
-                    min_score_val = float((qs.get("minScore") or qs.get("min_score") or ["25.0"])[0] or 25.0)
-                    domain_val = str((qs.get("domain") or qs.get("domainFilter") or [""])[0] or "").strip()
-                    category_val = str((qs.get("category") or qs.get("categoryFilter") or [""])[0] or "").strip()
-                except (ValueError, TypeError) as exc:
-                    self._send_json({"ok": False, "error": f"Invalid reverse-circuits query parameter: {exc}"}, status=400)
-                    return
-                res = domain_service.synthesize_reverse_circuits(
-                    limit=limit_val,
-                    include_bench_only=include_bench,
-                    min_score=min_score_val,
-                    domain_filter=domain_val,
-                    category_filter=category_val,
-                )
-                self._send_json(res, cache_control="no-cache")
-                return
-
-            if path == "/api/resources/portfolio-leverage":
-                self._send_cached_json(
-                    "portfolio_leverage",
-                    domain_service.compute_portfolio_agency_leverage,
-                    force_refresh=force_refresh,
-                )
-                return
-
-            if path == "/api/portfolio/sequence-plan":
-                try:
-                    seq_opts = _parse_sequence_plan_options(qs)
-                    self._send_json(domain_service.plan_portfolio_sequence(options=seq_opts), cache_control="no-cache")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                except (ValueError, TypeError) as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path == "/api/circuits/templates":
-                self._send_json(domain_service.list_circuit_templates(), cache_control="no-cache")
-                return
-
-            if path.startswith("/api/resources/units/") and path.count("/") == 5:
-                parts_u = path[len("/api/resources/units/") :].split("/")
-                utype = urllib.parse.unquote(parts_u[0]).strip()
-                uid = urllib.parse.unquote(parts_u[1]).strip()
-                try:
-                    self._send_json(domain_service.get_unit_dossier(utype, uid), cache_control="no-cache")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                return
-
-            if path == "/api/equivalence-classes":
-                dk = str((qs.get("domainKind") or [""])[0] or "").strip() or None
-                items = db.list_equivalence_classes()
-                if dk:
-                    items = [x for x in items if x.get("domainKind") == dk]
-                self._send_json({"ok": True, "equivalenceClasses": items, "count": len(items)}, cache_control="no-cache")
-                return
-
-            if path == "/api/stage-assignments":
-                iid = str((qs.get("ideaId") or [""])[0] or "").strip() or None
-                atype = str((qs.get("assigneeType") or [""])[0] or "").strip() or None
-                aid = str((qs.get("assigneeId") or [""])[0] or "").strip() or None
-                items = db.list_stage_assignments(idea_id=iid, assignee_type=atype, assignee_id=aid)
-                self._send_json({"ok": True, "stageAssignments": items, "count": len(items)}, cache_control="no-cache")
-                return
-
-            if path == "/api/circuit-flows":
-                iid = str((qs.get("ideaId") or qs.get("idea_id") or [""])[0] or "").strip() or None
-                try:
-                    items = domain_service.list_circuit_flows(idea_id=iid)
-                    self._send_json({"ok": True, "circuitFlows": items, "count": len(items)}, cache_control="no-cache")
-                except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path == "/api/canvas-layout":
-                vk = str((qs.get("viewKey") or qs.get("view_key") or [""])[0] or "").strip() or None
-                self._send_json(domain_service.get_canvas_layouts(view_key=vk), cache_control="no-cache")
-                return
-
-            if path == "/api/entities":
-                role_filter = str((qs.get("role") or [""])[0] or "").strip()
-                items = db.list_entities(role=role_filter or None)
-                self._send_json({"ok": True, "entities": items, "count": len(items)})
-                return
-
-            if path == "/api/belief-updates":
-                limit = int((qs.get("limit") or ["100"])[0] or 100)
-                items = db.list_belief_updates(limit=limit)
-                self._send_json({"ok": True, "beliefUpdates": items, "count": len(items)})
-                return
-
-            if path == "/api/agent-runs":
-                limit = int((qs.get("limit") or ["50"])[0] or 50)
-                actor = str((qs.get("actor") or [""])[0] or "").strip() or None
-                action = str((qs.get("action") or [""])[0] or "").strip() or None
-                runs = db.list_agent_runs(limit=limit, actor=actor, action=action)
-                self._send_json({"ok": True, "agentRuns": runs, "count": len(runs)})
-                return
-
-            if path in ("/api/gaps", "/api/gaps/6d"):
-                count = int((qs.get("count") or ["40"])[0] or 40)
-                shards = int((qs.get("shards") or ["8"])[0] or 8)
-                bins = int((qs.get("bins") or ["5"])[0] or 5)
-                plan = gap_planner.compute_6d_gap_plan(count=count, shards=shards, bins=bins)
-                self._send_json(plan)
-                return
-
-            if path == "/api/gemma/status":
-                ollama_url = str((qs.get("ollamaUrl") or [local_hygiene.DEFAULT_OLLAMA_URL])[0])
-                embed_model = str((qs.get("embedModel") or [""])[0] or "").strip() or None
-                llm_model = str((qs.get("llmModel") or [""])[0] or "").strip() or None
-                memory_profile = str((qs.get("profile") or qs.get("memoryProfile") or ["auto"])[0] or "auto").strip()
-                st = local_hygiene.check_ollama_status(
-                    ollama_url=ollama_url,
-                    embed_model=embed_model,
-                    llm_model=llm_model,
-                    memory_profile=memory_profile,
-                )
-                self._send_json(st)
-                return
-
-            if path == "/api/hygiene/report":
-                if not HYGIENE_REPORT_PATH.is_file():
-                    self._send_json(
-                        {
-                            "ok": True,
-                            "available": False,
-                            "wedges": [],
-                            "wedgeChampions": [],
-                            "correlatedPairs": [],
-                            "nearDuplicates": [],
-                            "knockoutSuspects": [],
-                            "resourceCanonicalization": {"proposedFamilies": []},
-                        },
-                        cache_control="no-cache",
-                    )
-                    return
-                raw_txt = HYGIENE_REPORT_PATH.read_text(encoding="utf-8")
-                obj = json.loads(raw_txt)
-                if isinstance(obj, dict):
-                    obj.setdefault("ok", True)
-                    obj["available"] = True
-                self._send_json(obj, cache_control="no-cache")
-                return
-
-            if path == "/api/decision/state":
-                overrides = _parse_constraint_overrides(qs)
-                if overrides is None:
-                    self._send_cached_json(
-                        "decision_state",
-                        lambda: domain_service.get_decision_state(constraint_overrides=None),
-                        force_refresh=force_refresh,
-                    )
-                else:
-                    ds = domain_service.get_decision_state(constraint_overrides=overrides)
-                    self._send_json(ds, cache_control="no-cache")
-                return
-
-            if path.startswith("/api/decision/opportunities/") and path.endswith("/salvage"):
-                opp_id = urllib.parse.unquote(path[len("/api/decision/opportunities/") : -len("/salvage")]).strip("/")
-                try:
-                    self._send_json(domain_service.get_opportunity_salvage_manifest(opp_id), cache_control="no-cache")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path == "/api/events":
-                self._serve_sse_events()
-                return
-
-            if path == "/api/prompts/templates":
-                self._send_json({"ok": True, "templates": prompt_templates.list_templates()}, cache_control="no-cache")
-                return
-
-            if path == "/api/gemini/prompt":
-                opp_id = str((qs.get("opportunityId") or [""])[0] or "").strip()
-                if not opp_id:
-                    self._send_json({"ok": False, "error": "opportunityId query parameter is required."}, status=400)
-                    return
-                ev_id = str((qs.get("evidenceId") or [""])[0] or "").strip() or None
-                p_mode = str((qs.get("mode") or ["research_gap"])[0] or "research_gap").strip()
-                try:
-                    overrides = _parse_constraint_overrides(qs)
-                except (ValueError, TypeError) as exc:
-                    self._send_json({"ok": False, "error": f"Invalid constraint override parameter: {exc}"}, status=400)
-                    return
-                try:
-                    out = gemini_bridge.compile_research_prompt(
-                        opp_id,
-                        focus_evidence_id=ev_id,
-                        mode=p_mode,
-                        constraint_overrides=overrides,
-                    )
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                    return
-                self._send_json(out, cache_control="no-cache")
-                return
-
-            if path == "/api/search":
-                q = str((qs.get("q") or [""])[0] or "")
-                types_raw = [x.strip() for x in str((qs.get("types") or [""])[0] or "").split(",") if x.strip()]
-                tags_raw = [x.strip() for x in str((qs.get("tags") or [""])[0] or "").split(",") if x.strip()]
-                limit_val = int((qs.get("limit") or ["40"])[0] or 40)
-                self._send_json(domain_service.search_workspace(q, types=types_raw or None, tags=tags_raw or None, limit=limit_val), cache_control="no-cache")
-                return
-
-            if path == "/api/patterns":
-                self._send_cached_json(
-                    "patterns",
-                    domain_service.analyze_patterns,
-                    force_refresh=force_refresh,
-                )
-                return
-
-            if path == "/api/thoughts":
-                st_f = str((qs.get("status") or [""])[0] or "").strip() or None
-                kd_f = str((qs.get("kind") or [""])[0] or "").strip() or None
-                items = domain_service.list_thoughts(status=st_f, kind=kd_f)
-                self._send_json({"ok": True, "thoughts": items}, cache_control="no-cache")
-                return
-
-            if path == "/api/links":
-                item_id = str((qs.get("itemId") or qs.get("opportunityId") or [""])[0] or "").strip() or None
-                items = domain_service.list_idea_links(item_id=item_id)
-                self._send_json({"ok": True, "links": items}, cache_control="no-cache")
-                return
-
-            if path == "/api/research/queue":
-                st_f = str((qs.get("status") or [""])[0] or "").strip() or None
-                jt_f = str((qs.get("jobType") or qs.get("job_type") or [""])[0] or "").strip() or None
-                tr_f = str((qs.get("targetRunner") or qs.get("target_runner") or [""])[0] or "").strip() or None
-                opp_f = str((qs.get("opportunityId") or qs.get("opportunity_id") or [""])[0] or "").strip() or None
-                lim_f = int((qs.get("limit") or ["100"])[0] or 100)
-                inc_p = str((qs.get("includePrompt") or [""])[0]).lower() in ("1", "true", "yes")
-                jobs = db.list_research_jobs(
-                    status=st_f,
-                    job_type=jt_f,
-                    target_runner=tr_f,
-                    opportunity_id=opp_f,
-                    limit=lim_f,
-                    include_prompt=inc_p,
-                )
-                self._send_json(
-                    {
-                        "ok": True,
-                        "jobs": jobs,
-                        "summary": db.get_research_queue_summary(),
-                        "unreadAlerts": db.list_unread_research_alerts(limit=50),
-                        "workers": db.list_worker_heartbeats(),
-                        "autopilotConfig": db.get_autopilot_config(),
-                        "geminiAppBatchPrompt": research_queue.build_gemini_app_batch_prompt(max_jobs=3),
-                        "bridgeDirName": "research_bridge",
-                        "outboxDirName": "research_bridge/outbox",
-                        "inboxDirName": "research_bridge/inbox",
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path.startswith("/api/research/queue/") and path.count("/") == 4:
-                jid = urllib.parse.unquote(path[len("/api/research/queue/") :]).strip("/")
-                job = db.get_research_job(jid, include_events=True, include_prompt=True)
-                if job is None:
-                    self._send_json({"ok": False, "error": f"Research job '{jid}' not found."}, status=404)
-                    return
-                self._send_json({"ok": True, "job": job}, cache_control="no-cache")
-                return
-
-            if path == "/api/research/autopilot":
-                self._send_json(
-                    {
-                        "ok": True,
-                        "autopilotConfig": db.get_autopilot_config(),
-                        "summary": db.get_research_queue_summary(),
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path == "/api/research/workers":
-                agy_models = research_worker.list_agy_models(use_cache=True, timeout_sec=3)
-                ap_cfg = db.get_autopilot_config()
-                rec_model = research_worker.resolve_default_agy_model(
-                    configured_model=str(ap_cfg.get("model") or ""),
-                    available_models=agy_models,
-                )
-                self._send_json(
-                    {
-                        "ok": True,
-                        "workers": db.list_worker_heartbeats(),
-                        "automation": setup_automation.get_automation_status(),
-                        "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
-                        "lastError": _LAST_WORKER_ERROR,
-                        "agyModels": agy_models,
-                        "recommendedAgyModel": rec_model,
-                    },
-                    cache_control="no-cache",
-                )
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/circuit/export"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit/export")]).strip("/")
-                try:
-                    self._send_json(domain_service.export_circuit_pack(idea_id), cache_control="no-store")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/variance"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/variance")]).strip("/")
-                try:
-                    self._send_json(domain_service.compute_circuit_variance(idea_id), cache_control="no-cache")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/circuit"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit")]).strip("/")
-                try:
-                    self._send_json(domain_service.get_idea_circuit(idea_id), cache_control="no-cache")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                except ValueError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/cash-cycle"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/cash-cycle")]).strip("/")
-                try:
-                    raw_map = {k: vals[0] for k, vals in qs.items() if vals}
-                    cc_overrides = _parse_cash_cycle_overrides(raw_map)
-                    self._send_json(domain_service.get_idea_cash_cycle(idea_id, overrides=cc_overrides), cache_control="no-cache")
-                except KeyError as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=404)
-                except (ValueError, TypeError) as exc:
-                    self._send_json({"ok": False, "error": str(exc)}, status=400)
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/links"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
-                state = db.read_state_readonly()
-                cand = next((c for c in (state.get("candidates") or []) if c.get("id") == idea_id), None)
-                self._send_json({"ok": True, "ideaId": idea_id, "links": (cand.get("linkedEntities") or []) if cand else []})
-                return
-
-            if path.startswith("/api/ideas/") and path.endswith("/notes"):
-                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/notes")]).strip("/")
-                notes = db.list_notes(idea_id)
-                self._send_json({"ok": True, "ideaId": idea_id, "notes": notes})
+            if (
+                self._handle_get_system_and_state(path, qs, force_refresh)
+                or self._handle_get_resources_and_circuits(path, qs, force_refresh)
+                or self._handle_get_ideas_and_research(path, qs, force_refresh)
+            ):
                 return
 
             if path.startswith("/api/"):

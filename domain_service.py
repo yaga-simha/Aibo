@@ -4851,7 +4851,7 @@ def simulate_node_shock(payload: dict[str, Any]) -> dict[str, Any]:
         if not any(str(c.get("id") or "") == node_id for c in ctx["candidates"]):
             raise KeyError(f"Idea '{node_id}' not found.")
 
-    return meta_loader.simulate_node_shock(  # type: ignore[attr-defined]
+    return meta_loader.simulate_node_shock(
         node_type,
         node_id,
         shock_type=shock_type,
@@ -4925,7 +4925,7 @@ def plan_portfolio_sequence(options: dict[str, Any] | None = None) -> dict[str, 
     if options is not None and not isinstance(options, dict):
         raise ValueError("Sequence plan options must be a JSON object.")
     ctx = _build_circuit_context()
-    return meta_loader.compute_portfolio_sequence_plan(  # type: ignore[attr-defined]
+    return meta_loader.compute_portfolio_sequence_plan(
         ctx,
         options=options,
         meta=ctx["meta"],
@@ -5208,24 +5208,44 @@ def instantiate_circuit_template(
     while opp_id in existing_idea_ids:
         opp_id = f"opp-tpl-{slug}-{uuid.uuid4().hex[:6]}"
 
-    defaults = tpl.get("defaults") if isinstance(tpl.get("defaults"), dict) else {}
+    raw_defaults = tpl.get("defaults")
+    defaults: dict[str, Any] = raw_defaults if isinstance(raw_defaults, dict) else {}
     title = str(custom_title or ovr.get("title") or ovr.get("name") or tpl.get("title") or tid).strip()
     raw_track = str(ovr.get("track") or tpl.get("track") or "SaaS & Workflow").strip()
     track = raw_track if (not valid_tracks or raw_track in valid_tracks) else str(tpl.get("track") or "SaaS & Workflow")
     buyer = str(ovr.get("buyer") or ovr.get("targetBuyer") or ovr.get("target_buyer") or defaults.get("buyer") or _default_buyer_for_track(track)).strip()
     what_it_is = str(ovr.get("whatItIs") or ovr.get("problemStatement") or ovr.get("problem_statement") or defaults.get("whatItIs") or tpl.get("description") or "").strip()
 
-    ovr_econ = ovr.get("econ") if isinstance(ovr.get("econ"), dict) else {}
-    sell_price = max(1.0, float(ovr_econ.get("sellPrice") if "sellPrice" in ovr_econ else (ovr.get("sellPrice") if "sellPrice" in ovr else defaults.get("sellPrice", 500))))
-    target_bom = max(0.0, float(ovr_econ.get("landedBom") if "landedBom" in ovr_econ else (ovr.get("landedBom") if "landedBom" in ovr else defaults.get("landedBom", 50))))
-    target_capex = max(0.0, float(ovr_econ.get("capex") if "capex" in ovr_econ else (ovr.get("capex") if "capex" in ovr else defaults.get("capex", 1200))))
-    target_units = max(1.0, float(ovr_econ.get("targetMonthlyUnits") if "targetMonthlyUnits" in ovr_econ else (ovr.get("targetMonthlyUnits") if "targetMonthlyUnits" in ovr else defaults.get("targetMonthlyUnits", 10))))
-    init_inv = max(0.0, float(ovr_econ.get("initialInventory") if "initialInventory" in ovr_econ else (ovr.get("initialInventory") if "initialInventory" in ovr else 0.0)))
-    req_hours = max(0.0, float(ovr.get("requiredWeeklyHours") if "requiredWeeklyHours" in ovr else (ovr.get("required_weekly_hours") if "required_weekly_hours" in ovr else defaults.get("requiredWeeklyHours", 12))))
-    payback_days = max(1, round(float(ovr.get("paybackDays") if "paybackDays" in ovr else (ovr.get("payback_days") if "payback_days" in ovr else defaults.get("paybackDays", 30)))))
+    raw_ovr_econ = ovr.get("econ")
+    ovr_econ: dict[str, Any] = raw_ovr_econ if isinstance(raw_ovr_econ, dict) else {}
 
-    ent_map = ovr.get("entityMap") if isinstance(ovr.get("entityMap"), dict) else {}
-    res_map = ovr.get("resourceMap") if isinstance(ovr.get("resourceMap"), dict) else {}
+    def _pick_num(keys: tuple[str, ...], fallback: float) -> float:
+        for k in keys:
+            v = ovr_econ.get(k)
+            if v is not None:
+                return float(v)
+        for k in keys:
+            v = ovr.get(k)
+            if v is not None:
+                return float(v)
+        for k in keys:
+            v = defaults.get(k)
+            if v is not None:
+                return float(v)
+        return float(fallback)
+
+    sell_price = max(1.0, _pick_num(("sellPrice",), 500.0))
+    target_bom = max(0.0, _pick_num(("landedBom",), 50.0))
+    target_capex = max(0.0, _pick_num(("capex",), 1200.0))
+    target_units = max(1.0, _pick_num(("targetMonthlyUnits",), 10.0))
+    init_inv = max(0.0, _pick_num(("initialInventory",), 0.0))
+    req_hours = max(0.0, _pick_num(("requiredWeeklyHours", "required_weekly_hours"), 12.0))
+    payback_days = max(1, round(_pick_num(("paybackDays", "payback_days"), 30.0)))
+
+    raw_ent_map = ovr.get("entityMap")
+    ent_map: dict[str, Any] = raw_ent_map if isinstance(raw_ent_map, dict) else {}
+    raw_res_map = ovr.get("resourceMap")
+    res_map: dict[str, Any] = raw_res_map if isinstance(raw_res_map, dict) else {}
 
     created_entities: list[dict[str, Any]] = []
     created_resources: list[dict[str, Any]] = []
@@ -5629,7 +5649,8 @@ def export_circuit_pack(idea_id: str) -> dict[str, Any]:
         for lk in c.get("linkedEntities") or []:
             if isinstance(lk, dict) and lk.get("entityId"):
                 ent_ids.add(str(lk["entityId"]).strip())
-        c_res = c.get("resources") if isinstance(c.get("resources"), dict) else {}
+        raw_c_res = c.get("resources")
+        c_res: dict[str, Any] = raw_c_res if isinstance(raw_c_res, dict) else {}
         for grp in ("capexItems", "bomItems", "workingCapitalItems"):
             for it in c_res.get(grp) or []:
                 if isinstance(it, dict) and it.get("resourceId"):

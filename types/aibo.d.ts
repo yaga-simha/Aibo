@@ -247,15 +247,25 @@ interface UiContext {
   fetchSalvageManifest?: (ideaId: string) => Promise<Record<string, any>>;
   onRestoreOpportunity?: (ideaId: string, targetStatus?: string) => Promise<Record<string, any>>;
   wireCircuitFlow?: (payload: Record<string, any>) => Promise<Record<string, any>>;
-  simulateNodeShock?: (payload: Record<string, any>) => Promise<NodeShockSimulation>;
-  applyShockFailover?: (payload: Record<string, any>) => Promise<Record<string, any>>;
+  simulateNodeShock?: {
+    (payload: Record<string, any>): Promise<NodeShockSimulation>;
+    (nodeType: string, nodeId: string, shockType?: string, magnitude?: number, autoFailover?: boolean): Promise<NodeShockSimulation>;
+  };
+  applyShockFailover?: {
+    (payload: Record<string, any>): Promise<Record<string, any>>;
+    (nodeType: string, nodeId: string, shockType?: string, magnitude?: number, assignmentIds?: string[]): Promise<Record<string, any>>;
+  };
   planPortfolioSequence?: (options?: Record<string, any>) => Promise<PortfolioSequencePlan>;
   recordStageActuals?: (assignmentId: string, payload: Record<string, any>) => Promise<Record<string, any>>;
-  getIdeaVariance?: (ideaId: string) => Promise<CircuitVarianceReport>;
-  listCircuitTemplates?: () => Promise<{ ok: boolean; templates: CircuitTemplate[]; count: number }>;
-  instantiateCircuitTemplate?: (payload: Record<string, any>) => Promise<Record<string, any>>;
-  exportCircuitPack?: (ideaId: string) => Promise<CircuitPack>;
-  importCircuitPack?: (payload: Record<string, any>) => Promise<Record<string, any>>;
+  getIdeaVariance?: (ideaId: string) => Promise<CircuitVarianceReport | null>;
+  listCircuitTemplates?: () => Promise<{ ok: boolean; templates: CircuitTemplate[]; count: number } | CircuitTemplate[]>;
+  instantiateCircuitTemplate?: (
+    templateIdOrPayload: string | { templateId: string; customTitle?: string; overrides?: Record<string, any>; [key: string]: any },
+    customTitle?: string,
+    overrides?: Record<string, any>
+  ) => Promise<Record<string, any>>;
+  exportCircuitPack?: (ideaId: string, opts?: { download?: boolean; [key: string]: any }) => Promise<CircuitPack | null>;
+  importCircuitPack?: (payload: Record<string, any>, dryRun?: boolean, conflictPolicy?: string) => Promise<Record<string, any>>;
   engine?: VentureEngine | Record<string, any>;
   escapeHtml?: (val: any) => string;
   fmtMoney?: (val: any) => string;

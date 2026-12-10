@@ -1,6 +1,6 @@
-# Agent & API Technical Reference — Aibo v2
+# Agent & API Technical Reference — Aibo v4
 
-> Authoritative backend, REST API, SQLite schema, MCP toolset, and algorithmic contract for **Aibo (Partner #1)**. For the complete 15-chapter universal reference manual, see [../WIKI.md](../WIKI.md). For scenario walkthroughs, see [USE_CASES_AND_RECIPES.md](USE_CASES_AND_RECIPES.md). For system motivation and overview, see [../SPEC.md](../SPEC.md).
+> Authoritative backend, REST API, SQLite schema, MCP toolset, and algorithmic contract for **Aibo (Partner #1)**. For the complete 16-chapter universal reference manual, see [../WIKI.md](../WIKI.md). For scenario walkthroughs, see [USE_CASES_AND_RECIPES.md](USE_CASES_AND_RECIPES.md). For system motivation and overview, see [../SPEC.md](../SPEC.md).
 
 ---
 
@@ -15,7 +15,7 @@
 | **Gemini Research Bridge** | `gemini_bridge.py` | Prompt compilation (Gap, Spark Synthesis, Portfolio Patterns), fenced JSON extraction, v1.0–v1.5 schema validation, contradiction detection, preview diffing, and atomic commit. |
 | **Local Offline Gemma** | `scripts/local_hygiene.py`, `scripts/gemma_correlate.py` | RAM-aware Ollama host integration (`compact_16gb`, `balanced_24gb`, `full_32gb_plus`), semantic embeddings, Buyer-Problem Wedge clustering, near-duplicate & synergy detection, and resource canonicalization. |
 | **HTTP Server** | `server.py` (`http://127.0.0.1:8790`) | Zero-dependency stdlib `ThreadingHTTPServer` serving static console UI, JSON REST endpoints, SSE `/api/events`, background `research_bridge/inbox/` watcher, and Streamable HTTP `POST /mcp`. |
-| **MCP Server** | `scripts/aibo_mcp.py` | **29-tool** dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) using live HTTP API with transparent SQLite fallback. |
+| **MCP Server** | `scripts/aibo_mcp.py` | **32-tool** dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) using live HTTP API with transparent SQLite fallback. |
 | **Research Queue & Worker** | `research_queue.py`, `scripts/research_worker.py`, `scripts/setup_automation.py` | Dual-lane SQLite queue (`gemini_app` outbox/inbox + `antigravity` MCP), lease fencing, Auto-Pilot planner (Rules 1–4 including `autoEnqueueCircuitDefects`), headless `agy -p` runner, and automation installer. |
 | **Zero-Build Browser UI** | `index.html`, `style.css`, `styles/*.css` (12 `@layer` files), `icons.js` (59-icon UMD SVG kit), `circuit_graph.js`, `assets/vendor/` (`cytoscape.min.js`, `dagre.min.js`, `cytoscape-dagre.js`), `app.js`, `decision_ui.js`, `knowledge_ui.js`, `queue_ui.js`, `wiki_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js`, `spline.js` | Modern-only browser workbench (zero legacy fallbacks, native `light-dark()`, `color-mix(in oklab, ...)`, `document.startViewTransition()`, `@starting-style` dialogs, `>= 11px` `--text-2xs` floor, 4-mode Cytoscape.js interactive circuit canvas, Reverse-Circuit Blueprints, CCC Day 0..90 What-If Simulator, Portfolio Leverage & Dual-Sided Bridges, Graveyard Salvage & Restore, Auto-Pilot Rule 4 controls, and live `#/wiki` reader). |
 
@@ -143,7 +143,7 @@ Pass optional header `X-Aibo-Actor: <founder|gemini|antigravity|local_gemma>` (o
 
 ---
 
-## 4. MCP Server (`scripts/aibo_mcp.py` — 29 Tools)
+## 4. MCP Server (`scripts/aibo_mcp.py` — 32 Tools)
 
 Run headless via stdio JSON-RPC (`2024-11-05` / `2025-03-26`) or Streamable HTTP `POST /mcp`:
 ```bash
@@ -242,7 +242,7 @@ python3 scripts/aibo_mcp.py --self-test
 
 ---
 
-## 7. Resources, Ecosystem Graph & Composable Revenue Circuits (Schema v1.4–v1.5 · 29 MCP Tools)
+## 7. Resources, Ecosystem Graph & Composable Revenue Circuits (Schema v1.4–v1.5 · 32 MCP Tools)
 
 ### SQLite Tables (Including 7 Additive Phase 3 Columns)
 - `equivalence_classes` & `equivalence_members` — Interchangeable swap pools across providers, procurers, supply chain managers, financial facilities, physical/digital assets, and **composed sub-ideas** (`member_type='idea'`).
@@ -270,7 +270,7 @@ python3 scripts/aibo_mcp.py --self-test
 - `POST /api/decision/opportunities/<id>/recycle`, `GET /api/decision/opportunities/<id>/salvage`, `POST /api/decision/opportunities/<id>/restore` — Idempotent Graveyard salvage, manifest inspection, and lossless restore.
 - `GET /api/canvas-layout` & `PUT /api/canvas-layout` — Persist or reset (`reset: true`) pinned node positions per canvas view.
 
-### Resource, Circuit & Compounding MCP Tools (20 → 29)
+### Resource, Circuit & Compounding MCP Tools (20 → 32)
 - `aibo_query_resources_and_entities` — Query unified resource graph, dossiers, correlations, and 6-category clusters.
 - `aibo_upsert_resource_or_entity` — Upsert `entity`, `resource`, `capability`, `equivalence_class`, or `stage_assignment`.
 - `aibo_swap_or_reuse_resource` — Execute `action="reuse"` or atomic `action="swap"` (`single` | `idea` | `workspace`).
@@ -294,18 +294,18 @@ Additive nullable columns preserved across migrations:
 - `actual_verified_at TEXT` (`actualVerifiedAt`) — ISO-8601 verification timestamp.
 
 ### Phase 4 REST Endpoints (`server.py`)
-- `POST /api/resources/shock-simulate` — Run `simulate_node_shock()` (`nodeId`, `nodeType`, `shockMode`: `offline` | `cost_spike` | `lead_delay`, `shockMagnitude`) and return blast radius, affected circuits, mitigated hops, and ranked failover swaps.
-- `POST /api/resources/shock-apply-failover` — Swap an impacted `stageAssignmentId` to `newAssigneeId` (`newAssigneeType`, optional `note`) and refresh the graph.
-- `GET /api/portfolio/sequence-plan` & `POST /api/portfolio/sequence-plan` — Run `plan_portfolio_sequence()` across `horizonMonths` (6/12/18), `maxConcurrent` (1/2/3), `reinvestCash`, `prioritizeIds`, `excludeIds`.
+- `POST /api/resources/shock-simulate` — Run `simulate_node_shock()` (`nodeType`, `nodeId`, `shockType`: `offline` | `cost_spike` | `latency_shock`, `magnitude`, `autoFailover`) and return blast radius, affected ideas, affected slots, and ranked `failoverPlan`.
+- `POST /api/resources/shock-apply-failover` — Atomically execute Swap Pool failovers from `simulate_node_shock()` (`nodeType`, `nodeId`, `shockType`, `magnitude`, optional `assignmentIds` filter) and refresh the dependency graph.
+- `GET /api/portfolio/sequence-plan` & `POST /api/portfolio/sequence-plan` — Run `plan_portfolio_sequence()` (`meta_loader.compute_portfolio_sequence_plan` / `Engine.computePortfolioSequencePlan`) across `horizonMonths` (1–36, default 12), `maxConcurrentIdeas` (1–10, default 2), `reinvestSurplus` (default `true`), and optional `includeIdeaIds`.
 - `POST /api/stage-assignments/<id>/actuals` — Record verified `actualUnitCost`, `actualLeadDays`, `actualSourceNote`, `actualVerifiedAt` and return updated stage + `compute_circuit_variance()` summary.
 - `GET /api/ideas/<id>/variance` — Compute live modeled-vs.-actual calibration % and cost/lead drift for an idea circuit.
 - `GET /api/circuits/templates` — List reusable templates from `meta/circuit_templates.json`.
-- `POST /api/circuits/from-template` — Instantiate a parameterized template into a live opportunity + pre-wired stage assignments & flows.
-- `GET /api/ideas/<id>/circuit/export` — Export an idea's opportunity, stage assignments, circuit flows, and linked entities/resources as a portable `circuit_pack_v1` bundle.
-- `POST /api/circuits/import` — Import and validate a `circuit_pack_v1` JSON payload into SQLite.
+- `POST /api/circuits/from-template` — Instantiate a parameterized template (`templateId`, optional `customTitle`, optional `overrides`) into a live opportunity + pre-wired stage assignments, swap pools, and flows.
+- `GET /api/ideas/<id>/circuit/export` — Export an idea's recursive sub-ideas, stage assignments, circuit flows, equivalence pools, entities, and resources as a portable `circuit_pack_1.0` bundle.
+- `POST /api/circuits/import` — Import and validate a `circuit_pack_1.0` JSON payload into SQLite (supports `dryRun` and `conflictPolicy`).
 
 ### Phase 4 MCP Tools (Total: 32 Tools)
-29 existing tools plus 3 Phase 4 tools:
-- `aibo_simulate_node_shock` — Simulate node offline/cost-spike/lead-delay shock and inspect blast radius & failover candidates.
-- `aibo_plan_portfolio_sequence` — Compute capital- and resource-constrained portfolio launch wave sequence.
-- `aibo_log_circuit_actuals_and_variance` — Record verified stage actuals and/or inspect modeled-vs.-actual circuit calibration variance.
+32 MCP tools total (adding 3 Phase 4 tools on top of the 29 existing tools):
+- `aibo_simulate_node_shock` — (`node_type`, `node_id`, `shock_type?`: `offline | cost_spike | latency_shock`, `magnitude?`, `auto_failover?`, `job_id?`) Simulate node shock and inspect blast radius & failover candidates.
+- `aibo_plan_portfolio_sequence` — (`horizon_months?`, `max_concurrent_ideas?`, `reinvest_surplus?`, `include_idea_ids?`, `job_id?`) Compute capital- and resource-constrained portfolio launch wave sequence.
+- `aibo_log_circuit_actuals_and_variance` — (`assignment_id?`, `idea_id?`, `actual_unit_cost?`, `actual_lead_days?`, `actual_source_note?`, `actor?`, `job_id?`) Record verified stage actuals and/or inspect modeled-vs.-actual circuit calibration variance.

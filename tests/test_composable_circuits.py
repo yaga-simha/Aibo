@@ -626,13 +626,13 @@ class ComposableCircuitsTests(unittest.TestCase):
             httpd.server_close()
 
     def test_07_mcp_three_new_tools_http_and_offline(self) -> None:
-        """Phase 2 & Phase 3 MCP tools (29 total) via HTTP /mcp & offline SQLite."""
+        """Phase 2, Phase 3 & Phase 4 MCP tools (32 total) via HTTP /mcp & offline SQLite."""
         # 1. Offline mode (use_http=False)
         bridge = aibo_mcp.VentureOSBridge(use_http=False)
         tools_list = aibo_mcp.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, bridge)
         assert tools_list is not None
         tool_names = {t["name"] for t in tools_list["result"]["tools"]}
-        self.assertEqual(len(tool_names), 29)
+        self.assertEqual(len(tool_names), 32)
         for tname in (
             "aibo_get_idea_circuit",
             "aibo_wire_circuit_flow",
@@ -640,6 +640,9 @@ class ComposableCircuitsTests(unittest.TestCase):
             "aibo_synthesize_reverse_circuits",
             "aibo_simulate_cash_cycle",
             "aibo_get_portfolio_leverage_and_salvage",
+            "aibo_simulate_node_shock",
+            "aibo_plan_portfolio_sequence",
+            "aibo_log_circuit_actuals_and_variance",
         ):
             self.assertIn(tname, tool_names)
 

@@ -1161,6 +1161,177 @@ print(json.dumps({
   const jsCccWithFin = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxWithFin));
   assert.deepEqual(jsCccWithFin, p3.cccWithFin, "CCC linked financial entity credit+APR parity (maxDiff: 0)");
 
+  // Phase 4 Parity: Node Shock Simulator (P1) & Portfolio Launch Sequencer (P2)
+  const phase4Py = `
+import json, sys
+sys.path.insert(0, ".")
+import meta_loader
+
+meta = meta_loader.load_meta_bundle()
+profile = meta_loader.get_default_profile(meta)
+sample_seed = json.loads(open("data/sample_decision_seed.json", "r", encoding="utf-8").read())
+sample_ctx = {
+    "candidates": sample_seed.get("candidates", []),
+    "entities": sample_seed.get("entities", []),
+    "resources": sample_seed.get("resources", []),
+    "equivalenceClasses": sample_seed.get("equivalenceClasses", []),
+    "stageAssignments": sample_seed.get("stageAssignments", []),
+    "circuitFlows": sample_seed.get("circuitFlows", []),
+    "evidenceLedger": sample_seed.get("evidenceLedger", []),
+    "validationBets": sample_seed.get("validationBets", []),
+    "buyers": sample_seed.get("buyers", []),
+    "experiments": sample_seed.get("experiments", []),
+    "selfGraph": sample_seed.get("selfGraph") or meta_loader.get_default_self_graph(meta),
+    "profile": sample_seed.get("profile") or profile,
+    "meta": meta,
+}
+
+# Contrived 5-level diamond DAG + 0-cost node + resource latency + swap pool
+p4_ents = [
+    {"id": "p4-ent-root", "name": "Root Precision CNC", "role": "Vendor", "leadTimeDays": 6, "minUnitPrice": 40},
+    {"id": "p4-ent-bak", "name": "Backup Rapid CNC", "role": "Vendor", "leadTimeDays": 4, "minUnitPrice": 45},
+    {"id": "p4-ent-zero", "name": "Zero Cost Host", "role": "Service Provider", "leadTimeDays": 2, "minUnitPrice": 0},
+    {"id": "p4-ent-buy", "name": "OEM Buyer", "role": "Buyer", "leadTimeDays": 1, "minUnitPrice": 0},
+]
+p4_ress = [
+    {"id": "p4-res-ic", "name": "Telemetry IC", "category": "component", "resourceDomain": "physical", "unitCost": 15},
+    {"id": "p4-res-bench", "name": "Shared Fixture Bench", "normalizedKey": "equipment::shared_fixture_bench", "category": "equipment", "resourceDomain": "physical", "unitCost": 2000},
+]
+p4_eqs = [
+    {"id": "p4-eq-cnc", "name": "CNC Pool", "domainKind": "provider", "members": [{"memberType": "entity", "memberId": "p4-ent-root", "rankOrder": 1}, {"memberType": "entity", "memberId": "p4-ent-bak", "rankOrder": 2}]},
+]
+def _p4_idea(iid, sell=500, bom=20, capex=300, units=10, hrs=4):
+    return {"id": iid, "name": f"Idea {iid}", "track": "SaaS & Workflow", "oppStatus": "validating", "timeToCash": "10 days", "requiredWeeklyHours": hrs, "econ": {"sellPrice": sell, "landedBom": bom, "scrapPct": 0, "capex": capex, "targetMonthlyUnits": units}}
+
+p4_cands = [
+    {**_p4_idea("p4-l5", sell=250, capex=400), "outputUnitCost": 45},
+    _p4_idea("p4-l4a", sell=400),
+    _p4_idea("p4-l4b", sell=420),
+    _p4_idea("p4-l3", sell=650),
+    _p4_idea("p4-l2", sell=850),
+    _p4_idea("p4-l1a", sell=1100),
+    _p4_idea("p4-l1b", sell=1200),
+    _p4_idea("p4-l1c", sell=1050),
+    _p4_idea("p4-l1d", sell=1150),
+    _p4_idea("p4-l1e", sell=1250),
+    {**_p4_idea("p4-killed", sell=9000), "oppStatus": "killed", "killReason": "Archived"},
+]
+p4_sas = [
+    {"id": "p4-sa-l5-1", "ideaId": "p4-l5", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root", "equivalenceClassId": "p4-eq-cnc", "sequenceStep": 1},
+    {"id": "p4-sa-l5-2", "ideaId": "p4-l5", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l4a-1", "ideaId": "p4-l4a", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l5", "sequenceStep": 1},
+    {"id": "p4-sa-l4a-2", "ideaId": "p4-l4a", "stage": "sourcing", "assigneeType": "resource", "assigneeId": "p4-res-ic", "sequenceStep": 2},
+    {"id": "p4-sa-l4a-3", "ideaId": "p4-l4a", "stage": "support", "assigneeType": "entity", "assigneeId": "p4-ent-zero", "sequenceStep": 3},
+    {"id": "p4-sa-l4a-4", "ideaId": "p4-l4a", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 4},
+    {"id": "p4-sa-l4b-1", "ideaId": "p4-l4b", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l5", "sequenceStep": 1},
+    {"id": "p4-sa-l4b-2", "ideaId": "p4-l4b", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l3-1", "ideaId": "p4-l3", "stage": "sourcing", "assigneeType": "idea", "assigneeId": "p4-l4a", "sequenceStep": 1},
+    {"id": "p4-sa-l3-2", "ideaId": "p4-l3", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l4b", "sequenceStep": 2},
+    {"id": "p4-sa-l3-3", "ideaId": "p4-l3", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 3},
+    {"id": "p4-sa-l2-1", "ideaId": "p4-l2", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l3", "sequenceStep": 1},
+    {"id": "p4-sa-l2-2", "ideaId": "p4-l2", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l1a-1", "ideaId": "p4-l1a", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l2", "sequenceStep": 1},
+    {"id": "p4-sa-l1a-2", "ideaId": "p4-l1a", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l1b-1", "ideaId": "p4-l1b", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l2", "sequenceStep": 1},
+    {"id": "p4-sa-l1b-2", "ideaId": "p4-l1b", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l1c-1", "ideaId": "p4-l1c", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l2", "sequenceStep": 1},
+    {"id": "p4-sa-l1c-2", "ideaId": "p4-l1c", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l1d-1", "ideaId": "p4-l1d", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l2", "sequenceStep": 1},
+    {"id": "p4-sa-l1d-2", "ideaId": "p4-l1d", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+    {"id": "p4-sa-l1e-1", "ideaId": "p4-l1e", "stage": "build", "assigneeType": "idea", "assigneeId": "p4-l2", "sequenceStep": 1},
+    {"id": "p4-sa-l1e-2", "ideaId": "p4-l1e", "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy", "sequenceStep": 2},
+]
+p4_dag_ctx = {
+    "candidates": p4_cands, "entities": p4_ents, "resources": p4_ress,
+    "equivalenceClasses": p4_eqs, "stageAssignments": p4_sas, "circuitFlows": [],
+    "selfGraph": {"capitalCeiling": 25000, "weeklyHoursAvailable": 30, "paybackHorizonDays": 60},
+    "profile": profile, "meta": meta,
+}
+
+# 20-idea sequencer stress context
+seq_cands = []
+seq_sas = []
+for i in range(1, 21):
+    iid = f"sq-{i:02d}"
+    if i == 1:
+        seq_cands.append({**_p4_idea(iid, sell=350, capex=2500, hrs=4), "resources": {"capexItems": [{"resourceId": "p4-res-bench", "normalizedKey": "equipment::shared_fixture_bench", "name": "Shared Fixture Bench", "category": "equipment", "qty": 1, "unitCost": 2000, "lineTotal": 2000}, {"name": "Bench Addon", "category": "equipment", "qty": 1, "unitCost": 500, "lineTotal": 500}], "bomItems": [], "workingCapitalItems": []}})
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root"}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+    elif i == 2:
+        seq_cands.append(_p4_idea(iid, sell=400, capex=2400, hrs=4))
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root"}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+    elif i == 3:
+        seq_cands.append({**_p4_idea(iid, sell=600, capex=3500, hrs=3), "resources": {"capexItems": [{"resourceId": "p4-res-bench", "normalizedKey": "equipment::shared_fixture_bench", "name": "Shared Fixture Bench", "category": "equipment", "qty": 1, "unitCost": 2000, "lineTotal": 2000}, {"name": "Parent Tool", "category": "equipment", "qty": 1, "unitCost": 1500, "lineTotal": 1500}], "bomItems": [], "workingCapitalItems": []}})
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "build", "assigneeType": "idea", "assigneeId": "sq-01"}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+    elif i == 15:
+        seq_cands.append(_p4_idea(iid, sell=1500, capex=500000, hrs=1))
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root"}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+    elif i in (16, 17):
+        seq_cands.append(_p4_idea(iid, sell=900, capex=400, hrs=17))
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root"}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+    elif i == 18:
+        seq_cands.append(_p4_idea(iid, sell=500, capex=400, hrs=4))
+        seq_sas.append({"id": f"sa-{iid}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root"})
+    elif i in (19, 20):
+        seq_cands.append(_p4_idea(iid, sell=500, capex=400, hrs=3))
+        other = "sq-20" if i == 19 else "sq-19"
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "build", "assigneeType": "idea", "assigneeId": other}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+    else:
+        seq_cands.append(_p4_idea(iid, sell=350 + i * 15, capex=3200 + i * 350, hrs=5 + (i % 4)))
+        seq_sas.extend([{"id": f"sa-{iid}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "p4-ent-root"}, {"id": f"sa-{iid}-2", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": "p4-ent-buy"}])
+
+seq_ctx = {
+    "candidates": seq_cands, "entities": p4_ents, "resources": p4_ress,
+    "equivalenceClasses": [], "stageAssignments": seq_sas, "circuitFlows": [],
+    "selfGraph": {"capitalCeiling": 5000, "weeklyHoursAvailable": 15, "paybackHorizonDays": 60},
+    "profile": profile, "meta": meta,
+}
+
+print(json.dumps({
+    "sampleCtx": sample_ctx,
+    "p4DagCtx": p4_dag_ctx,
+    "seqCtx": seq_ctx,
+    "sampleShockCncFailover": meta_loader.simulate_node_shock("entity", "ent-cnc-precision", "offline", 0, True, sample_ctx),
+    "sampleShockCncUnmit": meta_loader.simulate_node_shock("entity", "ent-cnc-precision", "offline", 0, False, sample_ctx),
+    "sampleShockCostSpike": meta_loader.simulate_node_shock("entity", "ent-partner-cpa", "cost_spike", 40, False, sample_ctx),
+    "dagShockOffUnmit": meta_loader.simulate_node_shock("entity", "p4-ent-root", "offline", 0, False, p4_dag_ctx),
+    "dagShockOffMit": meta_loader.simulate_node_shock("entity", "p4-ent-root", "offline", 0, True, p4_dag_ctx),
+    "dagShockZeroCost": meta_loader.simulate_node_shock("entity", "p4-ent-zero", "cost_spike", 40, False, p4_dag_ctx),
+    "dagShockResLat": meta_loader.simulate_node_shock("resource", "p4-res-ic", "latency_shock", 75, False, p4_dag_ctx),
+    "dagShockIdeaOff": meta_loader.simulate_node_shock("idea", "p4-l5", "offline", 0, True, p4_dag_ctx),
+    "dagShockKilled": meta_loader.simulate_node_shock("idea", "p4-killed", "offline", 0, True, p4_dag_ctx),
+    "sampleSeqPlan": meta_loader.compute_portfolio_sequence_plan(sample_ctx, {"horizonMonths": 12, "maxConcurrentIdeas": 2, "reinvestSurplus": True}, meta),
+    "seqReinvest": meta_loader.compute_portfolio_sequence_plan(seq_ctx, {"horizonMonths": 12, "maxConcurrentIdeas": 2, "reinvestSurplus": True}, meta),
+    "seqNoReinvest": meta_loader.compute_portfolio_sequence_plan(seq_ctx, {"horizonMonths": 12, "maxConcurrentIdeas": 2, "reinvestSurplus": False}, meta),
+    "seqSubset": meta_loader.compute_portfolio_sequence_plan(seq_ctx, {"horizonMonths": 12, "maxConcurrentIdeas": 2, "includeIdeaIds": ["sq-01", "sq-03"]}, meta),
+}, ensure_ascii=False))
+`;
+  const p4 = JSON.parse(execFileSync("python3", ["-c", phase4Py], { cwd: APP_DIR, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 }));
+
+  // P1 Node Shock parity (maxDiff: 0)
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("entity", "ent-cnc-precision", "offline", 0, true, p4.sampleCtx)), p4.sampleShockCncFailover, "sample ent-cnc-precision offline+failover parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("entity", "ent-cnc-precision", "offline", 0, false, p4.sampleCtx)), p4.sampleShockCncUnmit, "sample ent-cnc-precision offline unmitigated parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("entity", "ent-partner-cpa", "cost_spike", 40, false, p4.sampleCtx)), p4.sampleShockCostSpike, "sample ent-partner-cpa +40% cost_spike parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("entity", "p4-ent-root", "offline", 0, false, p4.p4DagCtx)), p4.dagShockOffUnmit, "5-level diamond DAG unmitigated offline parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("entity", "p4-ent-root", "offline", 0, true, p4.p4DagCtx)), p4.dagShockOffMit, "5-level diamond DAG mitigated offline parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("entity", "p4-ent-zero", "cost_spike", 40, false, p4.p4DagCtx)), p4.dagShockZeroCost, "0-cost node cost_spike parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("resource", "p4-res-ic", "latency_shock", 75, false, p4.p4DagCtx)), p4.dagShockResLat, "resource latency_shock parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("idea", "p4-l5", "offline", 0, true, p4.p4DagCtx)), p4.dagShockIdeaOff, "sub-idea offline shock parity");
+  assert.deepEqual(fromVm(Engine.simulateNodeShock("idea", "p4-killed", "offline", 0, true, p4.p4DagCtx)), p4.dagShockKilled, "killed idea offline shock parity");
+  assert.equal(p4.dagShockOffUnmit.affectedIdeaIds.length, 10, "5-level diamond DAG must affect all 10 active ideas");
+  assert.equal(p4.dagShockOffMit.mitigatedMonthlyRevenueAtRiskUsd, 0, "Swap Pool failover must mitigate all 10 ideas");
+
+  // P2 Portfolio Sequencer parity (maxDiff: 0)
+  assert.deepEqual(fromVm(Engine.computePortfolioSequencePlan(p4.sampleCtx, { horizonMonths: 12, maxConcurrentIdeas: 2, reinvestSurplus: true })), p4.sampleSeqPlan, "sample seed sequence plan parity");
+  const jsSeqReinvest = fromVm(Engine.computePortfolioSequencePlan(p4.seqCtx, { horizonMonths: 12, maxConcurrentIdeas: 2, reinvestSurplus: true }));
+  const jsSeqNoReinvest = fromVm(Engine.computePortfolioSequencePlan(p4.seqCtx, { horizonMonths: 12, maxConcurrentIdeas: 2, reinvestSurplus: false }));
+  const jsSeqSubset = fromVm(Engine.computePortfolioSequencePlan(p4.seqCtx, { horizonMonths: 12, maxConcurrentIdeas: 2, includeIdeaIds: ["sq-01", "sq-03"] }));
+  assert.deepEqual(jsSeqReinvest, p4.seqReinvest, "20-idea reinvestSurplus=true parity");
+  assert.deepEqual(jsSeqNoReinvest, p4.seqNoReinvest, "20-idea reinvestSurplus=false parity");
+  assert.deepEqual(jsSeqSubset, p4.seqSubset, "includeIdeaIds subset parity");
+  assert.ok(jsSeqReinvest.sharedCapexAvoidedUsd >= 2000, "Shared bench CapEx avoidance must be >= $2,000");
+  assert.ok(jsSeqReinvest.totalHorizonNetProfitUsd > jsSeqNoReinvest.totalHorizonNetProfitUsd, "Wave 1 reinvestment must increase horizon net profit");
+  assert.ok(jsSeqReinvest.monthByMonthTimeline.every((m) => m.hoursUsed <= 15), "Every month must obey 15h/wk founder bandwidth cap");
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,
@@ -1172,6 +1343,8 @@ print(json.dumps({
     denseCircuitNodesVerified: denseModel.nodes.length,
     reverseBlueprintsVerified: jsScaleRc.length,
     cccCasesVerified: 7,
+    phase4ShockCasesVerified: 9,
+    phase4SequencerCasesVerified: 4,
     maxDiff: 0,
   }, null, 2));
 }

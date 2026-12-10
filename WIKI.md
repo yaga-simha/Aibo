@@ -1,6 +1,6 @@
 # Aibo (相棒) — Complete Reference Manual & Universal Wiki
 
-> **Version:** Aibo v3 (Partner #1 · Entrepreneur Brain-to-Business OS)  
+> **Version:** Aibo v4 (Partner #1 · Entrepreneur Brain-to-Business OS)  
 > **Audience:** Human Founders, Software Engineers, Autonomous AI Agents, and First-Time Visitors from Any Galaxy  
 > **Runtime Stack:** 100% Python 3 Standard Library Backend · SQLite WAL Persistence · Vanilla ES6 Browser Workbench + Vendored Cytoscape.js/Dagre · Dual-Transport MCP Server (32 Tools) · Optional Local Ollama Gemma · Dual-Lane Gemini Research Loop (v1.5)
 
@@ -16,7 +16,7 @@
 6. [Bidirectional Gemini Loop & Dual-Lane Autonomous Research](#6-bidirectional-gemini-loop--dual-lane-autonomous-research)
 7. [Complete Local Offline Gemma Guide (Ollama)](#7-complete-local-offline-gemma-guide-ollama)
 8. [Complete HTTP REST API Reference](#8-complete-http-rest-api-reference)
-9. [Complete 32-Tool MCP Server Reference](#9-complete-29-tool-mcp-server-reference-scriptsaibo_mcppy)
+9. [Complete 32-Tool MCP Server Reference](#9-complete-32-tool-mcp-server-reference-scriptsaibo_mcppy)
 10. [Creative & Advanced Ways to Use Aibo](#10-creative--advanced-ways-to-use-aibo)
 11. [Known Gaps, Limitations & Operational Guardrails](#11-known-gaps-limitations--operational-guardrails)
 12. [Testing, Verification, Troubleshooting & Contributor Guide](#12-testing-verification-troubleshooting--contributor-guide)
@@ -151,7 +151,7 @@ Backups are stored in `data/backups/aibo_YYYYMMDD_HHMMSS.db` and an atomic JSON 
 | `meta/*.json` & `meta/schemas/*.json` | Declarative Rules | `founder_constraints.json`, `knockouts.json`, `rubric.json`, `coherence_rules.json`, `ecosystem_rules.json`, `taxonomy.json`, `narrative_policy.json`, `capabilities.json`, and strict JSON Schemas. |
 | `prompts/*.md` | Prompt Library | `research_gap.md`, `ask_gemini.md`, `log_validation_bet.md`, `synthesize_thoughts.md`, `analyze_patterns.md`, `custom_research.md`, `autonomous_worker_preamble.md`. |
 | `research_bridge/` | File Bridge | Single mountable folder for Gemini Mac App containing `outbox/{pending,running,done,failed}` and `inbox/{processed,failed}`. |
-| `scripts/aibo_mcp.py` | MCP Server | **29-tool** dual-transport MCP server (stdio + Streamable HTTP) with transparent offline SQLite fallback. |
+| `scripts/aibo_mcp.py` | MCP Server | **32-tool** dual-transport MCP server (stdio + Streamable HTTP) with transparent offline SQLite fallback. |
 | `scripts/research_worker.py` | Headless Worker | Runs `agy -p` / `gemini` / `mock` against queued jobs with `flock` exclusion, 120s heartbeats, stdout fallback, and zero-token idle exit. |
 | `scripts/setup_automation.py` | Setup CLI | Idempotent installer for local MCP registration, Antigravity Scheduled Automation sidecar, and optional macOS `launchd`. |
 | `scripts/ingest_research.py` | Inbox Watcher | Scans `research_bridge/inbox/`, detects `job_id`, commits atomically via `research_queue.submit_job_result()`, archives to `processed/` or `failed/`. |
@@ -206,7 +206,7 @@ flowchart TB
   DS & GB --> META
   RQ <-->|"Mirror prompts & QUEUE_INDEX.md"| BRIDGE
   GAPP <-->|"Reads outbox/, writes inbox/"| BRIDGE
-  AGY <-->|"29 MCP Tools (stdio or /mcp)"| HTTPMCP
+  AGY <-->|"32 MCP Tools (stdio or /mcp)"| HTTPMCP
   HYG & GB <-->|"127.0.0.1:11434"| OLLAMA
 ```
 
@@ -654,7 +654,7 @@ Pass optional header `X-Aibo-Actor: founder|gemini|antigravity|local_gemma` (or 
 
 ---
 
-## 9. Complete 29-Tool MCP Server Reference (`scripts/aibo_mcp.py`)
+## 9. Complete 32-Tool MCP Server Reference (`scripts/aibo_mcp.py`)
 
 ### 9.1 Transports, Fallback & Protocol
 - **Stdio JSON-RPC 2.0** (both NDJSON and `Content-Length` framing, protocol versions `2024-11-05` and `2025-03-26`):
@@ -667,7 +667,7 @@ Pass optional header `X-Aibo-Actor: founder|gemini|antigravity|local_gemma` (or 
 - **Mid-Research Consultation Trace:** Passing `job_id` to any Group B consultation tool automatically appends an `mcp_consult` event to `research_job_events`, visible in the UI's Job Trace dialog.
 - **In-Turn Schema Recovery:** If `aibo_submit_research_result` receives invalid JSON, it returns `{ok: false, retryableInTurn: true, errors: [...]}` and keeps the job leased so the agent can self-correct in the same turn.
 
-### 9.2 Complete 29-Tool Catalog
+### 9.2 Complete 32-Tool Catalog
 
 #### Group A — Queue Lifecycle (6 Tools)
 | Tool | Key Arguments | Behavior |
@@ -695,7 +695,7 @@ Pass optional header `X-Aibo-Actor: founder|gemini|antigravity|local_gemma` (or 
 | `aibo_upsert_evidence_or_bet` | `kind` (`"evidence"\|"bet"`), `opportunity_id`, plus atom/bet fields | Directly inserts/updates an Evidence Atom or Validation Bet with actor attribution. |
 | `aibo_ingest_research` | `payload?` or `raw_markdown?`, `dry_run?`, `apply_contradiction_flips?`, `create_bets?` | Direct structured research ingestion outside a queued job. |
 
-#### Group D — Resources, Ecosystem, Composable Revenue Circuits & Compounding (9 Tools)
+#### Group D — Resources, Ecosystem, Composable Revenue Circuits, Resilience & Calibration (12 Tools)
 | Tool | Key Arguments | Behavior |
 | :--- | :--- | :--- |
 | `aibo_query_resources_and_entities` | `unit_type?`, `unit_id?`, `domain?`, `search?`, `job_id?` | Queries unified resource graph, dossiers, 6 correlation families, SPOF alerts, and 6-category clusters. |
@@ -707,6 +707,9 @@ Pass optional header `X-Aibo-Actor: founder|gemini|antigravity|local_gemma` (or 
 | `aibo_synthesize_reverse_circuits` | `limit?`, `include_bench_only?`, `min_score?`, `domain?`, `category?`, `job_id?` | Synthesizes ranked Pre-Wired Opportunity Blueprints from unused capabilities, bench assets, sub-ideas, buyer needs, and channel agencies. |
 | `aibo_simulate_cash_cycle` | `opportunity_id`, `overrides?`, `job_id?` | Runs deterministic 90-day Cash-Conversion Cycle (`DIO + DSO - DPO`) and What-If working-capital buffer simulation. |
 | `aibo_get_portfolio_leverage_and_salvage` | `opportunity_id?`, `job_id?` | Computes cross-idea agency spend, concentration %, MOQ pooling, Dual-Sided Entity bridges, and optional Graveyard salvage manifest. |
+| `aibo_simulate_node_shock` | `node_type`, `node_id`, `shock_type?`, `magnitude?`, `auto_failover?`, `job_id?` | Simulates `offline`, `cost_spike`, or `latency_shock` across the DAG, computing blast radius, revenue at risk, and Swap Pool failover plan. |
+| `aibo_plan_portfolio_sequence` | `horizon_months?`, `max_concurrent_ideas?`, `reinvest_surplus?`, `include_idea_ids?`, `job_id?` | Computes deterministic capital- and hours-constrained portfolio launch waves with shared CapEx avoidance. |
+| `aibo_log_circuit_actuals_and_variance` | `assignment_id?`, `idea_id?`, `actual_unit_cost?`, `actual_lead_days?`, `actual_source_note?`, `actor?`, `job_id?` | Records verified stage actuals (`actual_unit_cost`, `actual_lead_days`, `actual_source_note`) or inspects modeled-vs.-actual circuit variance. |
 
 #### Group E — Preserved Legacy `vos_*` Tools (6 Tools)
 | Tool | Key Arguments | Behavior |
@@ -775,7 +778,7 @@ python3 scripts/research_worker.py --self-test
 | `tests/test_engine_parity.mjs` | `node --check` on all JS modules (`icons.js`, `circuit_graph.js`, `engine.js`, etc.) + `maxDiff: 0` Python↔JS scoring, economics, and circuit-continuity parity. |
 | `tests/test_js_modules.mjs` | UMD module contracts (`circuit_graph.js`, 4-mode canvas model, Cytoscape graph invariants). |
 | `tests/test_ui_contracts.mjs` | **31+ automated UI contracts:** DOM/behavioral tests (modals, 6D Parallel Axes, 2D Cluster, 4-mode Cytoscape Canvas, Queue UI, Wiki `#/wiki`, SSE dirty-slider preservation, 20-idea/200-atom scale) **plus visual-quality, responsive & decluttering regression gates** (WCAG 2.1 AA Dark/Light contrast `>= 4.5:1` & `--border-control >= 3.0:1`, modern-only zero-fallback & zero-hardcoded-color hygiene, zero raw OS emojis, `>= 11px` typography floor, progressive `<details>` drawers, humanized copy). |
-| `tests/test_autonomous_research_loop.py` | Queue dedup, dual-lane routing, concurrent atomic claim, lease fencing, backoff→dead-letter, `research_bridge/` paths, inbox watcher, 29 MCP tools (stdio + HTTP `/mcp` Bearer auth), Auto-Pilot Rules 1–4 & caps, bounded chaining, mock worker. |
+| `tests/test_autonomous_research_loop.py` | Queue dedup, dual-lane routing, concurrent atomic claim, lease fencing, backoff→dead-letter, `research_bridge/` paths, inbox watcher, 32 MCP tools (stdio + HTTP `/mcp` Bearer auth), Auto-Pilot Rules 1–4 & caps, bounded chaining, mock worker. |
 | `tests/test_phase3_circuit_intelligence.py` | Additive 7-column migrations, Reverse-Circuit Synthesizer scale & materialization, 90-day CCC & Negative Working Capital, Portfolio Leverage & Dual-Sided Entities, Kill-to-Salvage & Restore idempotency, Auto-Pilot Rule 4, and SQLite WAL concurrency. |
 | `tests/test_blank_slate_and_sanitization.py` | 0-record seed invariant, USD neutral default, zero personal/regional leakage across all files & DB dump. |
 | `tests/test_decision_dashboard.py` · `test_knowledge_and_patterns.py` · `test_review_upgrades.py` | 6-entity CRUD, Kill Gate invariant, Thoughts promotion, Patterns, Search, SSE, Mom-Test Bayesian pre-processor, rollback safety. |
@@ -811,7 +814,7 @@ Aibo treats **Resources & Participants** as top-level building blocks alongside 
 - **Multi-Stage & Cross-Idea Reuse (`idea_stage_assignments`):** A single participant or asset can repeat across multiple stages of the same idea (e.g., `prototype` → `build`) and be picked up with 1 click (`Pick Up & Reuse`) into other ideas.
 - **Equivalence Swap Pools (`equivalence_classes`, `equivalence_members`):** Group interchangeable providers, procurers, 3PLs, or capital facilities to surface **Single Point of Failure (SPOF)** alerts and execute atomic swaps (`single`, `idea`, or `workspace` cascade).
 - **First-Party in Patterns Constellation (`#/patterns`):** Participants (hexagons) and Assets (rounded squares) render by default in the Constellation alongside Ideas, Thoughts, and Themes, with 5 Resource Clustering modes and a 6-category **Resource & Ecosystem Clustering Studio**.
-- **Gemini Schema `v1.4`–`v1.5` & 29 MCP Tools:** Autonomous research payloads can emit `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `idea_as_resource_assignments[]`, `output_capability` / `output_domain` / `output_unit_cost`, and extended cross-links; agents can query, upsert, reuse, swap, inspect circuits, wire flows, synthesize reverse circuits, simulate 90-day cash cycles, inspect portfolio leverage/salvage, and derive composed ideas directly via MCP.
+- **Gemini Schema `v1.4`–`v1.5` & 32 MCP Tools:** Autonomous research payloads can emit `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `idea_as_resource_assignments[]`, `output_capability` / `output_domain` / `output_unit_cost`, and extended cross-links; agents can query, upsert, reuse, swap, inspect circuits, wire flows, synthesize reverse circuits, simulate 90-day cash cycles, inspect portfolio leverage/salvage, simulate node shocks, plan portfolio launch waves, log verified stage actuals, and derive composed ideas directly via MCP.
 
 ---
 
@@ -844,13 +847,13 @@ Phase 3 turns Aibo's circuit graph from a passive evaluator into an autonomous c
 Phase 4 adds operational resilience, capital-aware launch ordering, empirical quote/lead calibration, and portable circuit blueprints across both `meta_loader.py` and `engine.js` (`maxDiff: 0` parity).
 
 1. **Circuit Chaos & Failover Lab (`#kgDrawerShockPanel` & `#resUnitBlastRadiusBtn`):**
-   - Select any entity, resource, or capability node in `#/patterns` (or open a unit dossier in `#/resources`) and trigger `Offline`, `+40% Cost`, or `+30d Delay` (`POST /api/resources/shock-simulate`, MCP `aibo_simulate_node_shock`).
-   - Cytoscape canvas styles and `.kg-semantic-mirror` highlight directly tripped hops (`is-shock-tripped`, `data-kg-shock="tripped"`) vs. equivalence-class cushioned hops (`is-shock-mitigated`, `data-kg-shock="mitigated"`), and allow 1-click failover swaps (`POST /api/resources/shock-apply-failover`).
+   - Select any `entity`, `resource`, or `idea` node in `#/patterns` (or open a unit dossier in `#/resources`) and trigger `Offline` (`offline`), `+40% Cost` (`cost_spike`), or `+30d Delay` (`latency_shock`) (`POST /api/resources/shock-simulate`, MCP `aibo_simulate_node_shock`).
+   - Cytoscape canvas styles and `.kg-semantic-mirror` highlight directly tripped hops (`is-shock-tripped`, `data-kg-shock="tripped"`) vs. equivalence-class cushioned hops (`is-shock-mitigated`, `data-kg-shock="mitigated"`), and allow 1-click Swap Pool failovers (`POST /api/resources/shock-apply-failover` with `nodeType`, `nodeId`, `shockType`, `magnitude`, and optional `assignmentIds`).
 2. **Portfolio Launch Sequencer (`#patSequencePlannerDrawer`):**
-   - Located inside `#/patterns`, schedules concurrent circuit launches (`horizonMonths`: `6` / `12` / `18`, `maxConcurrent`: `1` / `2` / `3`, optional `reinvestCash`) via `GET/POST /api/portfolio/sequence-plan` (MCP `aibo_plan_portfolio_sequence`).
+   - Located inside `#/patterns`, schedules concurrent circuit launches (`horizonMonths`: `6` / `12` / `18`, `maxConcurrentIdeas`: `1` / `2` / `3`, optional `reinvestSurplus`, optional `includeIdeaIds`) via `GET/POST /api/portfolio/sequence-plan` (`Engine.computePortfolioSequencePlan`, MCP `aibo_plan_portfolio_sequence`).
    - Surfaces avoided shared CapEx, excluded bottleneck badges, wave timelines, and a monotone cubic spline SVG cumulative net cash curve rendered with `VentureSpline`.
 3. **Modeled-vs.-Actual Circuit Calibration (`#detCircuitCalibrationPill` & `#kgDrawerCalibrationPill`):**
    - Extends `idea_stage_assignments` with `actual_unit_cost`, `actual_lead_days`, `actual_source_note`, and `actual_verified_at`.
    - Log verified vendor RFQs or invoice lead times directly inline on `#/ideas/<id>` (`POST /api/stage-assignments/<id>/actuals`) or via MCP `aibo_log_circuit_actuals_and_variance` and monitor live calibration % and cost/lead drift (`GET /api/ideas/<id>/variance`), plus Local Gemma circuit drift hygiene audits.
 4. **Blueprint Templates & Portable Circuit Packs (`#kgFromTemplateSelect`, `#kgExportCircuitBtn`, `#detExportCircuitBtn`):**
-   - Instantiate pre-structured circuits from `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) or export/import portable `circuit_pack_v1` JSON bundles (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).
+   - Instantiate pre-structured circuits from `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) or export/import portable `circuit_pack_1.0` JSON bundles (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).

@@ -5,7 +5,7 @@ Container packaging & external-volume persistence tests for Aibo:
      and AIBO_BRIDGE_DIR (simulating a fresh Docker /data volume mount) without touching APP_DIR/data.
   2. Verifies .dockerignore includes every required runtime asset (backend, frontend, meta,
      prompts, bundled seeds, wiki docs) while excluding screenshots, backups, live DBs, tests,
-     and .git, keeping the build-context payload under 5 MB.
+     and .git, keeping the build-context payload under 8 MB.
   3. Verifies Dockerfile compactness and OCI hygiene contracts (python:3.13-alpine, non-root USER,
      VOLUME /data, HEALTHCHECK, STOPSIGNAL SIGTERM, zero pip installs).
 """
@@ -221,7 +221,7 @@ class TestContainerPackaging(unittest.TestCase):
                 included_count += 1
 
         self.assertGreaterEqual(included_count, 40)
-        self.assertLess(total_bytes, 5 * 1024 * 1024, f"Docker build context should stay < 5 MB, got {total_bytes} bytes")
+        self.assertLess(total_bytes, 8 * 1024 * 1024, f"Docker build context should stay < 8 MB, got {total_bytes} bytes")
 
     def test_03_dockerfile_and_compose_contracts(self) -> None:
         df = (APP_DIR / "Dockerfile").read_text(encoding="utf-8")

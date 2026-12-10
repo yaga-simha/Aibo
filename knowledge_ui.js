@@ -3843,7 +3843,7 @@
     ];
 
     const quickCommands = [
-      { type: "cmd", id: "cmd-wiki", title: "Open In-App Documentation Wiki", snippet: "Browse the complete 14-chapter Reference Manual, Composable Circuits, REST API, 26 MCP tools & playbooks.", badge: "Wiki", run: () => root.VentureAppHooks?.().switchTab("wiki") },
+      { type: "cmd", id: "cmd-wiki", title: "Open In-App Documentation Wiki", snippet: "Browse the complete 16-chapter Reference Manual, Composable Circuits, REST API, 32 MCP tools & playbooks.", badge: "Wiki", run: () => root.VentureAppHooks?.().switchTab("wiki") },
       { type: "cmd", id: "cmd-queue", title: "Open Research Queue & Auto-Pilot", snippet: "Manage Gemini App outbox jobs, Antigravity MCP lane, alerts & Auto-Pilot.", badge: "Queue", run: () => root.VentureAppHooks?.().switchTab("queue") },
       { type: "cmd", id: "cmd-gemini-batch", title: "Copy Gemini Mac App Batch Prompt", snippet: "Copy instructions for Gemini Mac App to process outbox/pending/ into inbox/.", badge: "Gemini App", run: async () => {
         try {

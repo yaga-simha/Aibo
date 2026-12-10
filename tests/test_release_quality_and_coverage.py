@@ -164,12 +164,15 @@ class TestReleaseQualityAndCoverage(unittest.TestCase):
         assert disc is not None
         self.assertEqual(disc["result"]["protocolVersion"], "2026-07-28")
         self.assertIn("2026-07-28", disc["result"]["supportedProtocolVersions"])
-        self.assertEqual(len(disc["result"]["tools"]), 29)
+        self.assertEqual(len(disc["result"]["tools"]), 32)
         disc_tool_names = {t["name"] for t in disc["result"]["tools"]}
         for tname in (
             "aibo_synthesize_reverse_circuits",
             "aibo_simulate_cash_cycle",
             "aibo_get_portfolio_leverage_and_salvage",
+            "aibo_simulate_node_shock",
+            "aibo_plan_portfolio_sequence",
+            "aibo_log_circuit_actuals_and_variance",
         ):
             self.assertIn(tname, disc_tool_names)
 

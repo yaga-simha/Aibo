@@ -36,10 +36,10 @@ Deep specifications & contracts:
    - Setup & status: `python3 scripts/setup_automation.py --status`
 7. **Preserve Existing Data:** Never delete user thoughts, ideas, notes, buyers, or ledger rows autonomously; hygiene audits attach append-only `DECISION` notes.
 8. **Phase 4 Resilience, Sequencing & Circuit Calibration:**
-   - **Chaos & Failover Simulation:** Simulate node failures/cost spikes/lead delays via `POST /api/resources/shock-simulate` (or MCP `aibo_simulate_node_shock`) and apply `equivalenceClassId` failover swaps via `POST /api/resources/shock-apply-failover`.
-   - **Portfolio Launch Sequencing:** Schedule capital- and resource-constrained launch waves via `POST /api/portfolio/sequence-plan` (or MCP `aibo_plan_portfolio_sequence`).
+   - **Chaos & Failover Simulation:** Simulate node failures, cost spikes, or latency shocks (`shockType`: `offline | cost_spike | latency_shock`) via `POST /api/resources/shock-simulate` (or MCP `aibo_simulate_node_shock`) and apply `equivalenceClassId` failover swaps via `POST /api/resources/shock-apply-failover` (`nodeType`, `nodeId`, optional `assignmentIds`).
+   - **Portfolio Launch Sequencing:** Schedule capital- and resource-constrained launch waves (`horizonMonths`, `maxConcurrentIdeas`, `reinvestSurplus`) via `POST /api/portfolio/sequence-plan` (or MCP `aibo_plan_portfolio_sequence`).
    - **Modeled-vs.-Actual Calibration:** Log verified RFQ/invoice quotes (`actualUnitCost`, `actualLeadDays`, `actualSourceNote`, `actualVerifiedAt`) via `POST /api/stage-assignments/<id>/actuals` (or MCP `aibo_log_circuit_actuals_and_variance`) and check drift via `GET /api/ideas/<id>/variance`.
-   - **Blueprint Templates & Portable Packs:** Instantiate `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) and exchange `circuit_pack_v1` bundles (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).
+   - **Blueprint Templates & Portable Packs:** Instantiate `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) and exchange `circuit_pack_1.0` bundles (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).
 
 ## Browser & Display Support Policy
 - **Modern / latest browsers only — zero legacy fallbacks or polyfills** (`@layer`, native `light-dark()`, `color-mix(in oklab, ...)`, `interpolate-size: allow-keywords`, `@starting-style` + `overlay`, `document.startViewTransition()`, `@container`). Do not introduce `@supports not` blocks, JS dialog-exit shims, or vendor-prefixed legacy workarounds.
