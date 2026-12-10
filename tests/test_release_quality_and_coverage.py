@@ -164,7 +164,14 @@ class TestReleaseQualityAndCoverage(unittest.TestCase):
         assert disc is not None
         self.assertEqual(disc["result"]["protocolVersion"], "2026-07-28")
         self.assertIn("2026-07-28", disc["result"]["supportedProtocolVersions"])
-        self.assertEqual(len(disc["result"]["tools"]), 26)
+        self.assertEqual(len(disc["result"]["tools"]), 29)
+        disc_tool_names = {t["name"] for t in disc["result"]["tools"]}
+        for tname in (
+            "aibo_synthesize_reverse_circuits",
+            "aibo_simulate_cash_cycle",
+            "aibo_get_portfolio_leverage_and_salvage",
+        ):
+            self.assertIn(tname, disc_tool_names)
 
         # HTTP POST /mcp dynamic MCP-Protocol-Version header echoing + 202 notification
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)
@@ -193,6 +200,25 @@ class TestReleaseQualityAndCoverage(unittest.TestCase):
             with NO_PROXY_OPENER.open(req_notif, timeout=5) as r2:
                 self.assertEqual(r2.status, 202)
                 self.assertEqual(r2.headers.get("MCP-Protocol-Version"), "2026-07-28")
+
+            # Verify Phase 3 read-only MCP tool over Streamable HTTP /mcp
+            req_lev = urllib.request.Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {"name": "aibo_get_portfolio_leverage_and_salvage", "arguments": {}},
+                }).encode(),
+                headers={"Content-Type": "application/json", "MCP-Protocol-Version": "2026-07-28"},
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_lev, timeout=5) as r3:
+                self.assertEqual(r3.status, 200)
+                rpc_lev = json.loads(r3.read().decode("utf-8"))
+                payload_lev = json.loads(rpc_lev["result"]["content"][0]["text"])
+                self.assertTrue(payload_lev["ok"])
+                self.assertIn("agencies", payload_lev)
         finally:
             httpd.shutdown()
             httpd.server_close()

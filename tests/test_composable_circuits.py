@@ -626,14 +626,21 @@ class ComposableCircuitsTests(unittest.TestCase):
             httpd.server_close()
 
     def test_07_mcp_three_new_tools_http_and_offline(self) -> None:
-        """All 3 new MCP tools (aibo_get_idea_circuit, aibo_wire_circuit_flow, aibo_derive_idea_from_resources) via HTTP /mcp & offline SQLite."""
+        """Phase 2 & Phase 3 MCP tools (29 total) via HTTP /mcp & offline SQLite."""
         # 1. Offline mode (use_http=False)
         bridge = aibo_mcp.VentureOSBridge(use_http=False)
         tools_list = aibo_mcp.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, bridge)
         assert tools_list is not None
         tool_names = {t["name"] for t in tools_list["result"]["tools"]}
-        self.assertEqual(len(tool_names), 26)
-        for tname in ("aibo_get_idea_circuit", "aibo_wire_circuit_flow", "aibo_derive_idea_from_resources"):
+        self.assertEqual(len(tool_names), 29)
+        for tname in (
+            "aibo_get_idea_circuit",
+            "aibo_wire_circuit_flow",
+            "aibo_derive_idea_from_resources",
+            "aibo_synthesize_reverse_circuits",
+            "aibo_simulate_cash_cycle",
+            "aibo_get_portfolio_leverage_and_salvage",
+        ):
             self.assertIn(tname, tool_names)
 
         r_get = aibo_mcp.handle_rpc_message(
@@ -700,6 +707,53 @@ class ComposableCircuitsTests(unittest.TestCase):
         self.assertIn("idea", p_drv)
         self.assertGreaterEqual(len(p_drv["circuitFlows"]), 1)
 
+        # Offline Phase 3 tools (#27..#29)
+        r_synth_off = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "aibo_synthesize_reverse_circuits", "arguments": {"limit": 5, "min_score": 0}},
+            },
+            bridge,
+        )
+        assert r_synth_off is not None
+        p_synth_off = json.loads(r_synth_off["result"]["content"][0]["text"])
+        self.assertTrue(p_synth_off["ok"])
+        self.assertIsInstance(p_synth_off.get("blueprints"), list)
+
+        r_ccc_off = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "aibo_simulate_cash_cycle",
+                    "arguments": {"opportunity_id": "opp-soc2-drift", "overrides": {"buyerDepositPct": 50}},
+                },
+            },
+            bridge,
+        )
+        assert r_ccc_off is not None
+        p_ccc_off = json.loads(r_ccc_off["result"]["content"][0]["text"])
+        self.assertTrue(p_ccc_off["ok"])
+        self.assertEqual(len(p_ccc_off["dailyCashCurve"]), 91)
+
+        r_lev_off = aibo_mcp.handle_rpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {"name": "aibo_get_portfolio_leverage_and_salvage", "arguments": {"opportunity_id": "opp-soc2-drift"}},
+            },
+            bridge,
+        )
+        assert r_lev_off is not None
+        p_lev_off = json.loads(r_lev_off["result"]["content"][0]["text"])
+        self.assertTrue(p_lev_off["ok"])
+        self.assertIn("portfolioLeverage", p_lev_off)
+        self.assertIn("salvageManifest", p_lev_off)
+
         # 2. Live Streamable HTTP POST /mcp with Bearer auth + job_id consult trace
         httpd, port = self._start_server()
         try:
@@ -758,6 +812,37 @@ class ComposableCircuitsTests(unittest.TestCase):
             m_drv_data = json.loads(m_drv["result"]["content"][0]["text"])
             self.assertTrue(m_drv_data["ok"])
 
+            # Live HTTP /mcp calls for Phase 3 tools (#27..#29)
+            st4, m_synth = self._http_json(port, "POST", "/mcp", {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "aibo_synthesize_reverse_circuits", "arguments": {"limit": 5, "min_score": 0, "job_id": jid}},
+            }, headers=auth_headers)
+            self.assertEqual(st4, 200)
+            self.assertTrue(json.loads(m_synth["result"]["content"][0]["text"])["ok"])
+
+            st5, m_ccc = self._http_json(port, "POST", "/mcp", {
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {
+                    "name": "aibo_simulate_cash_cycle",
+                    "arguments": {"opportunity_id": "opp-soc2-drift", "overrides": {"billingCadenceOverride": "annual"}, "job_id": jid},
+                },
+            }, headers=auth_headers)
+            self.assertEqual(st5, 200)
+            self.assertTrue(json.loads(m_ccc["result"]["content"][0]["text"])["ok"])
+
+            st6, m_lev = self._http_json(port, "POST", "/mcp", {
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {"name": "aibo_get_portfolio_leverage_and_salvage", "arguments": {"opportunity_id": "opp-soc2-drift", "job_id": jid}},
+            }, headers=auth_headers)
+            self.assertEqual(st6, 200)
+            self.assertTrue(json.loads(m_lev["result"]["content"][0]["text"])["ok"])
+
             # Verify consult trace recorded on job
             job_after = db.get_research_job(jid)
             assert job_after is not None
@@ -769,6 +854,9 @@ class ComposableCircuitsTests(unittest.TestCase):
             self.assertIn("aibo_get_idea_circuit", consulted_tools)
             self.assertIn("aibo_wire_circuit_flow", consulted_tools)
             self.assertIn("aibo_derive_idea_from_resources", consulted_tools)
+            self.assertIn("aibo_synthesize_reverse_circuits", consulted_tools)
+            self.assertIn("aibo_simulate_cash_cycle", consulted_tools)
+            self.assertIn("aibo_get_portfolio_leverage_and_salvage", consulted_tools)
         finally:
             httpd.shutdown()
             httpd.server_close()

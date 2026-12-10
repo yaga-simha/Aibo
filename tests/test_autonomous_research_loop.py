@@ -350,8 +350,8 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertIsNone(sub.get("chainedJob"), "Must not auto-chain when chain_depth >= maxChainDepth")
 
     def test_05_mcp_20_tools_stdio_and_streamable_http_with_auth(self):
-        # 1. Verify 26 tools via aibo_mcp dispatch
-        self.assertEqual(len(aibo_mcp.TOOLS), 26)
+        # 1. Verify 29 tools via aibo_mcp dispatch
+        self.assertEqual(len(aibo_mcp.TOOLS), 29)
         bridge = aibo_mcp.VentureOSBridge(use_http=False)
 
         # Enqueue an antigravity job and claim via MCP
@@ -541,7 +541,85 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             self.assertTrue(drv_data["ok"])
             self.assertGreaterEqual(len(drv_data["circuitFlows"]), 2)
 
-            # Authorized POST /mcp -> 200 with 26 tools
+            # Exercise the 3 new Phase-3 circuit intelligence MCP tools (27..29) via HTTP /mcp
+            req_synth = Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 35,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_synthesize_reverse_circuits",
+                        "arguments": {"limit": 5, "min_score": 0, "job_id": jid},
+                    },
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer test-secret-token",
+                },
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_synth, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                synth_rpc = json.loads(resp.read().decode("utf-8"))
+                synth_data = json.loads(synth_rpc["result"]["content"][0]["text"])
+                self.assertTrue(synth_data["ok"])
+                self.assertIn("blueprints", synth_data)
+
+            req_ccc = Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 36,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_simulate_cash_cycle",
+                        "arguments": {
+                            "opportunity_id": "opp-alpha",
+                            "overrides": {"buyerDepositPct": 50, "supplierTermsDays": 60},
+                            "job_id": jid,
+                        },
+                    },
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer test-secret-token",
+                },
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_ccc, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                ccc_rpc = json.loads(resp.read().decode("utf-8"))
+                ccc_data = json.loads(ccc_rpc["result"]["content"][0]["text"])
+                self.assertTrue(ccc_data["ok"])
+                self.assertIn("cashConversionCycleDays", ccc_data)
+
+            req_lev = Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 37,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_get_portfolio_leverage_and_salvage",
+                        "arguments": {"opportunity_id": "opp-alpha", "job_id": jid},
+                    },
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer test-secret-token",
+                },
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_lev, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                lev_rpc = json.loads(resp.read().decode("utf-8"))
+                lev_data = json.loads(lev_rpc["result"]["content"][0]["text"])
+                self.assertTrue(lev_data["ok"])
+                self.assertIn("portfolioLeverage", lev_data)
+                self.assertIn("salvageManifest", lev_data)
+
+            # Authorized POST /mcp -> 200 with 29 tools
             req_auth = Request(
                 f"http://127.0.0.1:{port}/mcp",
                 data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
@@ -554,7 +632,14 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             with NO_PROXY_OPENER.open(req_auth, timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 body = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(len(body["result"]["tools"]), 26)
+                self.assertEqual(len(body["result"]["tools"]), 29)
+                tool_names = {t["name"] for t in body["result"]["tools"]}
+                for new_tool in (
+                    "aibo_synthesize_reverse_circuits",
+                    "aibo_simulate_cash_cycle",
+                    "aibo_get_portfolio_leverage_and_salvage",
+                ):
+                    self.assertIn(new_tool, tool_names)
 
             # GET /api/research/queue -> 200
             with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/research/queue", timeout=5) as resp:
