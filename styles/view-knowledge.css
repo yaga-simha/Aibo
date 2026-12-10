@@ -646,3 +646,9 @@
 .patterns-drawer > *:not(summary) {
   padding: 12px 14px 14px;
 }
+
+.res-pat-cluster-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

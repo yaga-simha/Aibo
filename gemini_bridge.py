@@ -67,6 +67,32 @@ def _format_amount_no_symbol(val: Any, currency_symbol: str = "$") -> str:
     return cleaned or "0"
 
 
+def _format_known_resources_block() -> str:
+    """Summarize existing workspace participants, capabilities/needs, and swap pools for prompt reuse."""
+    try:
+        state = db.read_state_readonly()
+    except Exception:
+        return "- (No workspace resources cataloged yet.)"
+    lines: list[str] = []
+    for ent in (state.get("entities") or [])[:12]:
+        caps = [str(c.get("name") or "") for c in (ent.get("capabilities") or [])[:3] if c.get("name")]
+        needs = [str(n.get("name") or "") for n in (ent.get("needs") or [])[:3] if n.get("name")]
+        detail_parts: list[str] = []
+        if caps:
+            detail_parts.append("Provides: " + ", ".join(caps))
+        if needs:
+            detail_parts.append("Needs: " + ", ".join(needs))
+        if not detail_parts and ent.get("productOrReq"):
+            detail_parts.append(str(ent["productOrReq"])[:80])
+        lines.append(f"  - [{ent['id']}] ({ent.get('role') or 'Entity'}): {ent.get('name')} — {' | '.join(detail_parts) or 'Cataloged'}")
+    for eq in (state.get("equivalenceClasses") or [])[:8]:
+        m_cnt = len(eq.get("members") or [])
+        lines.append(f"  - [SWAP POOL {eq['id']}] ({eq.get('domainKind') or 'provider'} · {m_cnt} member(s)): {eq.get('name')}")
+    if not lines:
+        return "  - (None cataloged yet — emit discovered_entities[], discovered_resources[], and equivalence_classes[] in schema_version 1.4 JSON.)"
+    return "\n".join(lines)
+
+
 def compile_research_prompt(
     opportunity_id: str,
     focus_evidence_id: str | None = None,
@@ -205,6 +231,7 @@ def compile_research_prompt(
             "verified_block": "\n".join(verified_lines),
             "gaps_block": "\n".join(gap_lines),
             "existing_beliefs_block": "\n".join(belief_rows),
+            "known_resources_block": _format_known_resources_block(),
             "schema_block": schema_str,
         },
     )
@@ -310,8 +337,8 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "errors": ["Root payload must be a JSON object."], "warnings": [], "normalized": None}
 
     sv = str(payload.get("schema_version") or "").strip()
-    if sv and sv not in ("1.0", "1.1", "1.2", "1.3"):
-        errors.append(f"Unsupported schema_version '{sv}' (expected '1.0', '1.1', '1.2', or '1.3').")
+    if sv and sv not in ("1.0", "1.1", "1.2", "1.3", "1.4"):
+        errors.append(f"Unsupported schema_version '{sv}' (expected '1.0', '1.1', '1.2', '1.3', or '1.4').")
     elif not sv:
         warnings.append("Missing schema_version; defaulting to '1.2'.")
 
@@ -410,23 +437,212 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         if rel not in domain_service.VALID_LINK_RELATIONS:
             errors.append(f"suggested_links[{idx}].relation '{rel}' invalid.")
             rel = "synergy"
+        src_t = str(lk.get("source_type") or "idea").strip().lower()
+        tgt_t = str(lk.get("target_type") or "idea").strip().lower()
+        if src_t not in domain_service.VALID_LINK_NODE_TYPES:
+            errors.append(f"suggested_links[{idx}].source_type '{src_t}' invalid.")
+            src_t = "idea"
+        if tgt_t not in domain_service.VALID_LINK_NODE_TYPES:
+            errors.append(f"suggested_links[{idx}].target_type '{tgt_t}' invalid.")
+            tgt_t = "idea"
         norm_links.append({
-            "sourceType": str(lk.get("source_type") or "idea").strip().lower(),
+            "sourceType": src_t,
             "sourceId": src_id,
-            "targetType": str(lk.get("target_type") or "idea").strip().lower(),
+            "targetType": tgt_t,
             "targetId": tgt_id,
             "relation": rel,
             "note": str(lk.get("note") or "").strip(),
             "strength": max(1, min(5, int(lk.get("strength") or 3))),
         })
 
+    # Optional v1.4 discovered_entities, discovered_resources, equivalence_classes
+    meta_bundle = meta_loader.load_meta_bundle()
+    valid_roles = set((meta_bundle.get("ecosystemRules") or {}).get("validRoles") or [])
+    raw_disc_eqs = payload.get("equivalence_classes") or []
+    if raw_disc_eqs and not isinstance(raw_disc_eqs, list):
+        errors.append("'equivalence_classes' must be an array when provided.")
+        raw_disc_eqs = []
+    norm_eq_classes: list[dict[str, Any]] = []
+    for idx, eq in enumerate(raw_disc_eqs):
+        if not isinstance(eq, dict):
+            errors.append(f"equivalence_classes[{idx}] must be an object.")
+            continue
+        eq_name = str(eq.get("name") or "").strip()
+        if len(eq_name) < 2:
+            errors.append(f"equivalence_classes[{idx}].name must be >= 2 characters.")
+            continue
+        norm_eq_classes.append({
+            "id": str(eq.get("id") or "").strip(),
+            "name": eq_name,
+            "domainKind": str(eq.get("domain_kind") or eq.get("domainKind") or "provider").strip().lower(),
+            "description": str(eq.get("description") or "").strip(),
+            "substitutionCriteria": str(eq.get("substitution_criteria") or eq.get("substitutionCriteria") or "").strip(),
+            "switchingCost": str(eq.get("switching_cost") or eq.get("switchingCost") or "medium").strip().lower(),
+            "tags": [str(t).strip().lower() for t in (eq.get("tags") or []) if str(t).strip()],
+            "memberEntityIds": [str(x).strip() for x in (eq.get("member_entity_ids") or eq.get("memberEntityIds") or []) if str(x).strip()],
+            "memberResourceIds": [str(x).strip() for x in (eq.get("member_resource_ids") or eq.get("memberResourceIds") or []) if str(x).strip()],
+        })
+
+    raw_disc_ents = payload.get("discovered_entities") or []
+    if raw_disc_ents and not isinstance(raw_disc_ents, list):
+        errors.append("'discovered_entities' must be an array when provided.")
+        raw_disc_ents = []
+    norm_disc_ents: list[dict[str, Any]] = []
+    for idx, de in enumerate(raw_disc_ents):
+        if not isinstance(de, dict):
+            errors.append(f"discovered_entities[{idx}] must be an object.")
+            continue
+        de_name = str(de.get("name") or "").strip()
+        de_role = str(de.get("role") or "Supplier").strip()
+        if len(de_name) < 2:
+            errors.append(f"discovered_entities[{idx}].name must be >= 2 characters.")
+            continue
+        if valid_roles and de_role not in valid_roles:
+            warnings.append(f"discovered_entities[{idx}].role '{de_role}' normalized to 'Supplier'.")
+            de_role = "Supplier"
+        norm_caps: list[dict[str, Any]] = []
+        for c_item in de.get("capabilities") or []:
+            if isinstance(c_item, dict) and str(c_item.get("name") or "").strip():
+                norm_caps.append({
+                    "id": str(c_item.get("id") or "").strip(),
+                    "name": str(c_item["name"]).strip(),
+                    "category": str(c_item.get("category") or "service_capability").strip(),
+                    "resourceDomain": str(c_item.get("resource_domain") or c_item.get("resourceDomain") or "").strip(),
+                    "equivalenceClassId": str(c_item.get("equivalence_class_id") or c_item.get("equivalenceClassId") or "").strip(),
+                    "resourceId": str(c_item.get("resource_id") or c_item.get("resourceId") or "").strip(),
+                    "resourceName": str(c_item.get("resource_name") or c_item.get("resourceName") or "").strip(),
+                    "specs": str(c_item.get("specs") or "").strip(),
+                    "moq": str(c_item.get("moq") or "").strip(),
+                    "priceBand": str(c_item.get("price_band") or c_item.get("priceBand") or "").strip(),
+                    "leadTimeDays": c_item.get("lead_time_days") if "lead_time_days" in c_item else c_item.get("leadTimeDays"),
+                    "verified": bool(c_item.get("verified", False)),
+                    "sourceUrl": str(c_item.get("source_url") or c_item.get("sourceUrl") or "").strip(),
+                    "tags": [str(t).strip().lower() for t in (c_item.get("tags") or []) if str(t).strip()],
+                    "notes": str(c_item.get("notes") or "").strip(),
+                })
+        norm_needs: list[dict[str, Any]] = []
+        for n_item in de.get("needs") or []:
+            if isinstance(n_item, dict) and str(n_item.get("name") or "").strip():
+                norm_needs.append({
+                    "id": str(n_item.get("id") or "").strip(),
+                    "name": str(n_item["name"]).strip(),
+                    "category": str(n_item.get("category") or "service_capability").strip(),
+                    "resourceDomain": str(n_item.get("resource_domain") or n_item.get("resourceDomain") or "").strip(),
+                    "equivalenceClassId": str(n_item.get("equivalence_class_id") or n_item.get("equivalenceClassId") or "").strip(),
+                    "urgency": str(n_item.get("urgency") or "medium").strip().lower(),
+                    "budgetSignal": float(n_item.get("budget_signal") or n_item.get("budgetSignal") or 0),
+                    "painQuote": str(n_item.get("pain_quote") or n_item.get("painQuote") or "").strip(),
+                    "currentWorkaround": str(n_item.get("current_workaround") or n_item.get("currentWorkaround") or "").strip(),
+                    "verified": bool(n_item.get("verified", False)),
+                    "sourceUrl": str(n_item.get("source_url") or n_item.get("sourceUrl") or "").strip(),
+                    "tags": [str(t).strip().lower() for t in (n_item.get("tags") or []) if str(t).strip()],
+                    "notes": str(n_item.get("notes") or "").strip(),
+                })
+        norm_stage_usages: list[dict[str, Any]] = []
+        for su in de.get("stage_usages") or de.get("stageUsages") or []:
+            if isinstance(su, dict) and str(su.get("stage") or "").strip():
+                norm_stage_usages.append({
+                    "opportunityId": str(su.get("opportunity_id") or su.get("opportunityId") or "").strip(),
+                    "stage": str(su.get("stage") or "build").strip().lower(),
+                    "roleInStage": str(su.get("role_in_stage") or su.get("roleInStage") or "").strip(),
+                    "relation": str(su.get("relation") or "").strip().lower(),
+                    "sequenceStep": int(su.get("sequence_step") or su.get("sequenceStep") or 2),
+                    "capabilityName": str(su.get("capability_name") or su.get("capabilityName") or "").strip(),
+                    "equivalenceClassId": str(su.get("equivalence_class_id") or su.get("equivalenceClassId") or "").strip(),
+                    "isSwappable": bool(su.get("is_swappable", su.get("isSwappable", True))),
+                    "quantityOrScope": str(su.get("quantity_or_scope") or su.get("quantityOrScope") or "").strip(),
+                    "costEstimate": float(su.get("cost_estimate") or su.get("costEstimate") or 0),
+                    "notes": str(su.get("notes") or "").strip(),
+                })
+        norm_disc_ents.append({
+            "id": str(de.get("id") or "").strip(),
+            "name": de_name,
+            "role": de_role,
+            "entityKind": str(de.get("entity_kind") or de.get("entityKind") or "organization").strip().lower(),
+            "location": str(de.get("location") or "Remote / Global").strip(),
+            "corridor": str(de.get("corridor") or "").strip(),
+            "productOrReq": str(de.get("product_or_req") or de.get("productOrReq") or "").strip(),
+            "moqQty": str(de.get("moq_qty") or de.get("moqQty") or "1-5 pcs").strip(),
+            "priceBand": str(de.get("price_band") or de.get("priceBand") or "TBD").strip(),
+            "minUnitPrice": float(de.get("min_unit_price") or de.get("minUnitPrice") or 0),
+            "leadTimeDays": float(de.get("lead_time_days") or de.get("leadTimeDays") or 7),
+            "contactInfo": str(de.get("contact_info") or de.get("contactInfo") or "").strip(),
+            "url": str(de.get("url") or "").strip(),
+            "channel": str(de.get("channel") or "").strip(),
+            "status": str(de.get("status") or "").strip(),
+            "painQuote": str(de.get("pain_quote") or de.get("painQuote") or "").strip(),
+            "budgetSignal": float(de.get("budget_signal") or de.get("budgetSignal") or 0),
+            "scores": de.get("scores") if isinstance(de.get("scores"), dict) else {},
+            "tags": [str(t).strip().lower() for t in (de.get("tags") or []) if str(t).strip()],
+            "equivalenceClassIds": list(dict.fromkeys([
+                *[str(x).strip() for x in (de.get("equivalence_class_ids") or de.get("equivalenceClassIds") or []) if str(x).strip()],
+                *[
+                    str(v).strip()
+                    for v in (de.get("equivalence_class_name"), de.get("equivalenceClassName"), de.get("equivalence_class"))
+                    if isinstance(v, str) and v.strip()
+                ],
+            ])),
+            "capabilities": norm_caps,
+            "needs": norm_needs,
+            "stageUsages": norm_stage_usages,
+            "notes": str(de.get("notes") or "").strip(),
+        })
+
+    raw_disc_res = payload.get("discovered_resources") or []
+    if raw_disc_res and not isinstance(raw_disc_res, list):
+        errors.append("'discovered_resources' must be an array when provided.")
+        raw_disc_res = []
+    norm_disc_res: list[dict[str, Any]] = []
+    for idx, dr in enumerate(raw_disc_res):
+        if not isinstance(dr, dict):
+            errors.append(f"discovered_resources[{idx}] must be an object.")
+            continue
+        dr_name = str(dr.get("name") or "").strip()
+        if len(dr_name) < 2:
+            errors.append(f"discovered_resources[{idx}].name must be >= 2 characters.")
+            continue
+        dr_cat = meta_loader.canonicalize_resource_category(dr.get("category"), default="component")
+        dr_dom = meta_loader.infer_resource_domain(dr_cat, dr.get("resource_domain") or dr.get("resourceDomain") or "")
+        dr_usages: list[dict[str, Any]] = []
+        for su in dr.get("stage_usages") or dr.get("stageUsages") or []:
+            if isinstance(su, dict) and str(su.get("stage") or "").strip():
+                dr_usages.append({
+                    "opportunityId": str(su.get("opportunity_id") or su.get("opportunityId") or "").strip(),
+                    "stage": str(su.get("stage") or "build").strip().lower(),
+                    "expenseGroup": str(su.get("expense_group") or su.get("expenseGroup") or "").strip(),
+                    "qty": float(su.get("qty") or 1),
+                    "unitCost": float(su.get("unit_cost") or su.get("unitCost") or dr.get("unit_cost") or 0),
+                    "isSwappable": bool(su.get("is_swappable", su.get("isSwappable", True))),
+                    "notes": str(su.get("notes") or "").strip(),
+                })
+        norm_disc_res.append({
+            "id": str(dr.get("id") or "").strip(),
+            "name": dr_name,
+            "category": dr_cat,
+            "resourceDomain": dr_dom,
+            "spec": str(dr.get("spec") or "").strip(),
+            "unit": str(dr.get("unit") or "pcs").strip(),
+            "unitCost": max(0.0, float(dr.get("unit_cost") or dr.get("unitCost") or 0)),
+            "sourceUrl": str(dr.get("source_url") or dr.get("sourceUrl") or "").strip(),
+            "supplierHint": str(dr.get("supplier_hint") or dr.get("supplierHint") or "").strip(),
+            "providerEntityIds": [str(x).strip() for x in (dr.get("provider_entity_ids") or dr.get("providerEntityIds") or []) if str(x).strip()],
+            "equivalenceClassId": str(dr.get("equivalence_class_id") or dr.get("equivalenceClassId") or "").strip(),
+            "salvageable": bool(dr.get("salvageable", True)),
+            "isStandalone": bool(dr.get("is_standalone", dr.get("isStandalone", True))),
+            "tags": [str(t).strip().lower() for t in (dr.get("tags") or []) if str(t).strip()],
+            "stageUsages": dr_usages,
+            "notes": str(dr.get("notes") or "").strip(),
+        })
+
+    has_resource_payload = bool(norm_disc_ents or norm_disc_res or norm_eq_classes)
+
     opp_id = str(payload.get("target_opportunity_id") or "").strip()
     if not opp_id and belief_id:
         ex_belief = next((e for e in db.list_evidence() if e["id"] == belief_id), None)
         if ex_belief and ex_belief.get("opportunityId"):
             opp_id = str(ex_belief["opportunityId"])
-    if not opp_id and not norm_new_opps and not norm_links:
-        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities, suggested_links, or a known belief_id).")
+    if not opp_id and not norm_new_opps and not norm_links and not has_resource_payload:
+        errors.append("Missing required 'target_opportunity_id' (unless providing new_opportunities, suggested_links, discovered_entities/resources, or a known belief_id).")
 
     atoms = payload.get("evidence_atoms")
     if atoms is None:
@@ -437,8 +653,9 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         and not norm_links
         and not has_verdict_payload
         and not norm_triggered_kc
+        and not has_resource_payload
     ):
-        errors.append("'evidence_atoms' must be a non-empty array (or provide a belief verdict payload).")
+        errors.append("'evidence_atoms' must be a non-empty array (or provide a belief verdict or discovered resource payload).")
         atoms = []
 
     if len(atoms) == 0 and has_verdict_payload and verdict:
@@ -609,6 +826,9 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
         "evidence_atoms": norm_atoms,
         "suggested_validation_bets": norm_bets,
         "triggered_kill_criteria": norm_triggered_kc,
+        "discovered_entities": norm_disc_ents,
+        "discovered_resources": norm_disc_res,
+        "equivalence_classes": norm_eq_classes,
     }
     return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings, "normalized": normalized}
 
@@ -925,6 +1145,75 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
                     "matchedRef": ref_s,
                 })
 
+    state_now = db.read_state_readonly()
+    ex_ent_by_id = {str(e.get("id")): e for e in (state_now.get("entities") or []) if e.get("id")}
+    ex_ent_by_key = {
+        meta_loader.normalize_entity_key(str(e.get("name") or ""), str(e.get("role") or "Supplier")): str(e.get("id"))
+        for e in (state_now.get("entities") or [])
+        if e.get("id") and e.get("name")
+    }
+    ex_res_by_nkey = {
+        str(r.get("normalizedKey") or ""): str(r.get("id"))
+        for r in (state_now.get("resources") or [])
+        if r.get("id")
+    }
+    ex_eq_by_nkey = {
+        str(ec.get("normalizedKey") or ""): str(ec.get("id"))
+        for ec in (state_now.get("equivalenceClasses") or [])
+        if ec.get("id")
+    }
+    resource_preview = {
+        "entities": [
+            {
+                "name": de["name"],
+                "role": de["role"],
+                "matchAction": (
+                    "UPDATE_EXISTING"
+                    if (
+                        (de.get("id") and de["id"] in ex_ent_by_id)
+                        or meta_loader.normalize_entity_key(de["name"], de["role"]) in ex_ent_by_key
+                    )
+                    else "NEW"
+                ),
+                "existingId": (
+                    de["id"]
+                    if (de.get("id") and de["id"] in ex_ent_by_id)
+                    else ex_ent_by_key.get(meta_loader.normalize_entity_key(de["name"], de["role"]), "")
+                ),
+                "capabilitiesCount": len(de.get("capabilities") or []),
+                "needsCount": len(de.get("needs") or []),
+                "stageUsagesCount": len(de.get("stageUsages") or []),
+            }
+            for de in (norm.get("discovered_entities") or [])
+        ],
+        "resources": [
+            {
+                "name": dr["name"],
+                "category": dr["category"],
+                "resourceDomain": dr["resourceDomain"],
+                "unitCost": dr["unitCost"],
+                "matchAction": (
+                    "UPDATE_EXISTING"
+                    if meta_loader.normalize_resource_key(dr["name"], dr["category"]) in ex_res_by_nkey
+                    else "NEW"
+                ),
+            }
+            for dr in (norm.get("discovered_resources") or [])
+        ],
+        "equivalenceClasses": [
+            {
+                "name": eq["name"],
+                "domainKind": eq["domainKind"],
+                "matchAction": (
+                    "UPDATE_EXISTING"
+                    if f"{eq['domainKind']}::{re.sub(r'[^a-z0-9]+', '-', eq['name'].lower()).strip('-')[:48] or 'pool'}" in ex_eq_by_nkey
+                    else "NEW"
+                ),
+            }
+            for eq in (norm.get("equivalence_classes") or [])
+        ],
+    }
+
     return {
         "ok": True,
         "errors": [],
@@ -942,6 +1231,7 @@ def preview_gemini_ingestion(raw_text: str) -> dict[str, Any]:
             "contradictions": contradictions,
             "flippedAssumedIds": sorted(flipped_ids),
             "triggeredKillCriteria": triggered_kc_preview,
+            "resourcePreview": resource_preview,
             "recommendKill": bool(updates.get("recommend_kill")),
             "recommendedKillReason": str(updates.get("recommended_kill_reason") or ""),
         },
@@ -1133,8 +1423,179 @@ def commit_gemini_ingestion(
                     db._upsert_idea_row(conn, merged_upd, sort_order=0, now=now, profile=profile_before, meta=meta_bundle)
                     cand_map[opp_id] = merged_upd
 
+                # Commit v1.4 discovered equivalence classes, entities (+ capabilities/needs/stage usages), and standalone resources
+                committed_eq_ids: list[str] = []
+                committed_ent_ids: list[str] = []
+                committed_res_ids: list[str] = []
+                committed_cap_count = 0
+                committed_need_count = 0
+                committed_sa_count = 0
+                eq_alias_map: dict[str, str] = {}
+                for ex_eq in state_before.get("equivalenceClasses") or []:
+                    ex_id = str(ex_eq.get("id") or "").strip()
+                    ex_nm = str(ex_eq.get("name") or "").strip().lower()
+                    if ex_id:
+                        eq_alias_map[ex_id] = ex_id
+                    if ex_id and ex_nm:
+                        eq_alias_map[ex_nm] = ex_id
+                ent_alias_map: dict[str, str] = {}
+                res_alias_map: dict[str, str] = {}
+                valid_roles_set = set((meta_bundle.get("ecosystemRules") or {}).get("validRoles") or [])
+                ex_ent_ids = {str(e.get("id")) for e in (state_before.get("entities") or []) if e.get("id")}
+                ex_ent_by_nr = {
+                    meta_loader.normalize_entity_key(str(e.get("name") or ""), str(e.get("role") or "Supplier")): str(e.get("id"))
+                    for e in (state_before.get("entities") or [])
+                    if e.get("id") and e.get("name")
+                }
+
+                for eq_obj in norm.get("equivalence_classes") or []:
+                    orig_eq_id = str(eq_obj.get("id") or "").strip()
+                    eq_nm_low = str(eq_obj.get("name") or "").strip().lower()
+                    resolved_eq_payload = dict(eq_obj)
+                    if not orig_eq_id and eq_nm_low in eq_alias_map:
+                        resolved_eq_payload["id"] = eq_alias_map[eq_nm_low]
+                    saved_eq_id = db._upsert_equivalence_class_row(conn, resolved_eq_payload, now=now)
+                    committed_eq_ids.append(saved_eq_id)
+                    if orig_eq_id:
+                        eq_alias_map[orig_eq_id] = saved_eq_id
+                    if eq_nm_low:
+                        eq_alias_map[eq_nm_low] = saved_eq_id
+
+                for de in norm.get("discovered_entities") or []:
+                    orig_eid = str(de.get("id") or "").strip()
+                    nr_key = meta_loader.normalize_entity_key(de["name"], de["role"])
+                    if orig_eid and orig_eid in ex_ent_ids:
+                        resolved_eid = orig_eid
+                    elif nr_key in ex_ent_by_nr:
+                        resolved_eid = ex_ent_by_nr[nr_key]
+                    else:
+                        resolved_eid = orig_eid or f"ent-{re.sub(r'[^a-z0-9]+', '-', de['name'].lower()).strip('-')[:36] or uuid.uuid4().hex[:8]}"
+                    db._upsert_entity_row(conn, {**de, "id": resolved_eid}, now=now, valid_roles=valid_roles_set)
+                    ex_ent_ids.add(resolved_eid)
+                    ex_ent_by_nr[nr_key] = resolved_eid
+                    committed_ent_ids.append(resolved_eid)
+                    if orig_eid:
+                        ent_alias_map[orig_eid] = resolved_eid
+                    for raw_eq in de.get("equivalenceClassIds") or []:
+                        mapped_eq = str(eq_alias_map.get(raw_eq) or eq_alias_map.get(raw_eq.lower()) or raw_eq or "").strip()
+                        if mapped_eq:
+                            db._upsert_equivalence_member_row(conn, mapped_eq, "entity", resolved_eid, now=now)
+                    cap_id_by_name: dict[str, str] = {}
+                    for cap in de.get("capabilities") or []:
+                        mapped_eq = eq_alias_map.get(cap.get("equivalenceClassId") or "", cap.get("equivalenceClassId") or "")
+                        cap_rid = str(cap.get("resourceId") or "").strip()
+                        if not cap_rid and cap.get("resourceName"):
+                            cap_rid = db._upsert_resource_row(
+                                conn,
+                                {
+                                    "name": cap["resourceName"],
+                                    "category": cap.get("category") or "component",
+                                    "resourceDomain": cap.get("resourceDomain") or "",
+                                    "equivalenceClassId": mapped_eq,
+                                    "isStandalone": True,
+                                },
+                                now=now,
+                            )
+                        saved_cid = db._upsert_entity_capability_row(
+                            conn,
+                            {**cap, "entityId": resolved_eid, "direction": "provides", "resourceId": cap_rid, "equivalenceClassId": mapped_eq},
+                            now=now,
+                        )
+                        cap_id_by_name[cap["name"].lower()] = saved_cid
+                        committed_cap_count += 1
+                    for nd in de.get("needs") or []:
+                        mapped_eq = eq_alias_map.get(nd.get("equivalenceClassId") or "", nd.get("equivalenceClassId") or "")
+                        db._upsert_entity_capability_row(
+                            conn,
+                            {**nd, "entityId": resolved_eid, "direction": "needs", "equivalenceClassId": mapped_eq},
+                            now=now,
+                        )
+                        committed_need_count += 1
+                    for su in de.get("stageUsages") or []:
+                        su_opp = su.get("opportunityId") or opp_id
+                        if su_opp and su_opp in cand_map:
+                            mapped_eq = eq_alias_map.get(su.get("equivalenceClassId") or "", su.get("equivalenceClassId") or "")
+                            cap_ref = cap_id_by_name.get(str(su.get("capabilityName") or "").lower(), "")
+                            db._upsert_stage_assignment_row(
+                                conn,
+                                {
+                                    "ideaId": su_opp,
+                                    "stage": su["stage"],
+                                    "sequenceStep": su.get("sequenceStep", 2),
+                                    "assigneeType": "entity",
+                                    "assigneeId": resolved_eid,
+                                    "roleInStage": su.get("roleInStage") or de["role"],
+                                    "relation": su.get("relation") or "",
+                                    "capabilityId": cap_ref,
+                                    "equivalenceClassId": mapped_eq,
+                                    "isSwappable": su.get("isSwappable", True),
+                                    "quantityOrScope": su.get("quantityOrScope") or "",
+                                    "costEstimate": su.get("costEstimate") or 0,
+                                    "notes": su.get("notes") or "",
+                                },
+                                now=now,
+                            )
+                            committed_sa_count += 1
+
+                for dr in norm.get("discovered_resources") or []:
+                    orig_rid = str(dr.get("id") or "").strip()
+                    mapped_eq = eq_alias_map.get(dr.get("equivalenceClassId") or "", dr.get("equivalenceClassId") or "")
+                    saved_rid = db._upsert_resource_row(
+                        conn,
+                        {**dr, "equivalenceClassId": mapped_eq, "isStandalone": True},
+                        now=now,
+                    )
+                    committed_res_ids.append(saved_rid)
+                    if orig_rid:
+                        res_alias_map[orig_rid] = saved_rid
+                    if mapped_eq:
+                        db._upsert_equivalence_member_row(conn, mapped_eq, "resource", saved_rid, now=now)
+                    for peid in dr.get("providerEntityIds") or []:
+                        mapped_peid = ent_alias_map.get(peid, peid)
+                        if mapped_peid in ex_ent_ids:
+                            db._upsert_entity_capability_row(
+                                conn,
+                                {
+                                    "entityId": mapped_peid,
+                                    "direction": "provides",
+                                    "name": dr["name"],
+                                    "category": dr["category"],
+                                    "resourceDomain": dr["resourceDomain"],
+                                    "resourceId": saved_rid,
+                                    "equivalenceClassId": mapped_eq,
+                                    "specs": dr.get("spec") or "",
+                                },
+                                now=now,
+                            )
+                    for su in dr.get("stageUsages") or []:
+                        su_opp = su.get("opportunityId") or opp_id
+                        if su_opp and su_opp in cand_map:
+                            db._upsert_stage_assignment_row(
+                                conn,
+                                {
+                                    "ideaId": su_opp,
+                                    "stage": su["stage"],
+                                    "sequenceStep": 2,
+                                    "assigneeType": "resource",
+                                    "assigneeId": saved_rid,
+                                    "roleInStage": su.get("expenseGroup") or dr["category"],
+                                    "equivalenceClassId": mapped_eq,
+                                    "isSwappable": su.get("isSwappable", True),
+                                    "costEstimate": su.get("unitCost") or dr["unitCost"],
+                                    "notes": su.get("notes") or "",
+                                },
+                                now=now,
+                            )
+                            committed_sa_count += 1
+
                 for lk in norm.get("suggested_links") or []:
-                    lk_id = db._upsert_idea_link_row(conn, {**lk, "origin": "gemini"}, now=now)
+                    src_id_m = ent_alias_map.get(lk["sourceId"], res_alias_map.get(lk["sourceId"], eq_alias_map.get(lk["sourceId"], lk["sourceId"])))
+                    tgt_id_m = ent_alias_map.get(lk["targetId"], res_alias_map.get(lk["targetId"], eq_alias_map.get(lk["targetId"], lk["targetId"])))
+                    lk_id = db._upsert_idea_link_row(
+                        conn,
+                        {**lk, "sourceId": src_id_m, "targetId": tgt_id_m, "origin": "gemini"},
+                        now=now,
+                    )
                     created_links.append({"id": lk_id})
 
                 if create_bets and opp_id:
@@ -1169,9 +1630,20 @@ def commit_gemini_ingestion(
                     actor=act,
                     action="gemini_ingest",
                     dry_run=False,
-                    affected_count=len(committed_atoms) + len(flipped_ids) + len(created_bets) + len(created_opps) + len(created_links) + len(triggered_kc_ids),
+                    affected_count=(
+                        len(committed_atoms)
+                        + len(flipped_ids)
+                        + len(created_bets)
+                        + len(created_opps)
+                        + len(created_links)
+                        + len(triggered_kc_ids)
+                        + len(committed_ent_ids)
+                        + len(committed_res_ids)
+                        + len(committed_eq_ids)
+                    ),
                     summary=(
-                        f"Ingested {len(committed_atoms)} Evidence atom(s), {len(created_opps)} new idea(s), {len(created_links)} link(s); "
+                        f"Ingested {len(committed_atoms)} Evidence atom(s), {len(created_opps)} new idea(s), {len(created_links)} link(s), "
+                        f"{len(committed_ent_ids)} participant(s), {len(committed_res_ids)} resource(s), {len(committed_eq_ids)} swap pool(s); "
                         f"flagged {len(preview['contradictions'])} contradiction(s)."
                     ),
                     details={
@@ -1180,6 +1652,9 @@ def commit_gemini_ingestion(
                         "evidenceIds": [a["id"] for a in committed_atoms],
                         "createdOpportunityIds": created_opps,
                         "createdLinkIds": [lnk["id"] for lnk in created_links],
+                        "discoveredEntityIds": committed_ent_ids,
+                        "discoveredResourceIds": committed_res_ids,
+                        "equivalenceClassIds": committed_eq_ids,
                         "contradictions": preview["contradictions"],
                         "flippedAssumedIds": flipped_ids,
                         "triggeredKillCriteria": triggered_kc_ids,
@@ -1210,6 +1685,15 @@ def commit_gemini_ingestion(
             "triggeredKillCriteria": triggered_kc_ids,
             "createdBetsCount": len(created_bets),
             "createdBetIds": [b["id"] for b in created_bets],
+            "discoveredEntitiesCount": len(committed_ent_ids),
+            "discoveredEntityIds": committed_ent_ids,
+            "discoveredResourcesCount": len(committed_res_ids),
+            "discoveredResourceIds": committed_res_ids,
+            "discoveredCapabilitiesCount": committed_cap_count,
+            "discoveredNeedsCount": committed_need_count,
+            "equivalenceClassesCount": len(committed_eq_ids),
+            "equivalenceClassIds": committed_eq_ids,
+            "stageAssignmentsCount": committed_sa_count,
             "syntheticNextGapEvidenceId": synthetic_next_gap_ev_id,
             "syntheticNextGapMode": synthetic_next_gap_mode,
             "recommendKill": preview["recommendKill"],
@@ -1292,6 +1776,7 @@ def compile_thought_synthesis_prompt(
             "thought_count": len(chosen),
             "thoughts_block": "\n".join(th_lines),
             "existing_opps_block": "\n".join(existing_opps),
+            "known_resources_block": _format_known_resources_block(),
             "first_thought_id": first_tid,
             "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
         },
@@ -1344,6 +1829,7 @@ def compile_pattern_synthesis_prompt(
             "portfolio_block": "\n".join(opp_lines),
             "existing_links_block": "\n".join(link_lines),
             "graveyard_block": "\n".join(dead_lines),
+            "known_resources_block": _format_known_resources_block(),
             "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
         },
     )
@@ -1401,6 +1887,7 @@ def compile_custom_research_prompt(
             "anti_goals": ", ".join(str(x.get("name") or x) for x in (sg.get("antiGoals") or [])) or "None",
             "ground_realities_note": str(sg.get("groundRealitiesNote") or "").strip() or "None",
             "target_opportunity_block": opp_block,
+            "known_resources_block": _format_known_resources_block(),
             "research_brief": clean_brief,
             "schema_block": json.dumps(schema_obj, ensure_ascii=False, indent=2),
         },

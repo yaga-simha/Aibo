@@ -51,8 +51,11 @@ If your findings refute an existing belief listed below, set `"verdict": "refute
 ### Target Unknown / Assumed / Contradicted Gaps to Resolve:
 {{gaps_block}}
 
-## 4. Required Output Contract (Strict Fenced JSON)
-Keep prose concise (3–5 bullets) above the block, and **end with exactly ONE fenced ```json code block**.
+### Known Workspace Participants, Capabilities & Equivalence Swap Pools (Reuse IDs & Extract New Ones via v1.4):
+{{known_resources_block}}
+
+## 4. Required Output Contract (Strict Fenced JSON — `1.2` / `1.4`)
+Keep prose concise (3–5 bullets) above the block, and **end with exactly ONE fenced ```json code block**. Whenever you encounter concrete vendors, suppliers, buyers, customers, clients, supply chain managers, financial providers, physical/financial resources, or swappable equivalence classes, also include `discovered_entities[]` (with exhaustive `capabilities[]` / `needs[]` / `stage_usages[]`), `discovered_resources[]`, and `equivalence_classes[]` (schema `1.4`).
 You may return EITHER the compact Belief Verdict shape (`schema_version: "1.2"` shown below) OR the full `evidence_atoms[]` schema (full specification in [meta/schemas/gemini_research_response.schema.json](meta/schemas/gemini_research_response.schema.json)):
 
 ```json

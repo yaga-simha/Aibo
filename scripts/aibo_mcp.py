@@ -285,7 +285,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "aibo_ingest_research",
-        "description": "Standalone atomic validation/ingestion of a Schema v1.0-v1.3 research payload for ad-hoc interactive sessions not tied to a queued job.",
+        "description": "Standalone atomic validation/ingestion of a Schema v1.0-v1.4 research payload for ad-hoc interactive sessions not tied to a queued job.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -296,6 +296,71 @@ TOOLS: list[dict[str, Any]] = [
                 "create_bets": {"type": "boolean", "default": True},
                 "actor": {"type": "string", "enum": ACTOR_ENUM},
             },
+            "additionalProperties": False,
+        },
+    },
+    # --- Group D: Resources, Capabilities, Equivalence Swap Pools & Stage Reuse (3) ---
+    {
+        "name": "aibo_query_resources_and_entities",
+        "description": "Query the unified Resources & Ecosystem Graph: standalone participants (vendors, buyers, supply chain managers, financial providers, partners), physical/financial/digital assets, exhaustive capabilities & needs, equivalence swap pools, SPOF alerts, reuse matches, and 6-category clusters.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "unit_type": {"type": "string", "enum": ["entity", "resource"]},
+                "unit_id": {"type": "string", "description": "Optional exact unit ID to return a full standalone dossier."},
+                "domain": {"type": "string", "enum": ["physical", "financial", "digital", "operational"]},
+                "role_group": {"type": "string", "enum": ["supply", "demand", "finance", "ops", "physical", "digital"]},
+                "idea_id": {"type": "string"},
+                "search": {"type": "string"},
+                "include_clusters": {"type": "boolean", "default": True},
+                "job_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_upsert_resource_or_entity",
+        "description": "Create or update a standalone participant entity, physical/financial/digital resource asset, exhaustive capability/need atom, equivalence swap pool, or per-stage idea assignment.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "record_type": {
+                    "type": "string",
+                    "enum": ["entity", "resource", "capability", "equivalence_class", "stage_assignment"],
+                },
+                "data": {"type": "object"},
+                "job_id": {"type": "string"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["record_type", "data"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_swap_or_reuse_resource",
+        "description": "Either 1-click reuse an existing participant/capability/resource in a target idea & stage (action='reuse'), or atomically swap a stage assignment to an equivalent member of its swap pool (action='swap', scope='single'|'idea'|'workspace').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["reuse", "swap"]},
+                "assignment_id": {"type": "string", "description": "Required when action='swap'."},
+                "new_assignee_id": {"type": "string", "description": "Required when action='swap'."},
+                "new_assignee_type": {"type": "string", "enum": ["entity", "resource"], "default": "entity"},
+                "cascade_scope": {"type": "string", "enum": ["single", "idea", "workspace"], "default": "single"},
+                "unit_type": {"type": "string", "enum": ["entity", "resource", "equivalence_class"], "default": "entity"},
+                "unit_id": {"type": "string", "description": "Required when action='reuse'."},
+                "target_idea_id": {"type": "string", "description": "Required when action='reuse'."},
+                "stage": {"type": "string", "default": "sourcing"},
+                "sequence_step": {"type": "integer", "minimum": 1, "maximum": 99, "default": 2},
+                "role_in_stage": {"type": "string"},
+                "capability_id": {"type": "string"},
+                "equivalence_class_id": {"type": "string"},
+                "cost_estimate": {"type": "number", "minimum": 0},
+                "note": {"type": "string"},
+                "job_id": {"type": "string"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+            },
+            "required": ["action"],
             "additionalProperties": False,
         },
     },
@@ -569,10 +634,20 @@ class VentureOSBridge:
         links = [lk for lk in (ds.get("ideaLinks") or []) if lk.get("sourceId") == opp_id or lk.get("targetId") == opp_id]
         thoughts = [t for t in (ds.get("thoughts") or []) if t.get("promotedIdeaId") == opp_id or opp_id in (t.get("linkedIdeaIds") or [])]
         notes = db.list_notes(opp_id)
+        rg = domain_service.get_resource_graph({"ideaId": opp_id})
+        stage_assignments = [sa for sa in (rg.get("stageAssignments") or []) if sa.get("ideaId") == opp_id]
+        reusable_for_opp = [
+            m for m in ((rg.get("correlations") or {}).get("reusableCapabilityMatches") or [])
+            if m.get("targetIdeaId") == opp_id
+        ]
+        buyer_needs_for_opp = [
+            m for m in ((rg.get("correlations") or {}).get("buyerNeedMatches") or [])
+            if m.get("targetIdeaId") == opp_id
+        ]
         research_queue.log_consultation(
             args.get("job_id"),
             "aibo_get_opportunity_context",
-            summary=f"Inspected '{opp['title'][:60]}' ({len(ev)} evidence, {len(bets)} bets, {len(links)} links)",
+            summary=f"Inspected '{opp['title'][:60]}' ({len(ev)} evidence, {len(bets)} bets, {len(links)} links, {len(stage_assignments)} stage assignments)",
             details={"opportunityId": opp_id},
             actor=self.default_actor,
         )
@@ -584,6 +659,10 @@ class VentureOSBridge:
             "crossLinks": links,
             "linkedThoughts": thoughts,
             "auditNotes": notes,
+            "stageAssignments": stage_assignments,
+            "assignedResourceUnits": rg.get("units") or [],
+            "reusableCapabilityMatches": reusable_for_opp[:10],
+            "buyerNeedMatches": buyer_needs_for_opp[:10],
         }
 
     def aibo_get_thoughts(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -615,6 +694,7 @@ class VentureOSBridge:
                 for g in (ds.get("graveyard") or [])
             ],
             "crossLinks": ds.get("ideaLinks") or [],
+            "resourceIntelligence": (pat.get("patterns") or pat).get("resourceIntelligence") or {},
         }
         if args.get("include_6d_gaps"):
             out["gaps6d"] = gap_planner.compute_6d_gap_plan(count=12, shards=3, include_dedup=False)
@@ -687,6 +767,117 @@ class VentureOSBridge:
             create_bets=bool(args.get("create_bets", True)),
             actor=actor,
         )
+
+    # ---------------- Group D: Resources, Equivalence Swap Pools & Stage Reuse ----------------
+
+    def aibo_query_resources_and_entities(self, args: dict[str, Any]) -> dict[str, Any]:
+        unit_id = str(args.get("unit_id") or "").strip()
+        unit_type = str(args.get("unit_type") or "entity").strip().lower()
+        if unit_id:
+            res = domain_service.get_unit_dossier(unit_type, unit_id)
+            research_queue.log_consultation(
+                args.get("job_id"),
+                "aibo_query_resources_and_entities",
+                summary=f"Read unit dossier {unit_type}:{unit_id}",
+                details={"unitType": unit_type, "unitId": unit_id},
+                actor=self.default_actor,
+            )
+            return res
+        filters = {
+            "domain": str(args.get("domain") or "").strip(),
+            "roleGroup": str(args.get("role_group") or "").strip(),
+            "ideaId": str(args.get("idea_id") or "").strip(),
+            "q": str(args.get("search") or "").strip(),
+        }
+        rg = domain_service.get_resource_graph(filters)
+        if not bool(args.get("include_clusters", True)):
+            rg = {k: v for k, v in rg.items() if k != "clustersByCategory"}
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_query_resources_and_entities",
+            summary=f"Queried resource graph -> {len(rg.get('units') or [])} unit(s), {len(rg.get('equivalenceClasses') or [])} swap pool(s)",
+            details=filters,
+            actor=self.default_actor,
+        )
+        return rg
+
+    def aibo_upsert_resource_or_entity(self, args: dict[str, Any]) -> dict[str, Any]:
+        rtype = str(args.get("record_type") or "").strip().lower()
+        data = args.get("data")
+        if not isinstance(data, dict):
+            raise ValueError("'data' must be a JSON object.")
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        if rtype == "entity":
+            saved = db.upsert_entity(data)
+            db.record_agent_run(
+                actor=actor,
+                action="upsert_entity",
+                dry_run=False,
+                affected_count=1,
+                summary=f"Upserted entity '{saved['name']}' ({saved['role']}).",
+                details={"entityId": saved["id"], "role": saved["role"]},
+            )
+            res: dict[str, Any] = {"ok": True, "entity": saved}
+        elif rtype == "resource":
+            res = domain_service.upsert_resource_asset(data, actor=actor)
+        elif rtype == "capability":
+            eid = str(data.get("entityId") or data.get("entity_id") or "").strip()
+            if not eid:
+                raise ValueError("data.entityId is required for record_type='capability'.")
+            res = domain_service.upsert_entity_capability(eid, data, actor=actor)
+        elif rtype == "equivalence_class":
+            res = domain_service.upsert_equivalence_class(data, actor=actor)
+        elif rtype == "stage_assignment":
+            res = domain_service.upsert_stage_assignment(data, actor=actor)
+        else:
+            raise ValueError(f"Unsupported record_type '{rtype}'.")
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_upsert_resource_or_entity",
+            summary=f"Saved {rtype} via MCP",
+            details={"recordType": rtype},
+            actor=actor,
+        )
+        return res
+
+    def aibo_swap_or_reuse_resource(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args.get("action") or "").strip().lower()
+        actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+        if action == "reuse":
+            res = domain_service.reuse_unit_in_idea(
+                {
+                    "unitType": args.get("unit_type") or "entity",
+                    "unitId": args.get("unit_id") or "",
+                    "targetIdeaId": args.get("target_idea_id") or "",
+                    "stage": args.get("stage") or "sourcing",
+                    "sequenceStep": args.get("sequence_step") or 2,
+                    "roleInStage": args.get("role_in_stage") or "Reused capability",
+                    "capabilityId": args.get("capability_id") or "",
+                    "equivalenceClassId": args.get("equivalence_class_id") or "",
+                    "costEstimate": args.get("cost_estimate") or 0,
+                    "notes": args.get("note") or "",
+                },
+                actor=actor,
+            )
+        elif action == "swap":
+            res = domain_service.swap_stage_assignment(
+                str(args.get("assignment_id") or ""),
+                new_assignee_id=str(args.get("new_assignee_id") or ""),
+                new_assignee_type=str(args.get("new_assignee_type") or "entity"),
+                cascade_scope=str(args.get("cascade_scope") or "single"),
+                note=str(args.get("note") or ""),
+                actor=actor,
+            )
+        else:
+            raise ValueError(f"Unsupported action '{action}'. Use 'reuse' or 'swap'.")
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_swap_or_reuse_resource",
+            summary=f"Executed resource {action} via MCP",
+            details={"action": action},
+            actor=actor,
+        )
+        return res
 
     # ---------------- Preserved Legacy Tools (6) ----------------
 
@@ -989,6 +1180,9 @@ class VentureOSBridge:
             "aibo_preview_research_findings": self.aibo_preview_research_findings,
             "aibo_upsert_evidence_or_bet": self.aibo_upsert_evidence_or_bet,
             "aibo_ingest_research": self.aibo_ingest_research,
+            "aibo_query_resources_and_entities": self.aibo_query_resources_and_entities,
+            "aibo_upsert_resource_or_entity": self.aibo_upsert_resource_or_entity,
+            "aibo_swap_or_reuse_resource": self.aibo_swap_or_reuse_resource,
             "vos_get_capabilities": self.vos_get_capabilities,
             "vos_query_ideas": self.vos_query_ideas,
             "vos_get_idea_dossier": self.vos_get_idea_dossier,
@@ -1122,13 +1316,22 @@ def run_self_test(base_url: str, actor: str) -> int:
 
     disc_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 12, "method": "server/discover"}, bridge)
     assert disc_resp and disc_resp["result"]["protocolVersion"] == PROTOCOL_VERSION
-    assert len(disc_resp["result"]["tools"]) == 20
+    assert len(disc_resp["result"]["tools"]) == 23
 
     list_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bridge)
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 20, f"Expected 20 tools, got {len(tool_names)}: {tool_names}"
-    for req_t in ("aibo_claim_next_research_job", "aibo_submit_research_result", "aibo_search_workspace", "vos_get_capabilities", "vos_log_buyer_signal"):
+    assert len(tool_names) == 23, f"Expected 23 tools, got {len(tool_names)}: {tool_names}"
+    for req_t in (
+        "aibo_claim_next_research_job",
+        "aibo_submit_research_result",
+        "aibo_search_workspace",
+        "aibo_query_resources_and_entities",
+        "aibo_upsert_resource_or_entity",
+        "aibo_swap_or_reuse_resource",
+        "vos_get_capabilities",
+        "vos_log_buyer_signal",
+    ):
         assert req_t in tool_names
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1203,6 +1406,18 @@ def run_self_test(base_url: str, actor: str) -> int:
             # Direct write & fail tool check
             assert _call("aibo_upsert_evidence_or_bet", {"entity_type": "note", "data": {"ideaId": "opp-soc2-drift", "body": "Self-test MCP note", "category": "DECISION"}})["ok"] is True
             assert _call("aibo_ingest_research", {"payload": valid_payload, "dry_run": True})["ok"] is True
+
+            # Resources, Swap Pool & Reuse MCP tools check
+            ent_a = _call("aibo_upsert_resource_or_entity", {"record_type": "entity", "data": {"name": "Alpha Precision CNC", "role": "Vendor", "capabilities": [{"direction": "provides", "category": "manufacturing", "name": "5-axis CNC Machining"}]}})["entity"]
+            ent_b = _call("aibo_upsert_resource_or_entity", {"record_type": "entity", "data": {"name": "Beta Precision CNC", "role": "Vendor"}})["entity"]
+            pool = _call("aibo_upsert_resource_or_entity", {"record_type": "equivalence_class", "data": {"name": "CNC Machining Pool", "domainKind": "provider", "members": [{"memberType": "entity", "memberId": ent_a["id"], "priorityRank": 1}, {"memberType": "entity", "memberId": ent_b["id"], "priorityRank": 2}]}})["equivalenceClass"]
+            reused = _call("aibo_swap_or_reuse_resource", {"action": "reuse", "unit_type": "entity", "unit_id": ent_a["id"], "target_idea_id": "opp-soc2-drift", "stage": "prototype", "equivalence_class_id": pool["id"]})
+            assert reused["ok"] is True
+            swapped = _call("aibo_swap_or_reuse_resource", {"action": "swap", "assignment_id": reused["assignment"]["id"], "new_assignee_id": ent_b["id"], "cascade_scope": "single"})
+            assert swapped["ok"] is True and swapped["swappedCount"] == 1
+            rg_mcp = _call("aibo_query_resources_and_entities", {"include_clusters": True, "job_id": jid})
+            assert rg_mcp["ok"] is True and len(rg_mcp["units"]) >= 2
+
             enq2 = _call("aibo_enqueue_research_job", {"job_type": "custom", "custom_brief": "Check SOC2 audit pricing tiers", "target_runner": "antigravity"})
             clm2 = _call("aibo_claim_next_research_job", {"worker_id": "self-test-worker", "job_id": enq2["job"]["id"]})
             assert _call("aibo_fail_research_job", {"job_id": clm2["jobId"], "lease_token": clm2["leaseToken"], "error_message": "Self-test fail", "retryable": False})["status"] == "failed"

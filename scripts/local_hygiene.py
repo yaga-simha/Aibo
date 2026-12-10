@@ -843,6 +843,102 @@ def run_wedge_discovery(
     }
 
 
+def run_entity_and_capability_correlation(
+    *,
+    entities: list[dict[str, Any]],
+    ideas: list[dict[str, Any]],
+    ollama_url: str,
+    embed_model: str,
+    eq_threshold: float = 0.80,
+    reuse_threshold: float = 0.72,
+    batch_size: int = 32,
+    unload_embed_after: bool = False,
+) -> dict[str, Any]:
+    """Embed participants (capabilities/needs) + ideas to discover semantic equivalence candidates & reuse matches."""
+    if not entities:
+        return {
+            "processedEntities": 0,
+            "equivalenceCandidates": [],
+            "capabilityReuseSuggestions": [],
+        }
+
+    ent_texts = [
+        " | ".join(
+            p for p in [
+                str(e.get("name") or ""),
+                f"Role: {e.get('role') or ''}",
+                f"Offering: {e.get('productOrReq') or ''}",
+                f"Provides: {', '.join(str(c.get('name') or '') for c in (e.get('capabilities') or []))}",
+                f"Needs: {', '.join(str(n.get('name') or '') for n in (e.get('needs') or []))}",
+                f"Tags: {', '.join(str(t) for t in (e.get('tags') or []))}",
+            ]
+            if p.strip()
+        )
+        for e in entities
+    ]
+    ent_vecs = embed_texts_batched(
+        ent_texts,
+        ollama_url=ollama_url,
+        model=embed_model,
+        batch_size=batch_size,
+        keep_alive="0" if (unload_embed_after and not ideas) else None,
+    )
+
+    eq_candidates: list[dict[str, Any]] = []
+    n_e = len(entities)
+    for i in range(n_e):
+        for j in range(i + 1, n_e):
+            sim = dot(ent_vecs[i], ent_vecs[j])
+            if sim >= eq_threshold:
+                ea, eb = entities[i], entities[j]
+                eq_candidates.append({
+                    "entityAId": str(ea.get("id") or ""),
+                    "entityAName": str(ea.get("name") or ""),
+                    "entityARole": str(ea.get("role") or ""),
+                    "entityBId": str(eb.get("id") or ""),
+                    "entityBName": str(eb.get("name") or ""),
+                    "entityBRole": str(eb.get("role") or ""),
+                    "cosineSimilarity": round(float(sim), 3),
+                    "reason": f"Semantic capability/role similarity ({round(float(sim), 2)}) — candidate swap pool pair.",
+                })
+    eq_candidates.sort(key=lambda x: -x["cosineSimilarity"])
+
+    reuse_suggestions: list[dict[str, Any]] = []
+    if ideas:
+        idea_texts = [_build_idea_embed_text(c) for c in ideas]
+        idea_vecs = embed_texts_batched(
+            idea_texts,
+            ollama_url=ollama_url,
+            model=embed_model,
+            batch_size=batch_size,
+            keep_alive="0" if unload_embed_after else None,
+        )
+        for i, ent in enumerate(entities):
+            linked = {str(x) for x in (ent.get("linkedIdeaIds") or [])}
+            for j, cand in enumerate(ideas):
+                cid = str(cand.get("id") or "")
+                if not cid or cid in linked:
+                    continue
+                sim = dot(ent_vecs[i], idea_vecs[j])
+                if sim >= reuse_threshold:
+                    reuse_suggestions.append({
+                        "entityId": str(ent.get("id") or ""),
+                        "entityName": str(ent.get("name") or ""),
+                        "entityRole": str(ent.get("role") or ""),
+                        "targetIdeaId": cid,
+                        "targetIdeaTitle": str(cand.get("name") or cid),
+                        "cosineSimilarity": round(float(sim), 3),
+                        "reason": f"Semantic match ({round(float(sim), 2)}) between entity capabilities/needs and unlinked idea.",
+                    })
+        reuse_suggestions.sort(key=lambda x: -x["cosineSimilarity"])
+
+    return {
+        "processedEntities": n_e,
+        "equivalenceCandidates": eq_candidates[:30],
+        "capabilityReuseSuggestions": reuse_suggestions[:30],
+    }
+
+
 def run_resource_canonicalization(
     *,
     resources: list[dict[str, Any]],
@@ -1384,9 +1480,22 @@ def run_correlation_pipeline(
         embed_model=resolved_embed,
         res_threshold=resource_threshold,
         batch_size=eff_embed_batch,
-        unload_embed_after=unload_embed,
+        unload_embed_after=False,
     )
     res_ms = round((time.monotonic() - t2) * 1000, 1)
+
+    t2b = time.monotonic()
+    entity_corr = run_entity_and_capability_correlation(
+        entities=state.get("entities") or [],
+        ideas=ideas,
+        ollama_url=ollama_url,
+        embed_model=resolved_embed,
+        eq_threshold=0.80,
+        reuse_threshold=corr_threshold,
+        batch_size=eff_embed_batch,
+        unload_embed_after=unload_embed,
+    )
+    ent_corr_ms = round((time.monotonic() - t2b) * 1000, 1)
 
     t3 = time.monotonic()
     leak_res = run_leak_prescreener(
@@ -1452,6 +1561,7 @@ def run_correlation_pipeline(
         "timingsMs": {
             "wedgeDiscovery": wedge_ms,
             "resourceCanonicalization": res_ms,
+            "entityCorrelation": ent_corr_ms,
             "leakPrescreen": leak_ms,
             "antiGoalAudit": anti_goal_ms,
             "total": round((time.monotonic() - t_start) * 1000, 1),
@@ -1459,6 +1569,7 @@ def run_correlation_pipeline(
         "wedgeDiscovery": wedge_res,
         "wedgeChampions": wedge_champions,
         "resourceCanonicalization": res_canon,
+        "entityCorrelations": entity_corr,
         "leakPrescreen": leak_res,
         "antiGoalAudit": anti_goal_res,
         "knockoutSuspects": leak_res["suspects"],

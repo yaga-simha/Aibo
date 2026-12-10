@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import hashlib
 import json
 import re
 import uuid
@@ -33,6 +34,7 @@ VALID_EVIDENCE_MODES = ("desk", "market")
 VALID_BET_STATUSES = ("planned", "running", "passed", "failed")
 VALID_THOUGHT_KINDS = ("spark", "observation", "market_note", "interest", "question", "gemini_snippet")
 VALID_THOUGHT_STATUSES = ("raw", "incubating", "promoted", "archived")
+VALID_LINK_NODE_TYPES = ("idea", "thought", "entity", "resource", "equivalence_class")
 VALID_LINK_RELATIONS = (
     "synergy",
     "builds_on",
@@ -42,6 +44,15 @@ VALID_LINK_RELATIONS = (
     "shared_tech",
     "conflicts_with",
     "inspired_by",
+    "provides",
+    "needs",
+    "supplies_stage",
+    "buys_from",
+    "equivalent_to",
+    "substitutes_for",
+    "funds",
+    "manages_supply_for",
+    "reusable_for",
 )
 
 
@@ -1171,16 +1182,22 @@ def search_workspace(
                     "score": sc,
                 })
 
-    # 5. Buyers & Entities
+    # 5. Buyers & Entities (including exhaustive capabilities & needs)
     if _want("entity"):
         for ent in state.get("entities") or []:
             ent_title = str(ent.get("name") or ent["id"]).strip()
-            body_txt = _join_parts([ent.get("productOrReq"), ent.get("painQuote"), ent.get("notes"), ent.get("location")], exclude=ent_title)
+            cap_txt = " ".join(str(c.get("name") or "") + " " + str(c.get("specs") or "") for c in (ent.get("capabilities") or []))
+            need_txt = " ".join(str(n.get("name") or "") + " " + str(n.get("painQuote") or "") for n in (ent.get("needs") or []))
+            ent_tags = [str(ent.get("role") or ""), *[str(t) for t in (ent.get("tags") or [])]]
+            body_txt = _join_parts(
+                [ent.get("productOrReq"), cap_txt, need_txt, ent.get("painQuote"), ent.get("notes"), ent.get("location")],
+                exclude=ent_title,
+            )
             if not terms:
                 sc = 8
-                snip = _join_parts([ent.get("productOrReq"), ent.get("painQuote"), ent.get("location")], exclude=ent_title)[:150]
+                snip = _join_parts([ent.get("productOrReq"), cap_txt[:80], need_txt[:80], ent.get("location")], exclude=ent_title)[:150]
             else:
-                sc, snip = _score_text_match(terms, ent_title, body_txt, [ent.get("role") or ""])
+                sc, snip = _score_text_match(terms, ent_title, body_txt, ent_tags)
             if sc > 0:
                 results.append({
                     "type": "entity",
@@ -1190,19 +1207,20 @@ def search_workspace(
                     "badge": f"{ent.get('role') or 'Entity'} · {ent.get('status') or ''}",
                     "status": ent.get("status") or "",
                     "opportunityId": (ent.get("linkedIdeaIds") or [""])[0],
-                    "tags": [],
+                    "tags": ent.get("tags") or [],
                     "score": sc,
                 })
 
-    # 6. Resources
+    # 6. Resources (itemized & standalone physical/financial/digital)
     if _want("resource"):
         for r in state.get("resources") or []:
             r_title = str(r.get("name") or r["id"]).strip()
-            body_txt = _join_parts([r.get("spec"), r.get("category"), r.get("supplierHint")], exclude=r_title)
+            r_tags = [str(r.get("category") or ""), str(r.get("resourceDomain") or ""), *[str(t) for t in (r.get("tags") or [])]]
+            body_txt = _join_parts([r.get("spec"), r.get("category"), r.get("resourceDomain"), r.get("supplierHint"), r.get("notes")], exclude=r_title)
             if not terms:
-                sc, snip = 7, f"{r.get('category') or 'item'} · ${r.get('unitCost') or 0}"
+                sc, snip = 7, f"{r.get('resourceDomain') or 'physical'} · {r.get('category') or 'item'} · ${r.get('unitCost') or 0}"
             else:
-                sc, snip = _score_text_match(terms, r_title, body_txt, [r.get("category") or ""])
+                sc, snip = _score_text_match(terms, r_title, body_txt, r_tags)
             if sc > 0:
                 results.append({
                     "type": "resource",
@@ -1212,7 +1230,31 @@ def search_workspace(
                     "badge": f"RESOURCE · ${r.get('unitCost') or 0}",
                     "status": r.get("category") or "",
                     "opportunityId": (r.get("dependentIdeaIds") or [""])[0],
-                    "tags": [],
+                    "tags": r.get("tags") or [],
+                    "score": sc,
+                })
+
+    # 7. Equivalence Swap Pools
+    if _want("equivalence_class"):
+        for eqc in state.get("equivalenceClasses") or []:
+            eq_title = str(eqc.get("name") or eqc["id"]).strip()
+            eq_tags = [str(eqc.get("domainKind") or ""), *[str(t) for t in (eqc.get("tags") or [])]]
+            body_txt = _join_parts([eqc.get("description"), eqc.get("substitutionCriteria"), eqc.get("domainKind")], exclude=eq_title)
+            if not terms:
+                sc, snip = 7, _join_parts([eqc.get("domainKind"), eqc.get("substitutionCriteria")], exclude=eq_title)[:150]
+            else:
+                sc, snip = _score_text_match(terms, eq_title, body_txt, eq_tags)
+            if sc > 0:
+                m_cnt = len(eqc.get("members") or [])
+                results.append({
+                    "type": "equivalence_class",
+                    "id": eqc["id"],
+                    "title": eq_title,
+                    "snippet": snip,
+                    "badge": f"SWAP POOL · {m_cnt} member{'s' if m_cnt != 1 else ''}",
+                    "status": eqc.get("switchingCost") or "medium",
+                    "opportunityId": "",
+                    "tags": eqc.get("tags") or [],
                     "score": sc,
                 })
 
@@ -1316,10 +1358,39 @@ def _build_pattern_summary(
                 "ideaTitles": [opp_title_map.get(oid, oid) for oid in deps],
                 "count": len(deps),
             })
+    res_intel = build_resource_graph_intelligence(
+        state=state,
+        opportunities=opportunities,
+        meta=meta_loader.load_meta_bundle(),
+    )
+
+    for unit in res_intel["units"]:
+        if unit["unitType"] == "entity" and unit["ideaCount"] >= 2:
+            active_u_ideas = [ai["ideaId"] for ai in unit["associatedIdeas"] if ai["ideaStatus"] != "killed"]
+            if len(active_u_ideas) >= 2:
+                shared_leverage.append({
+                    "type": f"participant ({unit['roleOrCategory']})",
+                    "label": unit["name"],
+                    "unitKey": unit["unitKey"],
+                    "ideaIds": active_u_ideas,
+                    "ideaTitles": [opp_title_map.get(oid, oid) for oid in active_u_ideas],
+                    "count": len(active_u_ideas),
+                })
+    active_opp_ids = {str(o["id"]) for o in active}
+    for pool in res_intel["correlations"]["equivalenceSwapPools"]:
+        active_p_ideas = [oid for oid in pool["dependentIdeaIds"] if oid in active_opp_ids]
+        if len(active_p_ideas) >= 2:
+            shared_leverage.append({
+                "type": "swap_pool",
+                "label": f"{pool['name']} ({pool['memberCount']} members)",
+                "equivalenceClassId": pool["id"],
+                "ideaIds": active_p_ideas,
+                "ideaTitles": [opp_title_map.get(oid, oid) for oid in active_p_ideas],
+                "count": len(active_p_ideas),
+            })
     shared_leverage.sort(key=lambda x: (-x["count"], x["type"], x["label"]))
 
-    # 4. Blind-Spot Patterns (recurring unknown/contradicted risk categories for active ideas only)
-    active_opp_ids = {str(o["id"]) for o in active}
+    # 4. Blind-Spot Patterns (recurring unknown/contradicted risk categories + SPOF swap pools)
     cat_risks: dict[str, dict[str, Any]] = {}
     for ev in evidence:
         if ev["confidence"] in ("Unknown", "Contradicted", "Assumed") and int(ev.get("riskWeight") or 3) >= 4:
@@ -1336,13 +1407,26 @@ def _build_pattern_summary(
                 if oid not in b["ideaIds"]:
                     b["ideaIds"].append(oid)
                     b["ideaTitles"].append(opp_title_map.get(oid, oid))
+    for spof in res_intel["spofAlerts"]:
+        spof_active = [oid for oid in spof["dependentIdeaIds"] if oid in active_opp_ids]
+        if spof_active:
+            b = cat_risks.setdefault("resource_spof", {"category": "resource_spof", "gapCount": 0, "contradictions": 0, "ideaIds": [], "ideaTitles": [], "pools": []})
+            b["gapCount"] += 1
+            b["pools"].append(spof["name"])
+            for oid in spof_active:
+                if oid not in b["ideaIds"]:
+                    b["ideaIds"].append(oid)
+                    b["ideaTitles"].append(opp_title_map.get(oid, oid))
     blind_spots = sorted(cat_risks.values(), key=lambda x: (-x["contradictions"], -x["gapCount"], x["category"]))
 
-    # 5. Constellation Graph Nodes & Edges
+    # 5. Constellation Graph Nodes & Edges (Ideas, Thoughts, and First-Party Entities & Resources)
     nodes: list[dict[str, Any]] = []
+    node_keys: set[str] = set()
     for o in opportunities:
+        nk = f"idea:{o['id']}"
+        node_keys.add(nk)
         nodes.append({
-            "nodeKey": f"idea:{o['id']}",
+            "nodeKey": nk,
             "type": "idea",
             "id": o["id"],
             "label": o["title"],
@@ -1353,8 +1437,10 @@ def _build_pattern_summary(
     for th in thoughts:
         if th["status"] == "archived":
             continue
+        nk = f"thought:{th['id']}"
+        node_keys.add(nk)
         nodes.append({
-            "nodeKey": f"thought:{th['id']}",
+            "nodeKey": nk,
             "type": "thought",
             "id": th["id"],
             "label": th["title"],
@@ -1362,8 +1448,32 @@ def _build_pattern_summary(
             "passesConstraints": True,
             "score": int(th.get("energyScore") or 3) * 20,
         })
+    for u in res_intel["units"]:
+        nk = u["unitKey"]
+        if nk in node_keys:
+            continue
+        node_keys.add(nk)
+        nodes.append({
+            "nodeKey": nk,
+            "type": u["unitType"],
+            "id": u["id"],
+            "label": u["name"],
+            "status": u["status"] or "active",
+            "role": u["roleOrCategory"],
+            "roleGroup": u["roleGroup"],
+            "resourceDomain": u["resourceDomain"],
+            "equivalenceClassIds": [ec["id"] for ec in u["equivalenceClasses"]],
+            "capabilityTags": [c["name"] for c in u["capabilities"][:6]],
+            "needTags": [n["name"] for n in u["needs"][:6]],
+            "stages": sorted({st["stage"] for ai in u["associatedIdeas"] for st in ai["stages"]}),
+            "reuseTier": u["reuseTier"],
+            "ideaCount": u["ideaCount"],
+            "unitCost": u.get("unitCost", 0),
+            "passesConstraints": True,
+            "score": int(u.get("weightedScore") or min(95, 45 + u["ideaCount"] * 15)),
+        })
 
-    edges = [
+    edges: list[dict[str, Any]] = [
         {
             "id": lk["id"],
             "sourceKey": f"{lk['sourceType']}:{lk['sourceId']}",
@@ -1375,12 +1485,58 @@ def _build_pattern_summary(
         }
         for lk in idea_links
     ]
+    seen_res_edges: set[tuple[str, str, str]] = {
+        (e["sourceKey"], e["targetKey"], e["relation"]) for e in edges
+    }
+    for u in res_intel["units"]:
+        uk = u["unitKey"]
+        for ai in u["associatedIdeas"]:
+            ik = f"idea:{ai['ideaId']}"
+            if ik not in node_keys:
+                continue
+            stage_names = ", ".join(sorted({st["stage"] for st in ai["stages"]})) or "linked"
+            rel = "needs" if u["roleGroup"] == "demand" else ("funds" if u["roleGroup"] == "finance" else "supplies_stage")
+            ek = (uk, ik, rel)
+            if ek not in seen_res_edges:
+                seen_res_edges.add(ek)
+                edges.append({
+                    "id": f"re-{hashlib.sha1(f'{uk}|{ik}|{rel}'.encode()).hexdigest()[:10]}",
+                    "sourceKey": uk,
+                    "targetKey": ik,
+                    "relation": rel,
+                    "note": f"Stages: {stage_names}" + (f" ({ai['repeatCount']}x)" if ai["repeatCount"] > 1 else ""),
+                    "strength": min(5, 2 + ai["repeatCount"]),
+                    "origin": "resource_graph",
+                })
+        if u["unitType"] == "entity":
+            for cap in u["capabilities"]:
+                rid = str(cap.get("resourceId") or "")
+                if rid and f"resource:{rid}" in node_keys:
+                    ek = (uk, f"resource:{rid}", "provides")
+                    if ek not in seen_res_edges:
+                        seen_res_edges.add(ek)
+                        edges.append({
+                            "id": f"rp-{hashlib.sha1(f'{uk}|resource:{rid}'.encode()).hexdigest()[:10]}",
+                            "sourceKey": uk,
+                            "targetKey": f"resource:{rid}",
+                            "relation": "provides",
+                            "note": cap["name"],
+                            "strength": 4,
+                            "origin": "resource_graph",
+                        })
 
     return {
         "recurringThemes": recurring_themes,
         "convergenceSweetSpots": convergence[:8],
-        "sharedLeverage": shared_leverage[:12],
+        "sharedLeverage": shared_leverage[:14],
         "blindSpotPatterns": blind_spots[:8],
+        "resourceIntelligence": {
+            "summaryKpis": res_intel["summaryKpis"],
+            "clustersByCategory": res_intel["clustersByCategory"],
+            "correlations": res_intel["correlations"],
+            "swapPools": res_intel["correlations"]["equivalenceSwapPools"],
+            "spofAlerts": res_intel["spofAlerts"],
+        },
         "graph": {"nodes": nodes, "edges": edges},
     }
 
@@ -1394,3 +1550,1031 @@ def analyze_patterns() -> dict[str, Any]:
         "thoughts": ds["thoughts"],
         "stats": ds["stats"],
     }
+
+
+# ---------------------------------------------------------------------------
+# Unified Resource, Participant, Equivalence & Correlation Intelligence Engine
+# ---------------------------------------------------------------------------
+
+_RES_STOPWORDS: set[str] = {
+    "and", "the", "for", "with", "from", "that", "this", "into", "your", "our",
+    "using", "used", "need", "needs", "want", "wants", "have", "has", "will",
+    "can", "are", "was", "were", "not", "all", "per", "via", "unit", "units",
+    "item", "items", "type", "system", "tool", "tools", "service", "services",
+    "solution", "solutions", "team", "teams", "based", "local", "small", "custom",
+}
+
+
+def _extract_semantic_tokens(text: Any) -> set[str]:
+    raw = str(text or "").lower()
+    toks = re.findall(r"[a-z0-9]{3,}", raw)
+    out: set[str] = set()
+    for t in toks:
+        if t in _RES_STOPWORDS:
+            continue
+        out.add(t)
+        if len(t) > 4 and t.endswith("s") and not t.endswith("ss"):
+            out.add(t[:-1])
+    return out
+
+
+def _compute_entity_weighted_score(ent: dict[str, Any], meta: dict[str, Any]) -> int:
+    eco_raw = meta.get("ecosystemRules") if isinstance(meta, dict) else None
+    eco: dict[str, Any] = eco_raw if isinstance(eco_raw, dict) else {}
+    presets_raw = eco.get("weightPresets")
+    presets: dict[str, Any] = presets_raw if isinstance(presets_raw, dict) else {}
+    bal_raw = presets.get("balanced")
+    bal_dict: dict[str, Any] = bal_raw if isinstance(bal_raw, dict) else {}
+    balanced_raw = bal_dict.get("weights")
+    balanced: dict[str, Any] = balanced_raw if isinstance(balanced_raw, dict) else {
+        "priceValue": 0.25,
+        "reliability": 0.25,
+        "responsiveness": 0.15,
+        "moqFlex": 0.15,
+        "proximitySafety": 0.20,
+    }
+    s_raw = ent.get("scores")
+    s: dict[str, Any] = s_raw if isinstance(s_raw, dict) else {}
+    weighted = 0.0
+    for k, w in balanced.items():
+        val = float(s.get(k, 3) or 3)
+        weighted += val * float(w)
+    return max(20, min(100, round(weighted * 20)))
+
+
+def _load_cached_gemma_entity_correlations() -> dict[str, Any]:
+    try:
+        rep_path = db.DATA_DIR / "hygiene_report.json"
+        if not rep_path.is_file():
+            return {}
+        data = json.loads(rep_path.read_text(encoding="utf-8"))
+        ec = data.get("entityCorrelations")
+        return ec if isinstance(ec, dict) else {}
+    except Exception:
+        return {}
+
+
+def build_resource_graph_intelligence(
+    *,
+    state: dict[str, Any],
+    opportunities: list[dict[str, Any]] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build unified standalone Resource & Participant units, encoded correlations, and 6-axis clusters."""
+    m = meta or meta_loader.load_meta_bundle()
+    candidates = state.get("candidates") or []
+    entities = state.get("entities") or []
+    resources = state.get("resources") or []
+    eq_classes = state.get("equivalenceClasses") or []
+    stage_assignments = state.get("stageAssignments") or []
+    idea_links = state.get("ideaLinks") or []
+
+    opp_by_id: dict[str, dict[str, Any]] = {}
+    for o in opportunities or []:
+        opp_by_id[str(o["id"])] = o
+    cand_by_id: dict[str, dict[str, Any]] = {str(c.get("id") or ""): c for c in candidates if c.get("id")}
+
+    def _idea_title(iid: str) -> str:
+        if iid in opp_by_id:
+            return str(opp_by_id[iid].get("title") or iid)
+        if iid in cand_by_id:
+            return str(cand_by_id[iid].get("name") or iid)
+        return iid
+
+    def _idea_status(iid: str) -> str:
+        if iid in opp_by_id:
+            return str(opp_by_id[iid].get("status") or "exploring")
+        c = cand_by_id.get(iid) or {}
+        return _norm_opp_status(c.get("oppStatus"), str(c.get("reviewStatus") or "inbox"))
+
+    active_idea_ids = [
+        cid for cid in cand_by_id if _idea_status(cid) != "killed"
+    ]
+
+    # Index equivalence classes and members
+    eq_by_id: dict[str, dict[str, Any]] = {str(ec["id"]): ec for ec in eq_classes if ec.get("id")}
+    eq_ids_by_unit: dict[str, list[str]] = {}
+    for ec in eq_classes:
+        cid = str(ec["id"])
+        for eid in ec.get("memberEntityIds") or []:
+            eq_ids_by_unit.setdefault(f"entity:{eid}", []).append(cid)
+        for rid in ec.get("memberResourceIds") or []:
+            eq_ids_by_unit.setdefault(f"resource:{rid}", []).append(cid)
+
+    # Index stage assignments by unit and by idea
+    sa_by_unit: dict[str, list[dict[str, Any]]] = {}
+    sa_by_eq: dict[str, list[dict[str, Any]]] = {}
+    sa_by_idea: dict[str, list[dict[str, Any]]] = {}
+    for sa in stage_assignments:
+        uk = f"{sa['assigneeType']}:{sa['assigneeId']}"
+        sa_by_unit.setdefault(uk, []).append(sa)
+        sa_by_idea.setdefault(str(sa["ideaId"]), []).append(sa)
+        if sa.get("equivalenceClassId"):
+            sa_by_eq.setdefault(str(sa["equivalenceClassId"]), []).append(sa)
+
+    entity_by_id = {str(e["id"]): e for e in entities if e.get("id")}
+
+    # Build canonical standalone units (Entities + Resources)
+    units: list[dict[str, Any]] = []
+    unit_by_key: dict[str, dict[str, Any]] = {}
+
+    for ent in entities:
+        eid = str(ent.get("id") or "")
+        if not eid:
+            continue
+        uk = f"entity:{eid}"
+        role = str(ent.get("role") or "Supplier")
+        rgroup = meta_loader.classify_entity_role_group(role, meta=m)
+        rdom = "financial" if rgroup == "finance" else "operational"
+        caps = list(ent.get("capabilities") or [])
+        needs = list(ent.get("needs") or [])
+        w_score = _compute_entity_weighted_score(ent, m)
+
+        # Collect per-idea stage occurrences
+        idea_stages: dict[str, list[dict[str, Any]]] = {}
+        for sa in sa_by_unit.get(uk, []):
+            iid = str(sa["ideaId"])
+            idea_stages.setdefault(iid, []).append({
+                "assignmentId": sa["id"],
+                "stage": sa["stage"],
+                "sequenceStep": sa["sequenceStep"],
+                "roleInStage": sa["roleInStage"] or role,
+                "capabilityId": sa["capabilityId"],
+                "equivalenceClassId": sa["equivalenceClassId"],
+                "isSwappable": sa["isSwappable"],
+                "costEstimate": sa["costEstimate"],
+                "status": sa["status"],
+                "notes": sa["notes"],
+            })
+        for iid in ent.get("linkedIdeaIds") or []:
+            if iid and iid not in idea_stages and iid in cand_by_id:
+                idea_stages[iid] = [{
+                    "assignmentId": "",
+                    "stage": db._infer_stage_from_relation_and_step(role.lower().replace(" ", "_"), 2),
+                    "sequenceStep": 2,
+                    "roleInStage": role,
+                    "capabilityId": "",
+                    "equivalenceClassId": "",
+                    "isSwappable": True,
+                    "costEstimate": 0.0,
+                    "status": "active",
+                    "notes": "",
+                }]
+        for lk in idea_links:
+            if lk["sourceType"] == "entity" and lk["sourceId"] == eid and lk["targetType"] == "idea":
+                iid = str(lk["targetId"])
+                if iid in cand_by_id and iid not in idea_stages:
+                    idea_stages[iid] = [{"assignmentId": "", "stage": "discovery", "sequenceStep": 1, "roleInStage": lk["relation"], "capabilityId": "", "equivalenceClassId": "", "isSwappable": True, "costEstimate": 0.0, "status": "linked", "notes": lk["note"]}]
+            elif lk["targetType"] == "entity" and lk["targetId"] == eid and lk["sourceType"] == "idea":
+                iid = str(lk["sourceId"])
+                if iid in cand_by_id and iid not in idea_stages:
+                    idea_stages[iid] = [{"assignmentId": "", "stage": "discovery", "sequenceStep": 1, "roleInStage": lk["relation"], "capabilityId": "", "equivalenceClassId": "", "isSwappable": True, "costEstimate": 0.0, "status": "linked", "notes": lk["note"]}]
+
+        assoc_ideas = [
+            {
+                "ideaId": iid,
+                "ideaTitle": _idea_title(iid),
+                "ideaStatus": _idea_status(iid),
+                "stages": st_list,
+                "repeatCount": len(st_list),
+            }
+            for iid, st_list in sorted(idea_stages.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ]
+        idea_cnt = len(assoc_ideas)
+        total_stage_usages = sum(ai["repeatCount"] for ai in assoc_ideas)
+        multi_stage_cnt = sum(1 for ai in assoc_ideas if ai["repeatCount"] >= 2)
+        reuse_tier = "hub" if idea_cnt >= 3 else ("shared" if idea_cnt == 2 else ("single" if idea_cnt == 1 else "bench"))
+
+        ec_ids: list[str] = list(dict.fromkeys([
+            *[str(x) for x in (ent.get("equivalenceClassIds") or []) if str(x)],
+            *eq_ids_by_unit.get(uk, []),
+        ]))
+        unit_ecs = []
+        for ec_id in ec_ids:
+            ec_obj = eq_by_id.get(ec_id)
+            if not ec_obj:
+                continue
+            m_cnt = len(ec_obj.get("members") or [])
+            unit_ecs.append({
+                "id": ec_id,
+                "name": ec_obj["name"],
+                "domainKind": ec_obj["domainKind"],
+                "memberCount": m_cnt,
+                "swappablePeerCount": max(0, m_cnt - 1),
+                "isSpof": m_cnt <= 1,
+            })
+
+        unit_rec: dict[str, Any] = {
+            "unitKey": uk,
+            "unitType": "entity",
+            "id": eid,
+            "name": str(ent.get("name") or eid),
+            "roleOrCategory": role,
+            "roleGroup": rgroup,
+            "resourceDomain": rdom,
+            "entityKind": str(ent.get("entityKind") or "organization"),
+            "location": str(ent.get("location") or ""),
+            "corridor": str(ent.get("corridor") or ""),
+            "summary": str(ent.get("productOrReq") or ""),
+            "status": str(ent.get("status") or "Active"),
+            "priceBand": str(ent.get("priceBand") or ""),
+            "moqQty": str(ent.get("moqQty") or ""),
+            "leadTimeDays": float(ent.get("leadTimeDays") or 0),
+            "budgetSignal": float(ent.get("budgetSignal") or 0),
+            "painQuote": str(ent.get("painQuote") or ""),
+            "weightedScore": w_score,
+            "scores": ent.get("scores") or {},
+            "momTest": ent.get("momTest") or {},
+            "url": str(ent.get("url") or ""),
+            "contactInfo": str(ent.get("contactInfo") or ""),
+            "notes": str(ent.get("notes") or ""),
+            "tags": list(ent.get("tags") or []),
+            "capabilities": caps,
+            "needs": needs,
+            "providedByEntities": [],
+            "equivalenceClasses": unit_ecs,
+            "associatedIdeas": assoc_ideas,
+            "ideaCount": idea_cnt,
+            "totalStageUsages": total_stage_usages,
+            "multiStageIdeaCount": multi_stage_cnt,
+            "reuseTier": reuse_tier,
+            "updatedAt": str(ent.get("updatedAt") or ""),
+        }
+        units.append(unit_rec)
+        unit_by_key[uk] = unit_rec
+
+    for res in resources:
+        rid = str(res.get("id") or "")
+        if not rid:
+            continue
+        uk = f"resource:{rid}"
+        cat = str(res.get("category") or "component")
+        rdom = meta_loader.infer_resource_domain(cat, res.get("resourceDomain") or "")
+        rgroup = "finance" if rdom == "financial" else ("digital" if rdom == "digital" else "physical")
+
+        idea_stages_r: dict[str, list[dict[str, Any]]] = {}
+        for sa in sa_by_unit.get(uk, []):
+            iid = str(sa["ideaId"])
+            idea_stages_r.setdefault(iid, []).append({
+                "assignmentId": sa["id"],
+                "stage": sa["stage"],
+                "sequenceStep": sa["sequenceStep"],
+                "roleInStage": sa["roleInStage"] or cat,
+                "capabilityId": sa["capabilityId"],
+                "equivalenceClassId": sa["equivalenceClassId"],
+                "isSwappable": sa["isSwappable"],
+                "costEstimate": sa["costEstimate"] or float(res.get("unitCost") or 0),
+                "status": sa["status"],
+                "notes": sa["notes"],
+            })
+        for iid in res.get("dependentIdeaIds") or []:
+            if iid and iid not in idea_stages_r and iid in cand_by_id:
+                ub = res.get("usageBreakdown") or {}
+                default_st = "finance" if rdom == "financial" else ("prototype" if ub.get("capexCount") else "build")
+                idea_stages_r[iid] = [{
+                    "assignmentId": "",
+                    "stage": default_st,
+                    "sequenceStep": 2,
+                    "roleInStage": cat,
+                    "capabilityId": "",
+                    "equivalenceClassId": str(res.get("equivalenceClassId") or ""),
+                    "isSwappable": True,
+                    "costEstimate": float(res.get("unitCost") or 0),
+                    "status": "itemized",
+                    "notes": "",
+                }]
+        assoc_ideas_r = [
+            {
+                "ideaId": iid,
+                "ideaTitle": _idea_title(iid),
+                "ideaStatus": _idea_status(iid),
+                "stages": st_list,
+                "repeatCount": len(st_list),
+            }
+            for iid, st_list in sorted(idea_stages_r.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        ]
+        idea_cnt_r = len(assoc_ideas_r)
+        total_st_r = sum(ai["repeatCount"] for ai in assoc_ideas_r)
+        multi_st_r = sum(1 for ai in assoc_ideas_r if ai["repeatCount"] >= 2)
+        reuse_tier_r = "hub" if idea_cnt_r >= 3 else ("shared" if idea_cnt_r == 2 else ("single" if idea_cnt_r == 1 else "bench"))
+
+        ec_ids_r: list[str] = list(dict.fromkeys([
+            *([str(res.get("equivalenceClassId") or "")] if res.get("equivalenceClassId") else []),
+            *eq_ids_by_unit.get(uk, []),
+        ]))
+        unit_ecs_r = []
+        for ec_id in ec_ids_r:
+            ec_obj = eq_by_id.get(ec_id)
+            if not ec_obj:
+                continue
+            m_cnt = len(ec_obj.get("members") or [])
+            unit_ecs_r.append({
+                "id": ec_id,
+                "name": ec_obj["name"],
+                "domainKind": ec_obj["domainKind"],
+                "memberCount": m_cnt,
+                "swappablePeerCount": max(0, m_cnt - 1),
+                "isSpof": m_cnt <= 1,
+            })
+
+        prov_ents = [
+            {"id": peid, "name": entity_by_id[peid]["name"], "role": entity_by_id[peid]["role"]}
+            for peid in (res.get("providerEntityIds") or [])
+            if peid in entity_by_id
+        ]
+
+        unit_rec_r: dict[str, Any] = {
+            "unitKey": uk,
+            "unitType": "resource",
+            "id": rid,
+            "name": str(res.get("name") or rid),
+            "roleOrCategory": cat,
+            "roleGroup": rgroup,
+            "resourceDomain": rdom,
+            "entityKind": "asset",
+            "location": "",
+            "corridor": "",
+            "summary": str(res.get("spec") or ""),
+            "status": "Standalone" if res.get("isStandalone") and idea_cnt_r == 0 else "Active",
+            "unit": str(res.get("unit") or "pcs"),
+            "unitCost": float(res.get("unitCost") or 0),
+            "salvageable": bool(res.get("salvageable", True)),
+            "isStandalone": bool(res.get("isStandalone", False)),
+            "supplierHint": str(res.get("supplierHint") or ""),
+            "url": str(res.get("sourceUrl") or ""),
+            "notes": str(res.get("notes") or ""),
+            "tags": list(res.get("tags") or []),
+            "capabilities": [],
+            "needs": [],
+            "providedByEntities": prov_ents,
+            "equivalenceClasses": unit_ecs_r,
+            "associatedIdeas": assoc_ideas_r,
+            "ideaCount": idea_cnt_r,
+            "totalStageUsages": total_st_r,
+            "multiStageIdeaCount": multi_st_r,
+            "reuseTier": reuse_tier_r,
+            "usageBreakdown": res.get("usageBreakdown") or {},
+            "updatedAt": str(res.get("updatedAt") or ""),
+        }
+        units.append(unit_rec_r)
+        unit_by_key[uk] = unit_rec_r
+
+    # Pre-tokenize active ideas for correlation matching
+    idea_tokens: dict[str, set[str]] = {}
+    idea_eq_slots: dict[str, set[str]] = {}
+    for cid in active_idea_ids:
+        c = cand_by_id[cid]
+        dos_raw = c.get("dossier")
+        dos: dict[str, Any] = dos_raw if isinstance(dos_raw, dict) else {}
+        res_raw = c.get("resources")
+        res_dict: dict[str, Any] = res_raw if isinstance(res_raw, dict) else {}
+        res_names = " ".join(
+            str(it.get("name") or "")
+            for grp in res_dict.values()
+            if isinstance(grp, list)
+            for it in grp
+            if isinstance(it, dict)
+        )
+        blob = " ".join([
+            str(c.get("name") or ""),
+            str(c.get("track") or ""),
+            str(c.get("whatItIs") or ""),
+            str(c.get("buyer") or ""),
+            str(c.get("blackbox") or ""),
+            str(c.get("demandSupply") or ""),
+            str(dos.get("problemSolved") or ""),
+            str(dos.get("solutionDetail") or ""),
+            " ".join(str(t) for t in (c.get("leverageTags") or [])),
+            res_names,
+        ])
+        idea_tokens[cid] = _extract_semantic_tokens(blob)
+        idea_eq_slots[cid] = {
+            str(sa["equivalenceClassId"])
+            for sa in sa_by_idea.get(cid, [])
+            if sa.get("equivalenceClassId")
+        }
+
+    # 1. Reusable Capability Matches (Provider capability -> unlinked active Idea)
+    reusable_cap_matches: list[dict[str, Any]] = []
+    # 2. Warm Buyer Need Matches (Buyer/Customer/Client need -> unlinked active Idea)
+    buyer_need_matches: list[dict[str, Any]] = []
+    # 3. Direct Supply <-> Demand Matches (Entity A provides -> Entity B needs)
+    supply_demand_matches: list[dict[str, Any]] = []
+
+    all_provides: list[tuple[dict[str, Any], dict[str, Any], set[str]]] = []
+    all_needs: list[tuple[dict[str, Any], dict[str, Any], set[str]]] = []
+
+    for u in units:
+        if u["unitType"] != "entity":
+            continue
+        linked_set = {ai["ideaId"] for ai in u["associatedIdeas"]}
+        for cap in u["capabilities"]:
+            cap_toks = _extract_semantic_tokens(f"{cap['name']} {cap.get('specs', '')} {' '.join(cap.get('tags') or [])}")
+            all_provides.append((u, cap, cap_toks))
+            cap_eq = str(cap.get("equivalenceClassId") or "")
+            for cid in active_idea_ids:
+                if cid in linked_set:
+                    continue
+                overlap = sorted(cap_toks & idea_tokens.get(cid, set()))
+                eq_hit = bool(cap_eq and cap_eq in idea_eq_slots.get(cid, set()))
+                if not eq_hit and len(overlap) < 2 and not (len(overlap) == 1 and len(cap_toks) <= 2):
+                    continue
+                score = min(98, (45 if eq_hit else 0) + len(overlap) * 20 + (10 if cap.get("verified") else 0))
+                if score < 35:
+                    continue
+                reason_parts: list[str] = []
+                if eq_hit and cap_eq in eq_by_id:
+                    reason_parts.append(f"Matches swap pool '{eq_by_id[cap_eq]['name']}'")
+                if overlap:
+                    reason_parts.append(f"Shared terms: {', '.join(overlap[:4])}")
+                sug_stage = "finance" if cap.get("resourceDomain") == "financial" else ("fulfillment" if u["roleGroup"] == "supply_chain" else "sourcing")
+                reusable_cap_matches.append({
+                    "entityId": u["id"],
+                    "entityName": u["name"],
+                    "entityRole": u["roleOrCategory"],
+                    "capabilityId": cap["id"],
+                    "capabilityName": cap["name"],
+                    "equivalenceClassId": cap_eq,
+                    "targetIdeaId": cid,
+                    "targetIdeaTitle": _idea_title(cid),
+                    "matchScore": score,
+                    "matchReason": " · ".join(reason_parts) or "Capability overlap",
+                    "alreadyUsedInIdeaIds": sorted(linked_set),
+                    "suggestedStage": sug_stage,
+                })
+
+        for nd in u["needs"]:
+            nd_toks = _extract_semantic_tokens(f"{nd['name']} {nd.get('painQuote', '')} {' '.join(nd.get('tags') or [])}")
+            all_needs.append((u, nd, nd_toks))
+            nd_eq = str(nd.get("equivalenceClassId") or "")
+            for cid in active_idea_ids:
+                if cid in linked_set:
+                    continue
+                overlap = sorted(nd_toks & idea_tokens.get(cid, set()))
+                eq_hit = bool(nd_eq and nd_eq in idea_eq_slots.get(cid, set()))
+                if not eq_hit and len(overlap) < 2 and not (len(overlap) == 1 and len(nd_toks) <= 2):
+                    continue
+                urg_bonus = 12 if nd.get("urgency") in ("high", "critical") else 0
+                score = min(98, (40 if eq_hit else 0) + len(overlap) * 20 + urg_bonus)
+                if score < 35:
+                    continue
+                buyer_need_matches.append({
+                    "entityId": u["id"],
+                    "entityName": u["name"],
+                    "entityRole": u["roleOrCategory"],
+                    "needId": nd["id"],
+                    "needName": nd["name"],
+                    "urgency": nd.get("urgency") or "medium",
+                    "budgetSignal": float(nd.get("budgetSignal") or u.get("budgetSignal") or 0),
+                    "painQuote": nd.get("painQuote") or u.get("painQuote") or "",
+                    "targetIdeaId": cid,
+                    "targetIdeaTitle": _idea_title(cid),
+                    "matchScore": score,
+                    "matchReason": f"Need aligns on: {', '.join(overlap[:4])}" if overlap else "Equivalence match",
+                    "alreadyLinkedIdeaIds": sorted(linked_set),
+                })
+
+    for pu, pcap, ptoks in all_provides:
+        for nu, nnd, ntoks in all_needs:
+            if pu["id"] == nu["id"]:
+                continue
+            eq_match = bool(pcap.get("equivalenceClassId") and pcap.get("equivalenceClassId") == nnd.get("equivalenceClassId"))
+            key_match = pcap["name"].strip().lower() == nnd["name"].strip().lower()
+            overlap = sorted(ptoks & ntoks)
+            if not eq_match and not key_match and len(overlap) < 2:
+                continue
+            sc = min(99, (50 if eq_match or key_match else 0) + len(overlap) * 20)
+            supply_demand_matches.append({
+                "providerId": pu["id"],
+                "providerName": pu["name"],
+                "providerRole": pu["roleOrCategory"],
+                "capabilityName": pcap["name"],
+                "buyerId": nu["id"],
+                "buyerName": nu["name"],
+                "buyerRole": nu["roleOrCategory"],
+                "needName": nnd["name"],
+                "matchScore": sc,
+                "matchReason": "Shared equivalence class" if eq_match else (f"Matching terms: {', '.join(overlap[:4])}" if overlap else "Direct match"),
+            })
+
+    reusable_cap_matches.sort(key=lambda x: (-x["matchScore"], x["entityName"], x["targetIdeaTitle"]))
+    buyer_need_matches.sort(key=lambda x: (-x["matchScore"], -x["budgetSignal"], x["entityName"]))
+    supply_demand_matches.sort(key=lambda x: (-x["matchScore"], x["providerName"], x["buyerName"]))
+
+    # 4. Co-Occurrence Pairs (units appearing together in >= 2 distinct ideas)
+    ideas_by_unit: dict[str, set[str]] = {
+        u["unitKey"]: {ai["ideaId"] for ai in u["associatedIdeas"]}
+        for u in units
+        if u["associatedIdeas"]
+    }
+    co_occurrence_pairs: list[dict[str, Any]] = []
+    u_keys_with_ideas = sorted(ideas_by_unit.keys())
+    for i in range(len(u_keys_with_ideas)):
+        ka = u_keys_with_ideas[i]
+        sa_set = ideas_by_unit[ka]
+        if len(sa_set) < 2:
+            continue
+        for j in range(i + 1, len(u_keys_with_ideas)):
+            kb = u_keys_with_ideas[j]
+            shared = sorted(sa_set & ideas_by_unit[kb])
+            if len(shared) >= 2:
+                ua = unit_by_key[ka]
+                ub = unit_by_key[kb]
+                co_occurrence_pairs.append({
+                    "unitAKey": ka,
+                    "unitAName": ua["name"],
+                    "unitAType": ua["unitType"],
+                    "unitBKey": kb,
+                    "unitBName": ub["name"],
+                    "unitBType": ub["unitType"],
+                    "sharedIdeaIds": shared,
+                    "sharedIdeaTitles": [_idea_title(iid) for iid in shared],
+                    "sharedCount": len(shared),
+                })
+    co_occurrence_pairs.sort(key=lambda x: (-x["sharedCount"], x["unitAName"], x["unitBName"]))
+
+    # 5. Multi-Stage Repeat Anchors (same unit repeating in >= 2 stages within the SAME idea)
+    multi_stage_anchors: list[dict[str, Any]] = []
+    for u in units:
+        for ai in u["associatedIdeas"]:
+            if ai["repeatCount"] >= 2:
+                multi_stage_anchors.append({
+                    "unitKey": u["unitKey"],
+                    "unitType": u["unitType"],
+                    "id": u["id"],
+                    "name": u["name"],
+                    "roleOrCategory": u["roleOrCategory"],
+                    "ideaId": ai["ideaId"],
+                    "ideaTitle": ai["ideaTitle"],
+                    "repeatCount": ai["repeatCount"],
+                    "stages": [st["stage"] for st in ai["stages"]],
+                })
+    multi_stage_anchors.sort(key=lambda x: (-x["repeatCount"], x["name"], x["ideaTitle"]))
+
+    # 6. Equivalence Swap Pools & SPOF Detection
+    swap_pools: list[dict[str, Any]] = []
+    spof_alerts: list[dict[str, Any]] = []
+    for ec in eq_classes:
+        cid = str(ec["id"])
+        pool_members: list[dict[str, Any]] = []
+        dep_ideas: set[str] = set()
+        dep_stages = 0
+        for mem in ec.get("members") or []:
+            mk = f"{mem['memberType']}:{mem['memberId']}"
+            u = unit_by_key.get(mk)
+            if not u:
+                continue
+            for ai in u["associatedIdeas"]:
+                dep_ideas.add(ai["ideaId"])
+            pool_members.append({
+                "unitKey": mk,
+                "memberType": mem["memberType"],
+                "memberId": mem["memberId"],
+                "name": u["name"],
+                "roleOrCategory": u["roleOrCategory"],
+                "weightedScore": u.get("weightedScore", 0),
+                "unitCost": u.get("unitCost", 0),
+                "priceBand": u.get("priceBand", ""),
+                "leadTimeDays": u.get("leadTimeDays", 0),
+                "ideaCount": u["ideaCount"],
+                "fitNote": mem.get("fitNote") or "",
+            })
+        for sa in sa_by_eq.get(cid, []):
+            dep_ideas.add(str(sa["ideaId"]))
+            dep_stages += 1
+        pool_members.sort(key=lambda x: (-int(x["weightedScore"] or 0), float(x["unitCost"] or 0), x["name"]))
+        m_cnt = len(pool_members)
+        is_spof = len(dep_ideas) >= 1 and m_cnt <= 1
+        pool_rec = {
+            "id": cid,
+            "name": ec["name"],
+            "domainKind": ec["domainKind"],
+            "description": ec.get("description") or "",
+            "substitutionCriteria": ec.get("substitutionCriteria") or "",
+            "switchingCost": ec.get("switchingCost") or "medium",
+            "tags": ec.get("tags") or [],
+            "memberCount": m_cnt,
+            "redundancyCount": max(0, m_cnt - 1),
+            "members": pool_members,
+            "topRankedMember": pool_members[0] if pool_members else None,
+            "dependentIdeaIds": sorted(dep_ideas),
+            "dependentIdeaTitles": [_idea_title(iid) for iid in sorted(dep_ideas)],
+            "dependentStagesCount": dep_stages,
+            "isSinglePointOfFailure": is_spof,
+            "isSpof": is_spof,
+        }
+        swap_pools.append(pool_rec)
+        if is_spof:
+            spof_alerts.append(pool_rec)
+    swap_pools.sort(key=lambda x: (0 if x["isSinglePointOfFailure"] else 1, -len(x["dependentIdeaIds"]), -x["memberCount"], x["name"]))
+
+    # Optional Local Gemma semantic enrichment
+    gemma_ec = _load_cached_gemma_entity_correlations()
+    semantic_eq_candidates = list(gemma_ec.get("proposedEquivalencePairs") or [])[:15]
+    semantic_reuse_matches = list(gemma_ec.get("semanticReuseMatches") or [])[:20]
+
+    # Multi-Category Resource Clustering (6 Categories)
+    def _build_cluster_buckets(cat_key: str, assign_fn: Any) -> list[dict[str, Any]]:
+        buckets: dict[str, dict[str, Any]] = {}
+        for u in units:
+            for gkey, glabel in assign_fn(u):
+                b = buckets.setdefault(gkey, {
+                    "clusterKey": gkey,
+                    "label": glabel,
+                    "category": cat_key,
+                    "unitKeys": [],
+                    "units": [],
+                    "ideaIds": [],
+                    "ideaTitles": [],
+                    "spofCount": 0,
+                    "reusableCount": 0,
+                })
+                if u["unitKey"] not in b["unitKeys"]:
+                    b["unitKeys"].append(u["unitKey"])
+                    b["units"].append({
+                        "unitKey": u["unitKey"],
+                        "unitType": u["unitType"],
+                        "id": u["id"],
+                        "name": u["name"],
+                        "roleOrCategory": u["roleOrCategory"],
+                        "ideaCount": u["ideaCount"],
+                        "reuseTier": u["reuseTier"],
+                    })
+                    if u["ideaCount"] >= 2 or u["reuseTier"] == "bench":
+                        b["reusableCount"] += 1
+                    if any(ec["isSpof"] for ec in u["equivalenceClasses"]):
+                        b["spofCount"] += 1
+                for ai in u["associatedIdeas"]:
+                    if ai["ideaId"] not in b["ideaIds"]:
+                        b["ideaIds"].append(ai["ideaId"])
+                        b["ideaTitles"].append(ai["ideaTitle"])
+        out_list = []
+        for b in buckets.values():
+            b["unitCount"] = len(b["unitKeys"])
+            b["ideaCount"] = len(b["ideaIds"])
+            b["summary"] = f"{b['unitCount']} unit{'s' if b['unitCount'] != 1 else ''} · {b['ideaCount']} idea{'s' if b['ideaCount'] != 1 else ''}"
+            out_list.append(b)
+        out_list.sort(key=lambda x: (-x["ideaCount"], -x["unitCount"], x["label"]))
+        return out_list
+
+    role_group_labels = {
+        "supply": "Supply Providers & Vendors",
+        "supply_chain": "Supply Chain & Fulfillment Managers",
+        "demand": "Demand (Buyers · Customers · Clients)",
+        "finance": "Financial Providers & Capital Resources",
+        "physical": "Physical Assets & Equipment",
+        "digital": "Digital, API & Software Resources",
+        "enabling": "Enabling Partners & Advisors",
+    }
+    stage_label_map = {
+        str(st.get("key")): str(st.get("label"))
+        for st in ((m.get("ecosystemRules") or {}).get("ideaStages") or [])
+        if isinstance(st, dict)
+    }
+    reuse_tier_labels = {
+        "hub": "Hub Multi-Idea Anchors (>=3 Ideas)",
+        "shared": "Cross-Idea Shared (2 Ideas)",
+        "single": "Idea-Specific (1 Idea)",
+        "bench": "Ready-to-Reuse Bench (0 Ideas)",
+    }
+    domain_labels = {
+        "physical": "Physical Resources & Facilities",
+        "financial": "Financial Resources & Capital",
+        "digital": "Digital & API Capabilities",
+        "operational": "Operational & Supply-Chain Services",
+    }
+
+    def _cap_need_groups(u: dict[str, Any]) -> list[tuple[str, str]]:
+        groups: list[tuple[str, str]] = []
+        for cap in u["capabilities"]:
+            ck = f"cap::{cap['category']}"
+            cl = f"Provides: {cap['category'].replace('_', ' ').title()}"
+            groups.append((ck, cl))
+        for nd in u["needs"]:
+            nk = f"need::{nd['category']}"
+            nl = f"Needs: {nd['category'].replace('_', ' ').title()}"
+            groups.append((nk, nl))
+        if not groups:
+            if u["unitType"] == "resource":
+                groups.append((f"asset::{u['roleOrCategory']}", f"Asset: {u['roleOrCategory'].replace('_', ' ').title()}"))
+            else:
+                rg_lbl = str(role_group_labels.get(u["roleGroup"]) or u["roleGroup"].title())
+                groups.append((f"role::{u['roleGroup']}", rg_lbl))
+        return list(dict.fromkeys(groups))
+
+    clusters_by_category = {
+        "role_group": _build_cluster_buckets(
+            "role_group",
+            lambda u: [(f"rg::{u['roleGroup']}", role_group_labels.get(u["roleGroup"], u["roleGroup"].title()))],
+        ),
+        "equivalence_class": _build_cluster_buckets(
+            "equivalence_class",
+            lambda u: (
+                [(f"eq::{ec['id']}", ec["name"]) for ec in u["equivalenceClasses"]]
+                if u["equivalenceClasses"]
+                else [("eq::unassigned", "Unassigned to Swap Pool")]
+            ),
+        ),
+        "capability_need": _build_cluster_buckets("capability_need", _cap_need_groups),
+        "idea_stage": _build_cluster_buckets(
+            "idea_stage",
+            lambda u: (
+                list(dict.fromkeys(
+                    (f"st::{st['stage']}", stage_label_map.get(st["stage"], st["stage"].replace("_", " ").title()))
+                    for ai in u["associatedIdeas"]
+                    for st in ai["stages"]
+                ))
+                or [("st::bench", "Unassigned / Ready on Bench")]
+            ),
+        ),
+        "reuse_tier": _build_cluster_buckets(
+            "reuse_tier",
+            lambda u: [(f"rt::{u['reuseTier']}", reuse_tier_labels.get(u["reuseTier"], u["reuseTier"].title()))],
+        ),
+        "asset_domain": _build_cluster_buckets(
+            "asset_domain",
+            lambda u: [(f"dom::{u['resourceDomain']}", domain_labels.get(u["resourceDomain"], u["resourceDomain"].title()))],
+        ),
+    }
+
+    summary_kpis = {
+        "totalUnits": len(units),
+        "participantsCount": sum(1 for u in units if u["unitType"] == "entity"),
+        "physicalAssetsCount": sum(1 for u in units if u["unitType"] == "resource" and u["resourceDomain"] == "physical"),
+        "financialAssetsCount": sum(1 for u in units if u["unitType"] == "resource" and u["resourceDomain"] == "financial"),
+        "digitalAssetsCount": sum(1 for u in units if u["unitType"] == "resource" and u["resourceDomain"] in ("digital", "operational")),
+        "capabilitiesCount": sum(len(u["capabilities"]) for u in units),
+        "needsCount": sum(len(u["needs"]) for u in units),
+        "swapPoolsCount": len(swap_pools),
+        "spofCount": len(spof_alerts),
+        "sharedUnitsCount": sum(1 for u in units if u["ideaCount"] >= 2),
+        "benchUnitsCount": sum(1 for u in units if u["ideaCount"] == 0),
+        "multiStageAnchorsCount": len(multi_stage_anchors),
+        "reuseMatchesCount": len(reusable_cap_matches) + len(buyer_need_matches),
+    }
+
+    return {
+        "units": units,
+        "entities": entities,
+        "resources": resources,
+        "equivalenceClasses": eq_classes,
+        "stageAssignments": stage_assignments,
+        "correlations": {
+            "reusableCapabilityMatches": reusable_cap_matches[:40],
+            "buyerNeedMatches": buyer_need_matches[:40],
+            "supplyDemandMatches": supply_demand_matches[:30],
+            "coOccurrencePairs": co_occurrence_pairs[:30],
+            "multiStageAnchors": multi_stage_anchors[:30],
+            "equivalenceSwapPools": swap_pools,
+            "semanticEquivalenceCandidates": semantic_eq_candidates,
+            "semanticReuseMatches": semantic_reuse_matches,
+        },
+        "spofAlerts": spof_alerts,
+        "clustersByCategory": clusters_by_category,
+        "summaryKpis": summary_kpis,
+    }
+
+
+def get_resource_graph(filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    state = db.read_state_readonly()
+    intel = build_resource_graph_intelligence(state=state)
+    flt = filters if isinstance(filters, dict) else {}
+    domain = str(flt.get("domain") or "").strip().lower()
+    role_group = str(flt.get("roleGroup") or "").strip().lower()
+    idea_id = str(flt.get("ideaId") or "").strip()
+    q = str(flt.get("q") or "").strip().lower()
+
+    units = intel["units"]
+    if domain:
+        units = [u for u in units if u["resourceDomain"] == domain]
+    if role_group:
+        units = [u for u in units if u["roleGroup"] == role_group]
+    if idea_id:
+        units = [u for u in units if any(ai["ideaId"] == idea_id for ai in u["associatedIdeas"])]
+    if q:
+        units = [
+            u for u in units
+            if q in (
+                f"{u['name']} {u['roleOrCategory']} {u['summary']} {' '.join(u['tags'])} "
+                f"{' '.join(c['name'] for c in u['capabilities'])} {' '.join(n['name'] for n in u['needs'])}"
+            ).lower()
+        ]
+    return {"ok": True, **intel, "units": units}
+
+
+def get_unit_dossier(unit_type: str, unit_id: str) -> dict[str, Any]:
+    ut = "resource" if str(unit_type or "").strip().lower() == "resource" else "entity"
+    uid = str(unit_id or "").strip()
+    state = db.read_state_readonly()
+    intel = build_resource_graph_intelligence(state=state)
+    uk = f"{ut}:{uid}"
+    unit = next((u for u in intel["units"] if u["unitKey"] == uk), None)
+    if unit is None:
+        raise KeyError(f"Resource unit '{uk}' not found.")
+
+    eq_ids = {ec["id"] for ec in unit["equivalenceClasses"]}
+    pools = [p for p in intel["correlations"]["equivalenceSwapPools"] if p["id"] in eq_ids]
+    cap_matches = [m for m in intel["correlations"]["reusableCapabilityMatches"] if m["entityId"] == uid] if ut == "entity" else []
+    need_matches = [m for m in intel["correlations"]["buyerNeedMatches"] if m["entityId"] == uid] if ut == "entity" else []
+    sd_matches = [
+        m for m in intel["correlations"]["supplyDemandMatches"]
+        if (m["providerId"] == uid or m["buyerId"] == uid)
+    ] if ut == "entity" else []
+    co_occ = [
+        p for p in intel["correlations"]["coOccurrencePairs"]
+        if p["unitAKey"] == uk or p["unitBKey"] == uk
+    ]
+    explicit_links = [
+        lk for lk in (state.get("ideaLinks") or [])
+        if (lk["sourceType"] == ut and lk["sourceId"] == uid) or (lk["targetType"] == ut and lk["targetId"] == uid)
+    ]
+    return {
+        "ok": True,
+        "unit": unit,
+        "swapPools": pools,
+        "correlations": {
+            "reusableCapabilityMatches": cap_matches,
+            "buyerNeedMatches": need_matches,
+            "supplyDemandMatches": sd_matches,
+            "coOccurrencePairs": co_occ,
+        },
+        "explicitLinks": explicit_links,
+    }
+
+
+def upsert_resource_asset(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    if not isinstance(payload, dict) or not str(payload.get("name") or "").strip():
+        raise ValueError("Resource name is required.")
+    saved = db.upsert_standalone_resource(payload)
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="upsert_resource_asset",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Saved standalone resource '{saved['name']}' ({saved['resourceDomain']} · {saved['category']}).",
+        details={"resourceId": saved["id"], "category": saved["category"], "resourceDomain": saved["resourceDomain"]},
+    )
+    return {"ok": True, "resource": saved}
+
+
+def delete_resource_asset(resource_id: str, actor: str = "founder") -> bool:
+    ok = db.delete_resource(resource_id)
+    if ok:
+        db.record_agent_run(
+            actor=db.normalize_actor(actor, default="founder"),
+            action="delete_resource_asset",
+            dry_run=False,
+            affected_count=1,
+            summary=f"Deleted resource asset {resource_id}.",
+            details={"resourceId": resource_id},
+        )
+    return ok
+
+
+def upsert_entity_capability(entity_id: str, payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Capability payload must be a JSON object.")
+    saved = db.upsert_entity_capability({**payload, "entityId": entity_id})
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="upsert_entity_capability",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Recorded {saved['direction']} '{saved['name']}' on entity {entity_id}.",
+        details={"entityId": entity_id, "capabilityId": saved["id"], "direction": saved["direction"]},
+    )
+    return {"ok": True, "capability": saved}
+
+
+def delete_entity_capability(cap_id: str, actor: str = "founder") -> bool:
+    ok = db.delete_entity_capability(cap_id)
+    if ok:
+        db.record_agent_run(
+            actor=db.normalize_actor(actor, default="founder"),
+            action="delete_entity_capability",
+            dry_run=False,
+            affected_count=1,
+            summary=f"Deleted entity capability {cap_id}.",
+            details={"capabilityId": cap_id},
+        )
+    return ok
+
+
+def upsert_equivalence_class(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Equivalence class payload must be a JSON object.")
+    saved = db.upsert_equivalence_class(payload)
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="upsert_equivalence_class",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Saved equivalence swap pool '{saved['name']}' ({len(saved['members'])} members).",
+        details={"equivalenceClassId": saved["id"], "domainKind": saved["domainKind"]},
+    )
+    return {"ok": True, "equivalenceClass": saved}
+
+
+def delete_equivalence_class(class_id: str, actor: str = "founder") -> bool:
+    ok = db.delete_equivalence_class(class_id)
+    if ok:
+        db.record_agent_run(
+            actor=db.normalize_actor(actor, default="founder"),
+            action="delete_equivalence_class",
+            dry_run=False,
+            affected_count=1,
+            summary=f"Deleted equivalence class {class_id}.",
+            details={"equivalenceClassId": class_id},
+        )
+    return ok
+
+
+def upsert_stage_assignment(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Stage assignment payload must be a JSON object.")
+    saved = db.upsert_stage_assignment(payload)
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="upsert_stage_assignment",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Assigned {saved['assigneeType']}:{saved['assigneeId']} to {saved['ideaId']} [{saved['stage']}].",
+        details={"assignmentId": saved["id"], "ideaId": saved["ideaId"], "stage": saved["stage"]},
+    )
+    return {"ok": True, "assignment": saved}
+
+
+def delete_stage_assignment(assignment_id: str, actor: str = "founder") -> bool:
+    ok = db.delete_stage_assignment(assignment_id)
+    if ok:
+        db.record_agent_run(
+            actor=db.normalize_actor(actor, default="founder"),
+            action="delete_stage_assignment",
+            dry_run=False,
+            affected_count=1,
+            summary=f"Removed stage assignment {assignment_id}.",
+            details={"assignmentId": assignment_id},
+        )
+    return ok
+
+
+def reuse_unit_in_idea(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    """1-click Pick Up & Reuse an existing participant, capability, or resource into a target idea & stage."""
+    unit_type = str(payload.get("unitType") or payload.get("unit_type") or "entity").strip().lower()
+    if unit_type not in ("entity", "resource", "equivalence_class"):
+        unit_type = "entity"
+    unit_id = str(payload.get("unitId") or payload.get("unit_id") or "").strip()
+    target_idea_id = str(payload.get("targetIdeaId") or payload.get("target_idea_id") or payload.get("ideaId") or "").strip()
+    if not unit_id or not target_idea_id:
+        raise ValueError("unitId and targetIdeaId are required.")
+    stage = str(payload.get("stage") or "sourcing").strip().lower()
+    sa = db.upsert_stage_assignment({
+        "ideaId": target_idea_id,
+        "stage": stage,
+        "sequenceStep": int(payload.get("sequenceStep") or payload.get("sequence_step") or 2),
+        "assigneeType": unit_type,
+        "assigneeId": unit_id,
+        "roleInStage": str(payload.get("roleInStage") or payload.get("role_in_stage") or "Reused capability").strip(),
+        "capabilityId": str(payload.get("capabilityId") or payload.get("capability_id") or "").strip(),
+        "equivalenceClassId": str(payload.get("equivalenceClassId") or payload.get("equivalence_class_id") or "").strip(),
+        "isSwappable": bool(payload.get("isSwappable", True)),
+        "quantityOrScope": str(payload.get("quantityOrScope") or "").strip(),
+        "costEstimate": float(payload.get("costEstimate") or 0),
+        "status": str(payload.get("status") or "planned"),
+        "notes": str(payload.get("notes") or "").strip(),
+    })
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="reuse_resource_unit",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Reused {unit_type}:{unit_id} in {target_idea_id} at stage '{sa['stage']}'.",
+        details={"assignmentId": sa["id"], "unitType": unit_type, "unitId": unit_id, "targetIdeaId": target_idea_id, "stage": sa["stage"]},
+    )
+    return {"ok": True, "assignment": sa}
+
+
+def swap_stage_assignment(
+    assignment_id: str,
+    new_assignee_id: str,
+    new_assignee_type: str = "entity",
+    cascade_scope: str = "single",
+    note: str = "",
+    actor: str = "founder",
+) -> dict[str, Any]:
+    res = db.swap_stage_assignment(
+        assignment_id,
+        new_assignee_id=new_assignee_id,
+        new_assignee_type=new_assignee_type,
+        cascade_scope=cascade_scope,
+        note=note,
+    )
+    db.record_agent_run(
+        actor=db.normalize_actor(actor, default="founder"),
+        action="swap_equivalent_resource",
+        dry_run=False,
+        affected_count=int(res["swappedCount"]),
+        summary=f"Swapped {res['oldAssigneeId']} -> {res['newAssigneeId']} across {res['swappedCount']} stage assignment(s) ({cascade_scope}).",
+        details=res,
+    )
+    return res

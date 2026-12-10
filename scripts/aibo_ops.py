@@ -277,8 +277,12 @@ def run_doctor(
 
             inv: dict[str, int] = {}
             if "resources" in tables and "idea_resources" in tables:
+                res_cols = {r[1] for r in ro_conn.execute("PRAGMA table_info(resources)").fetchall()}
+                standalone_clause = "COALESCE(is_standalone, 0) = 0 AND " if "is_standalone" in res_cols else ""
                 inv["orphanResources"] = int(
-                    ro_conn.execute("SELECT COUNT(*) FROM resources WHERE id NOT IN (SELECT DISTINCT resource_id FROM idea_resources)").fetchone()[0]
+                    ro_conn.execute(
+                        f"SELECT COUNT(*) FROM resources WHERE {standalone_clause}id NOT IN (SELECT DISTINCT resource_id FROM idea_resources)"
+                    ).fetchone()[0]
                 )
             if "ideas" in tables:
                 inv["killedWithoutReason"] = int(

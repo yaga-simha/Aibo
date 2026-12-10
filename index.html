@@ -89,6 +89,10 @@
           <span>Patterns</span>
           <span class="tab-count mono" id="navLinkCount">0</span>
         </button>
+        <button class="view-tab" type="button" data-tab="resources" data-route="#/resources">
+          <span>Resources</span>
+          <span class="tab-count mono" id="navResTabCount">0</span>
+        </button>
         <button class="view-tab" type="button" data-tab="tasks" data-route="#/tasks">
           <span>Tasks</span>
           <span class="tab-count mono" id="navTaskCount">0</span>
@@ -1638,12 +1642,41 @@
         <div class="field">
           <label for="entRole">Role</label>
           <select id="entRole">
-            <option value="Supplier">Supplier (CNC / Sheet Metal / Raw Parts)</option>
-            <option value="Vendor">Vendor (Finishing / PCBA / Services)</option>
-            <option value="Distributor">Distributor (OTS Modules / Components)</option>
-            <option value="Buyer">Buyer (End Customer)</option>
-            <option value="Integrator">Integrator (Channel Partner)</option>
+            <optgroup label="Supply &amp; Fulfillment">
+              <option value="Supplier">Supplier (Raw Parts / CNC / Materials)</option>
+              <option value="Vendor">Vendor (Finishing / PCBA / Services)</option>
+              <option value="Manufacturer">Manufacturer (Contract / OEM)</option>
+              <option value="Seller">Seller (Marketplace / Reseller)</option>
+              <option value="Distributor">Distributor (OTS Modules / Components)</option>
+              <option value="Supply Chain Manager">Supply Chain Manager (3PL / Freight / Fulfillment)</option>
+              <option value="Service Provider">Service Provider (Agency / Lab / Specialist)</option>
+            </optgroup>
+            <optgroup label="Demand &amp; Buyers">
+              <option value="Buyer">Buyer (Procurement / Decision Maker)</option>
+              <option value="Customer">Customer (End User / Account)</option>
+              <option value="Client">Client (Retainer / Enterprise Account)</option>
+              <option value="Integrator">Integrator (Channel / Distribution Partner)</option>
+            </optgroup>
+            <optgroup label="Finance &amp; Operations">
+              <option value="Financial Provider">Financial Provider (Lender / Grant / Payment Rail)</option>
+              <option value="Partner">Partner (Audit / Legal / Strategic Ally)</option>
+            </optgroup>
           </select>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="entKind">Unit Kind</label>
+          <select id="entKind">
+            <option value="organization">Organization / Company</option>
+            <option value="person">Individual / Specialist</option>
+            <option value="platform">Platform / Marketplace</option>
+            <option value="facility">Physical Facility / Lab</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="entTags">Tags (comma-separated)</label>
+          <input type="text" id="entTags" placeholder="cnc, anodized, iso9001, soc2" />
         </div>
       </div>
       <div class="form-grid-2">
@@ -1706,6 +1739,25 @@
         <div class="rubric-input-box"><label for="entScoreSafety">Operational Fit (1–5)</label><input type="number" id="entScoreSafety" min="1" max="5" value="4" /></div>
       </div>
       <div class="field">
+        <label>Equivalence Swap Pools (Optional)</label>
+        <div class="toggle-grid" id="entEqClassChecks"></div>
+      </div>
+      <details class="dossier-drawer">
+        <summary class="mono">Exhaustive Capabilities Provided &amp; Needs Required (Optional)</summary>
+        <div class="dossier-drawer-body">
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="entInitialCaps">Capabilities Provided (one per line)</label>
+              <textarea id="entInitialCaps" rows="3" placeholder="5-axis CNC Aluminum Machining&#10;Type-III Hard Anodizing&#10;CMM Dimensional Inspection"></textarea>
+            </div>
+            <div class="field">
+              <label for="entInitialNeeds">Needs Required (one per line — for Buyers/Clients)</label>
+              <textarea id="entInitialNeeds" rows="3" placeholder="Continuous SOC2 Drift Evidence&#10;Sub-24h Cold-Chain Telemetry"></textarea>
+            </div>
+          </div>
+        </div>
+      </details>
+      <div class="field">
         <label>Link to Venture Ideas</label>
         <div class="toggle-grid" id="entLinkedIdeasChecklist"></div>
       </div>
@@ -1716,6 +1768,202 @@
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="entityDialog">Cancel</button>
         <button type="submit" class="btn btn-primary mono">Save to Workspace</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="resourceAssetDialog" closedby="any" aria-labelledby="resourceAssetDialogTitle">
+    <div class="dialog-header">
+      <h1 id="resourceAssetDialogTitle">Add / Edit Standalone Resource Asset</h1>
+      <button type="button" class="icon-close dialog-close-x" data-close-dialog="resourceAssetDialog" title="Close (Esc)" aria-label="Close dialog"><svg class="aibo-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form id="resourceAssetForm" class="modal-form" novalidate>
+      <input type="hidden" id="resAssetId" />
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="resAssetName">Resource / Asset Name</label>
+          <input type="text" id="resAssetName" required minlength="2" placeholder="e.g., Working Capital Revolving Line or 5-Axis CNC Jig" />
+        </div>
+        <div class="field">
+          <label for="resAssetDomain">Resource Domain</label>
+          <select id="resAssetDomain">
+            <option value="physical">Physical Resource</option>
+            <option value="financial">Financial Resource</option>
+            <option value="digital">Digital / Software / API</option>
+            <option value="operational">Operational / Service / Cert</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-3">
+        <div class="field">
+          <label for="resAssetCategory">Category</label>
+          <select id="resAssetCategory">
+            <option value="equipment">Equipment</option>
+            <option value="component">Component</option>
+            <option value="raw_material">Raw Material</option>
+            <option value="facility">Facility</option>
+            <option value="working_capital">Working Capital</option>
+            <option value="capital_facility">Capital Facility</option>
+            <option value="grant_credit">Grant / Credit</option>
+            <option value="payment_rail">Payment Rail</option>
+            <option value="software_api">Software / API</option>
+            <option value="service_capability">Service Capability</option>
+            <option value="certification">Certification</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="resAssetCost">Unit Cost ($)</label>
+          <input type="number" id="resAssetCost" min="0" step="1" value="0" />
+        </div>
+        <div class="field">
+          <label for="resAssetUnit">Unit Label</label>
+          <input type="text" id="resAssetUnit" placeholder="unit / month / facility" value="unit" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="resAssetSpec">Specifications / Terms</label>
+        <textarea id="resAssetSpec" rows="2" placeholder="Capacity, tolerances, APR/credit terms, SLA, or reuse constraints…"></textarea>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="resAssetEqClass">Equivalence Swap Pool (Optional)</label>
+          <select id="resAssetEqClass">
+            <option value="">None / Unassigned</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="resAssetTags">Tags (comma-separated)</label>
+          <input type="text" id="resAssetTags" placeholder="capex, reusable, credit, bench" />
+        </div>
+      </div>
+      <div class="field">
+        <label>Provided By Participants (Optional)</label>
+        <div class="toggle-grid" id="resAssetProvidersChecklist"></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="resourceAssetDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary mono">Save Resource Asset</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="equivalenceClassDialog" closedby="any" aria-labelledby="equivalenceClassDialogTitle">
+    <div class="dialog-header">
+      <h1 id="equivalenceClassDialogTitle">Create / Edit Equivalence Swap Pool</h1>
+      <button type="button" class="icon-close dialog-close-x" data-close-dialog="equivalenceClassDialog" title="Close (Esc)" aria-label="Close dialog"><svg class="aibo-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form id="equivalenceClassForm" class="modal-form" novalidate>
+      <input type="hidden" id="eqClassId" />
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="eqClassName">Swap Pool Name</label>
+          <input type="text" id="eqClassName" required minlength="2" placeholder="e.g., 5-Axis CNC Machining Vendors" />
+        </div>
+        <div class="field">
+          <label for="eqClassDomain">Equivalence Domain</label>
+          <select id="eqClassDomain">
+            <option value="provider">Provider (Vendor / Supplier / Manufacturer)</option>
+            <option value="procurer">Procurer (Buyer / Customer / Client)</option>
+            <option value="supply_chain">Supply Chain (3PL / Fulfillment / Freight)</option>
+            <option value="financial">Financial (Lender / Credit / Payment Rail)</option>
+            <option value="physical_asset">Physical Asset (Equipment / Tooling)</option>
+            <option value="digital_asset">Digital Asset (API / SaaS / Tooling)</option>
+            <option value="capability">Capability (Interchangeable Service)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="eqClassDesc">Pool Description</label>
+        <textarea id="eqClassDesc" rows="2" placeholder="What functional slot these interchangeable members satisfy…"></textarea>
+      </div>
+      <div class="field">
+        <label for="eqClassCriteria">Switching Criteria &amp; Qualification Gate</label>
+        <input type="text" id="eqClassCriteria" placeholder="e.g., ISO-9001, +/-0.05mm tolerance, <= 10 day lead time" />
+      </div>
+      <div class="field">
+        <label>Interchangeable Members (Participants &amp; Assets)</label>
+        <div class="toggle-grid" id="eqClassMembersChecklist"></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="equivalenceClassDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary mono">Save Swap Pool</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="stageReuseDialog" closedby="any" aria-labelledby="stageReuseDialogTitle">
+    <div class="dialog-header">
+      <h1 id="stageReuseDialogTitle">Pick Up &amp; Reuse / Swap Resource</h1>
+      <button type="button" class="icon-close dialog-close-x" data-close-dialog="stageReuseDialog" title="Close (Esc)" aria-label="Close dialog"><svg class="aibo-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <form id="stageReuseForm" class="modal-form" novalidate>
+      <input type="hidden" id="srMode" value="reuse" />
+      <input type="hidden" id="srAssignmentId" />
+      <input type="hidden" id="srUnitType" value="entity" />
+      <input type="hidden" id="srUnitId" />
+      <input type="hidden" id="srCapabilityId" />
+      <div class="mono-dim" id="srContextSummary">Assign an existing participant or asset to a specific idea stage.</div>
+      <div class="form-grid-2" id="srReuseFields">
+        <div class="field">
+          <label for="srTargetIdea">Target Idea</label>
+          <select id="srTargetIdea"></select>
+        </div>
+        <div class="field">
+          <label for="srStage">Idea Stage</label>
+          <select id="srStage">
+            <option value="discovery">Discovery</option>
+            <option value="validation">Validation</option>
+            <option value="sourcing">Sourcing</option>
+            <option value="prototype">Prototype</option>
+            <option value="build">Build / Mfg</option>
+            <option value="fulfillment">Fulfillment / 3PL</option>
+            <option value="sales">Sales / GTM</option>
+            <option value="support">Support</option>
+            <option value="finance">Finance / Capital</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-2 hidden" id="srSwapFields">
+        <div class="field">
+          <label for="srSwapTarget">Replace With Equivalent Member</label>
+          <select id="srSwapTarget"></select>
+        </div>
+        <div class="field">
+          <label for="srCascadeScope">Swap Scope</label>
+          <select id="srCascadeScope">
+            <option value="single">This Stage Assignment Only</option>
+            <option value="idea">All Stages in This Idea</option>
+            <option value="workspace">All Matching Slots Across Workspace</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-grid-3" id="srDetailFields">
+        <div class="field">
+          <label for="srSeqStep">Sequence Step</label>
+          <input type="number" id="srSeqStep" min="1" max="10" value="2" />
+        </div>
+        <div class="field">
+          <label for="srRoleInStage">Role / Capability in Stage</label>
+          <input type="text" id="srRoleInStage" placeholder="e.g., Prototype CNC Enclosure" />
+        </div>
+        <div class="field">
+          <label for="srCostEstimate">Stage Cost Est. ($)</label>
+          <input type="number" id="srCostEstimate" min="0" step="1" value="0" />
+        </div>
+      </div>
+      <div class="field" id="srEqClassField">
+        <label for="srEqClass">Swappable Pool (Optional)</label>
+        <select id="srEqClass">
+          <option value="">None (Fixed Assignment)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="srNote">Notes / Rationale</label>
+        <input type="text" id="srNote" placeholder="Why reusing or swapping this unit at this stage…" />
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost mono" data-close-dialog="stageReuseDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary mono" id="srSubmitBtn">Confirm Assignment</button>
       </div>
     </form>
   </dialog>

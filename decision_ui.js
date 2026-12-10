@@ -2855,6 +2855,22 @@
             ${(p.incomingAtoms || []).map((a) => `<li><span class="mono-tag">${_esc(ctx, a.confidence)}</span> <span class="mono-tag">Risk ${a.riskWeight}/5</span> ${_esc(ctx, a.claim)}</li>`).join("")}
           </ul>
         </div>
+        ${(() => {
+          const rp = p.resourcePreview || {};
+          const ents = rp.entities || [];
+          const ress = rp.resources || [];
+          const eqs = rp.equivalenceClasses || [];
+          if (!ents.length && !ress.length && !eqs.length) return "";
+          return `
+        <div class="mt-12">
+          <div class="micro-meta">Discovered Entities, Resources &amp; Swap Pools (v1.4)</div>
+          <ul class="copilot-list mt-8">
+            ${ents.map((e) => { const act = e.matchAction || e.action || "NEW"; return `<li><span class="mono-tag ${act === "NEW" ? "tag-emerald" : "tag-cyan"}">${_esc(ctx, act)}</span> <strong>${_esc(ctx, e.name)}</strong> (${_esc(ctx, e.role)}) · ${e.capabilitiesCount || 0} cap, ${e.needsCount || 0} need, ${e.stageUsagesCount || 0} stage(s)</li>`; }).join("")}
+            ${ress.map((r) => { const act = r.matchAction || r.action || "NEW"; return `<li><span class="mono-tag ${act === "NEW" ? "tag-emerald" : "tag-cyan"}">${_esc(ctx, act)}</span> <strong>${_esc(ctx, r.name)}</strong> (${_esc(ctx, r.resourceDomain)} · ${_esc(ctx, r.category)})</li>`; }).join("")}
+            ${eqs.map((ec) => { const act = ec.matchAction || ec.action || "NEW"; return `<li><span class="mono-tag tag-violet">${_esc(ctx, act)}</span> Swap Pool: <strong>${_esc(ctx, ec.name)}</strong> (${_esc(ctx, ec.domainKind)})</li>`; }).join("")}
+          </ul>
+        </div>`;
+        })()}
       </div>
     `;
     if (commitBtn) commitBtn.disabled = false;

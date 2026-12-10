@@ -102,8 +102,14 @@ interface EntityRecord {
   id: string;
   name: string;
   role: string;
+  entityKind?: string;
+  tags?: string[];
   status?: string;
   linkedIdeaIds?: string[];
+  equivalenceClassIds?: string[];
+  capabilities?: Array<Record<string, any>>;
+  needs?: Array<Record<string, any>>;
+  stageAssignments?: Array<Record<string, any>>;
   momTest?: Record<string, any>;
   [key: string]: any;
 }
@@ -201,6 +207,8 @@ interface AiboState {
   thoughts?: ThoughtRecord[];
   ideaLinks?: IdeaLink[];
   resources?: Array<Record<string, any>>;
+  equivalenceClasses?: Array<Record<string, any>>;
+  stageAssignments?: Array<Record<string, any>>;
   autopilotConfig?: AutopilotConfig;
   researchQueueSummary?: Record<string, any>;
   unreadResearchAlerts?: Array<Record<string, any>>;
@@ -210,6 +218,14 @@ interface AiboState {
 interface UiContext {
   state: AiboState;
   decisionState?: Record<string, any> | null;
+  resourceGraph?: Record<string, any> | null;
+  openEntityModal?: (ent?: any) => void;
+  openResourceAssetModal?: (res?: any) => void;
+  openEquivalenceClassModal?: (pool?: any) => void;
+  openStageReuseModal?: (opts?: Record<string, any>) => void;
+  deleteEquivalenceClass?: (poolId: string) => Promise<void>;
+  saveEntityCapability?: (entityId: string, cap: Record<string, any>) => Promise<void>;
+  deleteEntityCapability?: (entityId: string, capId: string) => Promise<void>;
   engine?: Record<string, any>;
   escapeHtml?: (val: any) => string;
   fmtMoney?: (val: any) => string;

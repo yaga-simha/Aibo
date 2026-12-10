@@ -664,6 +664,31 @@ print(json.dumps({
   assert.deepEqual(jsAgency.advisories, ag.pyAgency.advisories, "Anti-Goal manual labor agency advisories parity");
   assert.equal(jsAgency.advisories.length, 1, "Manual labor fulfillment agency must trigger 1 Anti-Goal advisory");
 
+  // Resources & Ecosystem Graph parity (inferResourceDomain, classifyEntityRoleGroup, normalizeCapabilityKey, standalone retention)
+  const rgPy = `
+import json, meta_loader
+meta = meta_loader.load_meta_bundle()
+cats = ["equipment", "capital_facility", "software_api", "certification", "working_capital"]
+roles = ["Vendor", "Buyer", "Client", "Supply Chain Manager", "Financial Provider", "Partner"]
+caps = ["5-Axis CNC Aluminum Machining!!", "SOC2 Type II Drift Export"]
+existing = [{"id": "res-standalone-1", "name": "Revolving Credit Line", "category": "capital_facility", "resourceDomain": "financial", "unitCost": 25000, "isStandalone": True}]
+print(json.dumps({
+  "domains": [meta_loader.infer_resource_domain(c) for c in cats],
+  "roleGroups": [meta_loader.classify_entity_role_group(r, meta=meta) for r in roles],
+  "capKeys": [meta_loader.normalize_capability_key(k) for k in caps],
+  "repoStandalone": [r["id"] for r in meta_loader.build_resource_repository([], resources_catalog=existing)],
+}))
+`;
+  const rgOut = JSON.parse(execFileSync("python3", ["-c", rgPy], { cwd: APP_DIR, encoding: "utf8" }));
+  const cats = ["equipment", "capital_facility", "software_api", "certification", "working_capital"];
+  const roles = ["Vendor", "Buyer", "Client", "Supply Chain Manager", "Financial Provider", "Partner"];
+  const caps = ["5-Axis CNC Aluminum Machining!!", "SOC2 Type II Drift Export"];
+  assert.deepEqual(cats.map((c) => Engine.inferResourceDomain(c)), rgOut.domains, "inferResourceDomain parity");
+  assert.deepEqual(roles.map((r) => Engine.classifyEntityRoleGroup(r)), rgOut.roleGroups, "classifyEntityRoleGroup parity");
+  assert.deepEqual(caps.map((k) => Engine.normalizeCapabilityKey(k)), rgOut.capKeys, "normalizeCapabilityKey parity");
+  const jsStandaloneRepo = fromVm(Engine.buildResourceRepository([], [{ id: "res-standalone-1", name: "Revolving Credit Line", category: "capital_facility", resourceDomain: "financial", unitCost: 25000, isStandalone: true }]));
+  assert.deepEqual(jsStandaloneRepo.map((r) => r.id), rgOut.repoStandalone, "Standalone resource retention parity");
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,

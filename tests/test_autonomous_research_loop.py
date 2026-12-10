@@ -351,7 +351,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
 
     def test_05_mcp_20_tools_stdio_and_streamable_http_with_auth(self):
         # 1. Verify 20 tools via aibo_mcp dispatch
-        self.assertEqual(len(aibo_mcp.TOOLS), 20)
+        self.assertEqual(len(aibo_mcp.TOOLS), 23)
         bridge = aibo_mcp.VentureOSBridge(use_http=False)
 
         # Enqueue an antigravity job and claim via MCP
@@ -472,7 +472,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             with NO_PROXY_OPENER.open(req_auth, timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 body = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(len(body["result"]["tools"]), 20)
+                self.assertEqual(len(body["result"]["tools"]), 23)
 
             # GET /api/research/queue -> 200
             with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/research/queue", timeout=5) as resp:

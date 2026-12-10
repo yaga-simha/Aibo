@@ -736,3 +736,17 @@ python3 scripts/research_worker.py --self-test
 4. **Never fabricate `source_url`** for `Verified` evidence claims.
 5. **Isolate tests** — always redirect `db.DATA_DIR`/`DB_PATH`/`SNAPSHOT_PATH`/`BACKUPS_DIR` and `research_queue.OUTBOX_DIR` to `tempfile.TemporaryDirectory()` so live `data/aibo.db` and `research_bridge/` stay clean.
 6. **Run the full verification suite** before committing, especially `test_blank_slate_and_sanitization.py`.
+
+
+---
+
+## Chapter 13 · First-Class Resources & Ecosystem Graph (`#/resources`)
+
+Aibo treats **Resources & Participants** as top-level building blocks alongside Ideas and Patterns:
+
+- **Top-Level Navigation (`#/resources`):** 5-tab Unified Hub (`All Units`, `Participants`, `Physical & Financial Assets`, `Swap Pools`, `Reuse & Correlation Radar`) plus a **Standalone Unit Dossier** for any participant or physical/financial/digital asset.
+- **Exhaustive Capabilities & Needs (`entity_capabilities`):** Every vendor, supplier, supply chain manager, financial provider, partner, buyer, customer, or client tracks exhaustive `provides` capabilities and `needs` requirements independently of any single idea.
+- **Multi-Stage & Cross-Idea Reuse (`idea_stage_assignments`):** A single participant or asset can repeat across multiple stages of the same idea (e.g., `prototype` → `build`) and be picked up with 1 click (`Pick Up & Reuse`) into other ideas.
+- **Equivalence Swap Pools (`equivalence_classes`, `equivalence_members`):** Group interchangeable providers, procurers, 3PLs, or capital facilities to surface **Single Point of Failure (SPOF)** alerts and execute atomic swaps (`single`, `idea`, or `workspace` cascade).
+- **First-Party in Patterns Constellation (`#/patterns`):** Participants (hexagons) and Assets (rounded squares) render by default in the Constellation alongside Ideas, Thoughts, and Themes, with 5 Resource Clustering modes and a 6-category **Resource & Ecosystem Clustering Studio**.
+- **Gemini Schema `v1.4` & 23 MCP Tools:** Autonomous research payloads can emit `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, and extended cross-links; agents can query, upsert, reuse, and swap resources directly via `aibo_query_resources_and_entities`, `aibo_upsert_resource_or_entity`, and `aibo_swap_or_reuse_resource`.

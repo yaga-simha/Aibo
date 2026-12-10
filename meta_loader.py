@@ -424,6 +424,48 @@ _RESOURCE_CATEGORY_ALIASES: dict[str, str] = {
     "inventory": "working_capital",
     "workingcapital": "working_capital",
     "buffer": "working_capital",
+    "facility": "facility",
+    "warehouse": "facility",
+    "lab": "facility",
+    "workshop": "facility",
+    "space": "facility",
+    "capital_facility": "capital_facility",
+    "credit_line": "capital_facility",
+    "loan": "capital_facility",
+    "lease": "capital_facility",
+    "financing": "capital_facility",
+    "capital": "capital_facility",
+    "grant_credit": "grant_credit",
+    "grant": "grant_credit",
+    "subsidy": "grant_credit",
+    "cloud_credit": "grant_credit",
+    "rebate": "grant_credit",
+    "payment_rail": "payment_rail",
+    "payment": "payment_rail",
+    "escrow": "payment_rail",
+    "billing": "payment_rail",
+    "merchant": "payment_rail",
+    "software_api": "software_api",
+    "software": "software_api",
+    "saas": "software_api",
+    "api": "software_api",
+    "sdk": "software_api",
+    "cloud": "software_api",
+    "dataset": "software_api",
+    "tool": "software_api",
+    "service_capability": "service_capability",
+    "logistics": "service_capability",
+    "3pl": "service_capability",
+    "fulfillment": "service_capability",
+    "machining": "service_capability",
+    "consulting": "service_capability",
+    "certification": "certification",
+    "cert": "certification",
+    "audit": "certification",
+    "compliance": "certification",
+    "insurance": "certification",
+    "baa": "certification",
+    "license": "certification",
 }
 
 
@@ -450,6 +492,48 @@ def canonicalize_resource_category(category: Any, default: str = "component") ->
     if norm in _RESOURCE_CATEGORY_ALIASES:
         return _RESOURCE_CATEGORY_ALIASES[norm]
     return default
+
+
+def infer_resource_domain(category: Any, explicit_domain: Any = "") -> str:
+    exp = str(explicit_domain or "").strip().lower()
+    if exp in ("physical", "financial", "digital", "operational"):
+        return exp
+    cat = canonicalize_resource_category(category, default="component")
+    if cat in ("working_capital", "capital_facility", "grant_credit", "payment_rail"):
+        return "financial"
+    if cat == "software_api":
+        return "digital"
+    if cat in ("service_capability", "certification"):
+        return "operational"
+    return "physical"
+
+
+def classify_entity_role_group(role: Any, meta: dict[str, Any] | None = None) -> str:
+    r = str(role or "").strip()
+    m = meta or load_meta_bundle()
+    groups = (m.get("ecosystemRules") or {}).get("roleGroups") if isinstance(m, dict) else None
+    if isinstance(groups, dict):
+        for gkey in ("demand", "finance", "supply_chain", "enabling", "supply"):
+            members = groups.get(gkey)
+            if isinstance(members, list) and r in members:
+                return gkey
+    low = r.lower()
+    if low in ("buyer", "customer", "client"):
+        return "demand"
+    if low in ("financial provider", "financial_provider", "lender", "investor"):
+        return "finance"
+    if low in ("supply chain manager", "supply_chain_manager"):
+        return "supply_chain"
+    if low in ("partner", "advisor", "auditor"):
+        return "enabling"
+    return "supply"
+
+
+def normalize_capability_key(name: Any, direction: Any = "provides") -> str:
+    d = str(direction or "provides").strip().lower()
+    clean_dir = "needs" if d == "needs" else "provides"
+    clean_name = re.sub(r"[^a-z0-9]+", " ", str(name or "").lower()).strip()
+    return f"{clean_dir}::{clean_name}"
 
 
 VALID_DATA_PROVENANCES = ("ai_ballpark", "url_scraped", "vendor_quote", "buyer_confirmed")
@@ -882,15 +966,62 @@ def build_resource_repository(
                 if float(rec["unitCost"] or 0) <= 0 and float(item["unitCost"] or 0) > 0:
                     rec["unitCost"] = item["unitCost"]
 
+    for entry in resources_catalog or []:
+        if not isinstance(entry, dict):
+            continue
+        is_standalone = bool(entry.get("isStandalone") or entry.get("is_standalone"))
+        if not is_standalone:
+            continue
+        cat = canonicalize_resource_category(entry.get("category"), default="component")
+        nkey = str(entry.get("normalizedKey") or "").strip() or normalize_resource_key(entry.get("name"), cat)
+        if nkey in repo:
+            repo[nkey]["isStandalone"] = True
+            if entry.get("resourceDomain"):
+                repo[nkey]["resourceDomain"] = infer_resource_domain(cat, entry.get("resourceDomain"))
+            if entry.get("equivalenceClassId"):
+                repo[nkey]["equivalenceClassId"] = str(entry.get("equivalenceClassId") or "")
+            if isinstance(entry.get("tags"), list) and entry["tags"]:
+                repo[nkey]["tags"] = list(entry["tags"])
+            if isinstance(entry.get("providerEntityIds"), list) and entry["providerEntityIds"]:
+                repo[nkey]["providerEntityIds"] = list(entry["providerEntityIds"])
+            continue
+        eid = str(entry.get("id") or "").strip() or slugify_resource_id(entry.get("name") or "Resource", cat)
+        repo[nkey] = {
+            "id": eid,
+            "name": str(entry.get("name") or "Unnamed Resource"),
+            "normalizedKey": nkey,
+            "category": cat,
+            "resourceDomain": infer_resource_domain(cat, entry.get("resourceDomain") or entry.get("resource_domain")),
+            "equivalenceClassId": str(entry.get("equivalenceClassId") or entry.get("equivalence_class_id") or ""),
+            "isStandalone": True,
+            "tags": list(entry.get("tags") or []),
+            "providerEntityIds": list(entry.get("providerEntityIds") or []),
+            "spec": str(entry.get("spec") or ""),
+            "unit": str(entry.get("unit") or "pcs"),
+            "unitCost": _clean_num(float(entry.get("unitCost") or 0)),
+            "sourceUrl": str(entry.get("sourceUrl") or ""),
+            "supplierHint": str(entry.get("supplierHint") or ""),
+            "salvageable": bool(entry.get("salvageable", True)),
+            "notes": str(entry.get("notes") or ""),
+            "_ideaIds": set(),
+            "_groupIdeaIds": {"capex": set(), "bom": set(), "working_capital": set()},
+            "updatedAt": str(entry.get("updatedAt") or ""),
+        }
+
     out: list[dict[str, Any]] = []
     for rec in repo.values():
         dep_ids = sorted(rec.pop("_ideaIds"))
         grp = rec.pop("_groupIdeaIds")
-        if not dep_ids:
+        if not dep_ids and not rec.get("isStandalone"):
             continue
         fam_key, fam_name = canonicalize_resource_family(rec["name"], rec["category"])
         rec["familyKey"] = fam_key
         rec["familyName"] = fam_name
+        rec.setdefault("resourceDomain", infer_resource_domain(rec["category"]))
+        rec.setdefault("equivalenceClassId", "")
+        rec.setdefault("isStandalone", False)
+        rec.setdefault("tags", [])
+        rec.setdefault("providerEntityIds", [])
         rec["dependentCount"] = len(dep_ids)
         rec["dependentIdeaIds"] = dep_ids
         rec["usageBreakdown"] = {
