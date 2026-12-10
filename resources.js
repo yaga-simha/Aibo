@@ -39,15 +39,33 @@
 
   const STAGE_LABELS = {
     discovery: "Discovery",
-    validation: "Validation",
     sourcing: "Sourcing",
     prototype: "Prototype",
     build: "Build / Mfg",
+    pilot: "Pilot & QA",
     fulfillment: "Fulfillment / 3PL",
-    sales: "Sales / GTM",
-    support: "Support",
-    finance: "Finance / Capital"
+    distribution: "Distribution & Sales",
+    finance: "Finance / Capital",
+    support: "Support"
   };
+
+  const STAGE_FALLBACK_ALIASES = {
+    validation: "pilot",
+    sales: "distribution"
+  };
+
+  function normalizeStageKey(stage, defaultStage = "build") {
+    const eng = getEngine();
+    if (eng && typeof eng.normalizeIdeaStage === "function") {
+      return eng.normalizeIdeaStage(stage, defaultStage);
+    }
+    const raw = String(stage || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const mapped = STAGE_FALLBACK_ALIASES[raw] || raw;
+    if (Object.prototype.hasOwnProperty.call(STAGE_LABELS, mapped)) return mapped;
+    const defRaw = String(defaultStage || "build").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const defMapped = STAGE_FALLBACK_ALIASES[defRaw] || defRaw;
+    return Object.prototype.hasOwnProperty.call(STAGE_LABELS, defMapped) ? defMapped : "build";
+  }
 
   function getEngine() {
     if (root && root.VentureEngine) return root.VentureEngine;
@@ -120,6 +138,24 @@
     if (count >= 3) return "tag-emerald";
     if (count === 2) return "tag-cyan";
     return "";
+  }
+
+  function unitIconName(u) {
+    if (u?.unitType === "idea") return "lightbulb";
+    if (u?.unitType === "entity") return "users";
+    return u?.resourceDomain === "financial" ? "wallet" : "box";
+  }
+
+  function unitToneClass(u) {
+    if (u?.unitType === "idea") return "tag-violet";
+    if (u?.unitType === "entity") return roleGroupTone(u.roleGroup);
+    return domainTone(u?.resourceDomain);
+  }
+
+  function unitRoleText(u) {
+    if (u?.unitType === "idea") return u.roleOrCategory || "Sub-Idea";
+    if (u?.unitType === "entity") return u.roleOrCategory;
+    return categoryLabel(u?.roleOrCategory);
   }
 
   // ---- Preserved Repository Helpers (used by tests & legacy callers) ----
@@ -370,7 +406,7 @@
         if (!ideaMap.has(sa.ideaId)) ideaMap.set(sa.ideaId, []);
         ideaMap.get(sa.ideaId).push({
           assignmentId: sa.id,
-          stage: sa.stage || "build",
+          stage: normalizeStageKey(sa.stage, "build"),
           sequenceStep: sa.sequenceStep || 1,
           roleInStage: sa.roleInStage || role,
           equivalenceClassId: sa.equivalenceClassId || "",
@@ -383,7 +419,7 @@
         if (iid && !ideaMap.has(iid) && candMap.has(iid)) {
           ideaMap.set(iid, [{
             assignmentId: "",
-            stage: rg === "demand" ? "sales" : "sourcing",
+            stage: rg === "demand" ? "distribution" : "sourcing",
             sequenceStep: 2,
             roleInStage: role,
             equivalenceClassId: "",
@@ -487,6 +523,81 @@
       });
     }
 
+    const composedIdeaIds = new Set();
+    for (const sa of stageAssignments) {
+      if (sa && sa.assigneeType === "idea" && sa.assigneeId) composedIdeaIds.add(sa.assigneeId);
+    }
+    for (const ec of eqClasses) {
+      for (const m of ec.members || []) {
+        if (m && m.memberType === "idea" && m.memberId) composedIdeaIds.add(m.memberId);
+      }
+      for (const mid of ec.memberIdeaIds || []) {
+        if (mid) composedIdeaIds.add(mid);
+      }
+    }
+    for (const cand of candidates) {
+      if (!cand || !cand.id) continue;
+      if (!composedIdeaIds.has(cand.id) && !cand.outputCapability) continue;
+      const saList = stageAssignments.filter((sa) => sa.assigneeType === "idea" && sa.assigneeId === cand.id);
+      const ideaMap = new Map();
+      for (const sa of saList) {
+        if (!ideaMap.has(sa.ideaId)) ideaMap.set(sa.ideaId, []);
+        ideaMap.get(sa.ideaId).push({
+          assignmentId: sa.id,
+          stage: normalizeStageKey(sa.stage, "build"),
+          sequenceStep: sa.sequenceStep || 1,
+          roleInStage: sa.roleInStage || cand.outputCapability || "Sub-Idea",
+          equivalenceClassId: sa.equivalenceClassId || "",
+          costEstimate: Number(sa.costEstimate || 0),
+          status: sa.status || "active",
+          notes: sa.notes || ""
+        });
+      }
+      const assocIdeas = Array.from(ideaMap.entries()).map(([iid, stList]) => ({
+        ideaId: iid,
+        ideaTitle: candMap.get(iid)?.name || iid,
+        ideaStatus: candMap.get(iid)?.oppStatus || "exploring",
+        stages: stList,
+        repeatCount: stList.length
+      }));
+      const ideaCount = assocIdeas.length;
+      const reuseTier = ideaCount >= 3 ? "hub" : (ideaCount === 2 ? "shared" : (ideaCount === 1 ? "single" : "bench"));
+      const odom = String(cand.outputDomain || "digital").trim().toLowerCase() || "digital";
+      const unitEcs = eqClasses
+        .filter((ec) => (ec.members || []).some((m) => m.memberType === "idea" && m.memberId === cand.id) || (ec.memberIdeaIds || []).includes(cand.id))
+        .map((ec) => {
+          const mCnt = (ec.members || []).length || ((ec.memberEntityIds || []).length + (ec.memberResourceIds || []).length + (ec.memberIdeaIds || []).length);
+          return { id: ec.id, name: ec.name, domainKind: ec.domainKind, memberCount: mCnt, swappablePeerCount: Math.max(0, mCnt - 1), isSpof: mCnt <= 1 };
+        });
+
+      units.push({
+        unitKey: `idea:${cand.id}`,
+        unitType: "idea",
+        id: cand.id,
+        name: cand.name || cand.id,
+        roleOrCategory: cand.outputCapability || "Sub-Idea",
+        roleGroup: odom === "financial" ? "finance" : "supply",
+        resourceDomain: odom,
+        entityKind: "idea",
+        location: "",
+        corridor: cand.track || "",
+        summary: cand.whatItIs || "",
+        status: cand.oppStatus || "exploring",
+        unitCost: Number(cand.outputUnitCost ?? cand.econ?.landedBom ?? 0),
+        unitLabel: "unit",
+        tags: cand.tags || [],
+        capabilities: cand.outputCapability ? [{ id: `cap-${cand.id}`, name: cand.outputCapability, category: odom }] : [],
+        needs: [],
+        providedByEntities: [],
+        equivalenceClasses: unitEcs,
+        associatedIdeas: assocIdeas,
+        ideaCount,
+        totalStageUsages: assocIdeas.reduce((acc, a) => acc + a.repeatCount, 0),
+        multiStageIdeaCount: assocIdeas.filter((a) => a.repeatCount >= 2).length,
+        reuseTier
+      });
+    }
+
     function bucketize(keyFn) {
       const m = new Map();
       for (const u of units) {
@@ -521,7 +632,10 @@
       }),
       idea_stage: bucketize((u) => {
         const st = [];
-        for (const ai of u.associatedIdeas) for (const s of ai.stages) st.push([`st::${s.stage}`, STAGE_LABELS[s.stage] || s.stage]);
+        for (const ai of u.associatedIdeas) for (const s of ai.stages) {
+          const sk = normalizeStageKey(s.stage);
+          st.push([`st::${sk}`, STAGE_LABELS[sk] || sk]);
+        }
         return st.length ? st : [["st::bench", "Ready on Bench"]];
       }),
       reuse_tier: bucketize((u) => [[`rt::${u.reuseTier}`, u.reuseTier.toUpperCase()]]),
@@ -536,7 +650,13 @@
       switchingCriteria: ec.switchingCriteria || "",
       members: (ec.members || []).map((m) => {
         const u = units.find((x) => x.unitType === m.memberType && x.id === m.memberId);
-        return { ...m, name: u ? u.name : m.memberId, roleOrCategory: u ? u.roleOrCategory : m.memberType, ideaCount: u ? u.ideaCount : 0 };
+        const candFallback = !u && m.memberType === "idea" ? candMap.get(m.memberId) : null;
+        return {
+          ...m,
+          name: u ? u.name : (candFallback ? candFallback.name : m.memberId),
+          roleOrCategory: u ? u.roleOrCategory : (m.memberType === "idea" ? (candFallback?.outputCapability || "Sub-Idea") : m.memberType),
+          ideaCount: u ? u.ideaCount : 0
+        };
       }),
       memberCount: (ec.members || []).length,
       isSpof: (ec.members || []).length <= 1,
@@ -646,9 +766,9 @@
                   const repeatFlag = u.multiStageIdeaCount > 0 ? `<span class="tag tag-violet mono">${u.totalStageUsages} stages</span>` : "";
                   return `
                     <button type="button" class="res-unit-pill ${isSel ? "active" : ""}" data-select-unit="${_esc(ctx, u.unitKey)}">
-                      <span class="res-unit-pill-name">${_ico(u.unitType === "entity" ? "users" : (u.resourceDomain === "financial" ? "wallet" : "box"), 13)} ${_esc(ctx, u.name)}</span>
+                      <span class="res-unit-pill-name">${_ico(unitIconName(u), 13)} ${_esc(ctx, u.name)}</span>
                       <span class="res-unit-pill-meta">
-                        <span class="tag ${u.unitType === "entity" ? roleGroupTone(u.roleGroup) : domainTone(u.resourceDomain)} mono">${_esc(ctx, u.unitType === "entity" ? u.roleOrCategory : categoryLabel(u.roleOrCategory))}</span>
+                        <span class="tag ${unitToneClass(u)} mono">${_esc(ctx, unitRoleText(u))}</span>
                         <span class="tag ${depBadgeTone(u.ideaCount)} mono">${u.ideaCount} idea${u.ideaCount === 1 ? "" : "s"}</span>
                         ${repeatFlag}
                       </span>
@@ -703,7 +823,7 @@
                 <tr class="res-unit-row ${isSel ? "selected" : ""}" data-select-unit="${_esc(ctx, u.unitKey)}">
                   <td>
                     <div class="res-name-cell">
-                      <span class="res-unit-icon">${_ico(u.unitType === "entity" ? "users" : (u.resourceDomain === "financial" ? "wallet" : "box"), 14)}</span>
+                      <span class="res-unit-icon">${_ico(unitIconName(u), 14)}</span>
                       <div>
                         <strong>${_esc(ctx, u.name)}</strong>
                         ${u.summary ? `<div class="mono-dim res-summary-line">${_esc(ctx, u.summary.slice(0, 90))}${u.summary.length > 90 ? "…" : ""}</div>` : ""}
@@ -711,7 +831,7 @@
                     </div>
                   </td>
                   <td>
-                    <span class="tag ${u.unitType === "entity" ? roleGroupTone(u.roleGroup) : domainTone(u.resourceDomain)} mono">${_esc(ctx, u.unitType === "entity" ? u.roleOrCategory : categoryLabel(u.roleOrCategory))}</span>
+                    <span class="tag ${unitToneClass(u)} mono">${_esc(ctx, unitRoleText(u))}</span>
                     <div class="mono-dim">${_esc(ctx, u.resourceDomain)}</div>
                   </td>
                   <td>
@@ -861,8 +981,8 @@
             <div class="res-pool-members">
               ${(p.members || []).map((m, idx) => `
                 <button type="button" class="res-unit-pill" data-select-unit="${_esc(ctx, `${m.memberType}:${m.memberId}`)}">
-                  <span class="mono">#${idx + 1} ${_esc(ctx, m.name || m.memberId)}</span>
-                  <span class="tag mono">${_esc(ctx, m.roleOrCategory || m.memberType)}</span>
+                  <span class="mono">${_ico(m.memberType === "idea" ? "lightbulb" : (m.memberType === "entity" ? "users" : "box"), 12)} #${idx + 1} ${_esc(ctx, m.name || m.memberId)}</span>
+                  <span class="tag ${m.memberType === "idea" ? "tag-violet" : ""} mono">${_esc(ctx, m.memberType === "idea" ? (m.roleOrCategory || "Sub-Idea") : (m.roleOrCategory || m.memberType))}</span>
                 </button>
               `).join("")}
             </div>
@@ -947,7 +1067,7 @@
             <div class="res-radar-row">
               <div>
                 <strong>${_esc(ctx, a.unitName)}</strong> in <strong>${_esc(ctx, a.ideaTitle)}</strong>
-                <div class="mono-dim">Repeats ${a.repeatCount}x: ${(a.stages || []).map((s) => STAGE_LABELS[s] || s).join(" -> ")}</div>
+                <div class="mono-dim">Repeats ${a.repeatCount}x: ${(a.stages || []).map((s) => STAGE_LABELS[normalizeStageKey(s)] || s).join(" -> ")}</div>
               </div>
               <button type="button" class="btn btn-xs btn-ghost mono" data-select-unit="${_esc(ctx, a.unitKey)}">Inspect</button>
             </div>
@@ -986,10 +1106,10 @@
       <aside class="panel res-dossier-panel" id="resDrilldownPanel" aria-label="Standalone Resource Unit Dossier">
         <div class="res-dossier-head">
           <div>
-            <div class="eyebrow mono">${unit.unitType === "entity" ? "Standalone Participant Unit" : "Standalone Resource Asset"} · ${_esc(ctx, unit.resourceDomain)}</div>
+            <div class="eyebrow mono">${unit.unitType === "idea" ? "Composable Sub-Idea Unit" : (unit.unitType === "entity" ? "Standalone Participant Unit" : "Standalone Resource Asset")} · ${_esc(ctx, unit.resourceDomain)}</div>
             <h2>${_esc(ctx, unit.name)}</h2>
             <div class="res-pill-wrap">
-              <span class="tag ${unit.unitType === "entity" ? roleGroupTone(unit.roleGroup) : domainTone(unit.resourceDomain)} mono">${_esc(ctx, unit.unitType === "entity" ? unit.roleOrCategory : categoryLabel(unit.roleOrCategory))}</span>
+              <span class="tag ${unitToneClass(unit)} mono">${_esc(ctx, unitRoleText(unit))}</span>
               <span class="tag ${depBadgeTone(unit.ideaCount)} mono">${unit.ideaCount} idea(s) · ${unit.totalStageUsages} stage slot(s)</span>
               ${unit.multiStageIdeaCount > 0 ? `<span class="tag tag-violet mono">Multi-Stage Repeat</span>` : ""}
             </div>
@@ -1046,6 +1166,13 @@
                 </div>
               </form>
             </section>
+          ` : unit.unitType === "idea" ? `
+            <section class="res-dossier-block">
+              <h3>Composable Sub-Idea Output</h3>
+              <div class="mono-dim">Output Capability: <strong>${_esc(ctx, unit.roleOrCategory || "Sub-Idea")}</strong> · Domain: ${_esc(ctx, unit.resourceDomain)}</div>
+              <div class="mono-dim">Marginal Output Cost: <strong>${_fmtCurr(ctx, unit.unitCost)}</strong> / ${_esc(ctx, unit.unitLabel || "unit")}</div>
+              <div style="margin-top: 8px;"><a href="#/idea/${encodeURIComponent(unit.id)}" class="btn btn-xs btn-ghost mono">Open Idea Dossier &rarr;</a></div>
+            </section>
           ` : `
             <section class="res-dossier-block">
               <h3>Asset Economics &amp; Terms</h3>
@@ -1074,7 +1201,7 @@
                     const canSwap = Boolean(st.assignmentId && pool && pool.memberCount >= 2);
                     return `
                       <div class="res-stage-row">
-                        <span class="tag mono">S${st.sequenceStep || 1} · ${_esc(ctx, STAGE_LABELS[st.stage] || st.stage)}</span>
+                        <span class="tag mono">S${st.sequenceStep || 1} · ${_esc(ctx, STAGE_LABELS[normalizeStageKey(st.stage)] || st.stage)}</span>
                         <span class="mono-dim">${_esc(ctx, st.roleInStage || "")}${st.costEstimate ? ` · ${_fmtCurr(ctx, st.costEstimate)}` : ""}</span>
                         ${canSwap ? `<button type="button" class="btn btn-xs btn-ghost mono" data-res-swap="${_esc(ctx, `${st.assignmentId}|${st.equivalenceClassId}|${unit.id}`)}">Swap (${pool.memberCount - 1} equiv)</button>` : ""}
                       </div>
@@ -1335,6 +1462,8 @@
         } else if (ut === "resource" && ctx?.openResourceAssetModal) {
           const res = (graph.resources || []).find((r) => r.id === uid);
           ctx.openResourceAssetModal(res || null);
+        } else if (ut === "idea" && uid) {
+          window.location.hash = `#/idea/${encodeURIComponent(uid)}`;
         }
       });
     });
@@ -1428,6 +1557,9 @@
   }
 
   return {
+    STAGE_LABELS,
+    normalizeStageKey,
+    buildClientFallbackGraph,
     renderResources,
     filterAndSortResources,
     collectDependentRows,

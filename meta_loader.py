@@ -749,6 +749,28 @@ def compute_expense_breakdown(
 
     econ_capex = max(0.0, float(econ.get("capex") or 0))
     econ_bom = max(0.0, float(econ.get("landedBom") or 0))
+    last_synced_capex = econ.get("lastSyncedCircuitCapex")
+    pre_sync_capex = econ.get("lastSyncedPreSyncCapex")
+    reconcile_capex = (
+        max(0.0, float(pre_sync_capex))
+        if (
+            _is_finite_number(last_synced_capex)
+            and _is_finite_number(pre_sync_capex)
+            and float(econ_capex) == float(last_synced_capex)
+        )
+        else econ_capex
+    )
+    last_synced_bom = econ.get("lastSyncedCircuitDirectBom")
+    pre_sync_bom = econ.get("lastSyncedPreSyncBom")
+    reconcile_bom = (
+        max(0.0, float(pre_sync_bom))
+        if (
+            _is_finite_number(last_synced_bom)
+            and _is_finite_number(pre_sync_bom)
+            and float(econ_bom) == float(last_synced_bom)
+        )
+        else econ_bom
+    )
     econ_mfg = max(0.0, float(econ.get("outsourcedMfg") or 0))
     econ_pkg = max(0.0, float(econ.get("pkgShip") or 0))
     scrap_pct = _clamp_num(econ.get("scrapPct"), 0.0, 50.0, default_scrap)
@@ -764,7 +786,7 @@ def compute_expense_breakdown(
     capex_itemized = len(capex_items) > 0
     capex_itemized_total = round(sum(float(it["lineTotal"]) for it in capex_items))
     capex_effective_total = capex_itemized_total if capex_itemized else round(econ_capex)
-    capex_delta = round(capex_itemized_total - econ_capex) if capex_itemized else 0
+    capex_delta = round(capex_itemized_total - reconcile_capex) if capex_itemized else 0
     capex_salvageable = (
         round(sum((float(it["lineTotal"]) * float(it["salvagePct"])) / 100.0 for it in capex_items))
         if capex_itemized
@@ -775,7 +797,7 @@ def compute_expense_breakdown(
     itemized_bom_total = round(sum(float(it["lineTotal"]) for it in bom_items))
     raw_material_total = round(sum(float(it["lineTotal"]) for it in bom_items if it["category"] == "raw_material"))
     component_total = round(sum(float(it["lineTotal"]) for it in bom_items if it["category"] != "raw_material"))
-    bom_delta = round(itemized_bom_total - econ_bom) if bom_itemized else 0
+    bom_delta = round(itemized_bom_total - reconcile_bom) if bom_itemized else 0
     direct_cost = econ_bom + econ_mfg + econ_pkg
     scrap_warranty = round((direct_cost * scrap_pct) / 100.0, 2)
     monthly_bom_run_rate = round((itemized_bom_total if bom_itemized else econ_bom) * target_units)
@@ -786,9 +808,9 @@ def compute_expense_breakdown(
     wc_delta = round(wc_itemized_total - econ_inv) if wc_itemized else 0
 
     missing_groups: list[str] = []
-    if len(capex_items) == 0 and econ_capex > 0:
+    if len(capex_items) == 0 and reconcile_capex > 0:
         missing_groups.append("capexItems")
-    if len(bom_items) == 0 and econ_bom > 0:
+    if len(bom_items) == 0 and reconcile_bom > 0:
         missing_groups.append("bomItems")
     if len(wc_items) == 0 and econ_inv > 0:
         missing_groups.append("workingCapitalItems")
@@ -800,8 +822,8 @@ def compute_expense_breakdown(
     warn_min_capex = float(policy.get("coherenceWarnMinTolerance", 50))
     warn_min_bom = float(policy.get("coherenceWarnBomMinTolerance", 25))
 
-    capex_exceeds_warn = capex_itemized and abs(capex_delta) > max(warn_min_capex, warn_ratio * max(1.0, econ_capex))
-    bom_exceeds_warn = bom_itemized and abs(bom_delta) > max(warn_min_bom, warn_ratio * max(1.0, econ_bom))
+    capex_exceeds_warn = capex_itemized and abs(capex_delta) > max(warn_min_capex, warn_ratio * max(1.0, reconcile_capex))
+    bom_exceeds_warn = bom_itemized and abs(bom_delta) > max(warn_min_bom, warn_ratio * max(1.0, reconcile_bom))
     wc_exceeds_warn = wc_itemized and abs(wc_delta) > max(warn_min_capex, warn_ratio * max(1.0, econ_inv))
     has_delta_warn = capex_exceeds_warn or bom_exceeds_warn or wc_exceeds_warn
 
@@ -3700,3 +3722,1527 @@ def rank_next_best_actions(
 
     ranked.sort(key=lambda x: (-float(x["voiScore"]), -int(x["riskWeight"]), str(x["opportunityTitle"]), str(x["evidenceId"])))
     return ranked
+
+
+# ---------- COMPOSABLE REVENUE CIRCUITS: STAGES, DAG CYCLES, CONTINUITY & SWAP SIMULATOR ----------
+
+CANONICAL_IDEA_STAGES: tuple[str, ...] = (
+    "discovery",
+    "sourcing",
+    "prototype",
+    "build",
+    "pilot",
+    "fulfillment",
+    "distribution",
+    "finance",
+    "support",
+)
+CANONICAL_STAGE_ORDER: dict[str, int] = {s: idx + 1 for idx, s in enumerate(CANONICAL_IDEA_STAGES)}
+DEFAULT_STAGE_ALIASES: dict[str, str] = {
+    "validation": "pilot",
+    "sales": "distribution",
+}
+_CAPEX_RESOURCE_CATEGORIES: frozenset[str] = frozenset({"equipment", "facility", "capital_facility"})
+_DEMAND_ENTITY_ROLES: frozenset[str] = frozenset({"Buyer", "Customer", "Client", "Integrator"})
+_SUPPLY_ROLE_GROUPS: frozenset[str] = frozenset({"supply", "supply_chain", "enabling"})
+_SUPPLY_EQ_DOMAINS: frozenset[str] = frozenset({"provider", "supply_chain", "physical_resource", "capability"})
+_DEMAND_EQ_DOMAINS: frozenset[str] = frozenset({"buyer_segment", "procurer"})
+_SUPPLY_FLOW_TYPES: frozenset[str] = frozenset({"material", "agency", "data"})
+
+
+def _num(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _fget(d: dict[str, Any] | None, camel: str, snake: str, default: float = 0.0) -> float:
+    if not isinstance(d, dict):
+        return default
+    v = d.get(camel)
+    if v is None:
+        v = d.get(snake)
+    return _num(v, default)
+
+
+def normalize_idea_stage(
+    stage: Any,
+    meta: dict[str, Any] | None = None,
+    default: str = "build",
+) -> str:
+    """Normalize any idea stage key or legacy alias into one of the 9 canonical stages."""
+    m = meta or load_meta_bundle()
+    eco = m.get("ecosystemRules", {}) if isinstance(m, dict) else {}
+    raw_stages = eco.get("ideaStages") if isinstance(eco, dict) else None
+    valid = {
+        str(st.get("key")).strip().lower()
+        for st in (raw_stages or [])
+        if isinstance(st, dict) and st.get("key")
+    } or set(CANONICAL_IDEA_STAGES)
+    aliases_raw = eco.get("stageAliases") if isinstance(eco, dict) else None
+    aliases = dict(DEFAULT_STAGE_ALIASES)
+    if isinstance(aliases_raw, dict):
+        for k, v in aliases_raw.items():
+            aliases[str(k).strip().lower()] = str(v).strip().lower()
+
+    norm = re.sub(r"[\s\-]+", "_", str(stage or "").strip().lower())
+    mapped = aliases.get(norm, norm)
+    if mapped in valid:
+        return mapped
+    def_norm = re.sub(r"[\s\-]+", "_", str(default or "build").strip().lower())
+    def_mapped = aliases.get(def_norm, def_norm)
+    return def_mapped if def_mapped in valid else "build"
+
+
+def _extract_edge_pair(edge: Any) -> tuple[str, str] | None:
+    if isinstance(edge, (list, tuple)) and len(edge) >= 2:
+        u = str(edge[0] or "").strip()
+        v = str(edge[1] or "").strip()
+        return (u, v) if (u and v) else None
+    if isinstance(edge, dict):
+        u = str(
+            edge.get("from")
+            or edge.get("source")
+            or edge.get("fromId")
+            or edge.get("from_id")
+            or edge.get("upstream")
+            or ""
+        ).strip()
+        v = str(
+            edge.get("to")
+            or edge.get("target")
+            or edge.get("toId")
+            or edge.get("to_id")
+            or edge.get("downstream")
+            or ""
+        ).strip()
+        return (u, v) if (u and v) else None
+    return None
+
+
+def find_idea_cycle_path(
+    edges: list[Any] | tuple[Any, ...] | None,
+    candidate_edge: Any = None,
+) -> list[str]:
+    """
+    Deterministic directed cycle detector for idea composition DAGs.
+    - When `candidate_edge` is provided, returns `[u, ..., u]` if adding `(u -> v)` closes a cycle (or `u == v`).
+    - When `candidate_edge` is None, checks the entire graph `edges` and returns the first deterministic cycle path found.
+    """
+    adj_sets: dict[str, set[str]] = {}
+    all_nodes: set[str] = set()
+    for raw_e in edges or []:
+        pair = _extract_edge_pair(raw_e)
+        if not pair:
+            continue
+        u, v = pair
+        all_nodes.add(u)
+        all_nodes.add(v)
+        adj_sets.setdefault(u, set()).add(v)
+
+    adj: dict[str, list[str]] = {k: sorted(vs) for k, vs in adj_sets.items()}
+
+    if candidate_edge is not None:
+        cand_pair = _extract_edge_pair(candidate_edge)
+        if not cand_pair:
+            return []
+        cu, cv = cand_pair
+        if cu == cv:
+            return [cu, cv]
+        # BFS from cv looking for cu
+        queue: list[str] = [cv]
+        parent: dict[str, str | None] = {cv: None}
+        q_idx = 0
+        while q_idx < len(queue):
+            cur = queue[q_idx]
+            q_idx += 1
+            if cur == cu:
+                rev_path: list[str] = []
+                node: str | None = cu
+                while node is not None:
+                    rev_path.append(node)
+                    node = parent.get(node)
+                rev_path.reverse()
+                return [cu, *rev_path]
+            for nxt in adj.get(cur, []):
+                if nxt not in parent:
+                    parent[nxt] = cur
+                    queue.append(nxt)
+        return []
+
+    # Full-graph deterministic 3-color DFS
+    color: dict[str, int] = {}
+    stack: list[str] = []
+    pos_in_stack: dict[str, int] = {}
+
+    def _dfs(node: str) -> list[str] | None:
+        color[node] = 1
+        pos_in_stack[node] = len(stack)
+        stack.append(node)
+        for nxt in adj.get(node, []):
+            st = color.get(nxt, 0)
+            if st == 1:
+                idx = pos_in_stack[nxt]
+                return [*stack[idx:], nxt]
+            if st == 0:
+                found = _dfs(nxt)
+                if found:
+                    return found
+        stack.pop()
+        pos_in_stack.pop(node, None)
+        color[node] = 2
+        return None
+
+    for start in sorted(all_nodes):
+        if color.get(start, 0) == 0:
+            found = _dfs(start)
+            if found:
+                return found
+    return []
+
+
+def would_create_idea_cycle(
+    edges: list[Any] | tuple[Any, ...] | None,
+    candidate_edge: Any = None,
+) -> bool:
+    """Return True if adding `candidate_edge` (or the graph `edges` when `candidate_edge` is None) contains a cycle."""
+    return len(find_idea_cycle_path(edges, candidate_edge)) > 0
+
+
+def infer_sequential_fallback_flows(
+    idea_id: str,
+    stage_assignments: list[dict[str, Any]] | None,
+    entities_by_id: dict[str, dict[str, Any]] | None = None,
+    resources_by_id: dict[str, dict[str, Any]] | None = None,
+    ideas_by_id: dict[str, dict[str, Any]] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Infer deterministic sequential circuit flows when an idea has 0 explicit circuit_flows rows."""
+    m = meta or load_meta_bundle()
+    iid = str(idea_id or "").strip()
+    if not iid:
+        return []
+    ent_map = entities_by_id if isinstance(entities_by_id, dict) else {}
+    res_map = resources_by_id if isinstance(resources_by_id, dict) else {}
+    idea_map = ideas_by_id if isinstance(ideas_by_id, dict) else {}
+
+    filtered: list[dict[str, Any]] = []
+    for sa in stage_assignments or []:
+        if not isinstance(sa, dict):
+            continue
+        sa_iid = str(sa.get("ideaId") or sa.get("idea_id") or "").strip()
+        if sa_iid == iid:
+            filtered.append(sa)
+
+    def _sa_stage(sa: dict[str, Any]) -> str:
+        return normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+
+    def _sa_step(sa: dict[str, Any]) -> int:
+        raw_s = sa.get("sequenceStep") if sa.get("sequenceStep") is not None else sa.get("sequence_step")
+        try:
+            return int(raw_s) if raw_s is not None else 1
+        except (TypeError, ValueError):
+            return 1
+
+    filtered.sort(
+        key=lambda sa: (
+            _sa_step(sa),
+            CANONICAL_STAGE_ORDER.get(_sa_stage(sa), 99),
+            str(sa.get("id") or ""),
+        )
+    )
+
+    flows: list[dict[str, Any]] = []
+    for idx in range(len(filtered) - 1):
+        sa_a = filtered[idx]
+        sa_b = filtered[idx + 1]
+        a_type = str(sa_a.get("assigneeType") or sa_a.get("assignee_type") or "entity").strip().lower()
+        a_id = str(sa_a.get("assigneeId") or sa_a.get("assignee_id") or "").strip()
+        b_type = str(sa_b.get("assigneeType") or sa_b.get("assignee_type") or "entity").strip().lower()
+        b_id = str(sa_b.get("assigneeId") or sa_b.get("assignee_id") or "").strip()
+        if not a_id or not b_id or (a_type == b_type and a_id == b_id):
+            continue
+        a_stage = _sa_stage(sa_a)
+        b_stage = _sa_stage(sa_b)
+
+        flow_type = "material"
+        latency = 0.0
+        if a_type == "entity":
+            ent = ent_map.get(a_id)
+            if isinstance(ent, dict):
+                raw_lt = ent.get("leadTimeDays") if ent.get("leadTimeDays") is not None else ent.get("lead_time_days")
+                latency = max(0.0, float(raw_lt or 0))
+        if a_stage == "finance":
+            flow_type = "capital"
+        elif a_type == "entity":
+            ent = ent_map.get(a_id)
+            rg = classify_entity_role_group(ent.get("role"), meta=m) if isinstance(ent, dict) else "supply"
+            if rg in ("enabling", "supply_chain"):
+                flow_type = "agency"
+        elif a_type == "resource":
+            res = res_map.get(a_id)
+            rdom = (
+                infer_resource_domain(res.get("category"), res.get("resourceDomain") or res.get("resource_domain") or "")
+                if isinstance(res, dict)
+                else "physical"
+            )
+            if rdom == "digital":
+                flow_type = "data"
+        elif a_type == "idea":
+            sub = idea_map.get(a_id)
+            odom = str((sub or {}).get("outputDomain") or (sub or {}).get("output_domain") or "").strip().lower()
+            if odom == "digital":
+                flow_type = "data"
+
+        flows.append({
+            "id": f"cf-inf-{sa_a.get('id')}-{sa_b.get('id')}",
+            "ideaId": iid,
+            "fromNodeType": a_type,
+            "fromNodeId": a_id,
+            "toNodeType": b_type,
+            "toNodeId": b_id,
+            "flowType": flow_type,
+            "stage": b_stage,
+            "label": "",
+            "unitValueUsd": 0,
+            "latencyDays": _clean_num(latency),
+            "notes": "",
+            "isInferred": True,
+        })
+
+    for sa in filtered:
+        a_type = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        a_id = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if a_type != "entity" or not a_id:
+            continue
+        ent = ent_map.get(a_id)
+        if not isinstance(ent, dict):
+            continue
+        role = str(ent.get("role") or "").strip()
+        rg = classify_entity_role_group(role, meta=m)
+        st = _sa_stage(sa)
+        if role in _DEMAND_ENTITY_ROLES or rg == "demand":
+            flows.append({
+                "id": f"cf-inf-rev-{sa.get('id')}",
+                "ideaId": iid,
+                "fromNodeType": "entity",
+                "fromNodeId": a_id,
+                "toNodeType": "idea",
+                "toNodeId": iid,
+                "flowType": "revenue",
+                "stage": st,
+                "label": "",
+                "unitValueUsd": 0,
+                "latencyDays": 0,
+                "notes": "",
+                "isInferred": True,
+            })
+    return flows
+
+
+def _cand_opp_status(cand: dict[str, Any]) -> str:
+    rev = str(cand.get("reviewStatus") or "inbox").strip().lower()
+    raw = cand.get("oppStatus") if cand.get("oppStatus") is not None else cand.get("status")
+    if raw is not None and str(raw).strip():
+        return str(raw).strip().lower()
+    return "killed" if rev == "dismissed" else "exploring"
+
+
+def _normalize_eq_members(ec: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_m = ec.get("members")
+    if isinstance(raw_m, list) and raw_m:
+        out: list[dict[str, Any]] = []
+        for m_item in raw_m:
+            if not isinstance(m_item, dict):
+                continue
+            mt = str(m_item.get("memberType") or m_item.get("member_type") or "entity").strip().lower()
+            mid = str(m_item.get("memberId") or m_item.get("member_id") or "").strip()
+            if mid:
+                out.append({"memberType": mt, "memberId": mid})
+        return out
+    out_fb: list[dict[str, Any]] = []
+    for eid in _as_list(ec.get("memberEntityIds") or ec.get("member_entity_ids")):
+        if str(eid or "").strip():
+            out_fb.append({"memberType": "entity", "memberId": str(eid).strip()})
+    for rid in _as_list(ec.get("memberResourceIds") or ec.get("member_resource_ids")):
+        if str(rid or "").strip():
+            out_fb.append({"memberType": "resource", "memberId": str(rid).strip()})
+    for iid in _as_list(ec.get("memberIdeaIds") or ec.get("member_idea_ids")):
+        if str(iid or "").strip():
+            out_fb.append({"memberType": "idea", "memberId": str(iid).strip()})
+    return out_fb
+
+
+def _prepare_circuit_shared_context(context: dict[str, Any] | None) -> dict[str, Any]:
+    ctx = context if isinstance(context, dict) else {}
+    m = ctx.get("meta") if isinstance(ctx.get("meta"), dict) else load_meta_bundle()
+    profile = ctx.get("profile") if isinstance(ctx.get("profile"), dict) else None
+    raw_sg = ctx.get("selfGraph") if isinstance(ctx.get("selfGraph"), dict) else ctx.get("self_graph")
+    sg: dict[str, Any] = raw_sg if isinstance(raw_sg, dict) else get_default_self_graph(m)
+
+    raw_cands = _as_list(ctx.get("candidates") or ctx.get("opportunities") or ctx.get("ideas"))
+    raw_ents = _as_list(ctx.get("entities"))
+    raw_ress = _as_list(ctx.get("resources"))
+    raw_eqs = _as_list(ctx.get("equivalenceClasses") or ctx.get("equivalence_classes"))
+    raw_sas = _as_list(ctx.get("stageAssignments") or ctx.get("stage_assignments"))
+    raw_flows = _as_list(ctx.get("circuitFlows") or ctx.get("circuit_flows"))
+
+    cand_by_id: dict[str, dict[str, Any]] = {}
+    for c in raw_cands:
+        if isinstance(c, dict) and c.get("id"):
+            cand_by_id[str(c["id"])] = c
+
+    entities_by_id: dict[str, dict[str, Any]] = {}
+    for e in raw_ents:
+        if isinstance(e, dict) and e.get("id"):
+            entities_by_id[str(e["id"])] = e
+
+    resources_by_id: dict[str, dict[str, Any]] = {}
+    resources_by_nkey: dict[str, dict[str, Any]] = {}
+    for r in raw_ress:
+        if isinstance(r, dict) and r.get("id"):
+            rid = str(r["id"])
+            resources_by_id[rid] = r
+            nkey = str(r.get("normalizedKey") or r.get("normalized_key") or "").strip()
+            if not nkey and r.get("name"):
+                nkey = normalize_resource_key(r.get("name"), r.get("category", "component"))
+            if nkey:
+                resources_by_nkey[nkey] = r
+
+    eq_by_id: dict[str, dict[str, Any]] = {}
+    eq_members_by_id: dict[str, list[dict[str, Any]]] = {}
+    eqs_containing_idea: dict[str, set[str]] = {}
+    for ec in raw_eqs:
+        if isinstance(ec, dict) and ec.get("id"):
+            cid = str(ec["id"])
+            eq_by_id[cid] = ec
+            mems = _normalize_eq_members(ec)
+            eq_members_by_id[cid] = mems
+            for mem in mems:
+                if mem["memberType"] == "idea":
+                    eqs_containing_idea.setdefault(mem["memberId"], set()).add(cid)
+
+    sas_by_idea: dict[str, list[dict[str, Any]]] = {}
+    for sa in raw_sas:
+        if isinstance(sa, dict):
+            iid = str(sa.get("ideaId") or sa.get("idea_id") or "").strip()
+            if iid:
+                sas_by_idea.setdefault(iid, []).append(sa)
+
+    flows_by_idea: dict[str, list[dict[str, Any]]] = {}
+    for cf in raw_flows:
+        if isinstance(cf, dict):
+            iid = str(cf.get("ideaId") or cf.get("idea_id") or "").strip()
+            if iid:
+                flows_by_idea.setdefault(iid, []).append(cf)
+
+    non_killed_ids = {cid for cid, c in cand_by_id.items() if _cand_opp_status(c) != "killed"}
+
+    def _canon_res_key_from_id(res_id: str) -> str:
+        res = resources_by_id.get(res_id)
+        if res is not None:
+            nk = str(res.get("normalizedKey") or res.get("normalized_key") or "").strip()
+            if nk:
+                return nk
+            if res.get("name"):
+                return normalize_resource_key(res.get("name"), res.get("category", "component"))
+        return res_id
+
+    def _canon_res_key_from_item(item: dict[str, Any]) -> str:
+        nk = str(item.get("normalizedKey") or "").strip()
+        if nk:
+            return nk
+        rid = str(item.get("resourceId") or "").strip()
+        if rid:
+            return _canon_res_key_from_id(rid)
+        return ""
+
+    # Shared CapEx resource usage map across non-killed ideas
+    res_ideas: dict[str, set[str]] = {}
+    for cid in non_killed_ids:
+        c = cand_by_id[cid]
+        norm_res = normalize_idea_resources(c, meta=m)
+        for it in norm_res["capexItems"]:
+            rk = _canon_res_key_from_item(it)
+            if rk:
+                res_ideas.setdefault(rk, set()).add(cid)
+        for sa in sas_by_idea.get(cid, []):
+            atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+            aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+            if atype != "resource" or not aid:
+                continue
+            res = resources_by_id.get(aid)
+            cat = canonicalize_resource_category(res.get("category"), default="component") if res else "component"
+            st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+            if cat in _CAPEX_RESOURCE_CATEGORIES or st in ("prototype", "finance"):
+                rk = _canon_res_key_from_id(aid)
+                if rk:
+                    res_ideas.setdefault(rk, set()).add(cid)
+
+    resource_usage_count: dict[str, int] = {k: len(v) for k, v in res_ideas.items()}
+
+    # Parent count map for sub-ideas across non-killed ideas
+    parents_by_sub: dict[str, set[str]] = {}
+    for pid in non_killed_ids:
+        for sa in sas_by_idea.get(pid, []):
+            atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+            aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+            eq_id = str(sa.get("equivalenceClassId") or sa.get("equivalence_class_id") or "").strip()
+            if atype == "idea" and aid and aid != pid:
+                parents_by_sub.setdefault(aid, set()).add(pid)
+            pool_ids: list[str] = []
+            if atype == "equivalence_class" and aid:
+                pool_ids.append(aid)
+            if eq_id:
+                pool_ids.append(eq_id)
+            for p_eq in pool_ids:
+                for mem in eq_members_by_id.get(p_eq, []):
+                    if mem["memberType"] == "idea" and mem["memberId"] != pid:
+                        parents_by_sub.setdefault(mem["memberId"], set()).add(pid)
+        for cf in flows_by_idea.get(pid, []):
+            ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+            fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+            fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+            if fnt == "idea" and fni and fni != pid and ft != "revenue":
+                parents_by_sub.setdefault(fni, set()).add(pid)
+
+    return {
+        "meta": m,
+        "profile": profile,
+        "selfGraph": sg,
+        "candById": cand_by_id,
+        "entitiesById": entities_by_id,
+        "resourcesById": resources_by_id,
+        "resourcesByNkey": resources_by_nkey,
+        "eqById": eq_by_id,
+        "eqMembersById": eq_members_by_id,
+        "sasByIdea": sas_by_idea,
+        "flowsByIdea": flows_by_idea,
+        "nonKilledIds": non_killed_ids,
+        "resourceUsageCount": resource_usage_count,
+        "parentsBySub": parents_by_sub,
+    }
+
+
+def evaluate_idea_circuit(
+    idea: dict[str, Any] | str,
+    context: dict[str, Any] | None = None,
+    *,
+    _visited: set[str] | None = None,
+    _memo: dict[str, dict[str, Any]] | None = None,
+    _shared: dict[str, Any] | None = None,
+    _depth: int = 0,
+) -> dict[str, Any]:
+    """
+    Recursively traverse an idea's directed revenue circuit, compute CapEx amortization,
+    sub-idea rollups, lead time, implied P&L, circuit defects, and Continuity Verdict.
+    """
+    shared = _shared if _shared is not None else _prepare_circuit_shared_context(context)
+    m = shared["meta"]
+    profile = shared["profile"]
+    sg = shared["selfGraph"]
+    cand_by_id: dict[str, dict[str, Any]] = shared["candById"]
+    entities_by_id: dict[str, dict[str, Any]] = shared["entitiesById"]
+    resources_by_id: dict[str, dict[str, Any]] = shared["resourcesById"]
+    eq_by_id: dict[str, dict[str, Any]] = shared["eqById"]
+    eq_members_by_id: dict[str, list[dict[str, Any]]] = shared["eqMembersById"]
+    sas_by_idea: dict[str, list[dict[str, Any]]] = shared["sasByIdea"]
+    flows_by_idea: dict[str, list[dict[str, Any]]] = shared["flowsByIdea"]
+    resource_usage_count: dict[str, int] = shared["resourceUsageCount"]
+    parents_by_sub: dict[str, set[str]] = shared["parentsBySub"]
+
+    if isinstance(idea, str):
+        idea_obj = cand_by_id.get(idea) or {"id": idea, "econ": {}}
+    elif isinstance(idea, dict):
+        idea_obj = idea
+    else:
+        idea_obj = {"id": "", "econ": {}}
+
+    iid = str(idea_obj.get("id") or "").strip()
+    if iid and iid not in cand_by_id:
+        cand_by_id = {**cand_by_id, iid: idea_obj}
+
+    visited = _visited if _visited is not None else set()
+    memo = _memo if _memo is not None else {}
+
+    if iid and iid in memo:
+        return memo[iid]
+
+    fc = m.get("founderConstraints", {}) if isinstance(m, dict) else {}
+    ue_def = fc.get("unitEconDefaults", {}) if isinstance(fc, dict) else {}
+    default_scrap = float(ue_def.get("scrapPct", 5))
+
+    econ = _as_dict(idea_obj.get("econ"))
+    sell_price = max(0.0, float(econ.get("sellPrice") or 0))
+    econ_mfg = max(0.0, float(econ.get("outsourcedMfg") or 0))
+    econ_pkg = max(0.0, float(econ.get("pkgShip") or 0))
+    scrap_pct = _clamp_num(econ.get("scrapPct"), 0.0, 50.0, default_scrap)
+    initial_inv = max(0.0, float(econ.get("initialInventory") or 0))
+
+    raw_synced_capex = econ.get("lastSyncedCircuitCapex")
+    raw_pre_capex = econ.get("lastSyncedPreSyncCapex")
+    raw_econ_capex = max(0.0, float(econ.get("capex") or 0))
+    eff_baseline_capex = (
+        max(0.0, float(raw_pre_capex))
+        if (
+            _is_finite_number(raw_synced_capex)
+            and _is_finite_number(raw_pre_capex)
+            and float(raw_econ_capex) == float(raw_synced_capex)
+        )
+        else raw_econ_capex
+    )
+
+    raw_synced_bom = econ.get("lastSyncedCircuitDirectBom")
+    raw_pre_bom = econ.get("lastSyncedPreSyncBom")
+    raw_econ_bom = max(0.0, float(econ.get("landedBom") or 0))
+    eff_baseline_bom = (
+        max(0.0, float(raw_pre_bom))
+        if (
+            _is_finite_number(raw_synced_bom)
+            and _is_finite_number(raw_pre_bom)
+            and float(raw_econ_bom) == float(raw_synced_bom)
+        )
+        else raw_econ_bom
+    )
+
+    baseline_econ = {**econ, "capex": eff_baseline_capex, "landedBom": eff_baseline_bom}
+    base_ue = compute_unit_economics(baseline_econ, profile=profile, meta=m)
+    bd = compute_expense_breakdown(idea_obj, profile=profile, meta=m)
+    baseline_lead_time_days = parse_time_to_cash_days(idea_obj.get("timeToCash"))
+
+    if (iid and iid in visited) or _depth >= 16:
+        return {
+            "ideaId": iid,
+            "verdict": "OPEN_NO_SUPPLY",
+            "circuitDefects": {"missingHops": [], "spofFuses": [], "highResistanceHops": []},
+            "circuitCapex": round(eff_baseline_capex),
+            "circuitDirectBom": round(eff_baseline_bom),
+            "circuitVariableCost": base_ue["variableCost"],
+            "circuitLeadTimeDays": baseline_lead_time_days,
+            "amortizedCapexSavings": 0,
+            "impliedContributionMargin": base_ue["contributionMargin"],
+            "impliedGrossMarginPct": base_ue["grossMarginPct"],
+            "impliedBreakEvenUnitsMo": base_ue["breakEvenUnitsMo"],
+            "circuitTotalCapitalAtRisk": round(eff_baseline_capex + initial_inv),
+            "baselineCapex": round(eff_baseline_capex),
+            "baselineVariableCost": base_ue["variableCost"],
+            "baselineLeadTimeDays": baseline_lead_time_days,
+            "baselineGrossMarginPct": base_ue["grossMarginPct"],
+            "baselineBreakEvenUnitsMo": base_ue["breakEvenUnitsMo"],
+            "subIdeaIds": [],
+            "hasExplicitFlows": False,
+            "flowCount": 0,
+            "stageAssignmentCount": 0,
+        }
+
+    next_visited = set(visited)
+    if iid:
+        next_visited.add(iid)
+
+    idea_assignments = list(sas_by_idea.get(iid, []))
+    explicit_flows = list(flows_by_idea.get(iid, []))
+    has_explicit_flows = len(explicit_flows) > 0
+    active_flows = (
+        explicit_flows
+        if has_explicit_flows
+        else infer_sequential_fallback_flows(
+            iid,
+            idea_assignments,
+            entities_by_id=entities_by_id,
+            resources_by_id=resources_by_id,
+            ideas_by_id=cand_by_id,
+            meta=m,
+        )
+    )
+
+    def _canon_res_key_from_id(res_id: str) -> str:
+        res = resources_by_id.get(res_id)
+        if res is not None:
+            nk = str(res.get("normalizedKey") or res.get("normalized_key") or "").strip()
+            if nk:
+                return nk
+            if res.get("name"):
+                return normalize_resource_key(res.get("name"), res.get("category", "component"))
+        return res_id
+
+    def _canon_res_key_from_item(item: dict[str, Any]) -> str:
+        nk = str(item.get("normalizedKey") or "").strip()
+        if nk:
+            return nk
+        rid = str(item.get("resourceId") or "").strip()
+        return _canon_res_key_from_id(rid) if rid else ""
+
+    # Referenced nodes across ideaAssignments + activeFlows + linkedEntities fallback
+    referenced_nodes: list[tuple[str, str]] = []
+    seen_ref: set[tuple[str, str]] = set()
+    linked_rel_by_ent: dict[str, str] = {}
+
+    def _add_ref(ntype: str, nid: str) -> None:
+        nt = str(ntype or "").strip().lower()
+        ni = str(nid or "").strip()
+        if nt and ni and (nt, ni) not in seen_ref:
+            seen_ref.add((nt, ni))
+            referenced_nodes.append((nt, ni))
+
+    for sa in idea_assignments:
+        _add_ref(
+            str(sa.get("assigneeType") or sa.get("assignee_type") or "entity"),
+            str(sa.get("assigneeId") or sa.get("assignee_id") or ""),
+        )
+    for cf in active_flows:
+        _add_ref(
+            str(cf.get("fromNodeType") or cf.get("from_node_type") or ""),
+            str(cf.get("fromNodeId") or cf.get("from_node_id") or ""),
+        )
+        _add_ref(
+            str(cf.get("toNodeType") or cf.get("to_node_type") or ""),
+            str(cf.get("toNodeId") or cf.get("to_node_id") or ""),
+        )
+    if not idea_assignments:
+        for lk in _as_list(idea_obj.get("linkedEntities")):
+            if isinstance(lk, dict) and lk.get("entityId"):
+                eid = str(lk["entityId"]).strip()
+                linked_rel_by_ent[eid] = str(lk.get("relation") or "").strip().lower()
+                _add_ref("entity", eid)
+
+    supply_nodes: set[str] = set()
+    demand_nodes: set[str] = set()
+    composed_sub_ids_set: set[str] = set()
+
+    for nt, ni in referenced_nodes:
+        nkey = f"{nt}:{ni}"
+        if nt == "entity":
+            ent = entities_by_id.get(ni)
+            if ent is not None:
+                role = str(ent.get("role") or "").strip()
+                rg = classify_entity_role_group(role, meta=m)
+                if rg in _SUPPLY_ROLE_GROUPS:
+                    supply_nodes.add(nkey)
+                if role in _DEMAND_ENTITY_ROLES or rg == "demand":
+                    demand_nodes.add(nkey)
+            else:
+                rel = linked_rel_by_ent.get(ni, "")
+                if rel in ("buyer", "customer", "client", "integrator"):
+                    demand_nodes.add(nkey)
+                elif rel in ("supplier", "vendor", "seller", "distributor", "supply_chain_manager", "manufacturer", "service_provider", "partner"):
+                    supply_nodes.add(nkey)
+        elif nt == "resource":
+            res = resources_by_id.get(ni)
+            rdom = (
+                infer_resource_domain(res.get("category"), res.get("resourceDomain") or res.get("resource_domain") or "")
+                if res is not None
+                else "physical"
+            )
+            if rdom != "financial":
+                supply_nodes.add(nkey)
+        elif nt == "equivalence_class":
+            ec = eq_by_id.get(ni)
+            dk = str((ec or {}).get("domainKind") or (ec or {}).get("domain_kind") or "").strip().lower()
+            if dk in _SUPPLY_EQ_DOMAINS:
+                supply_nodes.add(nkey)
+            elif dk in _DEMAND_EQ_DOMAINS:
+                demand_nodes.add(nkey)
+            elif dk != "financial_resource":
+                mems = eq_members_by_id.get(ni, [])
+                for mem in mems:
+                    if mem["memberType"] == "entity":
+                        me = entities_by_id.get(mem["memberId"])
+                        if me is not None:
+                            m_role = str(me.get("role") or "").strip()
+                            m_rg = classify_entity_role_group(m_role, meta=m)
+                            if m_rg in _SUPPLY_ROLE_GROUPS:
+                                supply_nodes.add(nkey)
+                            if m_role in _DEMAND_ENTITY_ROLES or m_rg == "demand":
+                                demand_nodes.add(nkey)
+                    elif mem["memberType"] == "idea":
+                        supply_nodes.add(nkey)
+                    elif mem["memberType"] == "resource":
+                        mr = resources_by_id.get(mem["memberId"])
+                        m_dom = infer_resource_domain(mr.get("category"), mr.get("resourceDomain") or "") if mr else "physical"
+                        if m_dom != "financial":
+                            supply_nodes.add(nkey)
+        elif nt == "idea" and ni != iid:
+            # Exclude pure revenue targets if any, check composed sub-ideas below
+            pass
+
+    for sa in idea_assignments:
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype == "idea" and aid and aid != iid:
+            composed_sub_ids_set.add(aid)
+            supply_nodes.add(f"idea:{aid}")
+
+    idea_self_key = f"idea:{iid}"
+
+    for cf in explicit_flows:
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        from_key = f"{fnt}:{fni}" if fnt and fni else ""
+        to_key = f"{tnt}:{tni}" if tnt and tni else ""
+        if fnt == "idea" and fni and fni != iid and ft != "revenue":
+            composed_sub_ids_set.add(fni)
+            supply_nodes.add(from_key)
+        if ft in _SUPPLY_FLOW_TYPES and from_key and to_key == idea_self_key and from_key not in demand_nodes:
+            supply_nodes.add(from_key)
+        if ft == "revenue":
+            if fnt == "idea" and fni == iid and to_key:
+                demand_nodes.add(to_key)
+            elif tnt == "idea" and tni == iid and from_key:
+                demand_nodes.add(from_key)
+            elif from_key:
+                demand_nodes.add(from_key)
+
+    composed_sub_ids = sorted(composed_sub_ids_set)
+
+    # Directed adjacency graph for supply -> demand path check
+    adj: dict[str, set[str]] = {}
+    eq_in_circuit: set[str] = set()
+    for cf in active_flows:
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        if fnt and fni and tnt and tni:
+            fk = f"{fnt}:{fni}"
+            tk = f"{tnt}:{tni}"
+            adj.setdefault(fk, set()).add(tk)
+            if fnt == "equivalence_class":
+                eq_in_circuit.add(fni)
+            if tnt == "equivalence_class":
+                eq_in_circuit.add(tni)
+    for sa in idea_assignments:
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype == "equivalence_class" and aid:
+            eq_in_circuit.add(aid)
+
+    for eq_id in eq_in_circuit:
+        eq_key = f"equivalence_class:{eq_id}"
+        for mem in eq_members_by_id.get(eq_id, []):
+            m_key = f"{mem['memberType']}:{mem['memberId']}"
+            adj.setdefault(eq_key, set()).add(m_key)
+            adj.setdefault(m_key, set()).add(eq_key)
+
+    reachable: set[str] = set()
+    bfs_queue: list[str] = sorted(supply_nodes)
+    for sk in bfs_queue:
+        reachable.add(sk)
+    q_i = 0
+    while q_i < len(bfs_queue):
+        cur = bfs_queue[q_i]
+        q_i += 1
+        for nxt in sorted(adj.get(cur, ())):
+            if nxt not in reachable:
+                reachable.add(nxt)
+                bfs_queue.append(nxt)
+
+    idea_reached_by_supply = idea_self_key in reachable
+    demand_reached = any(dk in reachable for dk in demand_nodes)
+    demand_closes_with_idea = False
+    for cf in active_flows:
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        fk = f"{fnt}:{fni}"
+        tk = f"{tnt}:{tni}"
+        if (fk in demand_nodes and tk == idea_self_key and ft == "revenue") or (fk == idea_self_key and tk in demand_nodes):
+            demand_closes_with_idea = True
+            break
+
+    has_directed_supply_to_demand_path = demand_reached or (idea_reached_by_supply and demand_closes_with_idea)
+
+    # Evaluate composed sub-ideas (plus any idea members inside eq classes used in lead time)
+    sub_eval_map: dict[str, dict[str, Any]] = {}
+    for sub_id in composed_sub_ids:
+        sub_obj = cand_by_id.get(sub_id)
+        if sub_obj is not None:
+            sub_eval_map[sub_id] = evaluate_idea_circuit(
+                sub_obj,
+                context,
+                _visited=next_visited,
+                _memo=memo,
+                _shared=shared,
+                _depth=_depth + 1,
+            )
+
+    # Shared CapEx Amortization & Economics Rollup
+    matched_res_keys: set[str] = set()
+    for it in bd["oneTimeCapex"]["items"]:
+        rk = _canon_res_key_from_item(it)
+        if rk:
+            matched_res_keys.add(rk)
+
+    untracked_capex_sas: list[tuple[dict[str, Any], str, float]] = []
+    for sa in idea_assignments:
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype != "resource" or not aid:
+            continue
+        res = resources_by_id.get(aid)
+        cat = canonicalize_resource_category(res.get("category"), default="component") if res else "component"
+        st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+        if not (cat in _CAPEX_RESOURCE_CATEGORIES or st in ("prototype", "finance")):
+            continue
+        rk = _canon_res_key_from_id(aid)
+        if rk and rk in matched_res_keys:
+            continue
+        est = _fget(sa, "costEstimate", "cost_estimate", 0.0)
+        unit_c = _fget(res, "unitCost", "unit_cost", 0.0)
+        sa_cost = est if est > 0 else unit_c
+        untracked_capex_sas.append((sa, rk, max(0.0, sa_cost)))
+
+    base_capex = (
+        float(bd["oneTimeCapex"]["itemizedTotal"])
+        if bd["oneTimeCapex"]["isItemized"]
+        else eff_baseline_capex
+    ) + sum(cost for _, _, cost in untracked_capex_sas)
+
+    savings = 0.0
+    if bd["oneTimeCapex"]["isItemized"]:
+        for it in bd["oneTimeCapex"]["items"]:
+            rk = _canon_res_key_from_item(it)
+            cnt = resource_usage_count.get(rk, 1)
+            if cnt >= 2:
+                savings += float(it.get("lineTotal") or 0) * (1.0 - 1.0 / cnt)
+    for _, rk, sa_cost in untracked_capex_sas:
+        cnt = resource_usage_count.get(rk, 1)
+        if cnt >= 2 and sa_cost > 0:
+            savings += sa_cost * (1.0 - 1.0 / cnt)
+    amortized_capex_savings = round(savings)
+
+    flow_capex = sum(
+        max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        for cf in explicit_flows
+        if str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower() == "capital"
+    )
+    sub_capex = 0.0
+    for sub_id in composed_sub_ids:
+        sev = sub_eval_map.get(sub_id)
+        if sev is not None:
+            p_cnt = max(1, len(parents_by_sub.get(sub_id, set())))
+            sub_capex += float(sev["circuitCapex"]) / p_cnt
+
+    circuit_capex = max(0, round(base_capex - amortized_capex_savings + flow_capex + sub_capex))
+
+    base_bom = (
+        float(bd["recurringPerUnit"]["itemizedBomTotal"])
+        if bd["recurringPerUnit"]["isItemized"]
+        else eff_baseline_bom
+    )
+    flow_var = sum(
+        max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        for cf in explicit_flows
+        if str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower() in _SUPPLY_FLOW_TYPES
+    )
+    priced_sub_ids = {
+        str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        for cf in explicit_flows
+        if str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower() == "idea"
+        and _fget(cf, "unitValueUsd", "unit_value_usd", 0.0) > 0
+    }
+    sub_var = 0.0
+    for sub_id in composed_sub_ids:
+        if sub_id in priced_sub_ids:
+            continue
+        sub_obj = cand_by_id.get(sub_id)
+        sev = sub_eval_map.get(sub_id)
+        raw_ouc = (sub_obj or {}).get("outputUnitCost") if (sub_obj or {}).get("outputUnitCost") is not None else (sub_obj or {}).get("output_unit_cost")
+        if _is_finite_number(raw_ouc):
+            sub_var += max(0.0, float(raw_ouc))
+        elif sev is not None:
+            sub_var += max(0.0, float(sev["circuitVariableCost"]))
+
+    circuit_direct_bom = round(base_bom + flow_var + sub_var)
+    circuit_direct = base_bom + flow_var + sub_var + econ_mfg + econ_pkg
+    circuit_variable_cost = round(circuit_direct * (1.0 + scrap_pct / 100.0))
+
+    implied_cm = round(sell_price - circuit_variable_cost)
+    implied_gm_pct = round((implied_cm / sell_price) * 100.0, 1) if sell_price > 0 else 0.0
+    monthly_fixed_burn = float(base_ue["monthlyFixedBurn"])
+    implied_be_mo = math.ceil(monthly_fixed_burn / implied_cm) if implied_cm > 0 else None
+    circuit_car = round(circuit_capex + initial_inv)
+
+    # circuitLeadTimeDays across stages present in ideaAssignments or explicitFlows
+    stage_latencies: dict[str, list[float]] = {}
+    for cf in explicit_flows:
+        st = normalize_idea_stage(cf.get("stage"), meta=m, default="build")
+        lat = max(0.0, _fget(cf, "latencyDays", "latency_days", 0.0))
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        if fnt == "idea" and fni and fni != iid and fni in sub_eval_map:
+            lat = max(lat, float(sub_eval_map[fni]["circuitLeadTimeDays"]))
+        stage_latencies.setdefault(st, []).append(lat)
+
+    for sa in idea_assignments:
+        st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype == "entity":
+            ent = entities_by_id.get(aid)
+            if ent is not None:
+                raw_lt = ent.get("leadTimeDays") if ent.get("leadTimeDays") is not None else ent.get("lead_time_days")
+                stage_latencies.setdefault(st, []).append(max(0.0, float(raw_lt or 0)))
+        elif atype == "idea" and aid and aid != iid and aid in sub_eval_map:
+            stage_latencies.setdefault(st, []).append(float(sub_eval_map[aid]["circuitLeadTimeDays"]))
+        elif atype == "equivalence_class":
+            mems = eq_members_by_id.get(aid, [])
+            mem_lats: list[float] = []
+            for mem in mems:
+                if mem["memberType"] == "entity":
+                    me = entities_by_id.get(mem["memberId"])
+                    if me is not None:
+                        raw_lt = me.get("leadTimeDays") if me.get("leadTimeDays") is not None else me.get("lead_time_days")
+                        mem_lats.append(max(0.0, float(raw_lt or 0)))
+                elif mem["memberType"] == "idea":
+                    mid = mem["memberId"]
+                    if mid in sub_eval_map:
+                        mem_lats.append(float(sub_eval_map[mid]["circuitLeadTimeDays"]))
+                    elif mid in cand_by_id and mid not in next_visited and _depth + 1 < 16:
+                        mev = evaluate_idea_circuit(
+                            cand_by_id[mid],
+                            context,
+                            _visited=next_visited,
+                            _memo=memo,
+                            _shared=shared,
+                            _depth=_depth + 1,
+                        )
+                        mem_lats.append(float(mev["circuitLeadTimeDays"]))
+                else:
+                    mem_lats.append(0.0)
+            if mem_lats:
+                stage_latencies.setdefault(st, []).append(max(mem_lats))
+
+    total_stage_lat = 0.0
+    for lats in stage_latencies.values():
+        if lats:
+            m_lat = max(lats)
+            if m_lat > 0:
+                total_stage_lat += m_lat
+    circuit_lead_time_days: int | float = round(total_stage_lat, 1) if total_stage_lat > 0 else baseline_lead_time_days
+    if isinstance(circuit_lead_time_days, float) and circuit_lead_time_days.is_integer():
+        circuit_lead_time_days = int(circuit_lead_time_days)
+
+    # circuitDefects
+    missing_hops: list[dict[str, Any]] = []
+    if len(supply_nodes) == 0:
+        missing_hops.append({
+            "code": "NO_SUPPLY_NODE",
+            "ideaId": iid,
+            "message": "No supply, capability, or sub-idea input node wired into circuit.",
+        })
+    if len(demand_nodes) == 0:
+        missing_hops.append({
+            "code": "NO_DEMAND_NODE",
+            "ideaId": iid,
+            "message": "No buyer, client, integrator, or revenue closing node wired into circuit.",
+        })
+    if has_explicit_flows and len(supply_nodes) > 0 and len(demand_nodes) > 0 and not has_directed_supply_to_demand_path:
+        missing_hops.append({
+            "code": "DISCONNECTED_FLOW",
+            "ideaId": iid,
+            "message": "Explicit circuit flows do not connect supply to demand through this idea.",
+        })
+    for sub_id in composed_sub_ids:
+        sev = sub_eval_map.get(sub_id)
+        if sev is not None and (sev["verdict"].startswith("OPEN_") or sev["verdict"] == "CASH_STALLED"):
+            missing_hops.append({
+                "code": "UNBACKED_SUB_IDEA",
+                "ideaId": iid,
+                "subIdeaId": sub_id,
+                "message": f"Composed sub-idea '{sub_id}' has verdict {sev['verdict']}.",
+            })
+
+    spof_fuses: list[dict[str, Any]] = []
+    seen_spof_pools: set[str] = set()
+    for sa in idea_assignments:
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        eq_id = str(sa.get("equivalenceClassId") or sa.get("equivalence_class_id") or "").strip()
+        check_pool_id = eq_id or (aid if atype == "equivalence_class" else "")
+        if not check_pool_id or check_pool_id in seen_spof_pools:
+            continue
+        ec = eq_by_id.get(check_pool_id)
+        if ec is None:
+            continue
+        m_cnt = len(eq_members_by_id.get(check_pool_id, []))
+        if m_cnt <= 1:
+            seen_spof_pools.add(check_pool_id)
+            spof_fuses.append({
+                "poolId": check_pool_id,
+                "poolName": str(ec.get("name") or check_pool_id),
+                "memberCount": m_cnt,
+                "assignmentId": str(sa.get("id") or ""),
+                "stage": normalize_idea_stage(sa.get("stage"), meta=m, default="build"),
+                "switchingCost": str(ec.get("switchingCost") or ec.get("switching_cost") or "medium").strip().lower(),
+                "fromIdeaId": iid,
+            })
+
+    for sub_id in composed_sub_ids:
+        sev = sub_eval_map.get(sub_id)
+        if sev is None:
+            continue
+        for sf in sev["circuitDefects"]["spofFuses"]:
+            pid = str(sf.get("poolId") or "")
+            if pid and pid not in seen_spof_pools:
+                seen_spof_pools.add(pid)
+                spof_fuses.append(dict(sf))
+
+    high_res_hops: list[dict[str, Any]] = []
+    seen_hr: set[tuple[str, str]] = set()
+
+    def _add_hr(item: dict[str, Any]) -> None:
+        key = (str(item.get("code") or ""), str(item.get("target") or ""))
+        if key not in seen_hr:
+            seen_hr.add(key)
+            high_res_hops.append(item)
+
+    for cf in explicit_flows:
+        cf_id = str(cf.get("id") or "")
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        lat = max(0.0, _fget(cf, "latencyDays", "latency_days", 0.0))
+        uval = max(0.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        if lat > 14:
+            lat_disp = _clean_num(lat)
+            _add_hr({
+                "code": "HIGH_LATENCY_FLOW",
+                "target": cf_id,
+                "metric": "latencyDays",
+                "value": lat_disp,
+                "threshold": 14,
+                "message": f"Flow '{cf_id}' latency {lat_disp}d exceeds 14d.",
+                "fromIdeaId": iid,
+            })
+        if ft != "revenue" and sell_price > 0 and uval > 0.7 * sell_price:
+            uval_disp = _clean_num(uval)
+            _add_hr({
+                "code": "HIGH_COST_FLOW",
+                "target": cf_id,
+                "metric": "unitValueUsd",
+                "value": uval_disp,
+                "threshold": _clean_num(round(0.7 * sell_price, 2)),
+                "message": f"Flow '{cf_id}' cost ${uval_disp} exceeds 70% of sell price.",
+                "fromIdeaId": iid,
+            })
+
+    for nt, ni in referenced_nodes:
+        if nt == "entity":
+            ent = entities_by_id.get(ni)
+            if ent is not None:
+                raw_lt = ent.get("leadTimeDays") if ent.get("leadTimeDays") is not None else ent.get("lead_time_days")
+                lt = max(0.0, _num(raw_lt, 0.0))
+                if lt > 14:
+                    lt_disp = _clean_num(lt)
+                    _add_hr({
+                        "code": "HIGH_LATENCY_ENTITY",
+                        "target": ni,
+                        "metric": "leadTimeDays",
+                        "value": lt_disp,
+                        "threshold": 14,
+                        "message": f"Participant '{ent.get('name') or ni}' lead time {lt_disp}d exceeds 14d.",
+                        "fromIdeaId": iid,
+                    })
+
+    for sf in spof_fuses:
+        if str(sf.get("switchingCost") or "").lower() == "high" and sf.get("fromIdeaId") == iid:
+            _add_hr({
+                "code": "HIGH_SWITCHING_COST",
+                "target": str(sf.get("poolId") or ""),
+                "metric": "switchingCost",
+                "value": "high",
+                "threshold": "medium",
+                "message": f"SPOF pool '{sf.get('poolName')}' has high switching cost.",
+                "fromIdeaId": iid,
+            })
+
+    for sub_id in composed_sub_ids:
+        sev = sub_eval_map.get(sub_id)
+        if sev is None:
+            continue
+        for hr in sev["circuitDefects"]["highResistanceHops"]:
+            _add_hr(dict(hr))
+
+    # Strict verdict precedence
+    cap_ceiling = max(0.0, float(sg.get("capitalCeiling", sg.get("capital_ceiling", 25000)) or 0))
+    pb_horizon = max(0.0, float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", 60)) or 0))
+    sub_verdicts = [sub_eval_map[sid]["verdict"] for sid in composed_sub_ids if sid in sub_eval_map]
+    has_disconnected = any(mh["code"] == "DISCONNECTED_FLOW" for mh in missing_hops)
+
+    if len(supply_nodes) == 0 or "OPEN_NO_SUPPLY" in sub_verdicts:
+        verdict = "OPEN_NO_SUPPLY"
+    elif len(demand_nodes) == 0 or "OPEN_NO_DEMAND" in sub_verdicts:
+        verdict = "OPEN_NO_DEMAND"
+    elif has_disconnected:
+        verdict = "OPEN_NO_DEMAND" if idea_reached_by_supply else "OPEN_NO_SUPPLY"
+    elif (
+        implied_cm <= 0
+        or implied_gm_pct < 15.0
+        or (cap_ceiling > 0 and circuit_car > cap_ceiling)
+        or (pb_horizon > 0 and float(circuit_lead_time_days) > pb_horizon)
+        or "CASH_STALLED" in sub_verdicts
+    ):
+        verdict = "CASH_STALLED"
+    elif len(spof_fuses) > 0 or len(high_res_hops) > 0 or "CLOSED_FRAGILE" in sub_verdicts:
+        verdict = "CLOSED_FRAGILE"
+    else:
+        verdict = "CLOSED_PROFITABLE"
+
+    result = {
+        "ideaId": iid,
+        "verdict": verdict,
+        "circuitDefects": {
+            "missingHops": missing_hops,
+            "spofFuses": spof_fuses,
+            "highResistanceHops": high_res_hops,
+        },
+        "circuitCapex": circuit_capex,
+        "circuitDirectBom": circuit_direct_bom,
+        "circuitVariableCost": circuit_variable_cost,
+        "circuitLeadTimeDays": circuit_lead_time_days,
+        "amortizedCapexSavings": amortized_capex_savings,
+        "impliedContributionMargin": implied_cm,
+        "impliedGrossMarginPct": implied_gm_pct,
+        "impliedBreakEvenUnitsMo": implied_be_mo,
+        "circuitTotalCapitalAtRisk": circuit_car,
+        "baselineCapex": round(eff_baseline_capex),
+        "baselineVariableCost": base_ue["variableCost"],
+        "baselineLeadTimeDays": baseline_lead_time_days,
+        "baselineGrossMarginPct": base_ue["grossMarginPct"],
+        "baselineBreakEvenUnitsMo": base_ue["breakEvenUnitsMo"],
+        "subIdeaIds": composed_sub_ids,
+        "hasExplicitFlows": has_explicit_flows,
+        "flowCount": len(active_flows),
+        "stageAssignmentCount": len(idea_assignments),
+    }
+    if iid:
+        memo[iid] = result
+    return result
+
+
+def evaluate_all_circuits(context: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """Evaluate circuits for all candidates in `context` sharing pre-indexed lookups and memo."""
+    shared = _prepare_circuit_shared_context(context)
+    memo: dict[str, dict[str, Any]] = {}
+    out: dict[str, dict[str, Any]] = {}
+    for cid, cand in shared["candById"].items():
+        out[cid] = evaluate_idea_circuit(cand, context, _memo=memo, _shared=shared)
+    return out
+
+
+def simulate_circuit_swap(
+    assignment_id: str,
+    new_assignee_id: str,
+    new_assignee_type: str = "entity",
+    cascade_scope: str = "single",
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Zero-mutation Before/After circuit & economics swap simulator across single | idea | workspace."""
+    ctx = context if isinstance(context, dict) else {}
+    m = ctx.get("meta") if isinstance(ctx.get("meta"), dict) else load_meta_bundle()
+    raw_sg = ctx.get("selfGraph") if isinstance(ctx.get("selfGraph"), dict) else ctx.get("self_graph")
+    sg: dict[str, Any] = raw_sg if isinstance(raw_sg, dict) else get_default_self_graph(m)
+    fc = m.get("founderConstraints", {}) if isinstance(m, dict) else {}
+    default_scrap = float(fc.get("unitEconDefaults", {}).get("scrapPct", 5))
+
+    clean_new_type = str(new_assignee_type or "entity").strip().lower()
+    if clean_new_type not in ("entity", "resource", "idea"):
+        raise ValueError(f"Unsupported newAssigneeType: {clean_new_type}")
+    clean_scope = str(cascade_scope or "single").strip().lower()
+    if clean_scope not in ("single", "idea", "workspace"):
+        raise ValueError(f"Unsupported cascadeScope: {clean_scope}")
+
+    raw_sas = _as_list(ctx.get("stageAssignments") or ctx.get("stage_assignments"))
+    raw_flows = _as_list(ctx.get("circuitFlows") or ctx.get("circuit_flows"))
+    raw_eqs = _as_list(ctx.get("equivalenceClasses") or ctx.get("equivalence_classes"))
+    raw_cands = _as_list(ctx.get("candidates") or ctx.get("opportunities") or ctx.get("ideas"))
+    raw_ents = _as_list(ctx.get("entities"))
+    raw_ress = _as_list(ctx.get("resources"))
+
+    target_sa: dict[str, Any] | None = None
+    for sa in raw_sas:
+        if isinstance(sa, dict) and str(sa.get("id") or "") == str(assignment_id):
+            target_sa = sa
+            break
+    if target_sa is None:
+        return {
+            "ok": False,
+            "error": f"Stage assignment not found: {assignment_id}",
+            "assignmentId": str(assignment_id),
+            "cascadeScope": clean_scope,
+            "oldAssignee": None,
+            "newAssignee": {"type": clean_new_type, "id": str(new_assignee_id)},
+            "wouldCreateCycle": False,
+            "cycleError": "",
+            "affectedAssignmentIds": [],
+            "affectedIdeaIds": [],
+            "before": None,
+            "after": None,
+            "deltas": None,
+        }
+
+    primary_idea_id = str(target_sa.get("ideaId") or target_sa.get("idea_id") or "").strip()
+    old_type = str(target_sa.get("assigneeType") or target_sa.get("assignee_type") or "entity").strip().lower()
+    old_id = str(target_sa.get("assigneeId") or target_sa.get("assignee_id") or "").strip()
+    clean_new_id = str(new_assignee_id or "").strip()
+
+    cand_by_id = {str(c["id"]): c for c in raw_cands if isinstance(c, dict) and c.get("id")}
+    entities_by_id = {str(e["id"]): e for e in raw_ents if isinstance(e, dict) and e.get("id")}
+    resources_by_id = {str(r["id"]): r for r in raw_ress if isinstance(r, dict) and r.get("id")}
+
+    affected_sas: list[dict[str, Any]] = []
+    for sa in raw_sas:
+        if not isinstance(sa, dict):
+            continue
+        sa_id = str(sa.get("id") or "")
+        sa_iid = str(sa.get("ideaId") or sa.get("idea_id") or "").strip()
+        sa_type = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        sa_aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if clean_scope == "single":
+            if sa_id == str(assignment_id):
+                affected_sas.append(sa)
+        elif clean_scope == "idea":
+            if sa_iid == primary_idea_id and sa_type == old_type and sa_aid == old_id:
+                affected_sas.append(sa)
+        else:
+            if sa_type == old_type and sa_aid == old_id:
+                affected_sas.append(sa)
+
+    affected_sa_ids = sorted(str(sa.get("id") or "") for sa in affected_sas if sa.get("id"))
+    affected_sa_id_set = set(affected_sa_ids)
+    affected_idea_ids = sorted({str(sa.get("ideaId") or sa.get("idea_id") or "").strip() for sa in affected_sas if (sa.get("ideaId") or sa.get("idea_id"))})
+    affected_idea_id_set = set(affected_idea_ids)
+
+    primary_idea = cand_by_id.get(primary_idea_id) or {"id": primary_idea_id, "econ": {}}
+    before = evaluate_idea_circuit(primary_idea, ctx)
+
+    # Virtualize stageAssignments & mirror circuitFlows endpoints for affected ideas
+    sim_sas: list[dict[str, Any]] = []
+    for sa in raw_sas:
+        if not isinstance(sa, dict):
+            continue
+        if str(sa.get("id") or "") in affected_sa_id_set:
+            sim_sas.append({
+                **sa,
+                "assigneeType": clean_new_type,
+                "assigneeId": clean_new_id,
+            })
+        else:
+            sim_sas.append(sa)
+
+    sim_flows: list[dict[str, Any]] = []
+    for cf in raw_flows:
+        if not isinstance(cf, dict):
+            continue
+        cf_iid = str(cf.get("ideaId") or cf.get("idea_id") or "").strip()
+        if cf_iid not in affected_idea_id_set:
+            sim_flows.append(cf)
+            continue
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        nfnt, nfni = (clean_new_type, clean_new_id) if (fnt == old_type and fni == old_id) else (fnt, fni)
+        ntnt, ntni = (clean_new_type, clean_new_id) if (tnt == old_type and tni == old_id) else (tnt, tni)
+        if nfnt == ntnt and nfni == ntni:
+            continue
+        sim_flows.append({
+            **cf,
+            "fromNodeType": nfnt,
+            "fromNodeId": nfni,
+            "toNodeType": ntnt,
+            "toNodeId": ntni,
+        })
+
+    # DAG cycle check on simulated graph G_ideas
+    eq_members_by_id = {
+        str(ec["id"]): _normalize_eq_members(ec)
+        for ec in raw_eqs
+        if isinstance(ec, dict) and ec.get("id")
+    }
+    g_edges: list[tuple[str, str]] = []
+    for sa in sim_sas:
+        sa_iid = str(sa.get("ideaId") or sa.get("idea_id") or "").strip()
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        eq_id = str(sa.get("equivalenceClassId") or sa.get("equivalence_class_id") or "").strip()
+        if atype == "idea" and aid and sa_iid:
+            g_edges.append((aid, sa_iid))
+        for p_eq in ([aid] if atype == "equivalence_class" and aid else []) + ([eq_id] if eq_id else []):
+            for mem in eq_members_by_id.get(p_eq, []):
+                if mem["memberType"] == "idea" and sa_iid:
+                    g_edges.append((mem["memberId"], sa_iid))
+    for cf in sim_flows:
+        cf_iid = str(cf.get("ideaId") or cf.get("idea_id") or "").strip()
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        if fnt == "idea" and tnt == "idea" and fni and tni:
+            g_edges.append((fni, tni))
+        elif fnt == "idea" and fni and cf_iid and fni != cf_iid and ft != "revenue":
+            g_edges.append((fni, cf_iid))
+
+    cycle_path = find_idea_cycle_path(g_edges, None)
+    if cycle_path:
+        return {
+            "ok": False,
+            "assignmentId": str(assignment_id),
+            "cascadeScope": clean_scope,
+            "oldAssignee": {"type": old_type, "id": old_id},
+            "newAssignee": {"type": clean_new_type, "id": clean_new_id},
+            "wouldCreateCycle": True,
+            "cycleError": f"Circular idea composition rejected: {' -> '.join(cycle_path)}",
+            "affectedAssignmentIds": affected_sa_ids,
+            "affectedIdeaIds": affected_idea_ids,
+            "before": before,
+            "after": copy.deepcopy(before),
+            "deltas": {
+                "capexDelta": 0,
+                "directBomDelta": 0,
+                "variableCostDelta": 0,
+                "leadTimeDelta": 0,
+                "grossMarginPctDelta": 0,
+                "breakEvenUnitsDelta": 0,
+                "verdictChanged": False,
+            },
+        }
+
+    sim_ctx = {**ctx, "stageAssignments": sim_sas, "circuitFlows": sim_flows}
+    after = evaluate_idea_circuit(primary_idea, sim_ctx)
+
+    def _non_sub_unit_cost(ntype: str, nid: str) -> float:
+        if ntype == "entity":
+            ent = entities_by_id.get(nid)
+            if ent is not None:
+                raw_p = ent.get("minUnitPrice") if ent.get("minUnitPrice") is not None else ent.get("min_unit_price")
+                return max(0.0, float(raw_p or 0))
+            return 0.0
+        if ntype == "resource":
+            res = resources_by_id.get(nid)
+            if res is not None:
+                cat = canonicalize_resource_category(res.get("category"), default="component")
+                if cat in _CAPEX_RESOURCE_CATEGORIES:
+                    return 0.0
+                raw_uc = res.get("unitCost") if res.get("unitCost") is not None else res.get("unit_cost")
+                return max(0.0, float(raw_uc or 0))
+            return 0.0
+        return 0.0
+
+    primary_explicit_flows = [
+        cf for cf in raw_flows
+        if isinstance(cf, dict) and str(cf.get("ideaId") or cf.get("idea_id") or "").strip() == primary_idea_id
+    ]
+    swap_unit_delta = 0.0
+    per_slot_delta = _non_sub_unit_cost(clean_new_type, clean_new_id) - _non_sub_unit_cost(old_type, old_id)
+    if per_slot_delta != 0.0:
+        primary_swapped_count = 0
+        for sa in affected_sas:
+            if str(sa.get("ideaId") or sa.get("idea_id") or "").strip() == primary_idea_id:
+                primary_swapped_count += 1
+        has_explicit_priced_flow = any(
+            _fget(cf, "unitValueUsd", "unit_value_usd", 0.0) > 0
+            and str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower() in _SUPPLY_FLOW_TYPES
+            and (
+                (
+                    str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower() == old_type
+                    and str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip() == old_id
+                )
+                or (
+                    str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower() == old_type
+                    and str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip() == old_id
+                )
+            )
+            for cf in primary_explicit_flows
+        )
+        if not has_explicit_priced_flow and primary_swapped_count > 0:
+            swap_unit_delta = per_slot_delta * primary_swapped_count
+
+    if swap_unit_delta != 0.0:
+        econ = _as_dict(primary_idea.get("econ"))
+        sell_price = max(0.0, float(econ.get("sellPrice") or 0))
+        econ_mfg = max(0.0, float(econ.get("outsourcedMfg") or 0))
+        econ_pkg = max(0.0, float(econ.get("pkgShip") or 0))
+        scrap_pct = _clamp_num(econ.get("scrapPct"), 0.0, 50.0, default_scrap)
+        base_ue = compute_unit_economics(econ, profile=ctx.get("profile") if isinstance(ctx.get("profile"), dict) else None, meta=m)
+        monthly_fixed_burn = float(base_ue["monthlyFixedBurn"])
+
+        after["circuitDirectBom"] = max(0, round(float(after["circuitDirectBom"]) + swap_unit_delta))
+        circuit_direct = float(after["circuitDirectBom"]) + econ_mfg + econ_pkg
+        after["circuitVariableCost"] = round(circuit_direct * (1.0 + scrap_pct / 100.0))
+        after["impliedContributionMargin"] = round(sell_price - float(after["circuitVariableCost"]))
+        after["impliedGrossMarginPct"] = (
+            round((float(after["impliedContributionMargin"]) / sell_price) * 100.0, 1)
+            if sell_price > 0
+            else 0.0
+        )
+        after["impliedBreakEvenUnitsMo"] = (
+            math.ceil(monthly_fixed_burn / float(after["impliedContributionMargin"]))
+            if after["impliedContributionMargin"] > 0
+            else None
+        )
+
+        if not str(after["verdict"]).startswith("OPEN_"):
+            cap_ceiling = max(0.0, float(sg.get("capitalCeiling", sg.get("capital_ceiling", 25000)) or 0))
+            pb_horizon = max(0.0, float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", 60)) or 0))
+            sim_shared = _prepare_circuit_shared_context(sim_ctx)
+            sub_verdicts = [
+                evaluate_idea_circuit(cand_by_id[sid], sim_ctx, _shared=sim_shared)["verdict"]
+                for sid in after["subIdeaIds"]
+                if sid in cand_by_id
+            ]
+            is_stalled = (
+                after["impliedContributionMargin"] <= 0
+                or after["impliedGrossMarginPct"] < 15.0
+                or (cap_ceiling > 0 and after["circuitTotalCapitalAtRisk"] > cap_ceiling)
+                or (pb_horizon > 0 and float(after["circuitLeadTimeDays"]) > pb_horizon)
+                or "CASH_STALLED" in sub_verdicts
+            )
+            if is_stalled:
+                after["verdict"] = "CASH_STALLED"
+            elif (
+                len(after["circuitDefects"]["spofFuses"]) > 0
+                or len(after["circuitDefects"]["highResistanceHops"]) > 0
+                or "CLOSED_FRAGILE" in sub_verdicts
+            ):
+                after["verdict"] = "CLOSED_FRAGILE"
+            else:
+                after["verdict"] = "CLOSED_PROFITABLE"
+
+    be_delta = (
+        int(after["impliedBreakEvenUnitsMo"]) - int(before["impliedBreakEvenUnitsMo"])
+        if (after["impliedBreakEvenUnitsMo"] is not None and before["impliedBreakEvenUnitsMo"] is not None)
+        else None
+    )
+    deltas = {
+        "capexDelta": round(float(after["circuitCapex"]) - float(before["circuitCapex"])),
+        "directBomDelta": round(float(after["circuitDirectBom"]) - float(before["circuitDirectBom"])),
+        "variableCostDelta": round(float(after["circuitVariableCost"]) - float(before["circuitVariableCost"])),
+        "leadTimeDelta": _clean_num(round(float(after["circuitLeadTimeDays"]) - float(before["circuitLeadTimeDays"]), 1)),
+        "grossMarginPctDelta": round(float(after["impliedGrossMarginPct"]) - float(before["impliedGrossMarginPct"]), 1),
+        "breakEvenUnitsDelta": be_delta,
+        "verdictChanged": after["verdict"] != before["verdict"],
+    }
+
+    return {
+        "ok": True,
+        "assignmentId": str(assignment_id),
+        "cascadeScope": clean_scope,
+        "oldAssignee": {"type": old_type, "id": old_id},
+        "newAssignee": {"type": clean_new_type, "id": clean_new_id},
+        "wouldCreateCycle": False,
+        "cycleError": "",
+        "affectedAssignmentIds": affected_sa_ids,
+        "affectedIdeaIds": affected_idea_ids,
+        "before": before,
+        "after": after,
+        "deltas": deltas,
+    }
