@@ -5246,3 +5246,1404 @@ def simulate_circuit_swap(
         "after": after,
         "deltas": deltas,
     }
+
+
+# ---------- PHASE 3: REVERSE-CIRCUIT SYNTHESIZER & CASH-CONVERSION CYCLE ENGINE ----------
+
+_CIRCUIT_STOPWORDS: set[str] = {
+    "a", "an", "and", "or", "the", "for", "with", "of", "in", "to",
+    "on", "by", "per", "from", "into", "via", "is", "as",
+}
+_VALID_BILLING_CADENCES: tuple[str, ...] = ("one_time", "monthly", "annual")
+_CADENCE_TIE_RANK: dict[str, int] = {"annual": 3, "monthly": 2, "one_time": 1}
+_FINANCE_CHANNEL_ROLES: set[str] = {"Financial Provider", "Partner", "Distributor"}
+_FINANCE_RESOURCE_CATEGORIES: set[str] = {"capital_facility", "working_capital", "grant_credit", "payment_rail"}
+_OUTBOUND_CCC_STAGES: set[str] = {"distribution", "pilot", "discovery"}
+_INBOUND_CCC_STAGES: set[str] = {"sourcing", "prototype", "build", "fulfillment", "support"}
+_DIO_CCC_STAGES: tuple[str, ...] = ("sourcing", "prototype", "build", "fulfillment")
+
+
+def _tokenize_circuit_text(text: Any) -> list[str]:
+    """Deterministic tokenizer mirrored 1:1 with Engine.tokenizeCircuitText."""
+    cleaned = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower())
+    tokens = {
+        tok
+        for tok in cleaned.split()
+        if len(tok) >= 2 and tok not in _CIRCUIT_STOPWORDS
+    }
+    return sorted(tokens)
+
+
+def _extract_circuit_node_tokens(node: Any) -> list[str]:
+    if not isinstance(node, dict):
+        return _tokenize_circuit_text(node)
+    raw_tokens = node.get("tokens")
+    if isinstance(raw_tokens, list) and raw_tokens:
+        return sorted({
+            str(t).strip().lower()
+            for t in raw_tokens
+            if len(str(t).strip()) >= 2 and str(t).strip().lower() not in _CIRCUIT_STOPWORDS
+        })
+    parts: list[str] = []
+    for k in (
+        "text", "name", "capabilityName", "needName", "outputCapability",
+        "title", "specs", "spec", "productOrReq", "painQuote",
+        "currentWorkaround", "category", "domain", "resourceDomain",
+        "outputDomain", "notes", "whatItIs", "corridor",
+    ):
+        v = node.get(k)
+        if v is not None and str(v).strip():
+            parts.append(str(v).strip())
+    tags = node.get("tags")
+    if isinstance(tags, list) and tags:
+        parts.append(" ".join(str(t) for t in tags if t is not None))
+    return _tokenize_circuit_text(" ".join(parts))
+
+
+def _compute_entity_trust_score_pure(ent: dict[str, Any], meta: dict[str, Any] | None = None) -> float:
+    for k in ("trustScore", "weightedScore", "weighted_score"):
+        v = ent.get(k)
+        if _is_finite_number(v) and float(v) > 0:
+            return round(max(0.0, min(100.0, float(v))), 1)
+    m = meta or load_meta_bundle()
+    eco = _as_dict(m.get("ecosystemRules")) if isinstance(m, dict) else {}
+    presets = _as_dict(eco.get("weightPresets"))
+    balanced = _as_dict(_as_dict(presets.get("balanced")).get("weights"))
+    if not balanced:
+        balanced = {
+            "priceValue": 0.25,
+            "reliability": 0.25,
+            "responsiveness": 0.15,
+            "moqFlex": 0.15,
+            "proximitySafety": 0.20,
+        }
+    scores = _as_dict(ent.get("scores"))
+    weighted = 0.0
+    for key, w in balanced.items():
+        raw_v = scores.get(key)
+        val = float(raw_v) if _is_finite_number(raw_v) and float(raw_v) > 0 else 3.0
+        weighted += val * float(w)
+    return float(max(20, min(100, round(weighted * 20.0))))
+
+
+def _first_finite_float(obj: dict[str, Any], keys: tuple[str, ...], *, positive_only: bool = False, default: float = 0.0) -> float:
+    for k in keys:
+        v = obj.get(k)
+        if _is_finite_number(v):
+            fv = float(v)
+            if positive_only:
+                if fv > 0.0:
+                    return fv
+            elif fv >= 0.0:
+                return fv
+    return default
+
+
+def score_reverse_circuit_match(
+    supply_node: dict[str, Any],
+    demand_node: dict[str, Any],
+    context: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministic supply-demand compatibility scorer mirrored 1:1 with Engine.scoreReverseCircuitMatch."""
+    s_node = supply_node if isinstance(supply_node, dict) else {}
+    d_node = demand_node if isinstance(demand_node, dict) else {}
+    m = meta or (context.get("meta") if isinstance(context, dict) and isinstance(context.get("meta"), dict) else None) or load_meta_bundle()
+
+    s_toks = set(_extract_circuit_node_tokens(s_node))
+    d_toks = set(_extract_circuit_node_tokens(d_node))
+    inter = s_toks & d_toks
+    union = s_toks | d_toks
+
+    token_overlap_score = round(40.0 * (len(inter) / len(union)), 2) if len(union) > 0 else 0.0
+
+    s_dom = str(
+        s_node.get("domain") or s_node.get("resourceDomain") or s_node.get("resource_domain")
+        or s_node.get("outputDomain") or s_node.get("output_domain") or ""
+    ).strip().lower()
+    d_dom = str(
+        d_node.get("domain") or d_node.get("resourceDomain") or d_node.get("resource_domain") or ""
+    ).strip().lower()
+    s_cat = str(s_node.get("category") or "").strip().lower()
+    d_cat = str(d_node.get("category") or "").strip().lower()
+    s_eq = str(s_node.get("equivalenceClassId") or s_node.get("equivalence_class_id") or "").strip()
+    d_eq = str(d_node.get("equivalenceClassId") or d_node.get("equivalence_class_id") or "").strip()
+
+    dom_fit = 0.0
+    if s_dom and d_dom and s_dom == d_dom and s_dom != "general":
+        dom_fit += 15.0
+    if (s_cat and s_cat == d_cat) or (s_eq and s_eq == d_eq):
+        dom_fit += 10.0
+    domain_category_fit = min(25.0, dom_fit)
+
+    p_val = _first_finite_float(
+        d_node,
+        ("maxUnitBudgetUsd", "budgetSignal", "budget_signal", "unitPrice", "minUnitPrice", "min_unit_price"),
+        positive_only=True,
+        default=0.0,
+    )
+    c_val = _first_finite_float(
+        s_node,
+        ("unitCost", "unit_cost", "outputUnitCost", "output_unit_cost", "minUnitPrice", "min_unit_price"),
+        positive_only=False,
+        default=0.0,
+    )
+    if p_val > 0.0:
+        if c_val <= p_val:
+            economic_headroom_fit = round(20.0 * min(1.0, max(0.0, (p_val - c_val) / max(p_val, 1.0))), 2)
+        else:
+            economic_headroom_fit = 0.0
+    else:
+        economic_headroom_fit = 10.0
+
+    s_tags = [str(t).strip().lower() for t in _as_list(s_node.get("tags"))]
+    is_bench = bool(
+        s_node.get("isBench")
+        or s_node.get("isStandalone")
+        or s_node.get("is_standalone")
+        or s_node.get("isUnused")
+        or str(s_node.get("reuseTier") or "").strip().lower() == "bench"
+        or any(t.startswith("salvaged_from:") for t in s_tags)
+    )
+    trust = _compute_entity_trust_score_pure(s_node, meta=m) if (
+        _is_finite_number(s_node.get("trustScore"))
+        or _is_finite_number(s_node.get("weightedScore"))
+        or isinstance(s_node.get("scores"), dict)
+    ) else 0.0
+    s_meta = _as_dict(s_node.get("metadata"))
+    is_owned = bool(s_node.get("isOwned") or s_meta.get("owned") or (s_node.get("unitType") == "resource" and is_bench))
+    raw_lt = s_node.get("leadTimeDays") if "leadTimeDays" in s_node else s_node.get("lead_time_days")
+    has_fast_lt = (_is_finite_number(raw_lt) and 0.0 <= float(raw_lt) <= 14.0) or (
+        raw_lt is None and s_node.get("unitType") == "resource" and is_bench
+    )
+    bench_readiness_bonus = (
+        (8.0 if is_bench else 0.0)
+        + (4.0 if (trust >= 70.0 or is_owned) else 0.0)
+        + (3.0 if has_fast_lt else 0.0)
+    )
+
+    compatibility_score = round(min(100.0, token_overlap_score + domain_category_fit + economic_headroom_fit + bench_readiness_bonus), 2)
+    return {
+        "compatibilityScore": compatibility_score,
+        "tokenOverlapScore": token_overlap_score,
+        "domainCategoryFit": domain_category_fit,
+        "economicHeadroomFit": economic_headroom_fit,
+        "benchAndReadinessBonus": bench_readiness_bonus,
+        "matchedTokens": sorted(inter),
+    }
+
+
+def _parse_cap_unit_cost(cap: dict[str, Any], ent: dict[str, Any]) -> float:
+    for k in ("unitCost", "unit_cost", "minUnitPrice", "min_unit_price"):
+        v = cap.get(k)
+        if _is_finite_number(v) and float(v) >= 0:
+            return float(v)
+    v_ent = ent.get("minUnitPrice") if ent.get("minUnitPrice") is not None else ent.get("min_unit_price")
+    if _is_finite_number(v_ent) and float(v_ent) >= 0:
+        return float(v_ent)
+    return 0.0
+
+
+def synthesize_reverse_circuits_pure(
+    context: dict[str, Any] | None,
+    options: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Pure deterministic Reverse-Circuit Opportunity Synthesizer (mirrored 1:1 with Engine.synthesizeReverseCircuitsPure).
+    Intersects unused provides capabilities, standalone bench assets, sub-idea outputCapabilities,
+    documented buyer needs, and finance/channel agencies into deduplicated ranked blueprints.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    opts = options if isinstance(options, dict) else {}
+    m = meta or (ctx.get("meta") if isinstance(ctx.get("meta"), dict) else None) or load_meta_bundle()
+
+    raw_limit = opts.get("limit")
+    limit = max(1, min(50, round(float(raw_limit)))) if _is_finite_number(raw_limit) else 10
+    include_bench_only = bool(opts.get("includeBenchOnly") or opts.get("include_bench_only"))
+    raw_min = opts.get("minScore") if "minScore" in opts else opts.get("min_score")
+    min_score = float(raw_min) if _is_finite_number(raw_min) else 25.0
+    domain_filter = str(opts.get("domainFilter") or opts.get("domain_filter") or opts.get("domain") or "").strip().lower()
+    category_filter = str(opts.get("categoryFilter") or opts.get("category_filter") or opts.get("category") or "").strip().lower()
+
+    raw_cands = _as_list(ctx.get("candidates") or ctx.get("opportunities") or ctx.get("ideas"))
+    raw_ents = _as_list(ctx.get("entities"))
+    raw_ress = _as_list(ctx.get("resources"))
+    raw_sas = _as_list(ctx.get("stageAssignments") or ctx.get("stage_assignments"))
+    raw_flows = _as_list(ctx.get("circuitFlows") or ctx.get("circuit_flows"))
+    raw_ecaps = _as_list(ctx.get("entityCapabilities") or ctx.get("entity_capabilities"))
+
+    cand_by_id: dict[str, dict[str, Any]] = {}
+    for c in raw_cands:
+        if isinstance(c, dict) and c.get("id"):
+            cand_by_id[str(c["id"])] = c
+    non_killed_ids = {cid for cid, c in cand_by_id.items() if _cand_opp_status(c) != "killed"}
+
+    active_assigned_entities: set[str] = set()
+    active_assigned_cap_ids: set[str] = set()
+    active_assigned_resources: set[str] = set()
+    active_resource_keys: set[str] = set()
+    active_units_by_idea: dict[str, set[str]] = {}
+
+    for sa in raw_sas:
+        if not isinstance(sa, dict):
+            continue
+        iid = str(sa.get("ideaId") or sa.get("idea_id") or "").strip()
+        st = str(sa.get("status") or "planned").strip().lower()
+        if not iid or iid not in non_killed_ids or st in ("salvaged", "replaced"):
+            continue
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if aid:
+            active_units_by_idea.setdefault(iid, set()).add(f"{atype}:{aid}")
+            if atype == "entity":
+                active_assigned_entities.add(aid)
+            elif atype == "resource":
+                active_assigned_resources.add(aid)
+        cap_id = str(sa.get("capabilityId") or sa.get("capability_id") or "").strip()
+        if cap_id:
+            active_assigned_cap_ids.add(cap_id)
+
+    for cf in raw_flows:
+        if not isinstance(cf, dict):
+            continue
+        iid = str(cf.get("ideaId") or cf.get("idea_id") or "").strip()
+        if not iid or iid not in non_killed_ids:
+            continue
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        if fnt and fni:
+            active_units_by_idea.setdefault(iid, set()).add(f"{fnt}:{fni}")
+        if tnt and tni:
+            active_units_by_idea.setdefault(iid, set()).add(f"{tnt}:{tni}")
+
+    for iid in non_killed_ids:
+        c = cand_by_id[iid]
+        for lk in _as_list(c.get("linkedEntities")):
+            if isinstance(lk, dict) and lk.get("entityId"):
+                eid = str(lk["entityId"]).strip()
+                active_units_by_idea.setdefault(iid, set()).add(f"entity:{eid}")
+                active_assigned_entities.add(eid)
+        norm_res = normalize_idea_resources(c, meta=m)
+        for grp in ("capexItems", "bomItems", "workingCapitalItems"):
+            for it in norm_res[grp]:
+                if it.get("resourceId"):
+                    active_assigned_resources.add(str(it["resourceId"]))
+                if it.get("normalizedKey"):
+                    active_resource_keys.add(str(it["normalizedKey"]))
+
+    active_unit_pairs_by_pair: set[tuple[str, str]] = set()
+    for unit_set in active_units_by_idea.values():
+        u_list = sorted(unit_set)
+        for u_a in u_list:
+            for u_b in u_list:
+                if u_a != u_b:
+                    active_unit_pairs_by_pair.add((u_a, u_b))
+
+    extra_caps_by_ent: dict[str, list[dict[str, Any]]] = {}
+    for ec in raw_ecaps:
+        if isinstance(ec, dict) and ec.get("entityId"):
+            extra_caps_by_ent.setdefault(str(ec["entityId"]), []).append(ec)
+
+    sorted_ents = sorted(
+        (e for e in raw_ents if isinstance(e, dict) and e.get("id")),
+        key=lambda e: str(e["id"]),
+    )
+
+    provider_pool: list[dict[str, Any]] = []
+    demand_pool: list[dict[str, Any]] = []
+    agency_pool: list[dict[str, Any]] = []
+
+    for ent in sorted_ents:
+        eid = str(ent["id"]).strip()
+        ename = str(ent.get("name") or eid).strip()
+        role = str(ent.get("role") or "Supplier").strip()
+        rg = classify_entity_role_group(role, meta=m)
+        trust = _compute_entity_trust_score_pure(ent, meta=m)
+        ent_tags = [str(t).strip() for t in _as_list(ent.get("tags")) if str(t).strip()]
+        ent_lt = ent.get("leadTimeDays") if "leadTimeDays" in ent else ent.get("lead_time_days")
+        corridor = str(ent.get("corridor") or "").strip()
+
+        merged_caps: list[dict[str, Any]] = []
+        seen_cap_keys: set[str] = set()
+        for raw_c in [
+            *_as_list(ent.get("capabilities")),
+            *_as_list(ent.get("needs")),
+            *extra_caps_by_ent.get(eid, []),
+        ]:
+            if not isinstance(raw_c, dict) or not str(raw_c.get("name") or "").strip():
+                continue
+            cdir = "needs" if str(raw_c.get("direction") or "").strip().lower() == "needs" or raw_c in _as_list(ent.get("needs")) else "provides"
+            cid = str(raw_c.get("id") or f"{cdir}:{raw_c['name']}").strip()
+            dedup_ck = f"{cdir}:{cid}"
+            if dedup_ck not in seen_cap_keys:
+                seen_cap_keys.add(dedup_ck)
+                merged_caps.append({**raw_c, "_dir": cdir, "_cid": cid})
+
+        ent_has_explicit_needs = any(c["_dir"] == "needs" for c in merged_caps)
+
+        for cap in merged_caps:
+            cname = str(cap.get("name") or "").strip()
+            ccat = canonicalize_resource_category(cap.get("category"), default="service_capability")
+            cdom = infer_resource_domain(ccat, cap.get("resourceDomain") or cap.get("resource_domain") or "")
+            ceq = str(cap.get("equivalenceClassId") or cap.get("equivalence_class_id") or "").strip()
+            ctags = sorted({*ent_tags, *(str(t).strip() for t in _as_list(cap.get("tags")) if str(t).strip())})
+            clt = cap.get("leadTimeDays") if cap.get("leadTimeDays") is not None else ent_lt
+
+            if cap["_dir"] == "provides":
+                is_salvaged = any(t.lower().startswith("salvaged_from:") for t in ctags)
+                is_unused = (cap["_cid"] not in active_assigned_cap_ids and eid not in active_assigned_entities) or is_salvaged
+                if include_bench_only and not is_unused:
+                    continue
+                if cdom == "financial" or rg == "finance":
+                    stage = "finance"
+                elif ccat in ("equipment", "facility"):
+                    stage = "prototype"
+                elif rg == "supply_chain":
+                    stage = "fulfillment"
+                else:
+                    stage = "sourcing"
+                provider_pool.append({
+                    "poolType": "provider",
+                    "unitType": "entity",
+                    "unitKey": f"entity:{eid}",
+                    "unitId": eid,
+                    "entityId": eid,
+                    "name": ename,
+                    "role": role,
+                    "roleGroup": rg,
+                    "capabilityId": cap["_cid"],
+                    "capabilityName": cname,
+                    "specs": str(cap.get("specs") or ""),
+                    "notes": str(cap.get("notes") or ent.get("productOrReq") or ""),
+                    "category": ccat,
+                    "domain": cdom,
+                    "equivalenceClassId": ceq,
+                    "unitCost": _parse_cap_unit_cost(cap, ent),
+                    "trustScore": trust,
+                    "leadTimeDays": float(clt) if _is_finite_number(clt) else None,
+                    "tags": ctags,
+                    "isBench": is_unused,
+                    "isUnused": is_unused,
+                    "corridor": corridor,
+                    "stage": stage,
+                })
+            else:
+                bud = _first_finite_float(cap, ("budgetSignal", "budget_signal", "maxUnitBudgetUsd"), positive_only=True, default=0.0)
+                if bud <= 0.0:
+                    bud = _first_finite_float(ent, ("budgetSignal", "budget_signal", "minUnitPrice"), positive_only=True, default=0.0)
+                demand_pool.append({
+                    "unitType": "entity",
+                    "unitKey": f"entity:{eid}",
+                    "unitId": eid,
+                    "entityId": eid,
+                    "name": ename,
+                    "role": role,
+                    "needId": cap["_cid"],
+                    "needName": cname,
+                    "specs": str(cap.get("specs") or ""),
+                    "painQuote": str(cap.get("painQuote") or cap.get("pain_quote") or ent.get("painQuote") or ""),
+                    "currentWorkaround": str(cap.get("currentWorkaround") or cap.get("current_workaround") or ""),
+                    "notes": str(cap.get("notes") or ent.get("productOrReq") or ""),
+                    "category": ccat,
+                    "domain": cdom,
+                    "equivalenceClassId": ceq,
+                    "budgetSignal": bud,
+                    "trustScore": trust,
+                    "tags": ctags,
+                    "corridor": corridor,
+                    "stage": "distribution",
+                })
+
+        if (not ent_has_explicit_needs) and (role in _DEMAND_ENTITY_ROLES or rg == "demand"):
+            req_text = str(ent.get("productOrReq") or ent.get("painQuote") or "").strip()
+            if req_text:
+                bud = _first_finite_float(ent, ("budgetSignal", "budget_signal", "minUnitPrice"), positive_only=True, default=0.0)
+                demand_pool.append({
+                    "unitType": "entity",
+                    "unitKey": f"entity:{eid}",
+                    "unitId": eid,
+                    "entityId": eid,
+                    "name": ename,
+                    "role": role,
+                    "needId": f"req-{eid}",
+                    "needName": req_text,
+                    "specs": "",
+                    "painQuote": str(ent.get("painQuote") or ""),
+                    "currentWorkaround": "",
+                    "notes": str(ent.get("notes") or ""),
+                    "category": "",
+                    "domain": "",
+                    "equivalenceClassId": "",
+                    "budgetSignal": bud,
+                    "trustScore": trust,
+                    "tags": ent_tags,
+                    "corridor": corridor,
+                    "stage": "distribution",
+                })
+
+        if role in _FINANCE_CHANNEL_ROLES or rg in ("finance", "enabling"):
+            ag_domains = sorted({
+                infer_resource_domain(
+                    canonicalize_resource_category(c.get("category"), default="service_capability"),
+                    c.get("resourceDomain") or c.get("resource_domain") or "",
+                )
+                for c in merged_caps
+                if c["_dir"] == "provides"
+            })
+            if role == "Financial Provider" and "financial" not in ag_domains:
+                ag_domains.append("financial")
+            ag_toks = set(_extract_circuit_node_tokens({
+                "name": ename,
+                "productOrReq": ent.get("productOrReq"),
+                "notes": ent.get("notes"),
+                "corridor": corridor,
+                "tags": ent_tags,
+                "text": " ".join(str(c.get("name") or "") for c in merged_caps),
+            }))
+            agency_pool.append({
+                "unitType": "entity",
+                "unitKey": f"entity:{eid}",
+                "unitId": eid,
+                "entityId": eid,
+                "name": ename,
+                "role": role,
+                "roleGroup": rg,
+                "stage": "finance" if (role == "Financial Provider" or rg == "finance") else "distribution",
+                "trustScore": trust,
+                "corridor": corridor,
+                "domains": ag_domains,
+                "tokens": ag_toks,
+            })
+
+    # Pool 2: Standalone Bench Assets
+    bench_pool: list[dict[str, Any]] = []
+    sorted_ress = sorted(
+        (r for r in raw_ress if isinstance(r, dict) and r.get("id")),
+        key=lambda r: str(r["id"]),
+    )
+    for res in sorted_ress:
+        rid = str(res["id"]).strip()
+        rname = str(res.get("name") or rid).strip()
+        cat = canonicalize_resource_category(res.get("category"), default="component")
+        rdom = infer_resource_domain(cat, res.get("resourceDomain") or res.get("resource_domain") or "")
+        nkey = str(res.get("normalizedKey") or res.get("normalized_key") or "").strip() or normalize_resource_key(rname, cat)
+        rtags = [str(t).strip() for t in _as_list(res.get("tags")) if str(t).strip()]
+        prov_tag = next((t for t in rtags if t.lower().startswith("salvaged_from:")), "")
+        is_standalone = bool(res.get("isStandalone") or res.get("is_standalone"))
+        is_bench_tier = str(res.get("reuseTier") or "").strip().lower() == "bench"
+        dep_cnt = int(res.get("dependentCount") or 0)
+        is_unused_res = (rid not in active_assigned_resources) and (nkey not in active_resource_keys) and (dep_cnt == 0)
+        if include_bench_only and not is_unused_res:
+            continue
+        if not (is_standalone or is_bench_tier or bool(prov_tag) or is_unused_res):
+            continue
+        rmeta = _as_dict(res.get("metadata"))
+        uc = max(0.0, _first_finite_float(res, ("unitCost", "unit_cost"), positive_only=False, default=0.0))
+        stage = "finance" if rdom == "financial" else ("prototype" if cat in ("equipment", "facility") else "sourcing")
+        bench_pool.append({
+            "poolType": "bench",
+            "unitType": "resource",
+            "unitKey": f"resource:{rid}",
+            "unitId": rid,
+            "entityId": "",
+            "name": rname,
+            "category": cat,
+            "resourceDomain": rdom,
+            "domain": rdom,
+            "equivalenceClassId": str(res.get("equivalenceClassId") or res.get("equivalence_class_id") or "").strip(),
+            "spec": str(res.get("spec") or ""),
+            "notes": str(res.get("notes") or ""),
+            "unitCost": uc,
+            "dependentCount": dep_cnt,
+            "isOwned": bool(rmeta.get("owned")),
+            "metadata": rmeta,
+            "provenanceTag": prov_tag,
+            "tags": rtags,
+            "isBench": True,
+            "isStandalone": is_standalone or is_bench_tier or is_unused_res,
+            "trustScore": 80.0 if (is_standalone or prov_tag or rmeta.get("owned")) else 65.0,
+            "stage": stage,
+        })
+
+    # Pool 3: Internal Sub-Idea Output Capabilities
+    sub_idea_pool: list[dict[str, Any]] = []
+    for cid in sorted(non_killed_ids):
+        c = cand_by_id[cid]
+        out_cap = str(c.get("outputCapability") or c.get("output_capability") or "").strip()
+        if not out_cap:
+            continue
+        out_dom = str(c.get("outputDomain") or c.get("output_domain") or "").strip().lower()
+        raw_ouc = c.get("outputUnitCost") if "outputUnitCost" in c else c.get("output_unit_cost")
+        out_cost = max(0.0, float(raw_ouc)) if _is_finite_number(raw_ouc) else 0.0
+        opp_st = _cand_opp_status(c)
+        c_tags = [str(t).strip() for t in _as_list(c.get("tags")) if str(t).strip()]
+        sub_idea_pool.append({
+            "poolType": "sub_idea",
+            "unitType": "idea",
+            "unitKey": f"idea:{cid}",
+            "unitId": cid,
+            "entityId": "",
+            "name": str(c.get("name") or cid).strip(),
+            "outputCapability": out_cap,
+            "outputDomain": out_dom,
+            "domain": out_dom,
+            "outputUnitCost": out_cost,
+            "unitCost": out_cost,
+            "category": "software_api" if out_dom == "digital" else "service_capability",
+            "whatItIs": str(c.get("whatItIs") or ""),
+            "tags": c_tags,
+            "isBench": True,
+            "trustScore": 75.0 if opp_st in ("validating", "active") else 70.0,
+            "stage": "build",
+        })
+
+    all_supply_items = [*provider_pool, *bench_pool, *sub_idea_pool]
+    if not all_supply_items or not demand_pool:
+        return []
+
+    # Score all supply x demand pairs and keep best capability/need match per canonical (supplyUnitKey, buyerUnitKey)
+    best_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    matches_by_demand: dict[str, list[dict[str, Any]]] = {}
+
+    for sup in all_supply_items:
+        for dem in demand_pool:
+            if sup["unitKey"] == dem["unitKey"]:
+                continue
+            if (sup["unitKey"], dem["unitKey"]) in active_unit_pairs_by_pair:
+                continue
+            if domain_filter:
+                s_d = str(sup.get("domain") or "").lower()
+                d_d = str(dem.get("domain") or "").lower()
+                if s_d != domain_filter and d_d != domain_filter:
+                    continue
+            if category_filter:
+                s_c = str(sup.get("category") or "").lower()
+                d_c = str(dem.get("category") or "").lower()
+                if s_c != category_filter and d_c != category_filter:
+                    continue
+
+            sc = score_reverse_circuit_match(sup, dem, ctx, m)
+            if sc["compatibilityScore"] < min_score:
+                continue
+            if len(sc["matchedTokens"]) < 1 and sc["domainCategoryFit"] < 15.0:
+                continue
+
+            entry = {"supply": sup, "demand": dem, "score": sc}
+            matches_by_demand.setdefault(dem["unitKey"], []).append(entry)
+
+            pair_key = (sup["unitKey"], dem["unitKey"])
+            prev = best_by_pair.get(pair_key)
+            if prev is None or sc["compatibilityScore"] > prev["score"]["compatibilityScore"]:
+                best_by_pair[pair_key] = entry
+
+    for dem_key in matches_by_demand:
+        matches_by_demand[dem_key].sort(
+            key=lambda x: (-float(x["score"]["compatibilityScore"]), x["supply"]["unitKey"])
+        )
+
+    blueprints: list[dict[str, Any]] = []
+    for (sup_key, buy_key), entry in sorted(best_by_pair.items()):
+        sup = entry["supply"]
+        dem = entry["demand"]
+        sc = entry["score"]
+
+        matched_providers: list[dict[str, Any]] = []
+        matched_bench: list[dict[str, Any]] = []
+        matched_subs: list[dict[str, Any]] = []
+
+        if sup["poolType"] == "provider":
+            matched_providers.append(sup)
+        elif sup["poolType"] == "bench":
+            matched_bench.append(sup)
+        elif sup["poolType"] == "sub_idea":
+            matched_subs.append(sup)
+
+        # Attach top compatible companion from sibling supply pools sharing tokens with supply or demand
+        sup_toks = set(_extract_circuit_node_tokens(sup))
+        dem_toks = set(_extract_circuit_node_tokens(dem))
+        core_toks = sup_toks | dem_toks
+        for cand_entry in matches_by_demand.get(buy_key, []):
+            comp = cand_entry["supply"]
+            if comp["unitKey"] == sup_key:
+                continue
+            if (comp["unitKey"], sup_key) in active_unit_pairs_by_pair:
+                continue
+            comp_toks = set(_extract_circuit_node_tokens(comp))
+            if not (comp_toks & sup_toks) and not (comp_toks & dem_toks):
+                continue
+            if comp["poolType"] == "provider" and not matched_providers:
+                matched_providers.append(comp)
+            elif comp["poolType"] == "bench" and not matched_bench:
+                matched_bench.append(comp)
+            elif comp["poolType"] == "sub_idea" and not matched_subs:
+                matched_subs.append(comp)
+
+        # Match Pool 5 finance / channel agency by domain/token/corridor alignment
+        matched_channels: list[dict[str, Any]] = []
+        used_ent_ids = {dem["entityId"]} | {p["entityId"] for p in matched_providers if p.get("entityId")}
+        sup_dom = str(sup.get("domain") or "").lower()
+        dem_dom = str(dem.get("domain") or "").lower()
+        sup_corr = str(sup.get("corridor") or "").lower()
+        dem_corr = str(dem.get("corridor") or "").lower()
+        best_ag: dict[str, Any] | None = None
+        best_ag_rank = (-1, 0.0, "")
+        for ag in agency_pool:
+            if ag["entityId"] in used_ent_ids:
+                continue
+            tok_hits = len(ag["tokens"] & core_toks)
+            dom_hit = bool((sup_dom and sup_dom in ag["domains"]) or (dem_dom and dem_dom in ag["domains"]))
+            corr_hit = bool(ag["corridor"] and ag["corridor"].lower() in (sup_corr, dem_corr))
+            if not (tok_hits >= 1 or dom_hit or corr_hit):
+                continue
+            rank = (tok_hits + (2 if dom_hit else 0) + (2 if corr_hit else 0), float(ag["trustScore"]), ag["unitId"])
+            if rank[0] > best_ag_rank[0] or (rank[0] == best_ag_rank[0] and rank[1] > best_ag_rank[1]):
+                best_ag_rank = rank
+                best_ag = ag
+        if best_ag is not None:
+            matched_channels.append(best_ag)
+
+        # preWiredPct (0.0..100.0, 1 decimal)
+        pre_wired = 0.0
+        if matched_providers or matched_bench or matched_subs:
+            pre_wired += 35.0
+        pre_wired += 30.0  # matchedBuyerUnits always covers demand
+        if matched_subs or matched_bench:
+            pre_wired += 20.0
+        if matched_channels:
+            pre_wired += 15.0
+        pre_wired_pct = round(min(100.0, pre_wired), 1)
+
+        # trustScore (0..100, 1 decimal)
+        trust_vals: list[float] = [
+            *[float(p["trustScore"]) for p in matched_providers],
+            *[float(b["trustScore"]) for b in matched_bench],
+            *[float(s["trustScore"]) for s in matched_subs],
+            *[float(ch["trustScore"]) for ch in matched_channels],
+            float(dem["trustScore"]),
+        ]
+        trust_score = round(sum(trust_vals) / max(1, len(trust_vals)), 1)
+
+        # estimatedCapexUsd
+        est_capex = 0.0
+        for b in matched_bench:
+            if b.get("isOwned"):
+                continue
+            if b.get("category") in _CAPEX_RESOURCE_CATEGORIES:
+                dep_c = int(b.get("dependentCount") or 0)
+                est_capex += float(b["unitCost"]) / max(1, dep_c + 1) if dep_c > 0 else float(b["unitCost"])
+        est_capex = round(est_capex, 2)
+
+        # missingHops
+        missing_hops: list[dict[str, str]] = []
+        if not (matched_providers or matched_bench or matched_subs):
+            missing_hops.append({"code": "NO_SUPPLY_NODE", "message": "No supply capability, bench asset, or sub-idea matched."})
+        if not (matched_subs or matched_bench):
+            missing_hops.append({"code": "NO_CORE_BUILD", "message": "No reusable bench tooling or internal sub-idea covers prototype/build."})
+        if not matched_channels:
+            missing_hops.append({"code": "NO_FINANCE_CHANNEL", "message": "No Financial Provider, Partner, or Distributor channel aligned."})
+
+        # Format output records
+        out_providers = [
+            {
+                "unitType": "entity",
+                "unitId": p["unitId"],
+                "name": p["name"],
+                "role": p["role"],
+                "capabilityId": p["capabilityId"],
+                "capabilityName": p["capabilityName"],
+                "stage": p["stage"],
+                "unitCost": round(float(p["unitCost"]), 2),
+                "trustScore": round(float(p["trustScore"]), 1),
+            }
+            for p in matched_providers
+        ]
+        out_buyers = [
+            {
+                "unitType": "entity",
+                "unitId": dem["unitId"],
+                "name": dem["name"],
+                "role": dem["role"],
+                "needId": dem["needId"],
+                "needName": dem["needName"],
+                "stage": "distribution",
+                "budgetSignal": round(float(dem["budgetSignal"]), 2),
+            }
+        ]
+        out_subs = [
+            {
+                "unitType": "idea",
+                "unitId": s["unitId"],
+                "name": s["name"],
+                "outputCapability": s["outputCapability"],
+                "outputDomain": s["outputDomain"],
+                "outputUnitCost": round(float(s["outputUnitCost"]), 2),
+                "stage": "build",
+            }
+            for s in matched_subs
+        ]
+        out_bench = [
+            {
+                "unitType": "resource",
+                "unitId": b["unitId"],
+                "name": b["name"],
+                "category": b["category"],
+                "resourceDomain": b["resourceDomain"],
+                "unitCost": round(float(b["unitCost"]), 2),
+                "provenanceTag": b["provenanceTag"],
+                "stage": b["stage"],
+            }
+            for b in matched_bench
+        ]
+        out_channels = [
+            {
+                "unitType": "entity",
+                "unitId": ch["unitId"],
+                "name": ch["name"],
+                "role": ch["role"],
+                "stage": ch["stage"],
+                "trustScore": round(float(ch["trustScore"]), 1),
+            }
+            for ch in matched_channels
+        ]
+
+        # Canonical nodeKeys & proposedFlows (strictly VALID_IDEA_STAGES & VALID_FLOW_TYPES)
+        node_keys: list[str] = []
+        seen_nk: set[str] = set()
+        for grp_list in (out_providers, out_bench, out_subs, out_channels, out_buyers):
+            for item in grp_list:
+                nk = f"{item['unitType']}:{item['unitId']}"
+                if nk not in seen_nk:
+                    seen_nk.add(nk)
+                    node_keys.append(nk)
+
+        proposed_flows: list[dict[str, Any]] = []
+        for p in matched_providers:
+            ft = "capital" if p["stage"] == "finance" else ("data" if p["domain"] == "digital" else ("agency" if p["roleGroup"] in ("supply_chain", "enabling") else "material"))
+            proposed_flows.append({
+                "fromNodeType": "entity",
+                "fromNodeId": p["unitId"],
+                "toNodeType": "idea",
+                "toNodeId": "__self__",
+                "flowType": ft,
+                "stage": p["stage"],
+                "label": p["capabilityName"][:80],
+                "unitValueUsd": round(float(p["unitCost"]), 2),
+                "latencyDays": round(float(p["leadTimeDays"]), 1) if p.get("leadTimeDays") is not None else 7,
+            })
+        for b in matched_bench:
+            ft = "capital" if b["stage"] == "finance" else ("data" if b["resourceDomain"] == "digital" else "material")
+            proposed_flows.append({
+                "fromNodeType": "resource",
+                "fromNodeId": b["unitId"],
+                "toNodeType": "idea",
+                "toNodeId": "__self__",
+                "flowType": ft,
+                "stage": b["stage"],
+                "label": b["name"][:80],
+                "unitValueUsd": 0.0 if b["category"] in _CAPEX_RESOURCE_CATEGORIES else round(float(b["unitCost"]), 2),
+                "latencyDays": 0,
+            })
+        for s in matched_subs:
+            ft = "data" if s["outputDomain"] == "digital" else "material"
+            proposed_flows.append({
+                "fromNodeType": "idea",
+                "fromNodeId": s["unitId"],
+                "toNodeType": "idea",
+                "toNodeId": "__self__",
+                "flowType": ft,
+                "stage": "build",
+                "label": s["outputCapability"][:80],
+                "unitValueUsd": round(float(s["outputUnitCost"]), 2),
+                "latencyDays": 3,
+            })
+        for ch in matched_channels:
+            ft = "capital" if ch["stage"] == "finance" else "agency"
+            proposed_flows.append({
+                "fromNodeType": "entity",
+                "fromNodeId": ch["unitId"],
+                "toNodeType": "idea",
+                "toNodeId": "__self__",
+                "flowType": ft,
+                "stage": ch["stage"],
+                "label": f"{ch['role']} channel",
+                "unitValueUsd": 0.0,
+                "latencyDays": 2,
+            })
+        proposed_flows.append({
+            "fromNodeType": "entity",
+            "fromNodeId": dem["unitId"],
+            "toNodeType": "idea",
+            "toNodeId": "__self__",
+            "flowType": "revenue",
+            "stage": "distribution",
+            "label": dem["needName"][:80],
+            "unitValueUsd": round(float(dem["budgetSignal"]), 2),
+            "latencyDays": 1,
+        })
+
+        var_cost = (
+            sum(float(p["unitCost"]) for p in matched_providers)
+            + sum(float(b["unitCost"]) for b in matched_bench if b["category"] not in _CAPEX_RESOURCE_CATEGORIES)
+            + sum(float(s["outputUnitCost"]) for s in matched_subs)
+        )
+        est_price = float(dem["budgetSignal"]) if float(dem["budgetSignal"]) > 0 else max(var_cost * 2.0, 100.0)
+        est_gm = round(((est_price - var_cost) / est_price) * 100.0, 1) if est_price > 0 else 0.0
+        est_monthly_rev = round(est_price * 5.0, 2)
+
+        sup_label = (
+            sup.get("capabilityName")
+            or sup.get("outputCapability")
+            or sup.get("name")
+            or sup["unitId"]
+        )
+        dem_label = dem.get("needName") or dem.get("name") or dem["unitId"]
+        proposed_title = f"{sup_label} for {dem_label}"[:120]
+        bp_id = "bp-" + hashlib.sha1(f"{sup_key}->{buy_key}".encode()).hexdigest()[:12]
+
+        tok_preview = ", ".join(sc["matchedTokens"][:5]) if sc["matchedTokens"] else "domain/category fit"
+        hop_codes = ", ".join(h["code"] for h in missing_hops) if missing_hops else "none"
+        rationale = (
+            f"Matched [{tok_preview}] linking {sup_label} ({sup_key}) to {dem['name']} need '{dem_label}' "
+            f"({_clean_num(sc['compatibilityScore'])}% fit, {_clean_num(pre_wired_pct)}% pre-wired; missing hops: {hop_codes})."
+        )
+
+        blueprints.append({
+            "blueprintId": bp_id,
+            "proposedTitle": proposed_title,
+            "preWiredPct": pre_wired_pct,
+            "trustScore": trust_score,
+            "estimatedCapexUsd": est_capex,
+            "matchedProviderUnits": out_providers,
+            "matchedBuyerUnits": out_buyers,
+            "matchedSubIdeas": out_subs,
+            "matchedBenchAssets": out_bench,
+            "matchedChannelUnits": out_channels,
+            "missingHops": missing_hops,
+            "rationale": rationale,
+            "compatibilityScore": sc["compatibilityScore"],
+            "scoreBreakdown": sc,
+            "nodeKeys": node_keys,
+            "proposedFlows": proposed_flows,
+            "projectedEconomics": {
+                "estimatedUnitPrice": round(est_price, 2),
+                "estimatedUnitCost": round(var_cost, 2),
+                "estimatedGrossMarginPct": est_gm,
+                "estimatedMonthlyRevenueUsd": est_monthly_rev,
+            },
+        })
+
+    blueprints.sort(
+        key=lambda bp: (
+            -float(bp["preWiredPct"]),
+            -float(bp["compatibilityScore"]),
+            -float(bp["trustScore"]),
+            str(bp["blueprintId"]),
+        )
+    )
+    return blueprints[:limit]
+
+
+def _norm_cadence_str(val: Any) -> str:
+    s = str(val or "one_time").strip().lower().replace("-", "_").replace(" ", "_")
+    return s if s in _VALID_BILLING_CADENCES else "one_time"
+
+
+def _clamp_terms_days(val: Any, default: int = 0) -> int:
+    if not _is_finite_number(val):
+        return default
+    return max(0, min(365, round(float(val))))
+
+
+def _clamp_deposit_pct(val: Any, default: float = 0.0) -> float:
+    if not _is_finite_number(val):
+        return default
+    return max(0.0, min(100.0, float(val)))
+
+
+def simulate_cash_conversion_cycle(
+    idea_obj: dict[str, Any] | str,
+    circuit_context: dict[str, Any] | None = None,
+    overrides: dict[str, Any] | None = None,
+    meta: dict[str, Any] | None = None,
+    *,
+    _is_baseline_call: bool = False,
+) -> dict[str, Any]:
+    """
+    Deterministic 90-day Cash-Conversion Cycle (CCC) & Working-Capital Buffer Simulator.
+    Mirrored 1:1 with Engine.simulateCashConversionCycle() at maxDiff: 0 parity.
+    """
+    ctx = circuit_context if isinstance(circuit_context, dict) else {}
+    ovr = overrides if isinstance(overrides, dict) else {}
+    m = meta or (ctx.get("meta") if isinstance(ctx.get("meta"), dict) else None) or load_meta_bundle()
+
+    raw_cands = _as_list(ctx.get("candidates") or ctx.get("opportunities") or ctx.get("ideas"))
+    cand_by_id = {str(c["id"]): c for c in raw_cands if isinstance(c, dict) and c.get("id")}
+    if isinstance(idea_obj, str):
+        idea = cand_by_id.get(idea_obj) or {"id": idea_obj, "econ": {}}
+    elif isinstance(idea_obj, dict):
+        idea = idea_obj
+    else:
+        idea = {"id": "", "econ": {}}
+
+    iid = str(idea.get("id") or "").strip()
+    econ = _as_dict(idea.get("econ"))
+
+    raw_sg = ctx.get("selfGraph") if isinstance(ctx.get("selfGraph"), dict) else ctx.get("self_graph")
+    sg = raw_sg if isinstance(raw_sg, dict) else get_default_self_graph(m)
+
+    raw_eval = ctx.get("circuitEvaluation")
+    ev = raw_eval if isinstance(raw_eval, dict) else evaluate_idea_circuit(idea, ctx)
+
+    unit_price = max(0.0, _num(econ.get("sellPrice"), 0.0))
+    unit_cost = max(0.0, _num(ev.get("circuitVariableCost"), 0.0))
+    capex = max(0.0, _num(ev.get("circuitCapex"), _num(econ.get("capex"), 0.0)))
+
+    raw_units_ovr = ovr.get("monthlyUnitsOverride")
+    if _is_finite_number(raw_units_ovr):
+        units_per_month = max(0.0, float(raw_units_ovr))
+    else:
+        units_per_month = max(0.0, _num(econ.get("targetMonthlyUnits"), 0.0))
+
+    raw_cap_ceil = sg.get("capitalCeiling") if sg.get("capitalCeiling") is not None else (
+        sg.get("capital_ceiling") if sg.get("capital_ceiling") is not None else idea.get("capitalCeiling")
+    )
+    capital_ceiling = max(0.0, _num(raw_cap_ceil, 0.0))
+
+    monthly_revenue = round(unit_price * units_per_month, 2)
+    monthly_var_cost = round(unit_cost * units_per_month, 2)
+
+    raw_ents = _as_list(ctx.get("entities"))
+    entities_by_id = {str(e["id"]): e for e in raw_ents if isinstance(e, dict) and e.get("id")}
+    raw_ress = _as_list(ctx.get("resources"))
+    resources_by_id = {str(r["id"]): r for r in raw_ress if isinstance(r, dict) and r.get("id")}
+    raw_eqs = _as_list(ctx.get("equivalenceClasses") or ctx.get("equivalence_classes"))
+    eq_members_by_id = {
+        str(ec["id"]): _normalize_eq_members(ec)
+        for ec in raw_eqs
+        if isinstance(ec, dict) and ec.get("id")
+    }
+
+    raw_flows = _as_list(ctx.get("circuitFlows") or ctx.get("circuit_flows"))
+    raw_sas = _as_list(ctx.get("stageAssignments") or ctx.get("stage_assignments"))
+
+    idea_flows = [
+        cf for cf in raw_flows
+        if isinstance(cf, dict) and (not iid or str(cf.get("ideaId") or cf.get("idea_id") or "").strip() == iid)
+    ]
+    idea_sas = [
+        sa for sa in raw_sas
+        if isinstance(sa, dict)
+        and (not iid or str(sa.get("ideaId") or sa.get("idea_id") or "").strip() == iid)
+        and str(sa.get("status") or "planned").strip().lower() not in ("salvaged", "replaced")
+    ]
+
+    def _is_demand_entity(eid: str, role_hint: str = "") -> bool:
+        ent = entities_by_id.get(eid)
+        if ent is not None:
+            r = str(ent.get("role") or "").strip()
+            return r in _DEMAND_ENTITY_ROLES or classify_entity_role_group(r, meta=m) == "demand"
+        return role_hint.strip().lower() in ("buyer", "customer", "client", "integrator")
+
+    # 1. Outbound / Customer Receivable (DSO)
+    outbound_items: list[dict[str, Any]] = []
+    for cf in idea_flows:
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        st = normalize_idea_stage(cf.get("stage"), meta=m, default="build")
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        is_outbound = (
+            ft == "revenue"
+            or (st in ("distribution", "pilot") and ft not in ("material", "agency", "data", "capital"))
+            or (st in ("distribution", "pilot") and ((tnt == "entity" and _is_demand_entity(tni)) or (fnt == "entity" and _is_demand_entity(fni))))
+        )
+        if not is_outbound:
+            continue
+        w = max(1.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        pt = _clamp_terms_days(cf.get("paymentTermsDays") if "paymentTermsDays" in cf else cf.get("payment_terms_days"))
+        dep = _clamp_deposit_pct(cf.get("upfrontDepositPct") if "upfrontDepositPct" in cf else cf.get("upfront_deposit_pct"))
+        cad = _norm_cadence_str(cf.get("billingCadence") if "billingCadence" in cf else cf.get("billing_cadence"))
+        outbound_items.append({"weight": w, "terms": pt, "deposit": dep, "cadence": cad})
+
+    for sa in idea_sas:
+        st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+        if st not in _OUTBOUND_CCC_STAGES:
+            continue
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype != "entity" or not _is_demand_entity(aid, str(sa.get("roleInStage") or sa.get("role_in_stage") or "")):
+            continue
+        w = max(1.0, _fget(sa, "costEstimate", "cost_estimate", 0.0))
+        pt = _clamp_terms_days(sa.get("paymentTermsDays") if "paymentTermsDays" in sa else sa.get("payment_terms_days"))
+        dep = _clamp_deposit_pct(sa.get("upfrontDepositPct") if "upfrontDepositPct" in sa else sa.get("upfront_deposit_pct"))
+        cad = _norm_cadence_str(sa.get("billingCadence") if "billingCadence" in sa else sa.get("billing_cadence"))
+        outbound_items.append({"weight": w, "terms": pt, "deposit": dep, "cadence": cad})
+
+    if outbound_items:
+        w_sum = sum(it["weight"] for it in outbound_items)
+        buyer_terms_days = round(sum(it["terms"] * it["weight"] for it in outbound_items) / w_sum)
+        buyer_deposit_pct = round(sum(it["deposit"] * it["weight"] for it in outbound_items) / w_sum, 4)
+        cad_weights: dict[str, float] = {"one_time": 0.0, "monthly": 0.0, "annual": 0.0}
+        for it in outbound_items:
+            cad_weights[it["cadence"]] += it["weight"]
+        billing_cadence = max(
+            _VALID_BILLING_CADENCES,
+            key=lambda c: (cad_weights[c], _CADENCE_TIE_RANK[c]),
+        )
+    else:
+        buyer_terms_days = 0
+        buyer_deposit_pct = 0.0
+        billing_cadence = "one_time"
+
+    if _is_finite_number(ovr.get("buyerPaymentTermsDays")):
+        buyer_terms_days = _clamp_terms_days(ovr["buyerPaymentTermsDays"])
+    if _is_finite_number(ovr.get("buyerDepositPct")):
+        buyer_deposit_pct = _clamp_deposit_pct(ovr["buyerDepositPct"])
+    if ovr.get("billingCadenceOverride") is not None and str(ovr.get("billingCadenceOverride")).strip() != "":
+        billing_cadence = _norm_cadence_str(ovr["billingCadenceOverride"])
+
+    days_sales_outstanding = round(buyer_terms_days * (1.0 - buyer_deposit_pct / 100.0), 2)
+
+    # 2. Inbound / Supplier Payable (DPO)
+    inbound_items: list[dict[str, Any]] = []
+    for cf in idea_flows:
+        ft = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        if ft not in _SUPPLY_FLOW_TYPES:
+            continue
+        w = max(1.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+        pt = _clamp_terms_days(cf.get("paymentTermsDays") if "paymentTermsDays" in cf else cf.get("payment_terms_days"))
+        dep = _clamp_deposit_pct(cf.get("upfrontDepositPct") if "upfrontDepositPct" in cf else cf.get("upfront_deposit_pct"))
+        inbound_items.append({"weight": w, "terms": pt, "deposit": dep})
+
+    for sa in idea_sas:
+        st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+        if st not in _INBOUND_CCC_STAGES:
+            continue
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype == "entity" and _is_demand_entity(aid, str(sa.get("roleInStage") or sa.get("role_in_stage") or "")):
+            continue
+        w = max(1.0, _fget(sa, "costEstimate", "cost_estimate", 0.0))
+        pt = _clamp_terms_days(sa.get("paymentTermsDays") if "paymentTermsDays" in sa else sa.get("payment_terms_days"))
+        dep = _clamp_deposit_pct(sa.get("upfrontDepositPct") if "upfrontDepositPct" in sa else sa.get("upfront_deposit_pct"))
+        inbound_items.append({"weight": w, "terms": pt, "deposit": dep})
+
+    if inbound_items:
+        w_sum_in = sum(it["weight"] for it in inbound_items)
+        supplier_terms_days = round(sum(it["terms"] * it["weight"] for it in inbound_items) / w_sum_in)
+        supplier_deposit_pct = round(sum(it["deposit"] * it["weight"] for it in inbound_items) / w_sum_in, 4)
+    else:
+        supplier_terms_days = 0
+        supplier_deposit_pct = 0.0
+
+    has_supplier_terms_ovr = _is_finite_number(ovr.get("supplierTermsDays"))
+    if has_supplier_terms_ovr:
+        supplier_terms_days = _clamp_terms_days(ovr["supplierTermsDays"])
+        supplier_deposit_pct = 0.0
+
+    days_payable_outstanding = round(supplier_terms_days * (1.0 - supplier_deposit_pct / 100.0), 2)
+
+    # 3. Inventory & Build (DIO) across ("sourcing", "prototype", "build", "fulfillment")
+    stage_lats: dict[str, list[float]] = {}
+    for cf in idea_flows:
+        st = normalize_idea_stage(cf.get("stage"), meta=m, default="build")
+        if st not in _DIO_CCC_STAGES:
+            continue
+        lat = max(0.0, _fget(cf, "latencyDays", "latency_days", 0.0))
+        stage_lats.setdefault(st, []).append(lat)
+
+    for sa in idea_sas:
+        st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+        if st not in _DIO_CCC_STAGES:
+            continue
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        if atype == "entity":
+            ent = entities_by_id.get(aid)
+            if ent is not None:
+                raw_lt = ent.get("leadTimeDays") if ent.get("leadTimeDays") is not None else ent.get("lead_time_days")
+                stage_lats.setdefault(st, []).append(max(0.0, float(raw_lt or 0)))
+        elif atype == "equivalence_class":
+            mem_lats: list[float] = []
+            for mem in eq_members_by_id.get(aid, []):
+                if mem["memberType"] == "entity":
+                    me = entities_by_id.get(mem["memberId"])
+                    if me is not None:
+                        raw_lt = me.get("leadTimeDays") if me.get("leadTimeDays") is not None else me.get("lead_time_days")
+                        mem_lats.append(max(0.0, float(raw_lt or 0)))
+            if mem_lats:
+                stage_lats.setdefault(st, []).append(max(mem_lats))
+
+    dio_total = 0.0
+    for st in _DIO_CCC_STAGES:
+        lats = stage_lats.get(st)
+        if lats:
+            dio_total += max(lats)
+    days_inventory_and_build = round(dio_total, 2)
+
+    cash_conversion_cycle_days = round(
+        days_inventory_and_build + days_sales_outstanding - days_payable_outstanding, 2
+    )
+
+    # 4. Credit Line Extraction (zero magic default APR)
+    fin_credit_sum = 0.0
+    fin_apr_vals: list[float] = []
+    seen_fin_nodes: set[str] = set()
+
+    def _inspect_fin_node(ntype: str, nid: str) -> None:
+        nonlocal fin_credit_sum
+        nk = f"{ntype}:{nid}"
+        if not nid or nk in seen_fin_nodes:
+            return
+        seen_fin_nodes.add(nk)
+        if ntype == "resource":
+            res = resources_by_id.get(nid)
+            if res is None:
+                return
+            cat = canonicalize_resource_category(res.get("category"), default="component")
+            rdom = infer_resource_domain(cat, res.get("resourceDomain") or res.get("resource_domain") or "")
+            if cat == "capital_facility" or rdom == "financial":
+                rmeta = _as_dict(res.get("metadata"))
+                cl = _first_finite_float(rmeta, ("creditLimitUsd", "credit_limit_usd"), positive_only=True, default=0.0)
+                fin_credit_sum += cl
+                apr = _first_finite_float(rmeta, ("aprPct", "apr_pct"), positive_only=False, default=-1.0)
+                if apr >= 0.0:
+                    fin_apr_vals.append(apr)
+        elif ntype == "entity":
+            ent = entities_by_id.get(nid)
+            if ent is None:
+                return
+            rg = classify_entity_role_group(ent.get("role"), meta=m)
+            if rg == "finance" or str(ent.get("role") or "") == "Financial Provider":
+                emeta = _as_dict(ent.get("metadata"))
+                cl = _first_finite_float(emeta, ("creditLimitUsd", "credit_limit_usd"), positive_only=True, default=0.0)
+                fin_credit_sum += cl
+                apr = _first_finite_float(emeta, ("aprPct", "apr_pct"), positive_only=False, default=-1.0)
+                if apr >= 0.0:
+                    fin_apr_vals.append(apr)
+
+    for sa in idea_sas:
+        _inspect_fin_node(
+            str(sa.get("assigneeType") or sa.get("assignee_type") or "").strip().lower(),
+            str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip(),
+        )
+    for cf in idea_flows:
+        _inspect_fin_node(
+            str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower(),
+            str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip(),
+        )
+        _inspect_fin_node(
+            str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower(),
+            str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip(),
+        )
+    for lk in _as_list(idea.get("linkedEntities")):
+        if isinstance(lk, dict) and lk.get("entityId"):
+            _inspect_fin_node("entity", str(lk["entityId"]).strip())
+
+    if _is_finite_number(ovr.get("creditLineUsd")):
+        credit_line_usd = max(0.0, float(ovr["creditLineUsd"]))
+    else:
+        credit_line_usd = round(fin_credit_sum, 2)
+
+    if _is_finite_number(ovr.get("creditAprPct")):
+        credit_apr_pct = max(0.0, float(ovr["creditAprPct"]))
+    elif fin_apr_vals:
+        credit_apr_pct = round(sum(fin_apr_vals) / len(fin_apr_vals), 4)
+    else:
+        credit_apr_pct = 0.0
+
+    # 5. Day 0..90 Cash Curve & Staggered Payments
+    inflow = [0.0] * 91
+    outflow = [0.0] * 91
+
+    # CapEx outflow
+    if capex > 0.0:
+        cap_items: list[dict[str, Any]] = []
+        for cf in idea_flows:
+            if str(cf.get("flowType") or cf.get("flow_type") or "").strip().lower() == "capital":
+                w = max(1.0, _fget(cf, "unitValueUsd", "unit_value_usd", 0.0))
+                pt = _clamp_terms_days(cf.get("paymentTermsDays") if "paymentTermsDays" in cf else cf.get("payment_terms_days"))
+                dep = _clamp_deposit_pct(cf.get("upfrontDepositPct") if "upfrontDepositPct" in cf else cf.get("upfront_deposit_pct"))
+                cap_items.append({"weight": w, "terms": pt, "deposit": dep})
+        for sa in idea_sas:
+            st = normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+            if st in ("prototype", "finance"):
+                pt = _clamp_terms_days(sa.get("paymentTermsDays") if "paymentTermsDays" in sa else sa.get("payment_terms_days"))
+                dep = _clamp_deposit_pct(sa.get("upfrontDepositPct") if "upfrontDepositPct" in sa else sa.get("upfront_deposit_pct"))
+                if pt > 0 or dep > 0:
+                    w = max(1.0, _fget(sa, "costEstimate", "cost_estimate", 0.0))
+                    cap_items.append({"weight": w, "terms": pt, "deposit": dep})
+        if cap_items:
+            wc_sum = sum(it["weight"] for it in cap_items)
+            c_terms = round(sum(it["terms"] * it["weight"] for it in cap_items) / wc_sum)
+            c_dep = round(sum(it["deposit"] * it["weight"] for it in cap_items) / wc_sum, 4)
+            cap_dep_amt = round(capex * (c_dep / 100.0), 2)
+            cap_bal_amt = round(capex - cap_dep_amt, 2)
+            outflow[0] += cap_dep_amt
+            if 0 <= c_terms <= 90:
+                outflow[c_terms] += cap_bal_amt
+        else:
+            outflow[0] += round(capex, 2)
+
+    # Multi-stage staggered supplier COGS cohorts (Day 0, 30, 60)
+    if monthly_var_cost > 0.0:
+        distinct_in_terms = {it["terms"] for it in inbound_items}
+        if len(inbound_items) >= 2 and len(distinct_in_terms) >= 2 and not has_supplier_terms_ovr:
+            total_in_w = sum(it["weight"] for it in inbound_items)
+            for c_day in (0, 30, 60):
+                allocated = 0.0
+                for idx_in, it in enumerate(inbound_items):
+                    if idx_in == len(inbound_items) - 1:
+                        share = round(monthly_var_cost - allocated, 2)
+                    else:
+                        share = round(monthly_var_cost * (it["weight"] / total_in_w), 2)
+                        allocated = round(allocated + share, 2)
+                    s_dep = round(share * (it["deposit"] / 100.0), 2)
+                    s_bal = round(share - s_dep, 2)
+                    outflow[c_day] += s_dep
+                    s_day = c_day + round(it["terms"])
+                    if 0 <= s_day <= 90:
+                        outflow[s_day] += s_bal
+        else:
+            for c_day in (0, 30, 60):
+                sup_dep = round(monthly_var_cost * (supplier_deposit_pct / 100.0), 2)
+                sup_bal = round(monthly_var_cost - sup_dep, 2)
+                outflow[c_day] += sup_dep
+                s_day = c_day + round(supplier_terms_days)
+                if 0 <= s_day <= 90:
+                    outflow[s_day] += sup_bal
+
+    # Customer revenue cohorts
+    if monthly_revenue > 0.0:
+        if billing_cadence == "annual":
+            annual_rev = round(monthly_revenue * 12.0, 2)
+            cust_dep = round(annual_rev * (buyer_deposit_pct / 100.0), 2)
+            cust_bal = round(annual_rev - cust_dep, 2)
+            inflow[0] += cust_dep
+            recv_day = round(days_inventory_and_build) + round(buyer_terms_days)
+            if 0 <= recv_day <= 90:
+                inflow[recv_day] += cust_bal
+        else:
+            for c_day in (0, 30, 60):
+                cust_dep = round(monthly_revenue * (buyer_deposit_pct / 100.0), 2)
+                cust_bal = round(monthly_revenue - cust_dep, 2)
+                inflow[c_day] += cust_dep
+                recv_day = c_day + round(days_inventory_and_build) + round(buyer_terms_days)
+                if 0 <= recv_day <= 90:
+                    inflow[recv_day] += cust_bal
+
+    raw_cumulative = 0.0
+    total_interest = 0.0
+    peak_draw = 0.0
+    peak_draw_day = 0
+    first_revenue_receipt_day: int | None = None
+    daily_cash_curve: list[dict[str, Any]] = []
+
+    for d in range(91):
+        day_in = round(inflow[d], 2)
+        day_out = round(outflow[d], 2)
+        if day_in > 0.0 and first_revenue_receipt_day is None:
+            first_revenue_receipt_day = d
+        raw_cumulative = round(raw_cumulative + day_in - day_out, 2)
+        credit_drawn = round(min(credit_line_usd, max(0.0, -(raw_cumulative - total_interest))), 2) if credit_line_usd > 0.0 else 0.0
+        daily_interest = round(credit_drawn * (credit_apr_pct / 100.0 / 365.0), 4) if (credit_drawn > 0.0 and credit_apr_pct > 0.0) else 0.0
+        total_interest = round(total_interest + daily_interest, 4)
+        cum_cash = round(raw_cumulative - total_interest, 2)
+        draw_now = max(0.0, round(-cum_cash, 2))
+        if draw_now > peak_draw:
+            peak_draw = draw_now
+            peak_draw_day = d
+        daily_cash_curve.append({
+            "day": d,
+            "inflowUsd": day_in,
+            "outflowUsd": day_out,
+            "netDailyUsd": round(day_in - day_out, 2),
+            "cumulativeCashUsd": cum_cash,
+            "creditDrawnUsd": credit_drawn,
+            "creditInterestUsd": round(total_interest, 2),
+        })
+
+    ending_cash_day_90 = float(daily_cash_curve[90]["cumulativeCashUsd"])
+    is_negative_wc = bool(monthly_revenue > 0.0 and cash_conversion_cycle_days < 0.0)
+    passes_capital_ceiling = bool(peak_draw <= round(capital_ceiling + credit_line_usd, 2))
+    cash_stalled = bool(
+        (monthly_revenue > 0.0 and first_revenue_receipt_day is None)
+        or (not passes_capital_ceiling)
+        or (ending_cash_day_90 < 0.0 and days_sales_outstanding >= 90.0)
+    )
+    total_credit_interest_usd = round(total_interest, 2)
+
+    has_any_override = any(
+        ovr.get(k) is not None and str(ovr.get(k)).strip() != ""
+        for k in (
+            "buyerDepositPct",
+            "buyerPaymentTermsDays",
+            "supplierTermsDays",
+            "creditLineUsd",
+            "creditAprPct",
+            "billingCadenceOverride",
+            "monthlyUnitsOverride",
+        )
+    )
+    if has_any_override and not _is_baseline_call:
+        base_sim = simulate_cash_conversion_cycle(
+            idea,
+            ctx,
+            overrides=None,
+            meta=m,
+            _is_baseline_call=True,
+        )
+        buffer_delta = {
+            "baselinePeakDrawUsd": base_sim["peakWorkingCapitalDrawUsd"],
+            "simulatedPeakDrawUsd": peak_draw,
+            "peakDrawSavedUsd": round(base_sim["peakWorkingCapitalDrawUsd"] - peak_draw, 2),
+            "baselineEndingCashUsd": base_sim["endingCashDay90Usd"],
+            "simulatedEndingCashUsd": ending_cash_day_90,
+            "endingCashGainUsd": round(ending_cash_day_90 - base_sim["endingCashDay90Usd"], 2),
+            "capitalBufferMarginUsd": round((capital_ceiling + credit_line_usd) - peak_draw, 2),
+        }
+    else:
+        buffer_delta = {
+            "baselinePeakDrawUsd": peak_draw,
+            "simulatedPeakDrawUsd": peak_draw,
+            "peakDrawSavedUsd": 0.0,
+            "baselineEndingCashUsd": ending_cash_day_90,
+            "simulatedEndingCashUsd": ending_cash_day_90,
+            "endingCashGainUsd": 0.0,
+            "capitalBufferMarginUsd": round((capital_ceiling + credit_line_usd) - peak_draw, 2),
+        }
+
+    return {
+        "ideaId": iid,
+        "daysInventoryAndBuild": days_inventory_and_build,
+        "daysPayableOutstanding": days_payable_outstanding,
+        "daysSalesOutstanding": days_sales_outstanding,
+        "cashConversionCycleDays": cash_conversion_cycle_days,
+        "peakWorkingCapitalDrawUsd": peak_draw,
+        "peakDrawDay": peak_draw_day,
+        "endingCashDay90Usd": ending_cash_day_90,
+        "isNegativeWorkingCapital": is_negative_wc,
+        "passesCapitalCeiling": passes_capital_ceiling,
+        "cashStalled": cash_stalled,
+        "totalCreditInterestUsd": total_credit_interest_usd,
+        "dailyCashCurve": daily_cash_curve,
+        "bufferDelta": buffer_delta,
+        "effectiveTerms": {
+            "buyerDepositPct": round(buyer_deposit_pct, 2),
+            "buyerPaymentTermsDays": buyer_terms_days,
+            "supplierDepositPct": round(supplier_deposit_pct, 2),
+            "supplierTermsDays": supplier_terms_days,
+            "billingCadence": billing_cadence,
+            "creditLineUsd": round(credit_line_usd, 2),
+            "creditAprPct": round(credit_apr_pct, 2),
+            "unitsPerMonth": round(units_per_month, 2),
+            "unitPrice": round(unit_price, 2),
+            "unitCost": round(unit_cost, 2),
+            "capex": round(capex, 2),
+            "capitalCeiling": round(capital_ceiling, 2),
+        },
+    }

@@ -4517,6 +4517,1449 @@
     };
   }
 
+  // ---------- PHASE 3: REVERSE-CIRCUIT SYNTHESIZER & CASH-CONVERSION CYCLE ENGINE ----------
+
+  const CIRCUIT_STOPWORDS = new Set([
+    "a", "an", "and", "or", "the", "for", "with", "of", "in", "to",
+    "on", "by", "per", "from", "into", "via", "is", "as"
+  ]);
+  const VALID_BILLING_CADENCES = ["one_time", "monthly", "annual"];
+  const CADENCE_TIE_RANK = { annual: 3, monthly: 2, one_time: 1 };
+  const FINANCE_CHANNEL_ROLES = new Set(["Financial Provider", "Partner", "Distributor"]);
+  const OUTBOUND_CCC_STAGES = new Set(["distribution", "pilot", "discovery"]);
+  const INBOUND_CCC_STAGES = new Set(["sourcing", "prototype", "build", "fulfillment", "support"]);
+  const DIO_CCC_STAGES = ["sourcing", "prototype", "build", "fulfillment"];
+
+  function _utf8Bytes(str) {
+    const s = String(str || "");
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) {
+        out.push(c);
+      } else if (c < 0x800) {
+        out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+        const c2 = s.charCodeAt(++i);
+        const cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+        out.push(
+          0xf0 | (cp >> 18),
+          0x80 | ((cp >> 12) & 0x3f),
+          0x80 | ((cp >> 6) & 0x3f),
+          0x80 | (cp & 0x3f)
+        );
+      } else {
+        out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      }
+    }
+    return out;
+  }
+
+  function _sha1Hex(str) {
+    const bytes = _utf8Bytes(str);
+    const ml = bytes.length * 8;
+    bytes.push(0x80);
+    while ((bytes.length % 64) !== 56) bytes.push(0);
+    const hiLen = Math.floor(ml / 0x100000000);
+    const loLen = ml >>> 0;
+    bytes.push((hiLen >>> 24) & 0xff, (hiLen >>> 16) & 0xff, (hiLen >>> 8) & 0xff, hiLen & 0xff);
+    bytes.push((loLen >>> 24) & 0xff, (loLen >>> 16) & 0xff, (loLen >>> 8) & 0xff, loLen & 0xff);
+
+    let h0 = 0x67452301;
+    let h1 = 0xefcdab89;
+    let h2 = 0x98badcfe;
+    let h3 = 0x10325476;
+    let h4 = 0xc3d2e1f0;
+    const w = new Array(80);
+    const rotl = (n, s) => ((n << s) | (n >>> (32 - s))) >>> 0;
+
+    for (let i = 0; i < bytes.length; i += 64) {
+      for (let j = 0; j < 16; j++) {
+        const off = i + j * 4;
+        w[j] = ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
+      }
+      for (let j = 16; j < 80; j++) {
+        w[j] = rotl(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
+      }
+      let a = h0;
+      let b = h1;
+      let c = h2;
+      let d = h3;
+      let e = h4;
+      for (let j = 0; j < 80; j++) {
+        let f;
+        let k;
+        if (j < 20) {
+          f = (b & c) | ((~b) & d);
+          k = 0x5a827999;
+        } else if (j < 40) {
+          f = b ^ c ^ d;
+          k = 0x6ed9eba1;
+        } else if (j < 60) {
+          f = (b & c) | (b & d) | (c & d);
+          k = 0x8f1bbcdc;
+        } else {
+          f = b ^ c ^ d;
+          k = 0xca62c1d6;
+        }
+        const temp = (rotl(a, 5) + f + e + k + w[j]) >>> 0;
+        e = d;
+        d = c;
+        c = rotl(b, 30);
+        b = a;
+        a = temp;
+      }
+      h0 = (h0 + a) >>> 0;
+      h1 = (h1 + b) >>> 0;
+      h2 = (h2 + c) >>> 0;
+      h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0;
+    }
+    return [h0, h1, h2, h3, h4].map((x) => x.toString(16).padStart(8, "0")).join("");
+  }
+
+  function tokenizeCircuitText(text) {
+    const cleaned = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (!cleaned) return [];
+    const tokens = new Set();
+    for (const tok of cleaned.split(/\s+/)) {
+      if (tok.length >= 2 && !CIRCUIT_STOPWORDS.has(tok)) {
+        tokens.add(tok);
+      }
+    }
+    return Array.from(tokens).sort(_cmpStr);
+  }
+
+  function _extractCircuitNodeTokens(node) {
+    if (!node || typeof node !== "object") return tokenizeCircuitText(node);
+    if (Array.isArray(node.tokens) && node.tokens.length) {
+      const set = new Set();
+      for (const t of node.tokens) {
+        const s = String(t || "").trim().toLowerCase();
+        if (s.length >= 2 && !CIRCUIT_STOPWORDS.has(s)) set.add(s);
+      }
+      return Array.from(set).sort(_cmpStr);
+    }
+    const parts = [];
+    for (const k of [
+      "text", "name", "capabilityName", "needName", "outputCapability",
+      "title", "specs", "spec", "productOrReq", "painQuote",
+      "currentWorkaround", "category", "domain", "resourceDomain",
+      "outputDomain", "notes", "whatItIs", "corridor"
+    ]) {
+      const v = node[k];
+      if (v !== undefined && v !== null && String(v).trim()) {
+        parts.push(String(v).trim());
+      }
+    }
+    if (Array.isArray(node.tags) && node.tags.length) {
+      parts.push(node.tags.filter((t) => t !== null && t !== undefined).map((t) => String(t)).join(" "));
+    }
+    return tokenizeCircuitText(parts.join(" "));
+  }
+
+  function _computeEntityTrustScorePure(ent, meta = null) {
+    for (const k of ["trustScore", "weightedScore", "weighted_score"]) {
+      const v = ent[k];
+      if (isFiniteNum(v) && Number(v) > 0) {
+        return pyRound(Math.max(0, Math.min(100, Number(v))), 1);
+      }
+    }
+    const eco = (meta && meta.ecosystemRules) ? meta.ecosystemRules : (ECOSYSTEM_RULES || {});
+    const presets = (eco && eco.weightPresets && typeof eco.weightPresets === "object") ? eco.weightPresets : {};
+    const balObj = (presets.balanced && typeof presets.balanced === "object") ? presets.balanced : {};
+    const balanced = (balObj.weights && typeof balObj.weights === "object")
+      ? balObj.weights
+      : { priceValue: 0.25, reliability: 0.25, responsiveness: 0.15, moqFlex: 0.15, proximitySafety: 0.20 };
+    const scores = (ent.scores && typeof ent.scores === "object") ? ent.scores : {};
+    let weighted = 0;
+    for (const [key, w] of Object.entries(balanced)) {
+      const rawV = scores[key];
+      const val = (isFiniteNum(rawV) && Number(rawV) > 0) ? Number(rawV) : 3.0;
+      weighted += val * Number(w);
+    }
+    return Math.max(20, Math.min(100, pyRound(weighted * 20.0)));
+  }
+
+  function _firstFiniteFloat(obj, keys, positiveOnly = false, defVal = 0) {
+    for (const k of keys) {
+      const v = obj[k];
+      if (isFiniteNum(v)) {
+        const fv = Number(v);
+        if (positiveOnly) {
+          if (fv > 0) return fv;
+        } else if (fv >= 0) {
+          return fv;
+        }
+      }
+    }
+    return defVal;
+  }
+
+  function scoreReverseCircuitMatch(supplyNode, demandNode, context = null, meta = null) {
+    const sNode = supplyNode && typeof supplyNode === "object" ? supplyNode : {};
+    const dNode = demandNode && typeof demandNode === "object" ? demandNode : {};
+    const m = meta || (context && context.meta) || loadedMeta || null;
+
+    const sToks = new Set(_extractCircuitNodeTokens(sNode));
+    const dToks = new Set(_extractCircuitNodeTokens(dNode));
+    const inter = [];
+    for (const t of sToks) {
+      if (dToks.has(t)) inter.push(t);
+    }
+    inter.sort(_cmpStr);
+    const union = new Set([...sToks, ...dToks]);
+
+    const tokenOverlapScore = union.size > 0 ? pyRound(40.0 * (inter.length / union.size), 2) : 0;
+
+    const sDom = String(
+      sNode.domain || sNode.resourceDomain || sNode.resource_domain ||
+      sNode.outputDomain || sNode.output_domain || ""
+    ).trim().toLowerCase();
+    const dDom = String(
+      dNode.domain || dNode.resourceDomain || dNode.resource_domain || ""
+    ).trim().toLowerCase();
+    const sCat = String(sNode.category || "").trim().toLowerCase();
+    const dCat = String(dNode.category || "").trim().toLowerCase();
+    const sEq = String(sNode.equivalenceClassId || sNode.equivalence_class_id || "").trim();
+    const dEq = String(dNode.equivalenceClassId || dNode.equivalence_class_id || "").trim();
+
+    let domFit = 0;
+    if (sDom && dDom && sDom === dDom && sDom !== "general") domFit += 15;
+    if ((sCat && sCat === dCat) || (sEq && sEq === dEq)) domFit += 10;
+    const domainCategoryFit = Math.min(25, domFit);
+
+    const pVal = _firstFiniteFloat(
+      dNode,
+      ["maxUnitBudgetUsd", "budgetSignal", "budget_signal", "unitPrice", "minUnitPrice", "min_unit_price"],
+      true,
+      0
+    );
+    const cVal = _firstFiniteFloat(
+      sNode,
+      ["unitCost", "unit_cost", "outputUnitCost", "output_unit_cost", "minUnitPrice", "min_unit_price"],
+      false,
+      0
+    );
+    let economicHeadroomFit = 10;
+    if (pVal > 0) {
+      economicHeadroomFit = cVal <= pVal
+        ? pyRound(20.0 * Math.min(1.0, Math.max(0.0, (pVal - cVal) / Math.max(pVal, 1.0))), 2)
+        : 0;
+    }
+
+    const sTags = Array.isArray(sNode.tags) ? sNode.tags.map((t) => String(t || "").trim().toLowerCase()) : [];
+    const isBench = Boolean(
+      sNode.isBench ||
+      sNode.isStandalone ||
+      sNode.is_standalone ||
+      sNode.isUnused ||
+      String(sNode.reuseTier || "").trim().toLowerCase() === "bench" ||
+      sTags.some((t) => t.startsWith("salvaged_from:"))
+    );
+    const trust = (
+      isFiniteNum(sNode.trustScore) ||
+      isFiniteNum(sNode.weightedScore) ||
+      (sNode.scores && typeof sNode.scores === "object")
+    )
+      ? _computeEntityTrustScorePure(sNode, m)
+      : 0;
+    const sMeta = (sNode.metadata && typeof sNode.metadata === "object") ? sNode.metadata : {};
+    const isOwned = Boolean(sNode.isOwned || sMeta.owned || (sNode.unitType === "resource" && isBench));
+    const rawLt = sNode.leadTimeDays !== undefined ? sNode.leadTimeDays : sNode.lead_time_days;
+    const hasFastLt = (isFiniteNum(rawLt) && Number(rawLt) >= 0 && Number(rawLt) <= 14) ||
+      ((rawLt === null || rawLt === undefined) && sNode.unitType === "resource" && isBench);
+    const benchAndReadinessBonus =
+      (isBench ? 8 : 0) +
+      ((trust >= 70 || isOwned) ? 4 : 0) +
+      (hasFastLt ? 3 : 0);
+
+    const compatibilityScore = pyRound(
+      Math.min(100, tokenOverlapScore + domainCategoryFit + economicHeadroomFit + benchAndReadinessBonus),
+      2
+    );
+    return {
+      compatibilityScore,
+      tokenOverlapScore,
+      domainCategoryFit,
+      economicHeadroomFit,
+      benchAndReadinessBonus,
+      matchedTokens: inter
+    };
+  }
+
+  function _parseCapUnitCost(cap, ent) {
+    for (const k of ["unitCost", "unit_cost", "minUnitPrice", "min_unit_price"]) {
+      const v = cap[k];
+      if (isFiniteNum(v) && Number(v) >= 0) return Number(v);
+    }
+    const vEnt = ent.minUnitPrice !== undefined && ent.minUnitPrice !== null ? ent.minUnitPrice : ent.min_unit_price;
+    if (isFiniteNum(vEnt) && Number(vEnt) >= 0) return Number(vEnt);
+    return 0;
+  }
+
+  function synthesizeReverseCircuitsPure(context, options = null, meta = null) {
+    const ctx = context && typeof context === "object" ? context : {};
+    const opts = options && typeof options === "object" ? options : {};
+    const m = meta || ctx.meta || loadedMeta || null;
+
+    const rawLimit = opts.limit;
+    const limit = isFiniteNum(rawLimit) ? Math.max(1, Math.min(50, pyRound(Number(rawLimit)))) : 10;
+    const includeBenchOnly = Boolean(opts.includeBenchOnly || opts.include_bench_only);
+    const rawMin = opts.minScore !== undefined ? opts.minScore : opts.min_score;
+    const minScore = isFiniteNum(rawMin) ? Number(rawMin) : 25.0;
+    const domainFilter = String(opts.domainFilter || opts.domain_filter || opts.domain || "").trim().toLowerCase();
+    const categoryFilter = String(opts.categoryFilter || opts.category_filter || opts.category || "").trim().toLowerCase();
+
+    const rawCands = Array.isArray(ctx.candidates) ? ctx.candidates : (Array.isArray(ctx.opportunities) ? ctx.opportunities : (Array.isArray(ctx.ideas) ? ctx.ideas : []));
+    const rawEnts = Array.isArray(ctx.entities) ? ctx.entities : [];
+    const rawRess = Array.isArray(ctx.resources) ? ctx.resources : [];
+    const rawSas = Array.isArray(ctx.stageAssignments) ? ctx.stageAssignments : (Array.isArray(ctx.stage_assignments) ? ctx.stage_assignments : []);
+    const rawFlows = Array.isArray(ctx.circuitFlows) ? ctx.circuitFlows : (Array.isArray(ctx.circuit_flows) ? ctx.circuit_flows : []);
+    const rawEcaps = Array.isArray(ctx.entityCapabilities) ? ctx.entityCapabilities : (Array.isArray(ctx.entity_capabilities) ? ctx.entity_capabilities : []);
+
+    const candById = new Map();
+    for (const c of rawCands) {
+      if (c && typeof c === "object" && c.id) candById.set(String(c.id), c);
+    }
+    const nonKilledIds = new Set();
+    for (const [cid, c] of candById.entries()) {
+      if (_candOppStatus(c) !== "killed") nonKilledIds.add(cid);
+    }
+
+    const activeAssignedEntities = new Set();
+    const activeAssignedCapIds = new Set();
+    const activeAssignedResources = new Set();
+    const activeResourceKeys = new Set();
+    const activeUnitsByIdea = new Map();
+    const addActiveUnit = (iid, uk) => {
+      if (!activeUnitsByIdea.has(iid)) activeUnitsByIdea.set(iid, new Set());
+      activeUnitsByIdea.get(iid).add(uk);
+    };
+
+    for (const sa of rawSas) {
+      if (!sa || typeof sa !== "object") continue;
+      const iid = String(sa.ideaId || sa.idea_id || "").trim();
+      const st = String(sa.status || "planned").trim().toLowerCase();
+      if (!iid || !nonKilledIds.has(iid) || st === "salvaged" || st === "replaced") continue;
+      const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (aid) {
+        addActiveUnit(iid, `${atype}:${aid}`);
+        if (atype === "entity") activeAssignedEntities.add(aid);
+        else if (atype === "resource") activeAssignedResources.add(aid);
+      }
+      const capId = String(sa.capabilityId || sa.capability_id || "").trim();
+      if (capId) activeAssignedCapIds.add(capId);
+    }
+
+    for (const cf of rawFlows) {
+      if (!cf || typeof cf !== "object") continue;
+      const iid = String(cf.ideaId || cf.idea_id || "").trim();
+      if (!iid || !nonKilledIds.has(iid)) continue;
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      if (fnt && fni) addActiveUnit(iid, `${fnt}:${fni}`);
+      if (tnt && tni) addActiveUnit(iid, `${tnt}:${tni}`);
+    }
+
+    for (const iid of nonKilledIds) {
+      const c = candById.get(iid);
+      for (const lk of Array.isArray(c.linkedEntities) ? c.linkedEntities : []) {
+        if (lk && typeof lk === "object" && lk.entityId) {
+          const eid = String(lk.entityId).trim();
+          addActiveUnit(iid, `entity:${eid}`);
+          activeAssignedEntities.add(eid);
+        }
+      }
+      const normRes = normalizeIdeaResources(c);
+      for (const grp of ["capexItems", "bomItems", "workingCapitalItems"]) {
+        for (const it of normRes[grp]) {
+          if (it.resourceId) activeAssignedResources.add(String(it.resourceId));
+          if (it.normalizedKey) activeResourceKeys.add(String(it.normalizedKey));
+        }
+      }
+    }
+
+    const activeUnitPairs = new Set();
+    for (const uSet of activeUnitsByIdea.values()) {
+      const uList = Array.from(uSet).sort(_cmpStr);
+      for (const ua of uList) {
+        for (const ub of uList) {
+          if (ua !== ub) activeUnitPairs.add(`${ua}||${ub}`);
+        }
+      }
+    }
+
+    const extraCapsByEnt = new Map();
+    for (const ec of rawEcaps) {
+      if (ec && typeof ec === "object" && ec.entityId) {
+        const eid = String(ec.entityId);
+        if (!extraCapsByEnt.has(eid)) extraCapsByEnt.set(eid, []);
+        extraCapsByEnt.get(eid).push(ec);
+      }
+    }
+
+    const sortedEnts = rawEnts
+      .filter((e) => e && typeof e === "object" && e.id)
+      .slice()
+      .sort((a, b) => _cmpStr(String(a.id), String(b.id)));
+
+    const providerPool = [];
+    const demandPool = [];
+    const agencyPool = [];
+
+    for (const ent of sortedEnts) {
+      const eid = String(ent.id).trim();
+      const ename = String(ent.name || eid).trim();
+      const role = String(ent.role || "Supplier").trim();
+      const rg = classifyEntityRoleGroup(role);
+      const trust = _computeEntityTrustScorePure(ent, m);
+      const entTags = (Array.isArray(ent.tags) ? ent.tags : []).map((t) => String(t || "").trim()).filter(Boolean);
+      const entLt = ent.leadTimeDays !== undefined ? ent.leadTimeDays : ent.lead_time_days;
+      const corridor = String(ent.corridor || "").trim();
+
+      const entCaps = Array.isArray(ent.capabilities) ? ent.capabilities : [];
+      const entNeeds = Array.isArray(ent.needs) ? ent.needs : [];
+      const entNeedsSet = new Set(entNeeds);
+      const mergedCaps = [];
+      const seenCapKeys = new Set();
+      for (const rawC of [...entCaps, ...entNeeds, ...(extraCapsByEnt.get(eid) || [])]) {
+        if (!rawC || typeof rawC !== "object" || !String(rawC.name || "").trim()) continue;
+        const cdir = (String(rawC.direction || "").trim().toLowerCase() === "needs" || entNeedsSet.has(rawC))
+          ? "needs"
+          : "provides";
+        const cid = String(rawC.id || `${cdir}:${rawC.name}`).trim();
+        const dedupCk = `${cdir}:${cid}`;
+        if (!seenCapKeys.has(dedupCk)) {
+          seenCapKeys.add(dedupCk);
+          mergedCaps.push({ ...rawC, _dir: cdir, _cid: cid });
+        }
+      }
+
+      const entHasExplicitNeeds = mergedCaps.some((c) => c._dir === "needs");
+
+      for (const cap of mergedCaps) {
+        const cname = String(cap.name || "").trim();
+        const ccat = canonicalizeResourceCategory(cap.category, "service_capability");
+        const cdom = inferResourceDomain(ccat, cap.resourceDomain || cap.resource_domain || "");
+        const ceq = String(cap.equivalenceClassId || cap.equivalence_class_id || "").trim();
+        const ctags = Array.from(new Set([
+          ...entTags,
+          ...(Array.isArray(cap.tags) ? cap.tags : []).map((t) => String(t || "").trim()).filter(Boolean)
+        ])).sort(_cmpStr);
+        const clt = (cap.leadTimeDays !== undefined && cap.leadTimeDays !== null) ? cap.leadTimeDays : entLt;
+
+        if (cap._dir === "provides") {
+          const isSalvaged = ctags.some((t) => t.toLowerCase().startsWith("salvaged_from:"));
+          const isUnused = (!activeAssignedCapIds.has(cap._cid) && !activeAssignedEntities.has(eid)) || isSalvaged;
+          if (includeBenchOnly && !isUnused) continue;
+          let stage = "sourcing";
+          if (cdom === "financial" || rg === "finance") stage = "finance";
+          else if (ccat === "equipment" || ccat === "facility") stage = "prototype";
+          else if (rg === "supply_chain") stage = "fulfillment";
+          providerPool.push({
+            poolType: "provider",
+            unitType: "entity",
+            unitKey: `entity:${eid}`,
+            unitId: eid,
+            entityId: eid,
+            name: ename,
+            role,
+            roleGroup: rg,
+            capabilityId: cap._cid,
+            capabilityName: cname,
+            specs: String(cap.specs || ""),
+            notes: String(cap.notes || ent.productOrReq || ""),
+            category: ccat,
+            domain: cdom,
+            equivalenceClassId: ceq,
+            unitCost: _parseCapUnitCost(cap, ent),
+            trustScore: trust,
+            leadTimeDays: isFiniteNum(clt) ? Number(clt) : null,
+            tags: ctags,
+            isBench: isUnused,
+            isUnused,
+            corridor,
+            stage
+          });
+        } else {
+          let bud = _firstFiniteFloat(cap, ["budgetSignal", "budget_signal", "maxUnitBudgetUsd"], true, 0);
+          if (bud <= 0) bud = _firstFiniteFloat(ent, ["budgetSignal", "budget_signal", "minUnitPrice"], true, 0);
+          demandPool.push({
+            unitType: "entity",
+            unitKey: `entity:${eid}`,
+            unitId: eid,
+            entityId: eid,
+            name: ename,
+            role,
+            needId: cap._cid,
+            needName: cname,
+            specs: String(cap.specs || ""),
+            painQuote: String(cap.painQuote || cap.pain_quote || ent.painQuote || ""),
+            currentWorkaround: String(cap.currentWorkaround || cap.current_workaround || ""),
+            notes: String(cap.notes || ent.productOrReq || ""),
+            category: ccat,
+            domain: cdom,
+            equivalenceClassId: ceq,
+            budgetSignal: bud,
+            trustScore: trust,
+            tags: ctags,
+            corridor,
+            stage: "distribution"
+          });
+        }
+      }
+
+      if (!entHasExplicitNeeds && (DEMAND_ENTITY_ROLES.has(role) || rg === "demand")) {
+        const reqText = String(ent.productOrReq || ent.painQuote || "").trim();
+        if (reqText) {
+          const bud = _firstFiniteFloat(ent, ["budgetSignal", "budget_signal", "minUnitPrice"], true, 0);
+          demandPool.push({
+            unitType: "entity",
+            unitKey: `entity:${eid}`,
+            unitId: eid,
+            entityId: eid,
+            name: ename,
+            role,
+            needId: `req-${eid}`,
+            needName: reqText,
+            specs: "",
+            painQuote: String(ent.painQuote || ""),
+            currentWorkaround: "",
+            notes: String(ent.notes || ""),
+            category: "",
+            domain: "",
+            equivalenceClassId: "",
+            budgetSignal: bud,
+            trustScore: trust,
+            tags: entTags,
+            corridor,
+            stage: "distribution"
+          });
+        }
+      }
+
+      if (FINANCE_CHANNEL_ROLES.has(role) || rg === "finance" || rg === "enabling") {
+        const agDomainsSet = new Set();
+        for (const c of mergedCaps) {
+          if (c._dir === "provides") {
+            agDomainsSet.add(inferResourceDomain(canonicalizeResourceCategory(c.category, "service_capability"), c.resourceDomain || c.resource_domain || ""));
+          }
+        }
+        if (role === "Financial Provider") agDomainsSet.add("financial");
+        const agToks = new Set(_extractCircuitNodeTokens({
+          name: ename,
+          productOrReq: ent.productOrReq,
+          notes: ent.notes,
+          corridor,
+          tags: entTags,
+          text: mergedCaps.map((c) => String(c.name || "")).join(" ")
+        }));
+        agencyPool.push({
+          unitType: "entity",
+          unitKey: `entity:${eid}`,
+          unitId: eid,
+          entityId: eid,
+          name: ename,
+          role,
+          roleGroup: rg,
+          stage: (role === "Financial Provider" || rg === "finance") ? "finance" : "distribution",
+          trustScore: trust,
+          corridor,
+          domains: Array.from(agDomainsSet).sort(_cmpStr),
+          tokens: agToks
+        });
+      }
+    }
+
+    const benchPool = [];
+    const sortedRess = rawRess
+      .filter((r) => r && typeof r === "object" && r.id)
+      .slice()
+      .sort((a, b) => _cmpStr(String(a.id), String(b.id)));
+    for (const res of sortedRess) {
+      const rid = String(res.id).trim();
+      const rname = String(res.name || rid).trim();
+      const cat = canonicalizeResourceCategory(res.category, "component");
+      const rdom = inferResourceDomain(cat, res.resourceDomain || res.resource_domain || "");
+      const nkey = String(res.normalizedKey || res.normalized_key || "").trim() || normalizeResourceKey(rname, cat);
+      const rtags = (Array.isArray(res.tags) ? res.tags : []).map((t) => String(t || "").trim()).filter(Boolean);
+      const provTag = rtags.find((t) => t.toLowerCase().startsWith("salvaged_from:")) || "";
+      const isStandalone = Boolean(res.isStandalone || res.is_standalone);
+      const isBenchTier = String(res.reuseTier || "").trim().toLowerCase() === "bench";
+      const depCnt = Number(res.dependentCount || 0);
+      const isUnusedRes = !activeAssignedResources.has(rid) && !activeResourceKeys.has(nkey) && depCnt === 0;
+      if (includeBenchOnly && !isUnusedRes) continue;
+      if (!(isStandalone || isBenchTier || Boolean(provTag) || isUnusedRes)) continue;
+      const rmeta = (res.metadata && typeof res.metadata === "object") ? res.metadata : {};
+      const uc = Math.max(0, _firstFiniteFloat(res, ["unitCost", "unit_cost"], false, 0));
+      const stage = rdom === "financial" ? "finance" : ((cat === "equipment" || cat === "facility") ? "prototype" : "sourcing");
+      benchPool.push({
+        poolType: "bench",
+        unitType: "resource",
+        unitKey: `resource:${rid}`,
+        unitId: rid,
+        entityId: "",
+        name: rname,
+        category: cat,
+        resourceDomain: rdom,
+        domain: rdom,
+        equivalenceClassId: String(res.equivalenceClassId || res.equivalence_class_id || "").trim(),
+        spec: String(res.spec || ""),
+        notes: String(res.notes || ""),
+        unitCost: uc,
+        dependentCount: depCnt,
+        isOwned: Boolean(rmeta.owned),
+        metadata: rmeta,
+        provenanceTag: provTag,
+        tags: rtags,
+        isBench: true,
+        isStandalone: isStandalone || isBenchTier || isUnusedRes,
+        trustScore: (isStandalone || provTag || rmeta.owned) ? 80.0 : 65.0,
+        stage
+      });
+    }
+
+    const subIdeaPool = [];
+    for (const cid of Array.from(nonKilledIds).sort(_cmpStr)) {
+      const c = candById.get(cid);
+      const outCap = String(c.outputCapability || c.output_capability || "").trim();
+      if (!outCap) continue;
+      const outDom = String(c.outputDomain || c.output_domain || "").trim().toLowerCase();
+      const rawOuc = c.outputUnitCost !== undefined && c.outputUnitCost !== null ? c.outputUnitCost : c.output_unit_cost;
+      const outCost = isFiniteNum(rawOuc) ? Math.max(0, Number(rawOuc)) : 0;
+      const oppSt = _candOppStatus(c);
+      const cTags = (Array.isArray(c.tags) ? c.tags : []).map((t) => String(t || "").trim()).filter(Boolean);
+      subIdeaPool.push({
+        poolType: "sub_idea",
+        unitType: "idea",
+        unitKey: `idea:${cid}`,
+        unitId: cid,
+        entityId: "",
+        name: String(c.name || cid).trim(),
+        outputCapability: outCap,
+        outputDomain: outDom,
+        domain: outDom,
+        outputUnitCost: outCost,
+        unitCost: outCost,
+        category: outDom === "digital" ? "software_api" : "service_capability",
+        whatItIs: String(c.whatItIs || ""),
+        tags: cTags,
+        isBench: true,
+        trustScore: (oppSt === "validating" || oppSt === "active") ? 75.0 : 70.0,
+        stage: "build"
+      });
+    }
+
+    const allSupplyItems = [...providerPool, ...benchPool, ...subIdeaPool];
+    if (!allSupplyItems.length || !demandPool.length) return [];
+
+    const bestByPair = new Map();
+    const matchesByDemand = new Map();
+
+    for (const sup of allSupplyItems) {
+      for (const dem of demandPool) {
+        if (sup.unitKey === dem.unitKey) continue;
+        if (activeUnitPairs.has(`${sup.unitKey}||${dem.unitKey}`)) continue;
+        if (domainFilter) {
+          const sd = String(sup.domain || "").toLowerCase();
+          const dd = String(dem.domain || "").toLowerCase();
+          if (sd !== domainFilter && dd !== domainFilter) continue;
+        }
+        if (categoryFilter) {
+          const sc = String(sup.category || "").toLowerCase();
+          const dc = String(dem.category || "").toLowerCase();
+          if (sc !== categoryFilter && dc !== categoryFilter) continue;
+        }
+
+        const sc = scoreReverseCircuitMatch(sup, dem, ctx, m);
+        if (sc.compatibilityScore < minScore) continue;
+        if (sc.matchedTokens.length < 1 && sc.domainCategoryFit < 15) continue;
+
+        const entry = { supply: sup, demand: dem, score: sc };
+        if (!matchesByDemand.has(dem.unitKey)) matchesByDemand.set(dem.unitKey, []);
+        matchesByDemand.get(dem.unitKey).push(entry);
+
+        const pairKey = `${sup.unitKey}||${dem.unitKey}`;
+        const prev = bestByPair.get(pairKey);
+        if (!prev || sc.compatibilityScore > prev.score.compatibilityScore) {
+          bestByPair.set(pairKey, { supKey: sup.unitKey, buyKey: dem.unitKey, ...entry });
+        }
+      }
+    }
+
+    for (const list of matchesByDemand.values()) {
+      list.sort((a, b) => {
+        if (b.score.compatibilityScore !== a.score.compatibilityScore) {
+          return b.score.compatibilityScore - a.score.compatibilityScore;
+        }
+        return _cmpStr(a.supply.unitKey, b.supply.unitKey);
+      });
+    }
+
+    const sortedPairEntries = Array.from(bestByPair.values()).sort((a, b) => {
+      const cmpS = _cmpStr(a.supKey, b.supKey);
+      return cmpS !== 0 ? cmpS : _cmpStr(a.buyKey, b.buyKey);
+    });
+
+    const blueprints = [];
+    for (const entry of sortedPairEntries) {
+      const { supKey, buyKey, supply: sup, demand: dem, score: sc } = entry;
+      const matchedProviders = [];
+      const matchedBench = [];
+      const matchedSubs = [];
+
+      if (sup.poolType === "provider") matchedProviders.push(sup);
+      else if (sup.poolType === "bench") matchedBench.push(sup);
+      else if (sup.poolType === "sub_idea") matchedSubs.push(sup);
+
+      const supToks = new Set(_extractCircuitNodeTokens(sup));
+      const demToks = new Set(_extractCircuitNodeTokens(dem));
+      const coreToks = new Set([...supToks, ...demToks]);
+
+      for (const candEntry of matchesByDemand.get(buyKey) || []) {
+        const comp = candEntry.supply;
+        if (comp.unitKey === supKey) continue;
+        if (activeUnitPairs.has(`${comp.unitKey}||${supKey}`)) continue;
+        const compToks = _extractCircuitNodeTokens(comp);
+        const sharesToken = compToks.some((t) => supToks.has(t) || demToks.has(t));
+        if (!sharesToken) continue;
+        if (comp.poolType === "provider" && !matchedProviders.length) matchedProviders.push(comp);
+        else if (comp.poolType === "bench" && !matchedBench.length) matchedBench.push(comp);
+        else if (comp.poolType === "sub_idea" && !matchedSubs.length) matchedSubs.push(comp);
+      }
+
+      const matchedChannels = [];
+      const usedEntIds = new Set([dem.entityId, ...matchedProviders.map((p) => p.entityId).filter(Boolean)]);
+      const supDom = String(sup.domain || "").toLowerCase();
+      const demDom = String(dem.domain || "").toLowerCase();
+      const supCorr = String(sup.corridor || "").toLowerCase();
+      const demCorr = String(dem.corridor || "").toLowerCase();
+      let bestAg = null;
+      let bestAgR0 = -1;
+      let bestAgR1 = 0;
+
+      for (const ag of agencyPool) {
+        if (usedEntIds.has(ag.entityId)) continue;
+        let tokHits = 0;
+        for (const t of ag.tokens) {
+          if (coreToks.has(t)) tokHits++;
+        }
+        const domHit = Boolean((supDom && ag.domains.includes(supDom)) || (demDom && ag.domains.includes(demDom)));
+        const corrHit = Boolean(ag.corridor && (ag.corridor.toLowerCase() === supCorr || ag.corridor.toLowerCase() === demCorr));
+        if (!(tokHits >= 1 || domHit || corrHit)) continue;
+        const r0 = tokHits + (domHit ? 2 : 0) + (corrHit ? 2 : 0);
+        const r1 = Number(ag.trustScore);
+        if (r0 > bestAgR0 || (r0 === bestAgR0 && r1 > bestAgR1)) {
+          bestAgR0 = r0;
+          bestAgR1 = r1;
+          bestAg = ag;
+        }
+      }
+      if (bestAg) matchedChannels.push(bestAg);
+
+      let preWired = 0;
+      if (matchedProviders.length || matchedBench.length || matchedSubs.length) preWired += 35;
+      preWired += 30;
+      if (matchedSubs.length || matchedBench.length) preWired += 20;
+      if (matchedChannels.length) preWired += 15;
+      const preWiredPct = pyRound(Math.min(100, preWired), 1);
+
+      const trustVals = [
+        ...matchedProviders.map((p) => Number(p.trustScore)),
+        ...matchedBench.map((b) => Number(b.trustScore)),
+        ...matchedSubs.map((s) => Number(s.trustScore)),
+        ...matchedChannels.map((ch) => Number(ch.trustScore)),
+        Number(dem.trustScore)
+      ];
+      const trustScore = pyRound(trustVals.reduce((a, b) => a + b, 0) / Math.max(1, trustVals.length), 1);
+
+      let estCapex = 0;
+      for (const b of matchedBench) {
+        if (b.isOwned) continue;
+        if (CAPEX_RESOURCE_CATEGORIES.has(b.category)) {
+          const depC = Number(b.dependentCount || 0);
+          estCapex += depC > 0 ? Number(b.unitCost) / Math.max(1, depC + 1) : Number(b.unitCost);
+        }
+      }
+      estCapex = pyRound(estCapex, 2);
+
+      const missingHops = [];
+      if (!(matchedProviders.length || matchedBench.length || matchedSubs.length)) {
+        missingHops.push({ code: "NO_SUPPLY_NODE", message: "No supply capability, bench asset, or sub-idea matched." });
+      }
+      if (!(matchedSubs.length || matchedBench.length)) {
+        missingHops.push({ code: "NO_CORE_BUILD", message: "No reusable bench tooling or internal sub-idea covers prototype/build." });
+      }
+      if (!matchedChannels.length) {
+        missingHops.push({ code: "NO_FINANCE_CHANNEL", message: "No Financial Provider, Partner, or Distributor channel aligned." });
+      }
+
+      const outProviders = matchedProviders.map((p) => ({
+        unitType: "entity",
+        unitId: p.unitId,
+        name: p.name,
+        role: p.role,
+        capabilityId: p.capabilityId,
+        capabilityName: p.capabilityName,
+        stage: p.stage,
+        unitCost: pyRound(Number(p.unitCost), 2),
+        trustScore: pyRound(Number(p.trustScore), 1)
+      }));
+      const outBuyers = [{
+        unitType: "entity",
+        unitId: dem.unitId,
+        name: dem.name,
+        role: dem.role,
+        needId: dem.needId,
+        needName: dem.needName,
+        stage: "distribution",
+        budgetSignal: pyRound(Number(dem.budgetSignal), 2)
+      }];
+      const outSubs = matchedSubs.map((s) => ({
+        unitType: "idea",
+        unitId: s.unitId,
+        name: s.name,
+        outputCapability: s.outputCapability,
+        outputDomain: s.outputDomain,
+        outputUnitCost: pyRound(Number(s.outputUnitCost), 2),
+        stage: "build"
+      }));
+      const outBench = matchedBench.map((b) => ({
+        unitType: "resource",
+        unitId: b.unitId,
+        name: b.name,
+        category: b.category,
+        resourceDomain: b.resourceDomain,
+        unitCost: pyRound(Number(b.unitCost), 2),
+        provenanceTag: b.provenanceTag,
+        stage: b.stage
+      }));
+      const outChannels = matchedChannels.map((ch) => ({
+        unitType: "entity",
+        unitId: ch.unitId,
+        name: ch.name,
+        role: ch.role,
+        stage: ch.stage,
+        trustScore: pyRound(Number(ch.trustScore), 1)
+      }));
+
+      const nodeKeys = [];
+      const seenNk = new Set();
+      for (const grpList of [outProviders, outBench, outSubs, outChannels, outBuyers]) {
+        for (const item of grpList) {
+          const nk = `${item.unitType}:${item.unitId}`;
+          if (!seenNk.has(nk)) {
+            seenNk.add(nk);
+            nodeKeys.push(nk);
+          }
+        }
+      }
+
+      const proposedFlows = [];
+      for (const p of matchedProviders) {
+        const ft = p.stage === "finance"
+          ? "capital"
+          : (p.domain === "digital" ? "data" : ((p.roleGroup === "supply_chain" || p.roleGroup === "enabling") ? "agency" : "material"));
+        proposedFlows.push({
+          fromNodeType: "entity",
+          fromNodeId: p.unitId,
+          toNodeType: "idea",
+          toNodeId: "__self__",
+          flowType: ft,
+          stage: p.stage,
+          label: p.capabilityName.slice(0, 80),
+          unitValueUsd: pyRound(Number(p.unitCost), 2),
+          latencyDays: (p.leadTimeDays !== null && p.leadTimeDays !== undefined) ? pyRound(Number(p.leadTimeDays), 1) : 7
+        });
+      }
+      for (const b of matchedBench) {
+        const ft = b.stage === "finance" ? "capital" : (b.resourceDomain === "digital" ? "data" : "material");
+        proposedFlows.push({
+          fromNodeType: "resource",
+          fromNodeId: b.unitId,
+          toNodeType: "idea",
+          toNodeId: "__self__",
+          flowType: ft,
+          stage: b.stage,
+          label: b.name.slice(0, 80),
+          unitValueUsd: CAPEX_RESOURCE_CATEGORIES.has(b.category) ? 0 : pyRound(Number(b.unitCost), 2),
+          latencyDays: 0
+        });
+      }
+      for (const s of matchedSubs) {
+        proposedFlows.push({
+          fromNodeType: "idea",
+          fromNodeId: s.unitId,
+          toNodeType: "idea",
+          toNodeId: "__self__",
+          flowType: s.outputDomain === "digital" ? "data" : "material",
+          stage: "build",
+          label: s.outputCapability.slice(0, 80),
+          unitValueUsd: pyRound(Number(s.outputUnitCost), 2),
+          latencyDays: 3
+        });
+      }
+      for (const ch of matchedChannels) {
+        proposedFlows.push({
+          fromNodeType: "entity",
+          fromNodeId: ch.unitId,
+          toNodeType: "idea",
+          toNodeId: "__self__",
+          flowType: ch.stage === "finance" ? "capital" : "agency",
+          stage: ch.stage,
+          label: `${ch.role} channel`,
+          unitValueUsd: 0,
+          latencyDays: 2
+        });
+      }
+      proposedFlows.push({
+        fromNodeType: "entity",
+        fromNodeId: dem.unitId,
+        toNodeType: "idea",
+        toNodeId: "__self__",
+        flowType: "revenue",
+        stage: "distribution",
+        label: dem.needName.slice(0, 80),
+        unitValueUsd: pyRound(Number(dem.budgetSignal), 2),
+        latencyDays: 1
+      });
+
+      const varCost =
+        matchedProviders.reduce((acc, p) => acc + Number(p.unitCost), 0) +
+        matchedBench.filter((b) => !CAPEX_RESOURCE_CATEGORIES.has(b.category)).reduce((acc, b) => acc + Number(b.unitCost), 0) +
+        matchedSubs.reduce((acc, s) => acc + Number(s.outputUnitCost), 0);
+      const estPrice = Number(dem.budgetSignal) > 0 ? Number(dem.budgetSignal) : Math.max(varCost * 2, 100);
+      const estGm = estPrice > 0 ? pyRound(((estPrice - varCost) / estPrice) * 100, 1) : 0;
+      const estMonthlyRev = pyRound(estPrice * 5, 2);
+
+      const supLabel = sup.capabilityName || sup.outputCapability || sup.name || sup.unitId;
+      const demLabel = dem.needName || dem.name || dem.unitId;
+      const proposedTitle = `${supLabel} for ${demLabel}`.slice(0, 120);
+      const bpId = "bp-" + _sha1Hex(`${supKey}->${buyKey}`).slice(0, 12);
+
+      const tokPreview = sc.matchedTokens.length ? sc.matchedTokens.slice(0, 5).join(", ") : "domain/category fit";
+      const hopCodes = missingHops.length ? missingHops.map((h) => h.code).join(", ") : "none";
+      const rationale =
+        `Matched [${tokPreview}] linking ${supLabel} (${supKey}) to ${dem.name} need '${demLabel}' ` +
+        `(${sc.compatibilityScore}% fit, ${preWiredPct}% pre-wired; missing hops: ${hopCodes}).`;
+
+      blueprints.push({
+        blueprintId: bpId,
+        proposedTitle,
+        preWiredPct,
+        trustScore,
+        estimatedCapexUsd: estCapex,
+        matchedProviderUnits: outProviders,
+        matchedBuyerUnits: outBuyers,
+        matchedSubIdeas: outSubs,
+        matchedBenchAssets: outBench,
+        matchedChannelUnits: outChannels,
+        missingHops,
+        rationale,
+        compatibilityScore: sc.compatibilityScore,
+        scoreBreakdown: sc,
+        nodeKeys,
+        proposedFlows,
+        projectedEconomics: {
+          estimatedUnitPrice: pyRound(estPrice, 2),
+          estimatedUnitCost: pyRound(varCost, 2),
+          estimatedGrossMarginPct: estGm,
+          estimatedMonthlyRevenueUsd: estMonthlyRev
+        }
+      });
+    }
+
+    blueprints.sort((a, b) => {
+      if (b.preWiredPct !== a.preWiredPct) return b.preWiredPct - a.preWiredPct;
+      if (b.compatibilityScore !== a.compatibilityScore) return b.compatibilityScore - a.compatibilityScore;
+      if (b.trustScore !== a.trustScore) return b.trustScore - a.trustScore;
+      return _cmpStr(String(a.blueprintId), String(b.blueprintId));
+    });
+    return blueprints.slice(0, limit);
+  }
+
+  function _normCadenceStr(val) {
+    const s = String(val || "one_time").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    return VALID_BILLING_CADENCES.includes(s) ? s : "one_time";
+  }
+
+  function _clampTermsDays(val, defVal = 0) {
+    if (!isFiniteNum(val)) return defVal;
+    return Math.max(0, Math.min(365, pyRound(Number(val))));
+  }
+
+  function _clampDepositPct(val, defVal = 0) {
+    if (!isFiniteNum(val)) return defVal;
+    return Math.max(0, Math.min(100, Number(val)));
+  }
+
+  function simulateCashConversionCycle(ideaObj, circuitContext = null, overrides = null, meta = null, _isBaselineCall = false) {
+    const ctx = circuitContext && typeof circuitContext === "object" ? circuitContext : {};
+    const ovr = overrides && typeof overrides === "object" ? overrides : {};
+    const m = meta || ctx.meta || loadedMeta || null;
+
+    const rawCands = Array.isArray(ctx.candidates) ? ctx.candidates : (Array.isArray(ctx.opportunities) ? ctx.opportunities : (Array.isArray(ctx.ideas) ? ctx.ideas : []));
+    const candById = new Map(rawCands.filter((c) => c && c.id).map((c) => [String(c.id), c]));
+    let idea;
+    if (typeof ideaObj === "string") {
+      idea = candById.get(ideaObj) || { id: ideaObj, econ: {} };
+    } else if (ideaObj && typeof ideaObj === "object") {
+      idea = ideaObj;
+    } else {
+      idea = { id: "", econ: {} };
+    }
+
+    const iid = String(idea.id || "").trim();
+    const econ = (idea.econ && typeof idea.econ === "object") ? idea.econ : {};
+    const sg = (ctx.selfGraph && typeof ctx.selfGraph === "object")
+      ? ctx.selfGraph
+      : ((ctx.self_graph && typeof ctx.self_graph === "object") ? ctx.self_graph : getDefaultSelfGraph());
+
+    const ev = (ctx.circuitEvaluation && typeof ctx.circuitEvaluation === "object")
+      ? ctx.circuitEvaluation
+      : evaluateIdeaCircuit(idea, ctx);
+
+    const unitPrice = Math.max(0, Number(econ.sellPrice || 0));
+    const unitCost = Math.max(0, Number(ev.circuitVariableCost || 0));
+    const capex = Math.max(0, Number(ev.circuitCapex !== undefined ? ev.circuitCapex : (econ.capex || 0)));
+
+    const rawUnitsOvr = ovr.monthlyUnitsOverride;
+    const unitsPerMonth = isFiniteNum(rawUnitsOvr)
+      ? Math.max(0, Number(rawUnitsOvr))
+      : Math.max(0, Number(econ.targetMonthlyUnits || 0));
+
+    const rawCapCeil = sg.capitalCeiling !== undefined && sg.capitalCeiling !== null
+      ? sg.capitalCeiling
+      : (sg.capital_ceiling !== undefined && sg.capital_ceiling !== null ? sg.capital_ceiling : idea.capitalCeiling);
+    const capitalCeiling = Math.max(0, Number(rawCapCeil || 0));
+
+    const monthlyRevenue = pyRound(unitPrice * unitsPerMonth, 2);
+    const monthlyVarCost = pyRound(unitCost * unitsPerMonth, 2);
+
+    const rawEnts = Array.isArray(ctx.entities) ? ctx.entities : [];
+    const entitiesById = new Map(rawEnts.filter((e) => e && e.id).map((e) => [String(e.id), e]));
+    const rawRess = Array.isArray(ctx.resources) ? ctx.resources : [];
+    const resourcesById = new Map(rawRess.filter((r) => r && r.id).map((r) => [String(r.id), r]));
+    const rawEqs = Array.isArray(ctx.equivalenceClasses) ? ctx.equivalenceClasses : (Array.isArray(ctx.equivalence_classes) ? ctx.equivalence_classes : []);
+    const eqMembersById = new Map();
+    for (const ec of rawEqs) {
+      if (ec && typeof ec === "object" && ec.id) eqMembersById.set(String(ec.id), _normalizeEqMembers(ec));
+    }
+
+    const rawFlows = Array.isArray(ctx.circuitFlows) ? ctx.circuitFlows : (Array.isArray(ctx.circuit_flows) ? ctx.circuit_flows : []);
+    const rawSas = Array.isArray(ctx.stageAssignments) ? ctx.stageAssignments : (Array.isArray(ctx.stage_assignments) ? ctx.stage_assignments : []);
+
+    const ideaFlows = rawFlows.filter((cf) => cf && typeof cf === "object" && (!iid || String(cf.ideaId || cf.idea_id || "").trim() === iid));
+    const ideaSas = rawSas.filter((sa) => {
+      if (!sa || typeof sa !== "object") return false;
+      if (iid && String(sa.ideaId || sa.idea_id || "").trim() !== iid) return false;
+      const st = String(sa.status || "planned").trim().toLowerCase();
+      return st !== "salvaged" && st !== "replaced";
+    });
+
+    const isDemandEntity = (eid, roleHint = "") => {
+      const ent = entitiesById.get(eid);
+      if (ent) {
+        const r = String(ent.role || "").trim();
+        return DEMAND_ENTITY_ROLES.has(r) || classifyEntityRoleGroup(r) === "demand";
+      }
+      return ["buyer", "customer", "client", "integrator"].includes(String(roleHint || "").trim().toLowerCase());
+    };
+
+    const outboundItems = [];
+    for (const cf of ideaFlows) {
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      const st = normalizeIdeaStage(cf.stage, "build");
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      const isOut = (
+        ft === "revenue" ||
+        ((st === "distribution" || st === "pilot") && !["material", "agency", "data", "capital"].includes(ft)) ||
+        ((st === "distribution" || st === "pilot") && ((tnt === "entity" && isDemandEntity(tni)) || (fnt === "entity" && isDemandEntity(fni))))
+      );
+      if (!isOut) continue;
+      const w = Math.max(1, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
+      const pt = _clampTermsDays(cf.paymentTermsDays !== undefined ? cf.paymentTermsDays : cf.payment_terms_days);
+      const dep = _clampDepositPct(cf.upfrontDepositPct !== undefined ? cf.upfrontDepositPct : cf.upfront_deposit_pct);
+      const cad = _normCadenceStr(cf.billingCadence !== undefined ? cf.billingCadence : cf.billing_cadence);
+      outboundItems.push({ weight: w, terms: pt, deposit: dep, cadence: cad });
+    }
+
+    for (const sa of ideaSas) {
+      const st = normalizeIdeaStage(sa.stage, "build");
+      if (!OUTBOUND_CCC_STAGES.has(st)) continue;
+      const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype !== "entity" || !isDemandEntity(aid, sa.roleInStage || sa.role_in_stage || "")) continue;
+      const w = Math.max(1, Number((sa.costEstimate !== undefined && sa.costEstimate !== null ? sa.costEstimate : sa.cost_estimate) || 0));
+      const pt = _clampTermsDays(sa.paymentTermsDays !== undefined ? sa.paymentTermsDays : sa.payment_terms_days);
+      const dep = _clampDepositPct(sa.upfrontDepositPct !== undefined ? sa.upfrontDepositPct : sa.upfront_deposit_pct);
+      const cad = _normCadenceStr(sa.billingCadence !== undefined ? sa.billingCadence : sa.billing_cadence);
+      outboundItems.push({ weight: w, terms: pt, deposit: dep, cadence: cad });
+    }
+
+    let buyerTermsDays = 0;
+    let buyerDepositPct = 0;
+    let billingCadence = "one_time";
+    if (outboundItems.length) {
+      const wSum = outboundItems.reduce((acc, it) => acc + it.weight, 0);
+      buyerTermsDays = pyRound(outboundItems.reduce((acc, it) => acc + it.terms * it.weight, 0) / wSum);
+      buyerDepositPct = pyRound(outboundItems.reduce((acc, it) => acc + it.deposit * it.weight, 0) / wSum, 4);
+      const cadWeights = { one_time: 0, monthly: 0, annual: 0 };
+      for (const it of outboundItems) cadWeights[it.cadence] += it.weight;
+      billingCadence = VALID_BILLING_CADENCES.reduce((best, cand) => {
+        if (cadWeights[cand] > cadWeights[best]) return cand;
+        if (cadWeights[cand] === cadWeights[best] && CADENCE_TIE_RANK[cand] > CADENCE_TIE_RANK[best]) return cand;
+        return best;
+      }, VALID_BILLING_CADENCES[0]);
+    }
+
+    if (isFiniteNum(ovr.buyerPaymentTermsDays)) buyerTermsDays = _clampTermsDays(ovr.buyerPaymentTermsDays);
+    if (isFiniteNum(ovr.buyerDepositPct)) buyerDepositPct = _clampDepositPct(ovr.buyerDepositPct);
+    if (ovr.billingCadenceOverride !== undefined && ovr.billingCadenceOverride !== null && String(ovr.billingCadenceOverride).trim() !== "") {
+      billingCadence = _normCadenceStr(ovr.billingCadenceOverride);
+    }
+
+    const daysSalesOutstanding = pyRound(buyerTermsDays * (1.0 - buyerDepositPct / 100.0), 2);
+
+    const inboundItems = [];
+    for (const cf of ideaFlows) {
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      if (!SUPPLY_FLOW_TYPES.has(ft)) continue;
+      const w = Math.max(1, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
+      const pt = _clampTermsDays(cf.paymentTermsDays !== undefined ? cf.paymentTermsDays : cf.payment_terms_days);
+      const dep = _clampDepositPct(cf.upfrontDepositPct !== undefined ? cf.upfrontDepositPct : cf.upfront_deposit_pct);
+      inboundItems.push({ weight: w, terms: pt, deposit: dep });
+    }
+
+    for (const sa of ideaSas) {
+      const st = normalizeIdeaStage(sa.stage, "build");
+      if (!INBOUND_CCC_STAGES.has(st)) continue;
+      const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype === "entity" && isDemandEntity(aid, sa.roleInStage || sa.role_in_stage || "")) continue;
+      const w = Math.max(1, Number((sa.costEstimate !== undefined && sa.costEstimate !== null ? sa.costEstimate : sa.cost_estimate) || 0));
+      const pt = _clampTermsDays(sa.paymentTermsDays !== undefined ? sa.paymentTermsDays : sa.payment_terms_days);
+      const dep = _clampDepositPct(sa.upfrontDepositPct !== undefined ? sa.upfrontDepositPct : sa.upfront_deposit_pct);
+      inboundItems.push({ weight: w, terms: pt, deposit: dep });
+    }
+
+    let supplierTermsDays = 0;
+    let supplierDepositPct = 0;
+    if (inboundItems.length) {
+      const wSumIn = inboundItems.reduce((acc, it) => acc + it.weight, 0);
+      supplierTermsDays = pyRound(inboundItems.reduce((acc, it) => acc + it.terms * it.weight, 0) / wSumIn);
+      supplierDepositPct = pyRound(inboundItems.reduce((acc, it) => acc + it.deposit * it.weight, 0) / wSumIn, 4);
+    }
+
+    const hasSupplierTermsOvr = isFiniteNum(ovr.supplierTermsDays);
+    if (hasSupplierTermsOvr) {
+      supplierTermsDays = _clampTermsDays(ovr.supplierTermsDays);
+      supplierDepositPct = 0.0;
+    }
+
+    const daysPayableOutstanding = pyRound(supplierTermsDays * (1.0 - supplierDepositPct / 100.0), 2);
+
+    const stageLats = new Map();
+    const addStageLat = (st, lat) => {
+      if (!stageLats.has(st)) stageLats.set(st, []);
+      stageLats.get(st).push(lat);
+    };
+    for (const cf of ideaFlows) {
+      const st = normalizeIdeaStage(cf.stage, "build");
+      if (!DIO_CCC_STAGES.includes(st)) continue;
+      const rawLat = cf.latencyDays !== undefined && cf.latencyDays !== null ? cf.latencyDays : cf.latency_days;
+      addStageLat(st, Math.max(0, Number(rawLat || 0)));
+    }
+    for (const sa of ideaSas) {
+      const st = normalizeIdeaStage(sa.stage, "build");
+      if (!DIO_CCC_STAGES.includes(st)) continue;
+      const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype === "entity") {
+        const ent = entitiesById.get(aid);
+        if (ent) {
+          const rawLt = ent.leadTimeDays !== undefined && ent.leadTimeDays !== null ? ent.leadTimeDays : ent.lead_time_days;
+          addStageLat(st, Math.max(0, Number(rawLt || 0)));
+        }
+      } else if (atype === "equivalence_class") {
+        const memLats = [];
+        for (const mem of eqMembersById.get(aid) || []) {
+          if (mem.memberType === "entity") {
+            const me = entitiesById.get(mem.memberId);
+            if (me) {
+              const rawLt = me.leadTimeDays !== undefined && me.leadTimeDays !== null ? me.leadTimeDays : me.lead_time_days;
+              memLats.push(Math.max(0, Number(rawLt || 0)));
+            }
+          }
+        }
+        if (memLats.length) addStageLat(st, Math.max(...memLats));
+      }
+    }
+    let dioTotal = 0;
+    for (const st of DIO_CCC_STAGES) {
+      const lats = stageLats.get(st);
+      if (lats && lats.length) dioTotal += Math.max(...lats);
+    }
+    const daysInventoryAndBuild = pyRound(dioTotal, 2);
+    const cashConversionCycleDays = pyRound(daysInventoryAndBuild + daysSalesOutstanding - daysPayableOutstanding, 2);
+
+    let finCreditSum = 0;
+    const finAprVals = [];
+    const seenFinNodes = new Set();
+    const inspectFinNode = (ntype, nid) => {
+      const nk = `${ntype}:${nid}`;
+      if (!nid || seenFinNodes.has(nk)) return;
+      seenFinNodes.add(nk);
+      if (ntype === "resource") {
+        const res = resourcesById.get(nid);
+        if (!res) return;
+        const cat = canonicalizeResourceCategory(res.category, "component");
+        const rdom = inferResourceDomain(cat, res.resourceDomain || res.resource_domain || "");
+        if (cat === "capital_facility" || rdom === "financial") {
+          const rmeta = (res.metadata && typeof res.metadata === "object") ? res.metadata : {};
+          finCreditSum += _firstFiniteFloat(rmeta, ["creditLimitUsd", "credit_limit_usd"], true, 0);
+          const apr = _firstFiniteFloat(rmeta, ["aprPct", "apr_pct"], false, -1);
+          if (apr >= 0) finAprVals.push(apr);
+        }
+      } else if (ntype === "entity") {
+        const ent = entitiesById.get(nid);
+        if (!ent) return;
+        const rg = classifyEntityRoleGroup(ent.role);
+        if (rg === "finance" || String(ent.role || "") === "Financial Provider") {
+          const emeta = (ent.metadata && typeof ent.metadata === "object") ? ent.metadata : {};
+          finCreditSum += _firstFiniteFloat(emeta, ["creditLimitUsd", "credit_limit_usd"], true, 0);
+          const apr = _firstFiniteFloat(emeta, ["aprPct", "apr_pct"], false, -1);
+          if (apr >= 0) finAprVals.push(apr);
+        }
+      }
+    };
+
+    for (const sa of ideaSas) {
+      inspectFinNode(String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase(), String(sa.assigneeId || sa.assignee_id || "").trim());
+    }
+    for (const cf of ideaFlows) {
+      inspectFinNode(String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase(), String(cf.fromNodeId || cf.from_node_id || "").trim());
+      inspectFinNode(String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase(), String(cf.toNodeId || cf.to_node_id || "").trim());
+    }
+    for (const lk of Array.isArray(idea.linkedEntities) ? idea.linkedEntities : []) {
+      if (lk && typeof lk === "object" && lk.entityId) inspectFinNode("entity", String(lk.entityId).trim());
+    }
+
+    const creditLineUsd = isFiniteNum(ovr.creditLineUsd)
+      ? Math.max(0, Number(ovr.creditLineUsd))
+      : pyRound(finCreditSum, 2);
+    const creditAprPct = isFiniteNum(ovr.creditAprPct)
+      ? Math.max(0, Number(ovr.creditAprPct))
+      : (finAprVals.length ? pyRound(finAprVals.reduce((a, b) => a + b, 0) / finAprVals.length, 4) : 0.0);
+
+    const inflow = new Array(91).fill(0);
+    const outflow = new Array(91).fill(0);
+
+    if (capex > 0) {
+      const capItems = [];
+      for (const cf of ideaFlows) {
+        if (String(cf.flowType || cf.flow_type || "").trim().toLowerCase() === "capital") {
+          const w = Math.max(1, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
+          const pt = _clampTermsDays(cf.paymentTermsDays !== undefined ? cf.paymentTermsDays : cf.payment_terms_days);
+          const dep = _clampDepositPct(cf.upfrontDepositPct !== undefined ? cf.upfrontDepositPct : cf.upfront_deposit_pct);
+          capItems.push({ weight: w, terms: pt, deposit: dep });
+        }
+      }
+      for (const sa of ideaSas) {
+        const st = normalizeIdeaStage(sa.stage, "build");
+        if (st === "prototype" || st === "finance") {
+          const pt = _clampTermsDays(sa.paymentTermsDays !== undefined ? sa.paymentTermsDays : sa.payment_terms_days);
+          const dep = _clampDepositPct(sa.upfrontDepositPct !== undefined ? sa.upfrontDepositPct : sa.upfront_deposit_pct);
+          if (pt > 0 || dep > 0) {
+            const w = Math.max(1, Number((sa.costEstimate !== undefined && sa.costEstimate !== null ? sa.costEstimate : sa.cost_estimate) || 0));
+            capItems.push({ weight: w, terms: pt, deposit: dep });
+          }
+        }
+      }
+      if (capItems.length) {
+        const wcSum = capItems.reduce((acc, it) => acc + it.weight, 0);
+        const cTerms = pyRound(capItems.reduce((acc, it) => acc + it.terms * it.weight, 0) / wcSum);
+        const cDep = pyRound(capItems.reduce((acc, it) => acc + it.deposit * it.weight, 0) / wcSum, 4);
+        const capDepAmt = pyRound(capex * (cDep / 100), 2);
+        const capBalAmt = pyRound(capex - capDepAmt, 2);
+        outflow[0] += capDepAmt;
+        if (cTerms >= 0 && cTerms <= 90) outflow[cTerms] += capBalAmt;
+      } else {
+        outflow[0] += pyRound(capex, 2);
+      }
+    }
+
+    if (monthlyVarCost > 0) {
+      const distinctInTerms = new Set(inboundItems.map((it) => it.terms));
+      if (inboundItems.length >= 2 && distinctInTerms.size >= 2 && !hasSupplierTermsOvr) {
+        const totalInW = inboundItems.reduce((acc, it) => acc + it.weight, 0);
+        for (const cDay of [0, 30, 60]) {
+          let allocated = 0;
+          for (let idxIn = 0; idxIn < inboundItems.length; idxIn++) {
+            const it = inboundItems[idxIn];
+            let share;
+            if (idxIn === inboundItems.length - 1) {
+              share = pyRound(monthlyVarCost - allocated, 2);
+            } else {
+              share = pyRound(monthlyVarCost * (it.weight / totalInW), 2);
+              allocated = pyRound(allocated + share, 2);
+            }
+            const sDep = pyRound(share * (it.deposit / 100), 2);
+            const sBal = pyRound(share - sDep, 2);
+            outflow[cDay] += sDep;
+            const sDay = cDay + pyRound(it.terms);
+            if (sDay >= 0 && sDay <= 90) outflow[sDay] += sBal;
+          }
+        }
+      } else {
+        for (const cDay of [0, 30, 60]) {
+          const supDep = pyRound(monthlyVarCost * (supplierDepositPct / 100), 2);
+          const supBal = pyRound(monthlyVarCost - supDep, 2);
+          outflow[cDay] += supDep;
+          const sDay = cDay + pyRound(supplierTermsDays);
+          if (sDay >= 0 && sDay <= 90) outflow[sDay] += supBal;
+        }
+      }
+    }
+
+    if (monthlyRevenue > 0) {
+      if (billingCadence === "annual") {
+        const annualRev = pyRound(monthlyRevenue * 12, 2);
+        const custDep = pyRound(annualRev * (buyerDepositPct / 100), 2);
+        const custBal = pyRound(annualRev - custDep, 2);
+        inflow[0] += custDep;
+        const recvDay = pyRound(daysInventoryAndBuild) + pyRound(buyerTermsDays);
+        if (recvDay >= 0 && recvDay <= 90) inflow[recvDay] += custBal;
+      } else {
+        for (const cDay of [0, 30, 60]) {
+          const custDep = pyRound(monthlyRevenue * (buyerDepositPct / 100), 2);
+          const custBal = pyRound(monthlyRevenue - custDep, 2);
+          inflow[cDay] += custDep;
+          const recvDay = cDay + pyRound(daysInventoryAndBuild) + pyRound(buyerTermsDays);
+          if (recvDay >= 0 && recvDay <= 90) inflow[recvDay] += custBal;
+        }
+      }
+    }
+
+    let rawCumulative = 0;
+    let totalInterest = 0;
+    let peakDraw = 0;
+    let peakDrawDay = 0;
+    let firstRevenueReceiptDay = null;
+    const dailyCashCurve = [];
+
+    for (let d = 0; d <= 90; d++) {
+      const dayIn = pyRound(inflow[d], 2);
+      const dayOut = pyRound(outflow[d], 2);
+      if (dayIn > 0 && firstRevenueReceiptDay === null) firstRevenueReceiptDay = d;
+      rawCumulative = pyRound(rawCumulative + dayIn - dayOut, 2);
+      const creditDrawn = creditLineUsd > 0
+        ? pyRound(Math.min(creditLineUsd, Math.max(0, -(rawCumulative - totalInterest))), 2)
+        : 0;
+      const dailyInterest = (creditDrawn > 0 && creditAprPct > 0)
+        ? pyRound(creditDrawn * (creditAprPct / 100 / 365), 4)
+        : 0;
+      totalInterest = pyRound(totalInterest + dailyInterest, 4);
+      const cumCash = pyRound(rawCumulative - totalInterest, 2);
+      const drawNow = Math.max(0, pyRound(-cumCash, 2));
+      if (drawNow > peakDraw) {
+        peakDraw = drawNow;
+        peakDrawDay = d;
+      }
+      dailyCashCurve.push({
+        day: d,
+        inflowUsd: dayIn,
+        outflowUsd: dayOut,
+        netDailyUsd: pyRound(dayIn - dayOut, 2),
+        cumulativeCashUsd: cumCash,
+        creditDrawnUsd: creditDrawn,
+        creditInterestUsd: pyRound(totalInterest, 2)
+      });
+    }
+
+    const endingCashDay90Usd = Number(dailyCashCurve[90].cumulativeCashUsd);
+    const isNegativeWorkingCapital = Boolean(monthlyRevenue > 0 && cashConversionCycleDays < 0);
+    const passesCapitalCeiling = Boolean(peakDraw <= pyRound(capitalCeiling + creditLineUsd, 2));
+    const cashStalled = Boolean(
+      (monthlyRevenue > 0 && firstRevenueReceiptDay === null) ||
+      (!passesCapitalCeiling) ||
+      (endingCashDay90Usd < 0 && daysSalesOutstanding >= 90)
+    );
+    const totalCreditInterestUsd = pyRound(totalInterest, 2);
+
+    const hasAnyOverride = [
+      "buyerDepositPct",
+      "buyerPaymentTermsDays",
+      "supplierTermsDays",
+      "creditLineUsd",
+      "creditAprPct",
+      "billingCadenceOverride",
+      "monthlyUnitsOverride"
+    ].some((k) => ovr[k] !== undefined && ovr[k] !== null && String(ovr[k]).trim() !== "");
+
+    let bufferDelta;
+    if (hasAnyOverride && !_isBaselineCall) {
+      const baseSim = simulateCashConversionCycle(idea, ctx, null, m, true);
+      bufferDelta = {
+        baselinePeakDrawUsd: baseSim.peakWorkingCapitalDrawUsd,
+        simulatedPeakDrawUsd: peakDraw,
+        peakDrawSavedUsd: pyRound(baseSim.peakWorkingCapitalDrawUsd - peakDraw, 2),
+        baselineEndingCashUsd: baseSim.endingCashDay90Usd,
+        simulatedEndingCashUsd: endingCashDay90Usd,
+        endingCashGainUsd: pyRound(endingCashDay90Usd - baseSim.endingCashDay90Usd, 2),
+        capitalBufferMarginUsd: pyRound((capitalCeiling + creditLineUsd) - peakDraw, 2)
+      };
+    } else {
+      bufferDelta = {
+        baselinePeakDrawUsd: peakDraw,
+        simulatedPeakDrawUsd: peakDraw,
+        peakDrawSavedUsd: 0.0,
+        baselineEndingCashUsd: endingCashDay90Usd,
+        simulatedEndingCashUsd: endingCashDay90Usd,
+        endingCashGainUsd: 0.0,
+        capitalBufferMarginUsd: pyRound((capitalCeiling + creditLineUsd) - peakDraw, 2)
+      };
+    }
+
+    return {
+      ideaId: iid,
+      daysInventoryAndBuild,
+      daysPayableOutstanding,
+      daysSalesOutstanding,
+      cashConversionCycleDays,
+      peakWorkingCapitalDrawUsd: peakDraw,
+      peakDrawDay,
+      endingCashDay90Usd,
+      isNegativeWorkingCapital,
+      passesCapitalCeiling,
+      cashStalled,
+      totalCreditInterestUsd,
+      dailyCashCurve,
+      bufferDelta,
+      effectiveTerms: {
+        buyerDepositPct: pyRound(buyerDepositPct, 2),
+        buyerPaymentTermsDays: buyerTermsDays,
+        supplierDepositPct: pyRound(supplierDepositPct, 2),
+        supplierTermsDays,
+        billingCadence,
+        creditLineUsd: pyRound(creditLineUsd, 2),
+        creditAprPct: pyRound(creditAprPct, 2),
+        unitsPerMonth: pyRound(unitsPerMonth, 2),
+        unitPrice: pyRound(unitPrice, 2),
+        unitCost: pyRound(unitCost, 2),
+        capex: pyRound(capex, 2),
+        capitalCeiling: pyRound(capitalCeiling, 2)
+      }
+    };
+  }
+
   return {
     KNOCKOUTS,
     RUBRIC,
@@ -4552,6 +5995,10 @@
     evaluateIdeaCircuit,
     evaluateAllCircuits,
     simulateCircuitSwap,
+    tokenizeCircuitText,
+    scoreReverseCircuitMatch,
+    synthesizeReverseCircuitsPure,
+    simulateCashConversionCycle,
     canonicalizeResourceCategory,
     inferResourceDomain,
     classifyEntityRoleGroup,

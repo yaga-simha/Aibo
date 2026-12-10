@@ -257,6 +257,17 @@
   --kg-node-border: light-dark(rgba(15, 23, 42, 0.28), rgba(255, 255, 255, 0.26));
   --kg-label-bg: light-dark(rgba(255, 255, 255, 0.90), rgba(15, 19, 28, 0.90));
 
+  /* Phase 3: Reverse Synthesis, Cash-Conversion Cycle, Leverage & Salvage Semantic Tokens */
+  --tone-salvage-bg: light-dark(rgba(6, 95, 70, 0.10), rgba(52, 211, 153, 0.12));
+  --tone-salvage-border: light-dark(rgba(6, 95, 70, 0.34), rgba(52, 211, 153, 0.36));
+  --tone-salvage-fg: light-dark(#065F46, #34D399);
+  --tone-cash-surplus-fg: light-dark(#065F46, #34D399);
+  --tone-cash-stalled-fg: light-dark(#B91C1C, #FB7185);
+  --tone-cash-stalled-bg: light-dark(rgba(185, 28, 28, 0.09), rgba(251, 113, 133, 0.12));
+  --tone-dual-sided-bg: light-dark(rgba(29, 78, 216, 0.09), rgba(96, 165, 250, 0.13));
+  --tone-dual-sided-fg: light-dark(#1D4ED8, #60A5FA);
+  --tone-synth-accent: light-dark(#5B21B6, #A78BFA);
+
   /* Geometry & Motion */
   --radius: 12px;
   --radius-sm: 8px;

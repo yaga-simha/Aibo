@@ -398,6 +398,10 @@ CREATE TABLE IF NOT EXISTS idea_stage_assignments (
     quantity_or_scope TEXT NOT NULL DEFAULT '',
     cost_estimate REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'planned',
+    payment_terms_days INTEGER DEFAULT 0,
+    upfront_deposit_pct REAL DEFAULT 0,
+    billing_cadence TEXT DEFAULT 'one_time',
+    pre_salvage_status TEXT DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -419,6 +423,9 @@ CREATE TABLE IF NOT EXISTS circuit_flows (
     label TEXT NOT NULL DEFAULT '',
     unit_value_usd REAL NOT NULL DEFAULT 0,
     latency_days REAL NOT NULL DEFAULT 0,
+    payment_terms_days INTEGER DEFAULT 0,
+    upfront_deposit_pct REAL DEFAULT 0,
+    billing_cadence TEXT DEFAULT 'one_time',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -569,6 +576,8 @@ DEFAULT_AUTOPILOT_CONFIG: dict[str, Any] = {
     "patternScanIntervalHours": 72,
     "autoChainRecommendedGaps": True,
     "autoEnqueue6dGaps": False,
+    "autoEnqueueCircuitDefects": True,
+    "circuitDefectLimit": 3,
     "syncOutboxMarkdown": True,
     "leaseTimeoutMinutes": 15,
 }
@@ -803,6 +812,9 @@ STAGE_ALIASES: dict[str, str] = {
 }
 VALID_FLOW_TYPES = ("agency", "material", "data", "capital", "revenue")
 VALID_CIRCUIT_NODE_TYPES = ("entity", "resource", "equivalence_class", "idea", "thought")
+VALID_BILLING_CADENCES = ("one_time", "monthly", "annual")
+VALID_STAGE_ASSIGNMENT_STATUSES = ("planned", "active", "verified", "backup", "replaced", "salvaged")
+VALID_TAG_TABLES = ("entities", "resources", "entity_capabilities", "ideas")
 VALID_LINK_NODE_TYPES = ("idea", "thought", "entity", "resource", "equivalence_class")
 VALID_LINK_RELATIONS = (
     "synergy",
@@ -853,6 +865,88 @@ def _norm_idea_stage(stage: Any, default: str = "build") -> str:
     if s in VALID_IDEA_STAGES:
         return s
     return default
+
+
+def _norm_payment_terms_days(val: Any) -> int:
+    if val is None or isinstance(val, bool) or str(val).strip() == "":
+        return 0
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(f):
+        return 0
+    return max(0, min(365, round(f)))
+
+
+def _norm_upfront_deposit_pct(val: Any) -> float:
+    if val is None or isinstance(val, bool) or str(val).strip() == "":
+        return 0.0
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(f):
+        return 0.0
+    return max(0.0, min(100.0, round(f, 4)))
+
+
+def _norm_billing_cadence(val: Any) -> str:
+    s = str(val or "one_time").strip().lower().replace("-", "_").replace(" ", "_")
+    return s if s in VALID_BILLING_CADENCES else "one_time"
+
+
+def _norm_pre_salvage_status(val: Any) -> str:
+    s = str(val or "").strip().lower()
+    return s if s in ("planned", "active", "verified", "backup", "replaced") else ""
+
+
+def _normalize_record_tags(tags: Any, *, preserve_case: bool = False) -> list[str]:
+    if not isinstance(tags, (list, tuple, set)):
+        return []
+    out: set[str] = set()
+    for item in tags:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        if preserve_case or s.lower().startswith("salvaged_from:"):
+            out.add(s)
+        else:
+            out.add(s.lower())
+    return sorted(out)
+
+
+def update_record_tags(
+    conn: sqlite3.Connection | None,
+    table: str,
+    record_id: str,
+    tags: Any,
+) -> list[str]:
+    clean_table = str(table or "").strip().lower()
+    if clean_table not in VALID_TAG_TABLES:
+        raise ValueError(f"Invalid tag table '{table}' (expected one of {VALID_TAG_TABLES}).")
+    clean_id = str(record_id or "").strip()
+    if not clean_id:
+        raise ValueError("record_id is required for update_record_tags.")
+    clean_tags = _normalize_record_tags(tags, preserve_case=(clean_table == "ideas"))
+    payload_json = json.dumps(clean_tags, ensure_ascii=False)
+    now = utc_now_iso()
+    if conn is not None:
+        conn.execute(
+            f"UPDATE {clean_table} SET tags_json = ?, updated_at = ? WHERE id = ?",
+            (payload_json, now, clean_id),
+        )
+        return clean_tags
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as own_conn:
+            own_conn.execute(
+                f"UPDATE {clean_table} SET tags_json = ?, updated_at = ? WHERE id = ?",
+                (payload_json, now, clean_id),
+            )
+            own_conn.commit()
+            export_snapshot(own_conn)
+    return clean_tags
 
 
 def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
@@ -943,6 +1037,27 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
         ):
             if col_name not in ir_cols:
                 conn.execute(f"ALTER TABLE idea_resources ADD COLUMN {col_def}")
+                added = True
+    sa_cols = {r["name"] for r in conn.execute("PRAGMA table_info(idea_stage_assignments)").fetchall()}
+    if sa_cols:
+        for col_def, col_name in (
+            ("payment_terms_days INTEGER DEFAULT 0", "payment_terms_days"),
+            ("upfront_deposit_pct REAL DEFAULT 0", "upfront_deposit_pct"),
+            ("billing_cadence TEXT DEFAULT 'one_time'", "billing_cadence"),
+            ("pre_salvage_status TEXT DEFAULT ''", "pre_salvage_status"),
+        ):
+            if col_name not in sa_cols:
+                conn.execute(f"ALTER TABLE idea_stage_assignments ADD COLUMN {col_def}")
+                added = True
+    cf_cols = {r["name"] for r in conn.execute("PRAGMA table_info(circuit_flows)").fetchall()}
+    if cf_cols:
+        for col_def, col_name in (
+            ("payment_terms_days INTEGER DEFAULT 0", "payment_terms_days"),
+            ("upfront_deposit_pct REAL DEFAULT 0", "upfront_deposit_pct"),
+            ("billing_cadence TEXT DEFAULT 'one_time'", "billing_cadence"),
+        ):
+            if col_name not in cf_cols:
+                conn.execute(f"ALTER TABLE circuit_flows ADD COLUMN {col_def}")
                 added = True
     # Idempotently backfill legacy idea_entities into idea_stage_assignments
     tables = _existing_tables(conn)
@@ -1102,7 +1217,23 @@ def _backfill_idea_classifications(conn: sqlite3.Connection, meta: dict[str, Any
             eval_info={"limitStatus": target_status, "limitReasons": target_reasons},
             meta=m,
         )
-        target_tags_json = json.dumps(target_tags, ensure_ascii=False)
+        try:
+            existing_tags = json.loads(r["tags_json"] or "[]")
+            if not isinstance(existing_tags, list):
+                existing_tags = []
+        except json.JSONDecodeError:
+            existing_tags = []
+        preserved_tags = {
+            str(t).strip()
+            for t in existing_tags
+            if str(t).strip()
+            and (
+                str(t).strip().lower().startswith("salvaged_from:")
+                or str(t).strip().lower() == "reverse_circuit"
+            )
+        }
+        merged_tags = sorted(set(target_tags) | preserved_tags)
+        target_tags_json = json.dumps(merged_tags, ensure_ascii=False)
 
         if (
             cur_kind != target_kind
@@ -1325,6 +1456,8 @@ def _upsert_entity_row(
     ent: dict,
     now: str | None = None,
     valid_roles: set[str] | None = None,
+    *,
+    replace_tags: bool = False,
 ) -> None:
     ts = now or utc_now_iso()
     roles = valid_roles or _valid_roles_and_relations()[0]
@@ -1336,12 +1469,12 @@ def _upsert_entity_row(
     if ent_kind not in ("organization", "person", "platform", "institution", "capital_source", "community"):
         ent_kind = "organization"
     raw_tags = ent.get("tags")
-    tags_list: list[Any] = raw_tags if isinstance(raw_tags, list) else []
-    tags_clean = sorted({str(t).strip().lower() for t in tags_list if str(t).strip()})
+    tags_clean = _normalize_record_tags(raw_tags)
+    do_replace_tags = bool(replace_tags or ent.get("replaceTags") or ent.get("_replaceTags") or ent.get("replace_tags"))
     meta_obj = ent.get("metadata") if isinstance(ent.get("metadata"), dict) else {}
 
     conn.execute(
-        """INSERT INTO entities (
+        f"""INSERT INTO entities (
             id, name, role, location, corridor, product_or_req, moq_qty, price_band,
             min_unit_price, lead_time_days, contact_info, url, channel, status,
             pain_quote, budget_signal, mom_test_json, scores_json,
@@ -1366,8 +1499,8 @@ def _upsert_entity_row(
             mom_test_json=excluded.mom_test_json,
             scores_json=excluded.scores_json,
             entity_kind=excluded.entity_kind,
-            tags_json=CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE entities.tags_json END,
-            metadata_json=CASE WHEN excluded.metadata_json != '{}' THEN excluded.metadata_json ELSE entities.metadata_json END,
+            tags_json={"excluded.tags_json" if do_replace_tags else "CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE entities.tags_json END"},
+            metadata_json=CASE WHEN excluded.metadata_json != '{{}}' THEN excluded.metadata_json ELSE entities.metadata_json END,
             notes=excluded.notes,
             updated_at=excluded.updated_at""",
         (
@@ -1495,6 +1628,8 @@ def _upsert_resource_row(
     conn: sqlite3.Connection,
     res_obj: dict[str, Any],
     now: str | None = None,
+    *,
+    replace_tags: bool = False,
 ) -> str:
     ts = now or utc_now_iso()
     name = str(res_obj.get("name") or "Unnamed Resource").strip() or "Unnamed Resource"
@@ -1541,14 +1676,14 @@ def _upsert_resource_row(
     eq_class_id = str(res_obj.get("equivalenceClassId") or res_obj.get("equivalence_class_id") or "").strip()
     is_standalone = 1 if bool(res_obj.get("isStandalone") or res_obj.get("is_standalone")) else 0
     raw_rtags = res_obj.get("tags")
-    rtags_list: list[Any] = raw_rtags if isinstance(raw_rtags, list) else []
-    rtags_clean = sorted({str(t).strip().lower() for t in rtags_list if str(t).strip()})
+    rtags_clean = _normalize_record_tags(raw_rtags)
+    do_replace_rtags = bool(replace_tags or res_obj.get("replaceTags") or res_obj.get("_replaceTags") or res_obj.get("replace_tags"))
     rmeta = res_obj.get("metadata") if isinstance(res_obj.get("metadata"), dict) else {}
     created_at = str(res_obj.get("createdAt") or ts)
     updated_at = str(res_obj.get("updatedAt") or ts)
 
     conn.execute(
-        """INSERT INTO resources (
+        f"""INSERT INTO resources (
             id, name, normalized_key, category, resource_domain, equivalence_class_id,
             is_standalone, tags_json, metadata_json, spec, unit, unit_cost,
             source_url, supplier_hint, salvageable, notes, created_at, updated_at
@@ -1559,8 +1694,8 @@ def _upsert_resource_row(
             resource_domain = excluded.resource_domain,
             equivalence_class_id = CASE WHEN excluded.equivalence_class_id != '' THEN excluded.equivalence_class_id ELSE resources.equivalence_class_id END,
             is_standalone = CASE WHEN excluded.is_standalone = 1 THEN 1 ELSE resources.is_standalone END,
-            tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE resources.tags_json END,
-            metadata_json = CASE WHEN excluded.metadata_json != '{}' THEN excluded.metadata_json ELSE resources.metadata_json END,
+            tags_json = {"excluded.tags_json" if do_replace_rtags else "CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE resources.tags_json END"},
+            metadata_json = CASE WHEN excluded.metadata_json != '{{}}' THEN excluded.metadata_json ELSE resources.metadata_json END,
             spec = CASE WHEN excluded.spec != '' THEN excluded.spec ELSE resources.spec END,
             unit = CASE WHEN excluded.unit != '' THEN excluded.unit ELSE resources.unit END,
             unit_cost = CASE WHEN excluded.unit_cost > 0 THEN excluded.unit_cost ELSE resources.unit_cost END,
@@ -5079,6 +5214,7 @@ def _normalize_autopilot_config(raw: Any) -> dict[str, Any]:
         ("topVoiLimit", 1, 20),
         ("rawThoughtsMinCount", 1, 50),
         ("patternScanIntervalHours", 1, 720),
+        ("circuitDefectLimit", 0, 20),
         ("leaseTimeoutMinutes", 2, 120),
     ):
         if int_k in raw and raw[int_k] is not None:
@@ -5097,6 +5233,7 @@ def _normalize_autopilot_config(raw: Any) -> dict[str, Any]:
         "autoEnqueuePatternScan",
         "autoChainRecommendedGaps",
         "autoEnqueue6dGaps",
+        "autoEnqueueCircuitDefects",
         "syncOutboxMarkdown",
     ):
         if bool_k in raw:
@@ -5624,6 +5761,8 @@ def _upsert_entity_capability_row(
     conn: sqlite3.Connection,
     cap: dict[str, Any],
     now: str | None = None,
+    *,
+    replace_tags: bool = False,
 ) -> str:
     ts = now or utc_now_iso()
     entity_id = str(cap.get("entityId") or cap.get("entity_id") or "").strip()
@@ -5659,10 +5798,10 @@ def _upsert_entity_capability_row(
     raw_lt = cap.get("leadTimeDays") if "leadTimeDays" in cap else cap.get("lead_time_days")
     lead_time = float(raw_lt) if raw_lt is not None and str(raw_lt).strip() != "" else None
     raw_tags = cap.get("tags")
-    tags_list: list[Any] = raw_tags if isinstance(raw_tags, list) else []
-    tags_clean = sorted({str(t).strip().lower() for t in tags_list if str(t).strip()})
+    tags_clean = _normalize_record_tags(raw_tags)
+    do_replace_cap_tags = bool(replace_tags or cap.get("replaceTags") or cap.get("_replaceTags") or cap.get("replace_tags"))
     conn.execute(
-        """INSERT INTO entity_capabilities (
+        f"""INSERT INTO entity_capabilities (
             id, entity_id, direction, name, normalized_key, category, resource_domain,
             resource_id, equivalence_class_id, specs, moq, price_band, lead_time_days,
             urgency, budget_signal, pain_quote, current_workaround, verified, source_url,
@@ -5685,7 +5824,7 @@ def _upsert_entity_capability_row(
             current_workaround=CASE WHEN excluded.current_workaround != '' THEN excluded.current_workaround ELSE entity_capabilities.current_workaround END,
             verified=CASE WHEN excluded.verified = 1 THEN 1 ELSE entity_capabilities.verified END,
             source_url=CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE entity_capabilities.source_url END,
-            tags_json=CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE entity_capabilities.tags_json END,
+            tags_json={"excluded.tags_json" if do_replace_cap_tags else "CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE entity_capabilities.tags_json END"},
             notes=CASE WHEN excluded.notes != '' THEN excluded.notes ELSE entity_capabilities.notes END,
             updated_at=excluded.updated_at""",
         (
@@ -6167,6 +6306,7 @@ def remove_equivalence_member(class_id: str, member_type: str, member_id: str) -
 
 
 def _row_to_stage_assignment(row: sqlite3.Row) -> dict[str, Any]:
+    r_keys = set(row.keys())
     return {
         "id": str(row["id"]),
         "ideaId": str(row["idea_id"]),
@@ -6182,6 +6322,10 @@ def _row_to_stage_assignment(row: sqlite3.Row) -> dict[str, Any]:
         "quantityOrScope": str(row["quantity_or_scope"] or ""),
         "costEstimate": float(row["cost_estimate"] or 0),
         "status": str(row["status"] or "planned"),
+        "paymentTermsDays": _norm_payment_terms_days(row["payment_terms_days"]) if "payment_terms_days" in r_keys else 0,
+        "upfrontDepositPct": _norm_upfront_deposit_pct(row["upfront_deposit_pct"]) if "upfront_deposit_pct" in r_keys else 0.0,
+        "billingCadence": _norm_billing_cadence(row["billing_cadence"]) if "billing_cadence" in r_keys else "one_time",
+        "preSalvageStatus": _norm_pre_salvage_status(row["pre_salvage_status"]) if "pre_salvage_status" in r_keys else "",
         "notes": str(row["notes"] or ""),
         "createdAt": str(row["created_at"] or ""),
         "updatedAt": str(row["updated_at"] or ""),
@@ -6255,8 +6399,16 @@ def _upsert_stage_assignment_row(
         dedup = hashlib.sha1(f"{idea_id}|{stage}|{seq_step}|{a_type}|{a_id}|{role_in_stage.lower()}".encode()).hexdigest()[:10]
         sid = f"sa-{dedup}"
     status = str(sa.get("status") or "planned").strip().lower()
-    if status not in ("planned", "active", "verified", "backup", "replaced"):
+    if status not in VALID_STAGE_ASSIGNMENT_STATUSES:
         status = "planned"
+    raw_pt = sa["paymentTermsDays"] if "paymentTermsDays" in sa else sa.get("payment_terms_days")
+    payment_terms_days = _norm_payment_terms_days(raw_pt)
+    raw_ud = sa["upfrontDepositPct"] if "upfrontDepositPct" in sa else sa.get("upfront_deposit_pct")
+    upfront_deposit_pct = _norm_upfront_deposit_pct(raw_ud)
+    raw_bc = sa["billingCadence"] if "billingCadence" in sa else sa.get("billing_cadence")
+    billing_cadence = _norm_billing_cadence(raw_bc)
+    raw_ps = sa["preSalvageStatus"] if "preSalvageStatus" in sa else sa.get("pre_salvage_status")
+    pre_salvage_status = _norm_pre_salvage_status(raw_ps)
 
     if a_type == "idea":
         exists_sub = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (a_id,)).fetchone()
@@ -6286,8 +6438,10 @@ def _upsert_stage_assignment_row(
         """INSERT INTO idea_stage_assignments (
             id, idea_id, stage, sequence_step, assignee_type, assignee_id,
             role_in_stage, capability_id, equivalence_class_id, is_swappable,
-            is_primary, quantity_or_scope, cost_estimate, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_primary, quantity_or_scope, cost_estimate, status,
+            payment_terms_days, upfront_deposit_pct, billing_cadence, pre_salvage_status,
+            notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             stage=excluded.stage,
             sequence_step=excluded.sequence_step,
@@ -6301,6 +6455,10 @@ def _upsert_stage_assignment_row(
             quantity_or_scope=excluded.quantity_or_scope,
             cost_estimate=excluded.cost_estimate,
             status=excluded.status,
+            payment_terms_days=excluded.payment_terms_days,
+            upfront_deposit_pct=excluded.upfront_deposit_pct,
+            billing_cadence=excluded.billing_cadence,
+            pre_salvage_status=excluded.pre_salvage_status,
             notes=excluded.notes,
             updated_at=excluded.updated_at""",
         (
@@ -6318,6 +6476,10 @@ def _upsert_stage_assignment_row(
             str(sa.get("quantityOrScope") or sa.get("quantity_or_scope") or "").strip(),
             max(0.0, float(sa.get("costEstimate") or sa.get("cost_estimate") or 0)),
             status,
+            payment_terms_days,
+            upfront_deposit_pct,
+            billing_cadence,
+            pre_salvage_status,
             str(sa.get("notes") or "").strip(),
             str(sa.get("createdAt") or ts),
             ts,
@@ -6509,6 +6671,7 @@ def swap_stage_assignment(
 
 
 def _row_to_circuit_flow(row: sqlite3.Row) -> dict[str, Any]:
+    r_keys = set(row.keys())
     return {
         "id": str(row["id"]),
         "ideaId": str(row["idea_id"]),
@@ -6521,6 +6684,9 @@ def _row_to_circuit_flow(row: sqlite3.Row) -> dict[str, Any]:
         "label": str(row["label"] or ""),
         "unitValueUsd": float(row["unit_value_usd"] or 0),
         "latencyDays": float(row["latency_days"] or 0),
+        "paymentTermsDays": _norm_payment_terms_days(row["payment_terms_days"]) if "payment_terms_days" in r_keys else 0,
+        "upfrontDepositPct": _norm_upfront_deposit_pct(row["upfront_deposit_pct"]) if "upfront_deposit_pct" in r_keys else 0.0,
+        "billingCadence": _norm_billing_cadence(row["billing_cadence"]) if "billing_cadence" in r_keys else "one_time",
         "notes": str(row["notes"] or ""),
         "isInferred": False,
         "createdAt": str(row["created_at"] or ""),
@@ -6604,6 +6770,12 @@ def _upsert_circuit_flow_row(
         lat_days = 0.0
     if not math.isfinite(lat_days):
         lat_days = 0.0
+    raw_pt = flow["paymentTermsDays"] if "paymentTermsDays" in flow else flow.get("payment_terms_days")
+    payment_terms_days = _norm_payment_terms_days(raw_pt)
+    raw_ud = flow["upfrontDepositPct"] if "upfrontDepositPct" in flow else flow.get("upfront_deposit_pct")
+    upfront_deposit_pct = _norm_upfront_deposit_pct(raw_ud)
+    raw_bc = flow["billingCadence"] if "billingCadence" in flow else flow.get("billing_cadence")
+    billing_cadence = _norm_billing_cadence(raw_bc)
     notes = str(flow.get("notes") or "").strip()
     raw_id = str(flow.get("id") or "").strip()
     fid = raw_id or f"cf-{hashlib.sha1(f'{idea_id}|{from_type}|{from_id}|{to_type}|{to_id}|{flow_type}|{stage}'.encode()).hexdigest()[:10]}"
@@ -6621,8 +6793,10 @@ def _upsert_circuit_flow_row(
     conn.execute(
         """INSERT INTO circuit_flows (
             id, idea_id, from_node_type, from_node_id, to_node_type, to_node_id,
-            flow_type, stage, label, unit_value_usd, latency_days, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            flow_type, stage, label, unit_value_usd, latency_days,
+            payment_terms_days, upfront_deposit_pct, billing_cadence,
+            notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             idea_id=excluded.idea_id,
             from_node_type=excluded.from_node_type,
@@ -6634,9 +6808,16 @@ def _upsert_circuit_flow_row(
             label=excluded.label,
             unit_value_usd=excluded.unit_value_usd,
             latency_days=excluded.latency_days,
+            payment_terms_days=excluded.payment_terms_days,
+            upfront_deposit_pct=excluded.upfront_deposit_pct,
+            billing_cadence=excluded.billing_cadence,
             notes=excluded.notes,
             updated_at=excluded.updated_at""",
-        (fid, idea_id, from_type, from_id, to_type, to_id, flow_type, stage, label, unit_val, lat_days, notes, created_at, ts),
+        (
+            fid, idea_id, from_type, from_id, to_type, to_id, flow_type, stage, label,
+            unit_val, lat_days, payment_terms_days, upfront_deposit_pct, billing_cadence,
+            notes, created_at, ts,
+        ),
     )
     return fid
 

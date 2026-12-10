@@ -945,6 +945,222 @@ print(json.dumps({
   const denseModel = CircuitGraph.buildCanvasModel({ state: cp.denseCtx, meta }, {}, { mode: "circuit" });
   assert.ok(denseModel.nodes.length >= 105 && denseModel.edges.length >= 90, `Dense canvas model must build >=105 nodes and >=90 edges, got ${denseModel.nodes.length} nodes, ${denseModel.edges.length} edges`);
 
+  // Phase 3 Parity: Reverse-Circuit Synthesizer (P1) & Cash-Conversion Cycle Simulator (P2)
+  const phase3Py = `
+import json, sys
+sys.path.insert(0, ".")
+import meta_loader
+
+meta = meta_loader.load_meta_bundle()
+tok_samples = [
+    "5-Axis CNC Aluminum Machining & Anodizing for Medical Enclosures!!",
+    "The a an and or for with of in to on by per from into via is as X",
+    "",
+]
+tok_out = [meta_loader._tokenize_circuit_text(t) for t in tok_samples]
+
+pair_cases = [
+    (
+        {"unitType": "resource", "name": "5-Axis CNC Mill", "category": "equipment", "resourceDomain": "physical", "unitCost": 120, "isStandalone": True, "tags": ["salvaged_from:idea-old"], "leadTimeDays": 3},
+        {"unitType": "entity", "name": "MedTech OEM", "needName": "CNC Aluminum Machining Enclosures", "category": "equipment", "resourceDomain": "physical", "budgetSignal": 450},
+    ),
+    (
+        {"unitType": "entity", "name": "Slow Overpriced Lab", "category": "certification", "resourceDomain": "operational", "unitCost": 900, "leadTimeDays": 25, "trustScore": 55},
+        {"unitType": "entity", "name": "Seed Buyer", "needName": "CNC Machining", "category": "equipment", "resourceDomain": "physical", "budgetSignal": 400},
+    ),
+    (
+        {"unitType": "entity", "name": "Zero Budget Test", "category": "software_api", "resourceDomain": "digital", "unitCost": 50},
+        {"unitType": "entity", "name": "Unknown Budget Buyer", "needName": "Software API Telemetry", "category": "software_api", "resourceDomain": "digital", "budgetSignal": 0},
+    ),
+]
+pair_scores = [meta_loader.score_reverse_circuit_match(s, d, None, meta) for s, d in pair_cases]
+
+# Reverse-Circuit Synthesis Context (all 5 pools + active exclusion + killed non-exclusion + 50x30 scale)
+rc_cands = [
+    {"id": "idea-active-1", "name": "Active Wired Idea", "oppStatus": "active", "econ": {"sellPrice": 500, "landedBom": 50}},
+    {"id": "idea-killed-1", "name": "Killed Idea", "oppStatus": "killed", "econ": {"sellPrice": 500, "landedBom": 50}},
+    {"id": "idea-sub-1", "name": "Sub Telemetry Pipeline", "oppStatus": "exploring", "outputCapability": "CNC Enclosure Telemetry QA Stream", "outputDomain": "digital", "outputUnitCost": 25, "econ": {"sellPrice": 200, "landedBom": 20}},
+]
+rc_ents = [
+    {
+        "id": "ent-prov-unused", "name": "Precision Anodizing Shop", "role": "Vendor", "corridor": "US-West",
+        "leadTimeDays": 5, "minUnitPrice": 40, "scores": {"priceValue": 5, "reliability": 4, "responsiveness": 4, "moqFlex": 4, "proximitySafety": 4},
+        "capabilities": [{"id": "cap-anodize", "direction": "provides", "name": "CNC Aluminum Enclosure Machining & Anodizing", "category": "service_capability", "resourceDomain": "physical", "leadTimeDays": 5}],
+    },
+    {
+        "id": "ent-prov-active", "name": "Already Wired Vendor", "role": "Vendor",
+        "capabilities": [{"id": "cap-wired", "direction": "provides", "name": "CNC Aluminum Enclosure Machining", "category": "service_capability", "resourceDomain": "physical"}],
+    },
+    {
+        "id": "ent-buyer-open", "name": "Robotics OEM Buyer", "role": "Buyer", "corridor": "US-West",
+        "needs": [{"id": "need-enc", "direction": "needs", "name": "CNC Aluminum Enclosure Machining & Telemetry QA", "category": "equipment", "resourceDomain": "physical", "budgetSignal": 420}],
+    },
+    {
+        "id": "ent-buyer-fallback", "name": "Fallback Req Buyer", "role": "Customer",
+        "productOrReq": "Precision CNC Aluminum Enclosure", "budgetSignal": 350,
+    },
+    {
+        "id": "ent-fin-west", "name": "US-West Hardware Credit Fund", "role": "Financial Provider", "corridor": "US-West",
+        "productOrReq": "Working capital for CNC hardware", "scores": {"priceValue": 4, "reliability": 5, "responsiveness": 4, "moqFlex": 4, "proximitySafety": 4},
+    },
+]
+rc_ress = [
+    {"id": "res-bench-cnc", "name": "Bench 5-Axis CNC Mill Enclosure Rig", "category": "equipment", "resourceDomain": "physical", "unitCost": 3500, "isStandalone": True, "tags": ["salvaged_from:idea-killed-1"]},
+]
+rc_sas = [
+    {"id": "sa-ex-1", "ideaId": "idea-active-1", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-prov-active", "status": "active"},
+    {"id": "sa-ex-2", "ideaId": "idea-active-1", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer-open", "status": "active"},
+    {"id": "sa-k-1", "ideaId": "idea-killed-1", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-prov-unused", "status": "salvaged"},
+    {"id": "sa-k-2", "ideaId": "idea-killed-1", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer-open", "status": "salvaged"},
+]
+rc_ctx = {"candidates": rc_cands, "entities": rc_ents, "resources": rc_ress, "stageAssignments": rc_sas, "circuitFlows": [], "meta": meta}
+rc_blueprints_all = meta_loader.synthesize_reverse_circuits_pure(rc_ctx, {"limit": 20, "minScore": 20}, meta)
+rc_blueprints_bench = meta_loader.synthesize_reverse_circuits_pure(rc_ctx, {"limit": 20, "includeBenchOnly": True, "minScore": 20}, meta)
+
+# 50 bench capabilities x 30 buyer needs scale parity
+scale_rc_ents = [
+    {"id": f"s-prov-{i:02d}", "name": f"Scale Supplier {i}", "role": "Vendor", "leadTimeDays": 4 + (i % 7), "capabilities": [{"id": f"sc-{i:02d}", "direction": "provides", "name": f"Precision CNC Module Group {i % 5} Calibration", "category": "service_capability", "resourceDomain": "physical"}]}
+    for i in range(25)
+] + [
+    {"id": f"s-buy-{j:02d}", "name": f"Scale Buyer {j}", "role": "Buyer", "needs": [{"id": f"sn-{j:02d}", "direction": "needs", "name": f"Precision CNC Module Group {j % 5} Enclosure", "category": "equipment", "resourceDomain": "physical", "budgetSignal": 500 + j * 10}]}
+    for j in range(30)
+]
+scale_rc_ress = [
+    {"id": f"s-res-{i:02d}", "name": f"Bench Rig Group {i % 5} CNC Tool", "category": "equipment", "resourceDomain": "physical", "unitCost": 1000 + i * 50, "isStandalone": True}
+    for i in range(25)
+]
+scale_rc_ctx = {"candidates": [], "entities": scale_rc_ents, "resources": scale_rc_ress, "stageAssignments": [], "circuitFlows": [], "meta": meta}
+scale_rc_out = meta_loader.synthesize_reverse_circuits_pure(scale_rc_ctx, {"limit": 15, "minScore": 25}, meta)
+
+# P2: Cash-Conversion Cycle Extreme Edge Cases
+ccc_sg = {"capitalCeiling": 15000, "paybackHorizonDays": 60}
+ccc_idea_base = {
+    "id": "idea-ccc-1",
+    "name": "Net-120 Hardware Concept",
+    "timeToCash": "15 days",
+    "econ": {"sellPrice": 1000, "landedBom": 400, "outsourcedMfg": 0, "pkgShip": 0, "scrapPct": 0, "capex": 4000, "targetMonthlyUnits": 10},
+}
+ccc_ents = [
+    {"id": "e-sup-1", "name": "Upfront Mfg", "role": "Vendor", "leadTimeDays": 5},
+    {"id": "e-sup-2", "name": "Fulfillment 3PL", "role": "Supply Chain Manager", "leadTimeDays": 2},
+    {"id": "e-buy-1", "name": "Slow Enterprise", "role": "Buyer", "leadTimeDays": 1},
+    {"id": "e-fin-1", "name": "PO Credit Bank", "role": "Financial Provider", "metadata": {"creditLimitUsd": 10000, "aprPct": 9.0}},
+]
+ccc_flows_stalled = [
+    {"id": "cf-1", "ideaId": "idea-ccc-1", "fromNodeType": "entity", "fromNodeId": "e-sup-1", "toNodeType": "idea", "toNodeId": "idea-ccc-1", "flowType": "material", "stage": "sourcing", "unitValueUsd": 400, "latencyDays": 5, "paymentTermsDays": 0, "upfrontDepositPct": 100},
+    {"id": "cf-2", "ideaId": "idea-ccc-1", "fromNodeType": "entity", "fromNodeId": "e-buy-1", "toNodeType": "idea", "toNodeId": "idea-ccc-1", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 1000, "latencyDays": 1, "paymentTermsDays": 120, "upfrontDepositPct": 0, "billingCadence": "monthly"},
+]
+ccc_ctx_stalled = {"candidates": [ccc_idea_base], "entities": ccc_ents, "resources": [], "stageAssignments": [], "circuitFlows": ccc_flows_stalled, "selfGraph": ccc_sg, "meta": meta}
+
+ccc_stalled = meta_loader.simulate_cash_conversion_cycle(ccc_idea_base, ccc_ctx_stalled, None, meta)
+ccc_flipped = meta_loader.simulate_cash_conversion_cycle(ccc_idea_base, ccc_ctx_stalled, {"buyerDepositPct": 60, "supplierTermsDays": 60, "creditLineUsd": 20000, "creditAprPct": 8.0}, meta)
+ccc_annual = meta_loader.simulate_cash_conversion_cycle(ccc_idea_base, ccc_ctx_stalled, {"buyerDepositPct": 50, "billingCadenceOverride": "annual"}, meta)
+ccc_zero_units = meta_loader.simulate_cash_conversion_cycle(ccc_idea_base, ccc_ctx_stalled, {"monthlyUnitsOverride": 0}, meta)
+ccc_zero_price = meta_loader.simulate_cash_conversion_cycle({**ccc_idea_base, "econ": {**ccc_idea_base["econ"], "sellPrice": 0}}, ccc_ctx_stalled, None, meta)
+
+# Staggered multi-stage supplier payments + linked capital facility (zero magic APR vs explicit APR)
+ccc_flows_staggered = [
+    {"id": "cf-st-1", "ideaId": "idea-ccc-1", "fromNodeType": "entity", "fromNodeId": "e-sup-1", "toNodeType": "idea", "toNodeId": "idea-ccc-1", "flowType": "material", "stage": "sourcing", "unitValueUsd": 300, "latencyDays": 4, "paymentTermsDays": 30, "upfrontDepositPct": 20},
+    {"id": "cf-st-2", "ideaId": "idea-ccc-1", "fromNodeType": "entity", "fromNodeId": "e-sup-2", "toNodeType": "idea", "toNodeId": "idea-ccc-1", "flowType": "agency", "stage": "fulfillment", "unitValueUsd": 100, "latencyDays": 2, "paymentTermsDays": 0, "upfrontDepositPct": 100},
+    {"id": "cf-st-3", "ideaId": "idea-ccc-1", "fromNodeType": "entity", "fromNodeId": "e-buy-1", "toNodeType": "idea", "toNodeId": "idea-ccc-1", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 1000, "latencyDays": 1, "paymentTermsDays": 15, "upfrontDepositPct": 50, "billingCadence": "monthly"},
+]
+ccc_ctx_staggered = {"candidates": [ccc_idea_base], "entities": ccc_ents, "resources": [], "stageAssignments": [], "circuitFlows": ccc_flows_staggered, "selfGraph": ccc_sg, "meta": meta}
+ccc_staggered = meta_loader.simulate_cash_conversion_cycle(ccc_idea_base, ccc_ctx_staggered, None, meta)
+
+ccc_ctx_with_fin = {
+    **ccc_ctx_staggered,
+    "stageAssignments": [
+        {"id": "sa-fin-1", "ideaId": "idea-ccc-1", "stage": "finance", "assigneeType": "entity", "assigneeId": "e-fin-1", "status": "active"},
+    ],
+}
+ccc_with_fin = meta_loader.simulate_cash_conversion_cycle(ccc_idea_base, ccc_ctx_with_fin, None, meta)
+
+print(json.dumps({
+    "tokSamples": tok_samples,
+    "tokOut": tok_out,
+    "pairCases": pair_cases,
+    "pairScores": pair_scores,
+    "rcCtx": rc_ctx,
+    "rcBlueprintsAll": rc_blueprints_all,
+    "rcBlueprintsBench": rc_blueprints_bench,
+    "scaleRcCtx": scale_rc_ctx,
+    "scaleRcOut": scale_rc_out,
+    "cccIdeaBase": ccc_idea_base,
+    "cccCtxStalled": ccc_ctx_stalled,
+    "cccStalled": ccc_stalled,
+    "cccFlipped": ccc_flipped,
+    "cccAnnual": ccc_annual,
+    "cccZeroUnits": ccc_zero_units,
+    "cccZeroPrice": ccc_zero_price,
+    "cccCtxStaggered": ccc_ctx_staggered,
+    "cccStaggered": ccc_staggered,
+    "cccCtxWithFin": ccc_ctx_with_fin,
+    "cccWithFin": ccc_with_fin,
+}, ensure_ascii=False))
+`;
+  const p3 = JSON.parse(execFileSync("python3", ["-c", phase3Py], { cwd: APP_DIR, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 }));
+
+  // P1 Tokenization parity
+  assert.deepEqual(p3.tokSamples.map((t) => fromVm(Engine.tokenizeCircuitText(t))), p3.tokOut, "tokenizeCircuitText parity");
+
+  // P1 Pair Scoring parity
+  p3.pairCases.forEach(([s, d], idx) => {
+    assert.deepEqual(fromVm(Engine.scoreReverseCircuitMatch(s, d)), p3.pairScores[idx], `scoreReverseCircuitMatch[${idx}] parity`);
+  });
+
+  // P1 Reverse-Circuit Synthesis parity
+  const jsRcAll = fromVm(Engine.synthesizeReverseCircuitsPure(p3.rcCtx, { limit: 20, minScore: 20 }));
+  assert.deepEqual(jsRcAll, p3.rcBlueprintsAll, "synthesizeReverseCircuitsPure all parity (maxDiff: 0)");
+  assert.ok(jsRcAll.length >= 2, "Must synthesize blueprints across unused provider, bench asset & sub-idea");
+  assert.ok(!jsRcAll.some((bp) => bp.matchedProviderUnits.some((p) => p.unitId === "ent-prov-active") && bp.matchedBuyerUnits.some((b) => b.unitId === "ent-buyer-open")), "Already co-assigned active pair must be excluded");
+  assert.ok(jsRcAll.some((bp) => bp.matchedProviderUnits.some((p) => p.unitId === "ent-prov-unused") && bp.matchedBuyerUnits.some((b) => b.unitId === "ent-buyer-open")), "Killed-idea pair must remain eligible for reverse synthesis");
+  assert.ok(jsRcAll.some((bp) => bp.matchedSubIdeas.length > 0 && bp.matchedBenchAssets.length > 0), "Companion sub-ideas and bench assets must enrich blueprints");
+  const validStages = new Set(["discovery", "sourcing", "prototype", "build", "pilot", "fulfillment", "distribution", "finance", "support"]);
+  const validFlowTypes = new Set(["agency", "material", "data", "capital", "revenue"]);
+  for (const bp of jsRcAll) {
+    assert.match(bp.blueprintId, /^bp-[a-f0-9]{12}$/);
+    for (const fl of bp.proposedFlows) {
+      assert.ok(validStages.has(fl.stage), `Invalid proposedFlow stage: ${fl.stage}`);
+      assert.ok(validFlowTypes.has(fl.flowType), `Invalid proposedFlow flowType: ${fl.flowType}`);
+    }
+  }
+  const jsRcBench = fromVm(Engine.synthesizeReverseCircuitsPure(p3.rcCtx, { limit: 20, includeBenchOnly: true, minScore: 20 }));
+  assert.deepEqual(jsRcBench, p3.rcBlueprintsBench, "synthesizeReverseCircuitsPure benchOnly parity (maxDiff: 0)");
+
+  const jsScaleRc = fromVm(Engine.synthesizeReverseCircuitsPure(p3.scaleRcCtx, { limit: 15, minScore: 25 }));
+  assert.deepEqual(jsScaleRc, p3.scaleRcOut, "50 bench x 30 buyer scale reverse synthesis parity (maxDiff: 0)");
+
+  // P2 Cash-Conversion Cycle parity & extreme edge cases
+  const jsCccStalled = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxStalled));
+  assert.deepEqual(jsCccStalled, p3.cccStalled, "CCC Net-120 stalled baseline parity (maxDiff: 0)");
+  assert.equal(jsCccStalled.dailyCashCurve.length, 91, "dailyCashCurve must cover Days 0..90");
+  assert.equal(jsCccStalled.cashStalled, true, "Net-120 buyer vs 100% upfront supplier must flag cashStalled");
+  assert.equal(jsCccStalled.isNegativeWorkingCapital, false);
+  assert.equal(jsCccStalled.totalCreditInterestUsd, 0, "Zero magic default APR when no credit facility configured");
+
+  const jsCccFlipped = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxStalled, { buyerDepositPct: 60, supplierTermsDays: 60, creditLineUsd: 20000, creditAprPct: 8.0 }));
+  assert.deepEqual(jsCccFlipped, p3.cccFlipped, "CCC flipped to Negative Working Capital parity (maxDiff: 0)");
+  assert.equal(jsCccFlipped.isNegativeWorkingCapital, true, "60% deposit + Net-60 supplier must flip to Negative Working Capital");
+  assert.equal(jsCccFlipped.passesCapitalCeiling, true);
+  assert.ok(jsCccFlipped.bufferDelta.peakDrawSavedUsd > 0, "What-If must report positive peakDrawSavedUsd");
+
+  const jsCccAnnual = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxStalled, { buyerDepositPct: 50, billingCadenceOverride: "annual" }));
+  assert.deepEqual(jsCccAnnual, p3.cccAnnual, "CCC annual prepay parity (maxDiff: 0)");
+  assert.ok(jsCccAnnual.endingCashDay90Usd > jsCccStalled.endingCashDay90Usd);
+
+  const jsCccZeroUnits = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxStalled, { monthlyUnitsOverride: 0 }));
+  assert.deepEqual(jsCccZeroUnits, p3.cccZeroUnits, "CCC 0-unit boundary parity (maxDiff: 0)");
+
+  const zeroPriceIdea = { ...p3.cccIdeaBase, econ: { ...p3.cccIdeaBase.econ, sellPrice: 0 } };
+  const jsCccZeroPrice = fromVm(Engine.simulateCashConversionCycle(zeroPriceIdea, p3.cccCtxStalled));
+  assert.deepEqual(jsCccZeroPrice, p3.cccZeroPrice, "CCC 0-price boundary parity (maxDiff: 0)");
+
+  const jsCccStaggered = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxStaggered));
+  assert.deepEqual(jsCccStaggered, p3.cccStaggered, "CCC staggered multi-stage supplier parity (maxDiff: 0)");
+
+  const jsCccWithFin = fromVm(Engine.simulateCashConversionCycle(p3.cccIdeaBase, p3.cccCtxWithFin));
+  assert.deepEqual(jsCccWithFin, p3.cccWithFin, "CCC linked financial entity credit+APR parity (maxDiff: 0)");
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,
@@ -954,6 +1170,8 @@ print(json.dumps({
     resourceRepoVerified: jsRepo.length,
     circuitIdeasVerified: Object.keys(jsAllEvals).length,
     denseCircuitNodesVerified: denseModel.nodes.length,
+    reverseBlueprintsVerified: jsScaleRc.length,
+    cccCasesVerified: 7,
     maxDiff: 0,
   }, null, 2));
 }

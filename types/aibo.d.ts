@@ -133,6 +133,8 @@ interface AutopilotConfig {
   enabled?: boolean;
   defaultTargetRunner?: string;
   autoChainRecommendedGaps?: boolean;
+  autoEnqueueCircuitDefects?: boolean;
+  circuitDefectLimit?: number;
   maxChainDepth?: number;
   [key: string]: any;
 }
@@ -216,7 +218,7 @@ interface AiboState {
   ideaLinks?: IdeaLink[];
   resources?: Array<Record<string, any>>;
   equivalenceClasses?: Array<Record<string, any>>;
-  stageAssignments?: Array<Record<string, any>>;
+  stageAssignments?: StageAssignment[];
   circuitFlows?: CircuitFlow[];
   canvasLayouts?: CanvasLayout[];
   autopilotConfig?: AutopilotConfig;
@@ -236,7 +238,15 @@ interface UiContext {
   deleteEquivalenceClass?: (poolId: string) => Promise<void>;
   saveEntityCapability?: (entityId: string, cap: Record<string, any>) => Promise<void>;
   deleteEntityCapability?: (entityId: string, capId: string) => Promise<void>;
-  engine?: Record<string, any>;
+  synthesizeReverseCircuits?: (opts?: Record<string, any>) => Promise<Record<string, any>>;
+  materializeReverseCircuit?: (blueprintId: string, opts?: Record<string, any>) => Promise<Record<string, any>>;
+  simulateIdeaCashCycle?: (ideaId: string, overrides?: Record<string, any>) => Promise<CashCycleSimulation>;
+  fetchPortfolioLeverage?: () => Promise<Record<string, any>>;
+  onRecycleOpportunity?: (ideaId: string, killReason?: string) => Promise<Record<string, any>>;
+  fetchSalvageManifest?: (ideaId: string) => Promise<Record<string, any>>;
+  onRestoreOpportunity?: (ideaId: string, targetStatus?: string) => Promise<Record<string, any>>;
+  wireCircuitFlow?: (payload: Record<string, any>) => Promise<Record<string, any>>;
+  engine?: VentureEngine | Record<string, any>;
   escapeHtml?: (val: any) => string;
   fmtMoney?: (val: any) => string;
   fmtCompact?: (val: any) => string;
@@ -245,7 +255,7 @@ interface UiContext {
 
 interface Window {
   AiboIcons?: AiboIconsApi;
-  VentureEngine?: Record<string, any>;
+  VentureEngine?: VentureEngine | Record<string, any>;
   VentureSpline?: Record<string, any>;
   Spline?: Record<string, any>;
   VentureCache?: Record<string, any>;
@@ -297,6 +307,30 @@ interface IdeaCircuitEvaluation {
   stageAssignmentCount: number;
 }
 
+interface StageAssignment {
+  id: string;
+  ideaId: string;
+  stage: string;
+  sequenceStep?: number;
+  assigneeType: "entity" | "resource" | "equivalence_class" | "idea" | string;
+  assigneeId: string;
+  roleInStage?: string;
+  capabilityId?: string;
+  equivalenceClassId?: string;
+  isSwappable?: boolean;
+  isPrimary?: boolean;
+  quantityOrScope?: string;
+  costEstimate?: number;
+  status?: "planned" | "active" | "verified" | "backup" | "replaced" | "salvaged" | string;
+  paymentTermsDays?: number;
+  upfrontDepositPct?: number;
+  billingCadence?: "one_time" | "monthly" | "annual" | string;
+  preSalvageStatus?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 interface CircuitFlow {
   id: string;
   ideaId: string;
@@ -309,10 +343,106 @@ interface CircuitFlow {
   label?: string;
   unitValueUsd?: number;
   latencyDays?: number;
+  paymentTermsDays?: number;
+  upfrontDepositPct?: number;
+  billingCadence?: "one_time" | "monthly" | "annual" | string;
   notes?: string;
   isInferred?: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+interface ReverseCircuitBlueprint {
+  blueprintId: string;
+  proposedTitle: string;
+  preWiredPct: number;
+  trustScore: number;
+  estimatedCapexUsd: number;
+  matchedProviderUnits: Array<Record<string, any>>;
+  matchedBuyerUnits: Array<Record<string, any>>;
+  matchedSubIdeas: Array<Record<string, any>>;
+  matchedBenchAssets: Array<Record<string, any>>;
+  matchedChannelUnits?: Array<Record<string, any>>;
+  missingHops: Array<Record<string, any> | string>;
+  rationale: string;
+  compatibilityScore?: number;
+  scoreBreakdown?: Record<string, any>;
+  nodeKeys?: string[];
+  proposedFlows?: Array<Record<string, any>>;
+  projectedEconomics?: Record<string, any>;
+}
+
+interface CashCycleDailyPoint {
+  day: number;
+  inflowUsd: number;
+  outflowUsd: number;
+  netDailyUsd: number;
+  cumulativeCashUsd: number;
+  creditDrawnUsd: number;
+  creditInterestUsd: number;
+}
+
+interface CashCycleSimulation {
+  ideaId: string;
+  daysInventoryAndBuild: number;
+  daysPayableOutstanding: number;
+  daysSalesOutstanding: number;
+  cashConversionCycleDays: number;
+  peakWorkingCapitalDrawUsd: number;
+  peakDrawDay: number;
+  endingCashDay90Usd: number;
+  isNegativeWorkingCapital: boolean;
+  passesCapitalCeiling: boolean;
+  cashStalled: boolean;
+  totalCreditInterestUsd: number;
+  dailyCashCurve: CashCycleDailyPoint[];
+  bufferDelta: Record<string, number>;
+  effectiveTerms?: Record<string, any>;
+}
+
+interface PortfolioAgencyLeverage {
+  entityId: string;
+  name: string;
+  role: string;
+  roleGroup: string;
+  activeIdeaCount: number;
+  totalStageSlots: number;
+  projectedMonthlySpendUsd: number;
+  projectedAnnualSpendUsd: number;
+  portfolioConcentrationPct: number;
+  moqPoolingEligible: boolean;
+  negotiationPlaybook: string;
+  sharedIdeaBreakdown: Array<Record<string, any>>;
+}
+
+interface DualSidedEntity {
+  entityId: string;
+  name: string;
+  role: string;
+  supplyRoles: string[];
+  demandRoles: string[];
+  supplyIdeaIds: string[];
+  demandIdeaIds: string[];
+  warmBridgeRecommendation: string;
+}
+
+interface SalvageManifest {
+  killedIdeaId: string;
+  salvagedAssignmentCount: number;
+  recycledUnits: Array<Record<string, any>>;
+  newReuseMatches: ReverseCircuitBlueprint[];
+  freedCapitalUsd: number;
+}
+
+interface VentureEngine {
+  tokenizeCircuitText?(text: any): string[];
+  scoreReverseCircuitMatch?(supplyNode: any, demandNode: any, context?: any, meta?: any): Record<string, any>;
+  synthesizeReverseCircuitsPure?(context: any, options?: any, meta?: any): ReverseCircuitBlueprint[];
+  simulateCashConversionCycle?(ideaObj: any, circuitContext?: any, overrides?: any, meta?: any): CashCycleSimulation;
+  evaluateIdeaCircuit?(idea: any, context?: any, opts?: any): IdeaCircuitEvaluation;
+  evaluateAllCircuits?(context?: any): Record<string, IdeaCircuitEvaluation>;
+  simulateCircuitSwap?(assignmentId: string, newAssigneeId: string, newAssigneeType?: string, cascadeScope?: string, context?: any): CircuitSwapPreview;
+  [key: string]: any;
 }
 
 interface CanvasLayout {
