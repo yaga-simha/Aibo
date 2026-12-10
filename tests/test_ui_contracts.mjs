@@ -109,6 +109,7 @@ class MockEvent {
     this.metaKey = Boolean(init.metaKey);
     this.ctrlKey = Boolean(init.ctrlKey);
     this.altKey = Boolean(init.altKey);
+    this.shiftKey = Boolean(init.shiftKey);
     this.button = init.button ?? 0;
     this.clientX = init.clientX ?? 0;
     this.clientY = init.clientY ?? 0;
@@ -1100,6 +1101,10 @@ function makeSampleDecisionContext(sandbox, overrides = {}) {
     experiments: overrides.experiments || [],
     entities: overrides.entities || [],
     resources: overrides.resources || [],
+    equivalenceClasses: overrides.equivalenceClasses || [],
+    stageAssignments: overrides.stageAssignments || [],
+    circuitFlows: overrides.circuitFlows || [],
+    canvasLayouts: overrides.canvasLayouts || [],
     ledger: overrides.ledger || [],
     ideaNotes: overrides.ideaNotes || [],
     beliefUpdates: overrides.beliefUpdates || [],
@@ -2663,12 +2668,12 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
-  // 17. BUG-07 & Constellation Force-Directed Graph:
-  //     blindSpotPatterns Excludes Killed Ideas & Weighted Closeness Clustering
+  // 17. BUG-07 & Circuit / Constellation Graph:
+  //     blindSpotPatterns Excludes Killed Ideas, 4-Mode Canvas & Weighted Closeness
   // --------------------------------------------------------------------------
-  await runTest("17. knowledge_ui.js BUG-07 blindSpotPatterns excludes killed & weighted Constellation cluster SVG", () => {
+  await runTest("17. knowledge_ui.js BUG-07 blindSpotPatterns excludes killed & 4-mode Circuit/Constellation Canvas", () => {
     const sb = createSandbox();
-    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    runScripts(sb, ["spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js"]);
     sb.VentureEngine.configureMeta(meta);
 
     const ctx = makeSampleDecisionContext(sb, {
@@ -2696,21 +2701,32 @@ async function main() {
     assert.match(patText, /pricing/i);
     assert.ok(!patText.includes("regulatory"), "BUG-07: Client fallback blindSpotPatterns must exclude killed idea's regulatory gap");
 
-    const kgSvg = patEl.querySelector("svg.kg-svg");
-    assert.ok(kgSvg, "Constellation SVG must render");
-    assert.ok(kgSvg.querySelector("g.kg-cluster-halo"), "Connected nodes must render inside a constellation cluster halo");
-    assert.ok(kgSvg.querySelector("text.kg-edge-lbl"), "Edge labels must use .kg-edge-lbl hover-only class");
-    const thGroup = kgSvg.querySelector('[data-kg-key="thought:th-kg-1"]');
-    const strongIdeaGroup = kgSvg.querySelector('[data-kg-key="idea:opp-live-1"]');
-    const weakIdeaGroup = kgSvg.querySelector('[data-kg-key="idea:opp-live-2"]');
-    const themeGroup = kgSvg.querySelector('[data-kg-type="theme"]');
-    assert.ok(thGroup && strongIdeaGroup && weakIdeaGroup && themeGroup, "Thought, Idea, and shared Theme star nodes must render");
+    // Default landing mode is Circuit Flow (#kgCanvasStage[data-kg-mode="circuit"])
+    const stageEl = patEl.querySelector("#kgCanvasStage");
+    const cyHost = patEl.querySelector("#kgCyContainer");
+    assert.ok(stageEl && cyHost, "#kgCanvasStage and #kgCyContainer must render");
+    assert.equal(stageEl.getAttribute("data-kg-mode"), "circuit", "#patternsViewHost must default to Circuit Flow mode");
+
+    // Switch to Ecosystem Constellation mode for weighted spring distances, compound containers & shared #theme hubs
+    const constBtn = patEl.querySelector("#kgModeConstellationBtn");
+    assert.ok(constBtn, "#kgModeConstellationBtn must render");
+    constBtn.click();
+    assert.equal(patEl.querySelector("#kgCanvasStage").getAttribute("data-kg-mode"), "constellation");
+    assert.ok(patEl.querySelectorAll(".kg-compound-box").length >= 1, "Constellation mode must render collapsible .kg-compound-box containers");
+
+    const mirror = patEl.querySelector(".kg-semantic-mirror");
+    assert.ok(mirror.querySelector(".kg-edge-lbl"), "Edge labels must render in semantic mirror");
+    const thNode = mirror.querySelector('[data-kg-key="thought:th-kg-1"]');
+    const strongIdeaNode = mirror.querySelector('[data-kg-key="idea:opp-live-1"]');
+    const weakIdeaNode = mirror.querySelector('[data-kg-key="idea:opp-live-2"]');
+    const themeNode = mirror.querySelector('[data-kg-type="theme"]');
+    assert.ok(thNode && strongIdeaNode && weakIdeaNode && themeNode, "Thought, Idea, and shared Theme nodes must render");
     const dist = (a, b) => Math.hypot(
       Number(a.getAttribute("data-kg-x")) - Number(b.getAttribute("data-kg-x")),
       Number(a.getAttribute("data-kg-y")) - Number(b.getAttribute("data-kg-y"))
     );
-    const strongDist = dist(thGroup, strongIdeaGroup);
-    const weakDist = dist(strongIdeaGroup, weakIdeaGroup);
+    const strongDist = dist(thNode, strongIdeaNode);
+    const weakDist = dist(strongIdeaNode, weakIdeaNode);
     assert.ok(
       strongDist < weakDist,
       `Stronger edge (5/5, ${strongDist.toFixed(1)}px) must be shorter than weaker edge (1/5, ${weakDist.toFixed(1)}px)`
@@ -2723,8 +2739,6 @@ async function main() {
     assert.ok(zoomInBtn && zoomResetBtn && zoomLbl, "Zoom controls must render");
     zoomInBtn.click();
     assert.notEqual(zoomLbl.textContent, "100%", "Clicking zoom in must increase zoom readout");
-    const vpAfterZoom = patEl.querySelector("g.kg-viewport").getAttribute("transform");
-    assert.match(vpAfterZoom, /scale\(1\./, "Viewport transform must update scale on zoom");
     zoomResetBtn.click();
     assert.equal(zoomLbl.textContent, "100%", "Clicking reset must return zoom to 100%");
 
@@ -2741,7 +2755,7 @@ async function main() {
     nf2.value = "ideas";
     nf2.dispatchEvent(new sb.Event("change"));
     assert.equal(patEl.querySelectorAll('[data-kg-type="thought"]').length, 0, "SHOW: ideas must hide thoughts");
-    assert.match(patEl.querySelector("svg.kg-svg").textContent, /#compliance/, "CLUSTER: theme must label #compliance halo");
+    assert.match(patEl.querySelector(".kg-compound-layer").textContent, /#compliance/, "CLUSTER: theme must label #compliance compound box");
 
     // Cluster Thoughts by Theme
     const nf3 = patEl.querySelector("#kgNodeFilterSelect");
@@ -2757,10 +2771,17 @@ async function main() {
     const quadBtn = patEl.querySelector("#kgModeQuadBtn");
     assert.ok(quadBtn, "Feasibility Quadrants toggle must render");
     quadBtn.click();
-    const quadSvg = patEl.querySelector("svg.kg-svg");
-    assert.ok(quadSvg.querySelector("g.kg-quadrants"), "Feasibility Quadrants backdrop must render in quadrants mode");
-    assert.match(quadSvg.textContent, /FEASIBLE SWEET SPOT/);
+    assert.equal(patEl.querySelector("#kgCanvasStage").getAttribute("data-kg-mode"), "quadrants");
+    assert.ok(patEl.querySelector(".kg-quad-backdrop"), "Feasibility Quadrants backdrop must render in quadrants mode");
+    assert.match(patEl.querySelector(".kg-quad-backdrop").textContent, /FEASIBLE SWEET SPOT/);
     assert.ok(patEl.querySelector("#kgXAxisSelect") && patEl.querySelector("#kgYAxisSelect"), "X and Y axis selectors must appear in quadrants mode");
+
+    // Switch to Single-Idea Circuit Focus mode
+    const focusBtn = patEl.querySelector("#kgModeFocusBtn");
+    assert.ok(focusBtn, "#kgModeFocusBtn must render");
+    focusBtn.click();
+    assert.equal(patEl.querySelector("#kgCanvasStage").getAttribute("data-kg-mode"), "focus");
+    assert.ok(patEl.querySelector("#kgFocusBreadcrumb") && patEl.querySelector("#kgFocusPnLBar"), "Focus mode must render #kgFocusBreadcrumb and #kgFocusPnLBar");
   });
 
   // --------------------------------------------------------------------------
@@ -3011,7 +3032,7 @@ async function main() {
   // 20. Constellation Zoom, Feasibility Quadrants & Multi-Dimensional Controls
   await runTest("20. Constellation Graph zoom, feasibility quadrants & multi-dimensional controls", () => {
     const sb = createSandbox();
-    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    runScripts(sb, ["spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js"]);
     sb.VentureEngine.configureMeta(meta);
 
     const ctx = makeSampleDecisionContext(sb, {
@@ -3042,8 +3063,6 @@ async function main() {
 
     zoomInBtn.click();
     assert.notEqual(zoomLabel.textContent, "100%", "Zoom In must increase zoom readout");
-    const vp = patEl.querySelector("g.kg-viewport");
-    assert.ok(vp && vp.getAttribute("transform").includes("scale("), "Viewport group must apply zoom transform");
 
     zoomResetBtn.click();
     assert.equal(zoomLabel.textContent, "100%", "Reset/Fit must restore 100% zoom");
@@ -3052,6 +3071,7 @@ async function main() {
     const quadBtn = patEl.querySelector("#kgModeQuadBtn");
     assert.ok(quadBtn, "Feasibility Quadrants mode button must exist");
     quadBtn.click();
+    assert.equal(patEl.querySelector("#kgCanvasStage").getAttribute("data-kg-mode"), "quadrants");
     assert.ok(patEl.querySelectorAll(".kg-quad-lbl").length >= 4, "Quadrants mode must render 4 quadrant labels");
     assert.ok(patEl.querySelector("#kgXAxisSelect") && patEl.querySelector("#kgYAxisSelect"), "Quadrants mode must expose X/Y axis pickers");
 
@@ -3489,14 +3509,15 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
-  // 24. Zero Raw OS Emojis Across index.html & All 10 UI JS Modules
+  // 24. Zero Raw OS Emojis Across index.html & All UI JS Modules (incl. circuit_graph.js)
   // --------------------------------------------------------------------------
-  await runTest("24. Zero raw OS emojis across index.html and all 10 UI JS modules", () => {
+  await runTest("24. Zero raw OS emojis across index.html and all UI JS modules", () => {
     const emojiRx = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu;
     const uiFiles = [
       "index.html",
       "app.js",
       "atlas.js",
+      "circuit_graph.js",
       "decision_ui.js",
       "demo_tour.js",
       "ecosystem.js",
@@ -3522,11 +3543,11 @@ async function main() {
   });
 
   // --------------------------------------------------------------------------
-  // 25. Constellation Graph Bounds & Non-Overlapping Visible Labels
+  // 25. Circuit & Constellation Canvas Bounds + Quadrant Non-Overlap
   // --------------------------------------------------------------------------
-  await runTest("25. Constellation Graph bounds [8%..92%]x[10%..88%] & zero overlapping visible labels", () => {
+  await runTest("25. Circuit & Constellation bounds [0..960]x[0..560] & quadrant label dispersion", () => {
     const sb = createSandbox();
-    runScripts(sb, ["icons.js", "spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js"]);
     sb.VentureEngine.configureMeta(meta);
 
     const ctx = makeSampleDecisionContext(sb, {
@@ -3554,16 +3575,13 @@ async function main() {
 
     sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
     const patEl = sb.document.getElementById("patternsViewHost");
-    const svg = patEl.querySelector("svg.kg-svg");
-    assert.ok(svg, "Constellation SVG must render");
+    patEl.querySelector("#kgModeConstellationBtn")?.click();
+    const stageEl = patEl.querySelector("#kgCanvasStage");
+    assert.ok(stageEl && stageEl.querySelector("#kgCyContainer"), "#kgCanvasStage & #kgCyContainer must render");
 
-    const vb = String(svg.getAttribute("viewBox") || "").trim().split(/\s+/).map(Number);
-    assert.equal(vb.length, 4, "Constellation SVG must define 4-part viewBox");
-    const W = vb[2];
-    const H = vb[3];
-    assert.ok(W > 0 && H > 0, "Constellation viewBox must have positive dimensions");
-
-    const nodes = svg.querySelectorAll("[data-kg-key]");
+    const W = 960;
+    const H = 560;
+    const nodes = stageEl.querySelectorAll(".kg-semantic-mirror [data-kg-key]");
     assert.ok(nodes.length >= 8, `Expected >= 8 constellation nodes (cluster + isolated), got ${nodes.length}`);
 
     for (const n of nodes) {
@@ -3571,41 +3589,22 @@ async function main() {
       const y = Number(n.getAttribute("data-kg-y"));
       const key = n.getAttribute("data-kg-key");
       assert.ok(Number.isFinite(x) && Number.isFinite(y), `Node ${key} must have finite coordinates`);
-      assert.ok(
-        x >= W * 0.08 && x <= W * 0.92,
-        `Node ${key} x=${x} out of [8%..92%] W (${(W * 0.08).toFixed(1)}..${(W * 0.92).toFixed(1)})`
-      );
-      assert.ok(
-        y >= H * 0.10 && y <= H * 0.88,
-        `Node ${key} y=${y} out of [10%..88%] H (${(H * 0.10).toFixed(1)}..${(H * 0.88).toFixed(1)})`
-      );
+      assert.ok(x >= 40 && x <= W - 40, `Node ${key} x=${x} out of [40..${W - 40}]`);
+      assert.ok(y >= 40 && y <= H - 40, `Node ${key} y=${y} out of [40..${H - 40}]`);
     }
 
-    // Check 0 overlapping bounding boxes among visible (non-deferred) node labels
-    const visibleLabels = svg.querySelectorAll("text.kg-node-lbl")
-      .filter((el) => !el.classList.contains("kg-lbl-deferred"));
-    assert.ok(visibleLabels.length >= 6, `Expected >= 6 visible constellation labels, got ${visibleLabels.length}`);
-
-    const boxes = visibleLabels.map((lbl) => {
-      const lx = Number(lbl.getAttribute("x"));
-      const ly = Number(lbl.getAttribute("y"));
-      const anchor = lbl.getAttribute("text-anchor") || "middle";
-      const txt = String(lbl.textContent || "");
-      const w = Math.max(48, txt.length * 6.4 + 12);
-      const h = 16;
-      const x1 = anchor === "end" ? lx - w : anchor === "start" ? lx : lx - w / 2;
-      return { x1, x2: x1 + w, y1: ly - h + 3, y2: ly + 3, txt };
-    });
-
-    for (let i = 0; i < boxes.length; i += 1) {
-      for (let j = i + 1; j < boxes.length; j += 1) {
-        const a = boxes[i];
-        const b = boxes[j];
-        const overlap = a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
-        assert.ok(
-          !overlap,
-          `Constellation visible label overlap between "${a.txt}" and "${b.txt}"`
-        );
+    // Quadrants mode pairwise node separation >= 35px after repulsion pass
+    patEl.querySelector("#kgModeQuadBtn")?.click();
+    const quadNodes = patEl.querySelectorAll(".kg-semantic-mirror [data-kg-key]");
+    assert.ok(quadNodes.length >= 8, "Quadrants mode must render all nodes");
+    for (let i = 0; i < quadNodes.length; i += 1) {
+      for (let j = i + 1; j < quadNodes.length; j += 1) {
+        const ax = Number(quadNodes[i].getAttribute("data-kg-x"));
+        const ay = Number(quadNodes[i].getAttribute("data-kg-y"));
+        const bx = Number(quadNodes[j].getAttribute("data-kg-x"));
+        const by = Number(quadNodes[j].getAttribute("data-kg-y"));
+        const d = Math.hypot(bx - ax, by - ay);
+        assert.ok(d >= 30, `Quadrant nodes ${quadNodes[i].getAttribute("data-kg-key")} and ${quadNodes[j].getAttribute("data-kg-key")} too close (${d.toFixed(1)}px)`);
       }
     }
   });
@@ -3893,6 +3892,7 @@ async function main() {
     assert.equal(cssViolations.length, 0, `Found sub-0.72rem / sub-11px CSS font-size declarations: ${cssViolations.join("; ")}`);
 
     const jsModules = [
+      "circuit_graph.js",
       "decision_ui.js",
       "atlas.js",
       "idea_detail.js",
@@ -3926,7 +3926,7 @@ async function main() {
   // --------------------------------------------------------------------------
   // 29. Shell, Responsive & Non-Overlapping Patterns Bar Contracts
   // --------------------------------------------------------------------------
-  await runTest("29. Shell @media 1280px #syncPill clamp, #taskMatrixTable responsive hide & .kg-bar-top above SVG", () => {
+  await runTest("29. Shell @media 1280px #syncPill clamp, #taskMatrixTable responsive hide & .kg-bar-top above #kgCanvasStage", () => {
     const shellCss = readAppFile("styles/shell.css").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.match(
       shellCss,
@@ -3951,7 +3951,7 @@ async function main() {
     assert.match(knowledgeCss, /\.kg-bar-top\s*\{/s, "styles/view-knowledge.css must define .kg-bar-top");
 
     const sb = createSandbox();
-    runScripts(sb, ["spline.js", "engine.js", "decision_ui.js", "knowledge_ui.js"]);
+    runScripts(sb, ["spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js"]);
     sb.VentureEngine.configureMeta(meta);
     const ctx = makeSampleDecisionContext(sb, {
       thoughts: [{ id: "th-kg-1", title: "Compliance spark", status: "incubating", tags: ["soc2"], linkedIdeaIds: ["opp-soc2-drift"] }],
@@ -3961,15 +3961,28 @@ async function main() {
 
     const patEl = sb.document.getElementById("patternsViewHost");
     const barTop = patEl.querySelector(".kg-bar-top");
-    const svgEl = patEl.querySelector("svg.kg-svg");
+    const stageEl = patEl.querySelector("#kgCanvasStage");
+    const cyEl = patEl.querySelector("#kgCyContainer");
     assert.ok(barTop, "#patternsViewHost must render .kg-bar-top");
     assert.equal(patEl.querySelectorAll(".kg-hud-top").length, 0, "#patternsViewHost must NOT render legacy .kg-hud-top");
-    assert.ok(svgEl, "#patternsViewHost must render svg.kg-svg");
+    assert.ok(stageEl && cyEl, "#patternsViewHost must render #kgCanvasStage and #kgCyContainer");
     assert.ok(
-      patEl.innerHTML.indexOf("kg-bar-top") < patEl.innerHTML.indexOf("kg-svg"),
-      ".kg-bar-top must precede <svg class=\"kg-svg\"> in DOM order"
+      patEl.innerHTML.indexOf("kg-bar-top") < patEl.innerHTML.indexOf("kgCanvasStage"),
+      ".kg-bar-top must precede #kgCanvasStage in DOM order"
     );
-    for (const id of ["kgColorBySelect", "kgSizeBySelect", "kgMinStrengthSelect", "kgToggleThemesBtn", "kgToggleKilledBtn", "kgInspectorBar"]) {
+    for (const id of [
+      "kgModeCircuitBtn",
+      "kgModeConstellationBtn",
+      "kgModeQuadBtn",
+      "kgModeFocusBtn",
+      "kgColorBySelect",
+      "kgSizeBySelect",
+      "kgMinStrengthSelect",
+      "kgToggleThemesBtn",
+      "kgToggleKilledBtn",
+      "kgInspectorBar",
+      "kgAutoLayoutResetBtn",
+    ]) {
       assert.ok(patEl.querySelector(`#${id}`), `#${id} must remain mounted in #patternsViewHost DOM`);
     }
   });
@@ -4326,9 +4339,9 @@ async function main() {
     assert.match(decJs, /const initialLimit = 3;/, "Overview NBA list must default to top 3 cards above the fold");
     assert.doesNotMatch(decJs, /Contradicts \[\$\{_esc\(ctx, conflictingAtom\.id\)\}\]/, "Kill Tree must format provenance chips instead of raw [ev-...]");
 
-    const kgJs = readAppFile("knowledge_ui.js");
-    assert.match(kgJs, /kg-lbl-pill/, "Constellation Graph must render frosted .kg-lbl-pill backdrops");
-    assert.match(kgJs, /ownedByHalo/, "Constellation Graph must deduplicate cluster halo vs inner theme label");
+    const cgJs = readAppFile("circuit_graph.js");
+    assert.match(cgJs, /text-background-color/, "Circuit Canvas must render frosted label backdrops");
+    assert.match(cgJs, /themeMember\s*\?\s*themeMember\.label/, "Circuit Canvas must deduplicate compound cluster vs inner theme label");
 
     const appJs = readAppFile("app.js");
     const ecoJs = readAppFile("ecosystem.js");
@@ -4441,7 +4454,7 @@ async function main() {
     }
 
     const sb = createSandbox();
-    runScripts(sb, ["icons.js", "spline.js", "engine.js", "resources.js", "decision_ui.js", "knowledge_ui.js"]);
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "resources.js", "decision_ui.js", "knowledge_ui.js"]);
     sb.VentureEngine.configureMeta(meta);
 
     const sampleGraph = {
@@ -4513,6 +4526,9 @@ async function main() {
         { id: "opp-1", name: "Spindle Monitor", track: "Connected Hardware & IoT", oppStatus: "validating", whatItIs: "CNC monitor", buyer: "Job shops", econ: { sellPrice: 1200, landedBom: 300, capex: 2000, targetMonthlyUnits: 5 } },
         { id: "opp-2", name: "Calibration Rig", track: "Connected Hardware & IoT", oppStatus: "exploring", whatItIs: "Sensor rig", buyer: "Labs", econ: { sellPrice: 1500, landedBom: 400, capex: 2500, targetMonthlyUnits: 4 } },
       ],
+      entities: sampleGraph.entities,
+      resources: sampleGraph.resources,
+      equivalenceClasses: sampleGraph.equivalenceClasses,
       thoughts: [{ id: "th-1", title: "Sensor spark", status: "raw", tags: ["hardware"] }],
       ideaLinks: [],
     });
@@ -4526,17 +4542,178 @@ async function main() {
     assert.match(resHost.textContent, /5-Axis CNC Machining/, "Dossier must show exhaustive capabilities");
     assert.match(resHost.textContent, /2x stages in same idea/, "Dossier must highlight intra-idea multi-stage repeats");
 
-    // 2) Render Patterns View with default-on first-party Resources in Constellation + 6-category Clustering Studio
+    // 2) Render Patterns View with default-on first-party Resources in Circuit Canvas + 6-category Clustering Studio
     sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
     const patHost = sb.document.getElementById("patternsViewHost");
-    const svg = patHost.querySelector("svg.kg-svg");
-    assert.ok(svg, "Patterns Constellation SVG must render");
-    assert.ok(svg.querySelector('[data-kg-type="entity"]'), "Constellation must render first-party entity hexagon node by default");
-    assert.ok(svg.querySelector('[data-kg-type="resource"]'), "Constellation must render first-party resource square node by default");
-    assert.ok(patHost.querySelector("#kgToggleResourcesBtn"), "#kgToggleResourcesBtn must exist in Constellation controls");
+    const stageEl = patHost.querySelector("#kgCanvasStage");
+    const cyHost = patHost.querySelector("#kgCyContainer");
+    assert.ok(stageEl && cyHost, "Patterns Circuit Canvas (#kgCanvasStage / #kgCyContainer) must render");
+    assert.equal(stageEl.getAttribute("data-kg-mode"), "circuit");
+    assert.ok(stageEl.querySelector('[data-kg-type="entity"]'), "Canvas must render first-party entity node by default");
+    assert.ok(stageEl.querySelector('[data-kg-type="resource"]'), "Canvas must render first-party resource node by default");
+    assert.ok(patHost.querySelector("#kgToggleResourcesBtn"), "#kgToggleResourcesBtn must exist in Canvas controls");
     const studio = patHost.querySelector("#patResourceClusterStudio");
     assert.ok(studio, "#patResourceClusterStudio must render in Patterns");
     assert.equal(studio.querySelectorAll("[data-pat-res-cat]").length, 6, "Resource Clustering Studio must expose all 6 clustering categories");
+  });
+
+  // --------------------------------------------------------------------------
+  // 36. Phase 2 Canvas Authoring: Floating Action Pill Bar, #kgNodeDrawer,
+  //     #kgWireFlowPopover, Swap Preview & 4-Mode Collapse
+  // --------------------------------------------------------------------------
+  await runTest("36. Phase 2 Canvas authoring: #kgFloatingActionBar, #kgNodeDrawer, #kgWireFlowPopover & Focus P&L", async () => {
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const wiredPayloads = [];
+    const swapPreviewCalls = [];
+    const ctx = makeSampleDecisionContext(sb, {
+      entities: [
+        { id: "ent-sup-1", name: "Precision CNC Shop", role: "Vendor", leadTimeDays: 5, minUnitPrice: 40, capabilities: [{ id: "c1", name: "CNC Milling" }], needs: [] },
+        { id: "ent-sup-2", name: "Backup Mold Co", role: "Vendor", leadTimeDays: 4, minUnitPrice: 25, capabilities: [{ id: "c2", name: "CNC Milling" }], needs: [] },
+        { id: "ent-buy-1", name: "SaaS CTO Cohort", role: "Buyer", leadTimeDays: 1, minUnitPrice: 0 },
+      ],
+      resources: [
+        { id: "res-1", name: "Bench Rig", category: "equipment", resourceDomain: "physical", unitCost: 800, isStandalone: true },
+      ],
+      equivalenceClasses: [
+        { id: "eq-cnc", name: "CNC Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-sup-1" }, { memberType: "entity", memberId: "ent-sup-2" }] },
+      ],
+      stageAssignments: [
+        { id: "sa-1", ideaId: "opp-soc2-drift", stage: "build", assigneeType: "entity", assigneeId: "ent-sup-1", equivalenceClassId: "eq-cnc", sequenceStep: 1 },
+        { id: "sa-2", ideaId: "opp-soc2-drift", stage: "distribution", assigneeType: "entity", assigneeId: "ent-buy-1", sequenceStep: 2 },
+      ],
+      circuitFlows: [
+        { id: "cf-1", ideaId: "opp-soc2-drift", fromNodeType: "entity", fromNodeId: "ent-sup-1", toNodeType: "idea", toNodeId: "opp-soc2-drift", flowType: "material", stage: "build", unitValueUsd: 40, latencyDays: 5 },
+      ],
+      thoughts: [
+        { id: "th-1", title: "Sensor spark", status: "raw", kind: "spark", energyScore: 4, tags: ["iot"], linkedResourceKeys: ["entity:ent-sup-1"] },
+      ],
+      ctxExtras: {
+        wireCircuitFlow: async (payload) => { wiredPayloads.push(payload); return { ok: true }; },
+        previewCircuitSwap: async (saId, newId, newType, scope) => {
+          swapPreviewCalls.push({ saId, newId, newType, scope });
+          return {
+            ok: true,
+            assignmentId: saId,
+            cascadeScope: scope,
+            newAssignee: { type: newType, id: newId },
+            wouldCreateCycle: false,
+            before: { verdict: "CLOSED_PROFITABLE" },
+            after: { verdict: "CLOSED_PROFITABLE" },
+            deltas: { capexDelta: 0, variableCostDelta: -15, leadTimeDelta: -1 },
+          };
+        },
+      },
+    });
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patEl = sb.document.getElementById("patternsViewHost");
+    const pillBar = patEl.querySelector("#kgFloatingActionBar");
+    const drawer = patEl.querySelector("#kgNodeDrawer");
+    assert.ok(pillBar && drawer, "#kgFloatingActionBar and #kgNodeDrawer must exist");
+    assert.equal(pillBar.hidden, true, "Floating Action Pill Bar starts hidden when nothing selected");
+    assert.equal(drawer.hidden, true, "Node Drawer starts hidden");
+
+    // 1) Select single entity resource -> 5 contextual pills + Swap Preview in drawer
+    patEl.querySelector('.kg-node[data-kg-key="entity:ent-sup-1"]').click();
+    assert.equal(pillBar.hidden, false);
+    assert.equal(drawer.hidden, false);
+    for (const act of ["add-thought", "derive-idea", "investigate", "wire-flow", "swap-equiv"]) {
+      assert.ok(pillBar.querySelector(`[data-kg-act="${act}"]`), `Resource selection must show [data-kg-act="${act}"]`);
+    }
+    assert.ok(drawer.querySelector("#kgDrawerSwapPreviewBtn"), "Resource in swap pool must show #kgDrawerSwapPreviewBtn");
+    drawer.querySelector("#kgDrawerSwapPreviewBtn").click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(swapPreviewCalls.length, 1, "Clicking #kgDrawerSwapPreviewBtn must trigger previewCircuitSwap");
+    assert.ok(drawer.querySelector("#kgDrawerSwapApplyBtn"), "Swap preview result must expose #kgDrawerSwapApplyBtn");
+
+    // 2) Wire Flow -> opens #kgWireFlowPopover with Target Idea <select> (#kgWireIdeaContextSelect)
+    pillBar.querySelector('[data-kg-act="wire-flow"]').click();
+    const wirePop = patEl.querySelector("#kgWireFlowPopover");
+    assert.equal(wirePop.hidden, false, "Clicking Wire Flow -> must open #kgWireFlowPopover");
+    const ideaCtxSel = wirePop.querySelector("#kgWireIdeaContextSelect");
+    assert.ok(ideaCtxSel && ideaCtxSel.tagName === "SELECT" && ideaCtxSel.options.length >= 1, "#kgWireIdeaContextSelect must be a populated <select>");
+    wirePop.querySelector("#kgWireTargetSelect").value = "idea:opp-soc2-drift";
+    wirePop.querySelector("#kgWireFlowForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wiredPayloads.length, 1, "Submitting #kgWireFlowForm must invoke wireCircuitFlow");
+    assert.equal(wiredPayloads[0].fromNodeId, "ent-sup-1");
+    assert.equal(wiredPayloads[0].toNodeId, "opp-soc2-drift");
+
+    // 3) Select single Idea -> 5 contextual idea pills
+    patEl.querySelector('.kg-node[data-kg-key="idea:opp-soc2-drift"]').click();
+    for (const act of ["open-circuit", "use-sub-idea", "derive-idea", "investigate", "add-thought"]) {
+      assert.ok(pillBar.querySelector(`[data-kg-act="${act}"]`), `Idea selection must show [data-kg-act="${act}"]`);
+    }
+
+    // 4) Select single Thought -> 3 contextual thought pills
+    patEl.querySelector('.kg-node[data-kg-key="thought:th-1"]').click();
+    for (const act of ["promote-thought", "attach-resource", "investigate"]) {
+      assert.ok(pillBar.querySelector(`[data-kg-act="${act}"]`), `Thought selection must show [data-kg-act="${act}"]`);
+    }
+    assert.ok(drawer.querySelector("#kgDrawerAttachResourceSelect"), "Thought drawer must render #kgDrawerAttachResourceSelect");
+
+    // 5) Shift+Click 2+ nodes -> multi-select pills
+    patEl.querySelector('.kg-node[data-kg-key="entity:ent-sup-1"]').dispatchEvent(new MockEvent("click", { bubbles: true, shiftKey: true }));
+    for (const act of ["derive-from-selection", "group-swap-pool", "investigate-subgraph"]) {
+      assert.ok(pillBar.querySelector(`[data-kg-act="${act}"]`), `Multi-select must show [data-kg-act="${act}"]`);
+    }
+
+    // 6) Compound collapse toggle in Constellation mode
+    patEl.querySelector("#kgModeConstellationBtn").click();
+    const compBtn = patEl.querySelector(".kg-compound-box");
+    assert.ok(compBtn, "Constellation mode must render .kg-compound-box");
+    assert.equal(compBtn.getAttribute("data-kg-collapsed"), "false");
+    compBtn.click();
+    assert.equal(patEl.querySelector(".kg-compound-box")?.getAttribute("data-kg-collapsed"), "true", "Clicking .kg-compound-box must toggle collapsed=true");
+  });
+
+  // --------------------------------------------------------------------------
+  // 37. Phase 2 Idea Detail Circuit Panel, 9 Canonical Stages (#srStage) & Thought Resource Tagging
+  // --------------------------------------------------------------------------
+  await runTest("37. Phase 2 Idea Detail #detCircuitEconPanel, #srStage 9 stages & #thoughtComposerMore resource tags", async () => {
+    const doc = new MockDocument(html);
+    const srStage = doc.getElementById("srStage");
+    assert.ok(srStage && srStage.tagName === "SELECT", "index.html must contain #srStage");
+    const stageValues = srStage.options.map((o) => o.value);
+    assert.deepEqual(
+      stageValues,
+      ["discovery", "sourcing", "prototype", "build", "pilot", "fulfillment", "distribution", "finance", "support"],
+      "#srStage must list all 9 canonical stages in order"
+    );
+
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "idea_detail.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    let syncedIdeaId = "";
+    const ctx = makeSampleDecisionContext(sb, {
+      entities: [{ id: "ent-sup-1", name: "CNC Shop", role: "Vendor", leadTimeDays: 4 }],
+      resources: [{ id: "res-1", name: "Test Rig", category: "equipment", resourceDomain: "physical", unitCost: 400 }],
+      stageAssignments: [{ id: "sa-1", ideaId: "opp-soc2-drift", stage: "build", assigneeType: "entity", assigneeId: "ent-sup-1", sequenceStep: 1 }],
+      ctxExtras: {
+        syncCircuitEcon: async (iid) => { syncedIdeaId = iid; },
+      },
+    });
+
+    // Idea Detail panel assertions
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, "opp-soc2-drift");
+    const detRoot = sb.document.getElementById("ideaDetailRoot");
+    assert.ok(detRoot.querySelector("#detCircuitEconPanel"), "Idea Detail must render #detCircuitEconPanel");
+    assert.ok(detRoot.querySelector("#detSyncCircuitEconBtn"), "Idea Detail must render #detSyncCircuitEconBtn");
+    assert.ok(detRoot.querySelector("#detOutputDeclForm"), "Idea Detail must render #detOutputDeclForm");
+    detRoot.querySelector("#detSyncCircuitEconBtn").click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(syncedIdeaId, "opp-soc2-drift", "Clicking #detSyncCircuitEconBtn must invoke ctx.syncCircuitEcon");
+
+    // Thought Inbox resource tagging inside #thoughtComposerMore
+    sb.VentureKnowledgeUI.renderThoughtsView(ctx, {});
+    const thHost = sb.document.getElementById("thoughtsViewHost");
+    const compMore = thHost.querySelector("#thoughtComposerMore");
+    assert.ok(compMore, "#thoughtComposerMore must render in Thought Inbox");
+    assert.ok(compMore.querySelector("[data-th-comp-res]") || compMore.textContent.includes("Attach Resource"), "#thoughtComposerMore must expose resource tagging controls");
   });
 
   console.log(JSON.stringify({

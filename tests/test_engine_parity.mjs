@@ -36,6 +36,7 @@ const JS_FILES = [
   "ecosystem.js",
   "idea_detail.js",
   "resources.js",
+  "circuit_graph.js",
   "decision_ui.js",
   "knowledge_ui.js",
   "queue_ui.js",
@@ -689,6 +690,235 @@ print(json.dumps({
   const jsStandaloneRepo = fromVm(Engine.buildResourceRepository([], [{ id: "res-standalone-1", name: "Revolving Credit Line", category: "capital_facility", resourceDomain: "financial", unitCost: 25000, isStandalone: true }]));
   assert.deepEqual(jsStandaloneRepo.map((r) => r.id), rgOut.repoStandalone, "Standalone resource retention parity");
 
+  // Phase 2 Composable Circuits Parity (Stages, Cycles, Inferred Flows, 5+ Level Diamond DAG, Verdicts, Amortization, Sync, Swaps, 100+ Node Scale)
+  const circuitPy = `
+import json, sys
+sys.path.insert(0, ".")
+import meta_loader
+
+meta = meta_loader.load_meta_bundle()
+stage_inputs = ["discovery", "validation", "sales", "Pilot & QA", "  support ", "unknown-stage", "finance"]
+stage_norm = [meta_loader.normalize_idea_stage(s, meta=meta) for s in stage_inputs]
+
+dag_edges = [("idea-1", "idea-2"), ("idea-2", "idea-3"), ("idea-1", "idea-3")]
+cycle_checks = {
+    "diamond_ok": meta_loader.would_create_idea_cycle(dag_edges, ("idea-3", "idea-4")),
+    "self_loop": meta_loader.would_create_idea_cycle(dag_edges, ("idea-2", "idea-2")),
+    "back_2node": meta_loader.would_create_idea_cycle(dag_edges, ("idea-3", "idea-1")),
+    "back_path": meta_loader.find_idea_cycle_path(dag_edges, ("idea-3", "idea-1")),
+}
+
+entities = [
+    {"id": "ent-sup-fast", "name": "Fast CNC Co", "role": "Vendor", "leadTimeDays": 4, "minUnitPrice": 40},
+    {"id": "ent-sup-alt", "name": "Alt Low-Cost CNC", "role": "Vendor", "leadTimeDays": 6, "minUnitPrice": 15},
+    {"id": "ent-sup-slow", "name": "Slow Overseas Mold", "role": "Vendor", "leadTimeDays": 22, "minUnitPrice": 35},
+    {"id": "ent-partner", "name": "Integration Partner", "role": "Partner", "leadTimeDays": 3, "minUnitPrice": 20},
+    {"id": "ent-fin", "name": "Working Capital Bank", "role": "Financial Provider", "leadTimeDays": 2, "minUnitPrice": 0},
+    {"id": "ent-buyer", "name": "Enterprise Buyer", "role": "Buyer", "leadTimeDays": 2, "minUnitPrice": 0},
+]
+resources = [
+    {"id": "res-shared-cnc", "name": "Shared 5-Axis CNC Rig", "normalizedKey": "equipment:shared_5_axis_cnc_rig", "category": "equipment", "resourceDomain": "physical", "unitCost": 3000},
+    {"id": "res-comp-low", "name": "COTS Sensor Module", "normalizedKey": "component:cots_sensor_module", "category": "component", "resourceDomain": "physical", "unitCost": 18},
+    {"id": "res-cloud-api", "name": "Cloud Telemetry API", "normalizedKey": "software_api:cloud_telemetry_api", "category": "software_api", "resourceDomain": "digital", "unitCost": 12},
+]
+eq_classes = [
+    {"id": "eq-spof", "name": "Single Clearinghouse", "domainKind": "provider", "switchingCost": "high", "members": [{"memberType": "entity", "memberId": "ent-sup-fast"}]},
+    {"id": "eq-dual", "name": "Dual Vendor Pool", "domainKind": "provider", "switchingCost": "low", "members": [{"memberType": "entity", "memberId": "ent-sup-fast"}, {"memberType": "entity", "memberId": "ent-sup-alt"}]},
+]
+# 5-level + diamond DAG:
+# L5: idea-l5-base -> L4: idea-l4-a & idea-l4-b -> L3: idea-l3 -> L2: idea-l2 -> L1: idea-l1-top
+# Plus verdicts: idea-open-supply, idea-open-demand, idea-disconnected, idea-stalled, idea-fragile, idea-synced
+cands = [
+    {"id": "idea-l5-base", "name": "L5 Base", "oppStatus": "exploring", "timeToCash": "5 days", "outputCapability": "Base Feed", "outputDomain": "digital", "econ": {"sellPrice": 300, "landedBom": 20, "scrapPct": 0, "capex": 1200, "targetMonthlyUnits": 10}},
+    {"id": "idea-l4-a", "name": "L4 A", "oppStatus": "exploring", "timeToCash": "5 days", "outputUnitCost": 35, "econ": {"sellPrice": 400, "landedBom": 15, "scrapPct": 0, "capex": 600, "targetMonthlyUnits": 10}, "resources": {"capexItems": [{"resourceId": "res-shared-cnc", "normalizedKey": "equipment:shared_5_axis_cnc_rig", "name": "Shared 5-Axis CNC Rig", "category": "equipment", "qty": 1, "unitCost": 3000, "lineTotal": 3000}], "bomItems": [], "workingCapitalItems": []}},
+    {"id": "idea-l4-b", "name": "L4 B", "oppStatus": "exploring", "timeToCash": "5 days", "econ": {"sellPrice": 420, "landedBom": 25, "scrapPct": 0, "capex": 600, "targetMonthlyUnits": 10}, "resources": {"capexItems": [{"resourceId": "res-shared-cnc", "normalizedKey": "equipment:shared_5_axis_cnc_rig", "name": "Shared 5-Axis CNC Rig", "category": "equipment", "qty": 1, "unitCost": 3000, "lineTotal": 3000}], "bomItems": [], "workingCapitalItems": []}},
+    {"id": "idea-l3", "name": "L3 Mid", "oppStatus": "exploring", "timeToCash": "7 days", "econ": {"sellPrice": 600, "landedBom": 30, "scrapPct": 0, "capex": 400, "targetMonthlyUnits": 10}},
+    {"id": "idea-l2", "name": "L2 Sub", "oppStatus": "exploring", "timeToCash": "8 days", "econ": {"sellPrice": 800, "landedBom": 20, "scrapPct": 0, "capex": 200, "targetMonthlyUnits": 10}},
+    {"id": "idea-l1-top", "name": "L1 Top", "oppStatus": "validating", "timeToCash": "10 days", "econ": {"sellPrice": 1200, "landedBom": 40, "scrapPct": 5, "capex": 500, "targetMonthlyUnits": 10}},
+    {"id": "idea-open-supply", "name": "Open Supply", "oppStatus": "exploring", "econ": {"sellPrice": 500, "landedBom": 20, "capex": 200, "targetMonthlyUnits": 10}},
+    {"id": "idea-open-demand", "name": "Open Demand", "oppStatus": "exploring", "econ": {"sellPrice": 500, "landedBom": 20, "capex": 200, "targetMonthlyUnits": 10}},
+    {"id": "idea-disconnected", "name": "Disconnected Supply Flow", "oppStatus": "exploring", "econ": {"sellPrice": 500, "landedBom": 20, "capex": 200, "targetMonthlyUnits": 10}},
+    {"id": "idea-disconnected-demand", "name": "Disconnected Demand Flow", "oppStatus": "exploring", "econ": {"sellPrice": 500, "landedBom": 20, "capex": 200, "targetMonthlyUnits": 10}},
+    {"id": "idea-stalled", "name": "Cash Stalled Margin", "oppStatus": "exploring", "econ": {"sellPrice": 100, "landedBom": 90, "scrapPct": 5, "capex": 200, "targetMonthlyUnits": 10}},
+    {"id": "idea-fragile", "name": "Closed Fragile", "oppStatus": "exploring", "econ": {"sellPrice": 800, "landedBom": 40, "scrapPct": 0, "capex": 400, "targetMonthlyUnits": 10}},
+    {"id": "idea-synced", "name": "Synced Econ Idea", "oppStatus": "exploring", "econ": {"sellPrice": 900, "landedBom": 140, "scrapPct": 0, "capex": 1200, "lastSyncedCircuitCapex": 1200, "lastSyncedPreSyncCapex": 500, "lastSyncedCircuitDirectBom": 140, "lastSyncedPreSyncBom": 40, "targetMonthlyUnits": 10}, "resources": {"capexItems": [{"name": "Bench Rig", "category": "equipment", "qty": 1, "unitCost": 500, "lineTotal": 500}], "bomItems": [{"name": "Cloud Base", "category": "component", "qty": 1, "unitCost": 40, "lineTotal": 40}], "workingCapitalItems": []}},
+]
+sas = [
+    {"id": "sa-l5-1", "ideaId": "idea-l5-base", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
+    {"id": "sa-l5-2", "ideaId": "idea-l5-base", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-l4a-1", "ideaId": "idea-l4-a", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l5-base", "sequenceStep": 1},
+    {"id": "sa-l4a-2", "ideaId": "idea-l4-a", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-l4b-1", "ideaId": "idea-l4-b", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l5-base", "sequenceStep": 1},
+    {"id": "sa-l4b-2", "ideaId": "idea-l4-b", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-l3-1", "ideaId": "idea-l3", "stage": "sourcing", "assigneeType": "idea", "assigneeId": "idea-l4-a", "sequenceStep": 1},
+    {"id": "sa-l3-2", "ideaId": "idea-l3", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l4-b", "sequenceStep": 2},
+    {"id": "sa-l3-3", "ideaId": "idea-l3", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 3},
+    {"id": "sa-l2-1", "ideaId": "idea-l2", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l3", "sequenceStep": 1},
+    {"id": "sa-l2-2", "ideaId": "idea-l2", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-l1-1", "ideaId": "idea-l1-top", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "equivalenceClassId": "eq-dual", "sequenceStep": 1},
+    {"id": "sa-l1-2", "ideaId": "idea-l1-top", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l2", "sequenceStep": 2},
+    {"id": "sa-l1-3", "ideaId": "idea-l1-top", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 3},
+    {"id": "sa-os-1", "ideaId": "idea-open-supply", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 1},
+    {"id": "sa-od-1", "ideaId": "idea-open-demand", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
+    {"id": "sa-od-2", "ideaId": "idea-open-demand", "stage": "finance", "assigneeType": "entity", "assigneeId": "ent-fin", "sequenceStep": 2},
+    {"id": "sa-dis-1", "ideaId": "idea-disconnected", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
+    {"id": "sa-dis-2", "ideaId": "idea-disconnected", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-disd-1", "ideaId": "idea-disconnected-demand", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
+    {"id": "sa-disd-2", "ideaId": "idea-disconnected-demand", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-st-1", "ideaId": "idea-stalled", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
+    {"id": "sa-st-2", "ideaId": "idea-stalled", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-fr-1", "ideaId": "idea-fragile", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "equivalenceClassId": "eq-spof", "sequenceStep": 1},
+    {"id": "sa-fr-2", "ideaId": "idea-fragile", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+    {"id": "sa-sy-1", "ideaId": "idea-synced", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
+    {"id": "sa-sy-2", "ideaId": "idea-synced", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
+]
+flows = [
+    {"id": "cf-dis-1", "ideaId": "idea-disconnected", "fromNodeType": "entity", "fromNodeId": "ent-sup-fast", "toNodeType": "resource", "toNodeId": "res-comp-low", "flowType": "material", "stage": "sourcing", "unitValueUsd": 10, "latencyDays": 2},
+    {"id": "cf-dis-2", "ideaId": "idea-disconnected", "fromNodeType": "entity", "fromNodeId": "ent-buyer", "toNodeType": "idea", "toNodeId": "idea-disconnected", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 500, "latencyDays": 1},
+    {"id": "cf-disd-1", "ideaId": "idea-disconnected-demand", "fromNodeType": "entity", "fromNodeId": "ent-sup-fast", "toNodeType": "idea", "toNodeId": "idea-disconnected-demand", "flowType": "material", "stage": "sourcing", "unitValueUsd": 10, "latencyDays": 2},
+    {"id": "cf-sy-1", "ideaId": "idea-synced", "fromNodeType": "entity", "fromNodeId": "ent-sup-fast", "toNodeType": "idea", "toNodeId": "idea-synced", "flowType": "material", "stage": "sourcing", "unitValueUsd": 100, "latencyDays": 3},
+    {"id": "cf-sy-2", "ideaId": "idea-synced", "fromNodeType": "entity", "fromNodeId": "ent-sup-fast", "toNodeType": "idea", "toNodeId": "idea-synced", "flowType": "capital", "stage": "finance", "unitValueUsd": 700, "latencyDays": 1},
+    {"id": "cf-sy-3", "ideaId": "idea-synced", "fromNodeType": "entity", "fromNodeId": "ent-buyer", "toNodeType": "idea", "toNodeId": "idea-synced", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 900, "latencyDays": 1},
+]
+sg = {"capitalCeiling": 25000, "paybackHorizonDays": 60, "weeklyHoursAvailable": 20, "runwayMonths": 9}
+profile = meta_loader.get_default_profile(meta)
+ctx = {
+    "candidates": cands,
+    "entities": entities,
+    "resources": resources,
+    "equivalenceClasses": eq_classes,
+    "stageAssignments": sas,
+    "circuitFlows": flows,
+    "selfGraph": sg,
+    "profile": profile,
+    "meta": meta,
+}
+inferred_od = meta_loader.infer_sequential_fallback_flows(
+    "idea-open-demand",
+    sas,
+    {e["id"]: e for e in entities},
+    {r["id"]: r for r in resources},
+    {c["id"]: c for c in cands},
+    meta=meta,
+)
+all_evals = meta_loader.evaluate_all_circuits(ctx)
+synced_bd = meta_loader.compute_expense_breakdown(cands[-1], profile=profile, meta=meta)
+synced_coh = meta_loader.audit_score_coherence(cands[-1], profile=profile, meta=meta)
+
+swap_single = meta_loader.simulate_circuit_swap("sa-l1-1", "ent-sup-alt", "entity", "single", ctx)
+swap_ws = meta_loader.simulate_circuit_swap("sa-l1-1", "ent-sup-alt", "entity", "workspace", ctx)
+swap_bvb = meta_loader.simulate_circuit_swap("sa-fr-1", "idea-l5-base", "idea", "single", ctx)
+swap_cycle = meta_loader.simulate_circuit_swap("sa-l5-1", "idea-l1-top", "idea", "single", ctx)
+
+# 100+ node dense graph/circuit scale stress (30 ideas + 40 entities + 35 resources = 105 nodes, 120+ flows)
+dense_cands = [
+    {"id": f"d-idea-{i:02d}", "name": f"Dense Idea {i}", "oppStatus": "exploring", "timeToCash": "20 days", "econ": {"sellPrice": 700 + i * 10, "landedBom": 30 + i, "scrapPct": 2, "capex": 800 + i * 50, "targetMonthlyUnits": 10}}
+    for i in range(30)
+]
+dense_ents = [
+    {"id": f"d-ent-{i:02d}", "name": f"Dense Ent {i}", "role": "Buyer" if i % 4 == 0 else "Vendor", "leadTimeDays": 2 + (i % 7), "minUnitPrice": 10 + i}
+    for i in range(40)
+]
+dense_ress = [
+    {"id": f"d-res-{i:02d}", "name": f"Dense Res {i}", "category": "equipment" if i % 3 == 0 else "component", "resourceDomain": "physical", "unitCost": 100 + i * 10}
+    for i in range(35)
+]
+dense_sas = []
+dense_flows = []
+for i in range(30):
+    iid = f"d-idea-{i:02d}"
+    sup_e = f"d-ent-{(i * 4 + 1) % 40:02d}"
+    buy_e = f"d-ent-{(i * 4) % 40:02d}"
+    res_i = f"d-res-{i % 35:02d}"
+    dense_sas.append({"id": f"dsa-{i}-1", "ideaId": iid, "stage": "sourcing", "assigneeType": "entity", "assigneeId": sup_e, "sequenceStep": 1})
+    dense_sas.append({"id": f"dsa-{i}-2", "ideaId": iid, "stage": "build", "assigneeType": "resource", "assigneeId": res_i, "sequenceStep": 2})
+    dense_sas.append({"id": f"dsa-{i}-3", "ideaId": iid, "stage": "distribution", "assigneeType": "entity", "assigneeId": buy_e, "sequenceStep": 3})
+    if i > 0 and i % 3 == 0:
+        sub_i = f"d-idea-{i - 1:02d}"
+        dense_sas.append({"id": f"dsa-{i}-sub", "ideaId": iid, "stage": "prototype", "assigneeType": "idea", "assigneeId": sub_i, "sequenceStep": 0})
+        dense_flows.append({"id": f"dcf-{i}-sub", "ideaId": iid, "fromNodeType": "idea", "fromNodeId": sub_i, "toNodeType": "idea", "toNodeId": iid, "flowType": "data", "stage": "prototype", "unitValueUsd": 15, "latencyDays": 1})
+    dense_flows.append({"id": f"dcf-{i}-1", "ideaId": iid, "fromNodeType": "entity", "fromNodeId": sup_e, "toNodeType": "resource", "toNodeId": res_i, "flowType": "material", "stage": "sourcing", "unitValueUsd": 12, "latencyDays": 2})
+    dense_flows.append({"id": f"dcf-{i}-2", "ideaId": iid, "fromNodeType": "resource", "fromNodeId": res_i, "toNodeType": "idea", "toNodeId": iid, "flowType": "material", "stage": "build", "unitValueUsd": 20, "latencyDays": 2})
+    dense_flows.append({"id": f"dcf-{i}-3", "ideaId": iid, "fromNodeType": "entity", "fromNodeId": buy_e, "toNodeType": "idea", "toNodeId": iid, "flowType": "revenue", "stage": "distribution", "unitValueUsd": 700 + i * 10, "latencyDays": 1})
+
+dense_ctx = {
+    "candidates": dense_cands,
+    "entities": dense_ents,
+    "resources": dense_ress,
+    "equivalenceClasses": [],
+    "stageAssignments": dense_sas,
+    "circuitFlows": dense_flows,
+    "selfGraph": sg,
+    "profile": profile,
+    "meta": meta,
+}
+dense_evals = meta_loader.evaluate_all_circuits(dense_ctx)
+
+print(json.dumps({
+    "stageInputs": stage_inputs,
+    "stageNorm": stage_norm,
+    "dagEdges": dag_edges,
+    "cycleChecks": cycle_checks,
+    "ctx": ctx,
+    "inferredOd": inferred_od,
+    "allEvals": all_evals,
+    "syncedBd": synced_bd,
+    "syncedCoh": synced_coh,
+    "swapSingle": swap_single,
+    "swapWs": swap_ws,
+    "swapBvb": swap_bvb,
+    "swapCycle": swap_cycle,
+    "denseCtx": dense_ctx,
+    "denseEvals": dense_evals,
+}, ensure_ascii=False))
+`;
+  const cp = JSON.parse(execFileSync("python3", ["-c", circuitPy], { cwd: APP_DIR, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 }));
+  assert.deepEqual(cp.stageInputs.map((s) => Engine.normalizeIdeaStage(s)), cp.stageNorm, "normalizeIdeaStage parity");
+  assert.equal(Engine.wouldCreateIdeaCycle(cp.dagEdges, ["idea-3", "idea-4"]), cp.cycleChecks.diamond_ok);
+  assert.equal(cp.cycleChecks.diamond_ok, false, "Diamond DAG extension must be allowed");
+  assert.equal(Engine.wouldCreateIdeaCycle(cp.dagEdges, ["idea-2", "idea-2"]), cp.cycleChecks.self_loop);
+  assert.equal(cp.cycleChecks.self_loop, true, "Self-loop must be rejected");
+  assert.equal(Engine.wouldCreateIdeaCycle(cp.dagEdges, ["idea-3", "idea-1"]), cp.cycleChecks.back_2node);
+  assert.equal(cp.cycleChecks.back_2node, true, "3-node cycle must be rejected");
+  assert.deepEqual(fromVm(Engine.findIdeaCyclePath(cp.dagEdges, ["idea-3", "idea-1"])), cp.cycleChecks.back_path);
+
+  const jsEntMap = Object.fromEntries(cp.ctx.entities.map((e) => [e.id, e]));
+  const jsResMap = Object.fromEntries(cp.ctx.resources.map((r) => [r.id, r]));
+  const jsCandMap = Object.fromEntries(cp.ctx.candidates.map((c) => [c.id, c]));
+  const jsInfOd = fromVm(Engine.inferSequentialFallbackFlows("idea-open-demand", cp.ctx.stageAssignments, jsEntMap, jsResMap, jsCandMap));
+  assert.deepEqual(jsInfOd, cp.inferredOd, "inferSequentialFallbackFlows parity");
+
+  const jsAllEvals = fromVm(Engine.evaluateAllCircuits(cp.ctx));
+  assert.deepEqual(jsAllEvals, cp.allEvals, "evaluateAllCircuits deep DAG + 5 verdicts + shared CapEx + sync parity (maxDiff: 0)");
+  assert.equal(jsAllEvals["idea-l1-top"].verdict, "CLOSED_PROFITABLE");
+  assert.equal(jsAllEvals["idea-fragile"].verdict, "CLOSED_FRAGILE");
+  assert.equal(jsAllEvals["idea-open-supply"].verdict, "OPEN_NO_SUPPLY");
+  assert.equal(jsAllEvals["idea-open-demand"].verdict, "OPEN_NO_DEMAND");
+  assert.equal(jsAllEvals["idea-disconnected"].verdict, "OPEN_NO_SUPPLY");
+  assert.equal(jsAllEvals["idea-disconnected-demand"].verdict, "OPEN_NO_DEMAND");
+  assert.equal(jsAllEvals["idea-stalled"].verdict, "CASH_STALLED");
+  assert.ok(jsAllEvals["idea-l4-a"].amortizedCapexSavings === 1500 && jsAllEvals["idea-l4-b"].amortizedCapexSavings === 1500, "Shared CapEx must split 50/50 across 2 active ideas");
+
+  const syncedCand = cp.ctx.candidates[cp.ctx.candidates.length - 1];
+  const jsSyncedBd = fromVm(Engine.computeExpenseBreakdown(syncedCand, cp.ctx.profile));
+  assert.equal(jsSyncedBd.reconciliation.status, cp.syncedBd.reconciliation.status, "Synced idea reconciliation status parity");
+  assert.equal(jsSyncedBd.reconciliation.status, "RECONCILED", "Synced idea must NOT emit false DELTA_WARN");
+  const jsSyncedCoh = fromVm(Engine.auditScoreCoherence(syncedCand, cp.ctx.profile));
+  assert.deepEqual(jsSyncedCoh, cp.syncedCoh, "Synced idea coherenceWarnings parity");
+  assert.ok(!jsSyncedCoh.some((w) => w.code === "COHERENCE_RESOURCE_ECON_DELTA"), "Synced idea must have zero COHERENCE_RESOURCE_ECON_DELTA warning");
+
+  assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l1-1", "ent-sup-alt", "entity", "single", cp.ctx)), cp.swapSingle, "simulateCircuitSwap single parity");
+  assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l1-1", "ent-sup-alt", "entity", "workspace", cp.ctx)), cp.swapWs, "simulateCircuitSwap workspace parity");
+  assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-fr-1", "idea-l5-base", "idea", "single", cp.ctx)), cp.swapBvb, "simulateCircuitSwap Build-vs.-Buy parity");
+  assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l5-1", "idea-l1-top", "idea", "single", cp.ctx)), cp.swapCycle, "simulateCircuitSwap cycle rejection parity");
+  assert.equal(cp.swapCycle.wouldCreateCycle, true);
+
+  const jsDenseEvals = fromVm(Engine.evaluateAllCircuits(cp.denseCtx));
+  assert.deepEqual(jsDenseEvals, cp.denseEvals, "105-node dense circuit scale parity (maxDiff: 0)");
+  const CircuitGraph = require(path.join(APP_DIR, "circuit_graph.js"));
+  const denseModel = CircuitGraph.buildCanvasModel({ state: cp.denseCtx, meta }, {}, { mode: "circuit" });
+  assert.ok(denseModel.nodes.length >= 105 && denseModel.edges.length >= 90, `Dense canvas model must build >=105 nodes and >=90 edges, got ${denseModel.nodes.length} nodes, ${denseModel.edges.length} edges`);
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,
@@ -696,6 +926,8 @@ print(json.dumps({
     scaleIdeasVerified: p1.scaleOpps.length,
     scaleAtomsVerified: p1.scaleAtoms.length,
     resourceRepoVerified: jsRepo.length,
+    circuitIdeasVerified: Object.keys(jsAllEvals).length,
+    denseCircuitNodesVerified: denseModel.nodes.length,
     maxDiff: 0,
   }, null, 2));
 }

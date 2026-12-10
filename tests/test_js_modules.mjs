@@ -29,6 +29,7 @@ const APP_JS_FILES = [
   "idea_detail.js",
   "resources.js",
   "ecosystem.js",
+  "circuit_graph.js",
   "decision_ui.js",
   "knowledge_ui.js",
   "queue_ui.js",
@@ -138,6 +139,62 @@ await runTest("5. static hygiene: 0 execCommand, unified ?v=20261210d, IME isCom
   const decSrc = fs.readFileSync(path.join(ROOT, "decision_ui.js"), "utf8");
   const imeGuards = (decSrc.match(/e\.isComposing\s*\|\|\s*e\.keyCode\s*===\s*229/g) || []).length;
   assert.ok(imeGuards >= 3, `Expected >=3 IME Enter guards in decision_ui.js, got ${imeGuards}`);
+});
+
+await runTest("6. circuit_graph.js: UMD export, 4-mode buildCanvasModel & semantic DOM mountOrUpdate", () => {
+  const CircuitGraph = require(path.join(ROOT, "circuit_graph.js"));
+  assert.ok(CircuitGraph && typeof CircuitGraph.buildCanvasModel === "function", "VentureCircuitGraph must export buildCanvasModel");
+  assert.ok(typeof CircuitGraph.mountOrUpdate === "function", "VentureCircuitGraph must export mountOrUpdate");
+
+  const sampleCtx = {
+    state: {
+      candidates: [
+        { id: "idea-a", name: "Idea Alpha", oppStatus: "validating", econ: { sellPrice: 500, landedBom: 40, capex: 600, targetMonthlyUnits: 10 } },
+        { id: "idea-b", name: "Idea Beta", oppStatus: "exploring", outputCapability: "API Feed", outputDomain: "digital", econ: { sellPrice: 200, landedBom: 10, capex: 200, targetMonthlyUnits: 10 } },
+      ],
+      entities: [
+        { id: "ent-sup", name: "Vendor Co", role: "Vendor", leadTimeDays: 5 },
+        { id: "ent-buy", name: "Buyer Co", role: "Buyer", leadTimeDays: 2 },
+      ],
+      resources: [
+        { id: "res-1", name: "Test Rig", category: "equipment", resourceDomain: "physical", unitCost: 500 },
+      ],
+      equivalenceClasses: [
+        { id: "eq-1", name: "Vendor Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-sup" }] },
+      ],
+      stageAssignments: [
+        { id: "sa-1", ideaId: "idea-a", stage: "sourcing", assigneeType: "entity", assigneeId: "ent-sup", equivalenceClassId: "eq-1", sequenceStep: 1 },
+        { id: "sa-2", ideaId: "idea-a", stage: "build", assigneeType: "idea", assigneeId: "idea-b", sequenceStep: 2 },
+        { id: "sa-3", ideaId: "idea-a", stage: "distribution", assigneeType: "entity", assigneeId: "ent-buy", sequenceStep: 3 },
+      ],
+      circuitFlows: [
+        { id: "cf-1", ideaId: "idea-a", fromNodeType: "entity", fromNodeId: "ent-sup", toNodeType: "idea", toNodeId: "idea-a", flowType: "material", stage: "sourcing", unitValueUsd: 25, latencyDays: 3 },
+        { id: "cf-2", ideaId: "idea-a", fromNodeType: "idea", fromNodeId: "idea-b", toNodeType: "idea", toNodeId: "idea-a", flowType: "data", stage: "build", unitValueUsd: 10, latencyDays: 1 },
+        { id: "cf-3", ideaId: "idea-a", fromNodeType: "entity", fromNodeId: "ent-buy", toNodeType: "idea", toNodeId: "idea-a", flowType: "revenue", stage: "distribution", unitValueUsd: 500, latencyDays: 1 },
+      ],
+      thoughts: [{ id: "th-1", title: "Market spark", status: "raw", tags: ["api"] }],
+      ideaLinks: [],
+      canvasLayouts: [{ viewKey: "circuit", nodeKey: "idea:idea-a", x: 320, y: 180 }],
+    },
+  };
+
+  for (const mode of ["circuit", "constellation", "quadrants", "focus"]) {
+    const model = CircuitGraph.buildCanvasModel(sampleCtx, {}, { mode, focusIdeaId: "idea-a", clusterBy: "equivalence_class" });
+    assert.equal(model.mode, mode, `buildCanvasModel mode=${mode}`);
+    assert.ok(Array.isArray(model.nodes) && model.nodes.length >= 2, `mode=${mode} must emit nodes`);
+    assert.ok(Array.isArray(model.edges), `mode=${mode} must emit edges`);
+    if (mode === "constellation") {
+      assert.ok(model.compounds.length >= 1, "constellation mode must produce compound containers");
+    }
+    if (mode === "circuit") {
+      const pinned = model.nodes.find((n) => n.nodeKey === "idea:idea-a");
+      assert.deepEqual(pinned?.pinnedPosition, { x: 320, y: 180 }, "circuit mode must attach pinnedPosition from canvasLayouts");
+    }
+    if (mode === "focus") {
+      assert.equal(model.focusIdeaId, "idea-a");
+      assert.ok(model.nodes.some((n) => n.nodeKey === "idea:idea-b"), "focus mode must include composed sub-idea");
+    }
+  }
 });
 
 console.log(JSON.stringify({ ok: true, passedCount: passed.length, passed }, null, 2));
