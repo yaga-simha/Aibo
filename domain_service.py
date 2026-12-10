@@ -532,7 +532,8 @@ def build_merged_candidate(payload: dict[str, Any], prev: dict[str, Any] | None 
     kill_reason = str(payload.get("kill_reason") if "kill_reason" in payload else (payload.get("killReason") if "killReason" in payload else merged.get("killReason", ""))).strip()
     if status == "killed" and not kill_reason:
         raise ValueError("kill_reason is strictly required when status is 'killed'.")
-    if status != "killed" and "status" in payload and payload["status"] in ("exploring", "validating", "active"):
+    explicit_non_kill = payload.get("status") or payload.get("oppStatus")
+    if status != "killed" and explicit_non_kill in ("exploring", "validating", "active"):
         if "kill_reason" not in payload and "killReason" not in payload:
             kill_reason = ""
 
@@ -552,6 +553,418 @@ def build_merged_candidate(payload: dict[str, Any], prev: dict[str, Any] | None 
     return oid, merged, status
 
 
+def _compute_salvage_freed_capital_and_units(
+    opp_id: str,
+    state: dict[str, Any],
+    *,
+    conn: Any | None = None,
+    meta: dict[str, Any] | None = None,
+) -> tuple[float, list[dict[str, Any]], int]:
+    """Compute freedCapitalUsd and collect salvaged assignment count & tagged recycled units for opp_id."""
+    m = meta or meta_loader.load_meta_bundle()
+    cands = state.get("candidates") or []
+    cand_by_id = {str(c["id"]): c for c in cands if isinstance(c, dict) and c.get("id")}
+    res_by_id = {str(r["id"]): r for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    ent_by_id = {str(e["id"]): e for e in (state.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    stage_assignments = [
+        sa for sa in (state.get("stageAssignments") or [])
+        if str(sa.get("ideaId") or "") == opp_id
+    ]
+    salvaged_sas = [sa for sa in stage_assignments if str(sa.get("status") or "").lower() == "salvaged"]
+
+    prov_tag = f"salvaged_from:{opp_id}"
+    prov_low = prov_tag.lower()
+
+    freed_from_res = 0.0
+    counted_ir_res_ids: set[str] = set()
+    if conn is not None:
+        ir_rows = conn.execute(
+            """SELECT ir.resource_id, ir.expense_group, ir.resource_type, ir.line_total, ir.salvage_pct,
+                      r.salvageable
+               FROM idea_resources ir
+               LEFT JOIN resources r ON r.id = ir.resource_id
+               WHERE ir.idea_id = ?""",
+            (opp_id,),
+        ).fetchall()
+        for ir in ir_rows:
+            exp_grp = str(ir["expense_group"] or "").strip().lower()
+            rtype = str(ir["resource_type"] or "").strip().lower()
+            lt = max(0.0, float(ir["line_total"] or 0.0))
+            sp = max(0.0, min(100.0, float(ir["salvage_pct"] if ir["salvage_pct"] is not None else 50.0)))
+            is_salvg = bool(ir["salvageable"]) if ir["salvageable"] is not None else True
+            if lt > 0.0 and sp > 0.0 and (
+                exp_grp == "capex"
+                or (is_salvg and (exp_grp == "working_capital" or rtype in ("equipment", "facility", "capital_facility", "working_capital")))
+            ):
+                freed_from_res += lt * (sp / 100.0)
+                counted_ir_res_ids.add(str(ir["resource_id"]))
+    else:
+        cand = cand_by_id.get(opp_id) or {}
+        cand_res = cand.get("resources")
+        raw_res: dict[str, Any] = cand_res if isinstance(cand_res, dict) else {}
+        for grp_key in ("capexItems", "workingCapitalItems"):
+            for it in raw_res.get(grp_key) or []:
+                if not isinstance(it, dict):
+                    continue
+                rid = str(it.get("resourceId") or "")
+                res_obj = res_by_id.get(rid) or {}
+                is_salvg = bool(res_obj.get("salvageable", True))
+                lt = max(0.0, float(it.get("lineTotal") or 0.0))
+                raw_sp = it.get("salvagePct")
+                sp = max(0.0, min(100.0, float(raw_sp) if raw_sp is not None else 50.0))
+                if grp_key == "capexItems" or is_salvg:
+                    if lt > 0.0 and sp > 0.0:
+                        freed_from_res += lt * (sp / 100.0)
+                        if rid:
+                            counted_ir_res_ids.add(rid)
+
+    freed_from_sas = 0.0
+    for sa in salvaged_sas:
+        atype = str(sa.get("assigneeType") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or "").strip()
+        cost = max(0.0, float(sa.get("costEstimate") or 0.0))
+        if cost <= 0.0:
+            continue
+        if atype == "resource" and aid in counted_ir_res_ids:
+            continue
+        freed_from_sas += cost
+
+    freed_capital_usd = round(freed_from_res + freed_from_sas, 2)
+
+    recycled_units: list[dict[str, Any]] = []
+    seen_unit_keys: set[str] = set()
+
+    for res in res_by_id.values():
+        rtags = [str(t).strip() for t in (res.get("tags") or []) if str(t).strip()]
+        if any(t.lower() == prov_low for t in rtags):
+            uk = f"resource:{res['id']}"
+            if uk not in seen_unit_keys:
+                seen_unit_keys.add(uk)
+                recycled_units.append({
+                    "unitType": "resource",
+                    "unitId": res["id"],
+                    "unitKey": uk,
+                    "name": res["name"],
+                    "category": res.get("category") or "component",
+                    "resourceDomain": res.get("resourceDomain") or "physical",
+                    "unitCost": float(res.get("unitCost") or 0.0),
+                    "provenanceTag": prov_tag,
+                })
+
+    for ent in ent_by_id.values():
+        etags = [str(t).strip() for t in (ent.get("tags") or []) if str(t).strip()]
+        tagged_caps = [
+            cap for cap in (ent.get("capabilities") or [])
+            if any(str(t).strip().lower() == prov_low for t in (cap.get("tags") or []))
+        ]
+        if any(t.lower() == prov_low for t in etags) or tagged_caps:
+            uk = f"entity:{ent['id']}"
+            if uk not in seen_unit_keys:
+                seen_unit_keys.add(uk)
+                recycled_units.append({
+                    "unitType": "entity",
+                    "unitId": ent["id"],
+                    "unitKey": uk,
+                    "name": ent["name"],
+                    "role": ent.get("role") or "Supplier",
+                    "weightedScore": _compute_entity_weighted_score(ent, m),
+                    "capabilityIds": [c["id"] for c in tagged_caps],
+                    "provenanceTag": prov_tag,
+                })
+
+    for c in cand_by_id.values():
+        ctags = [str(t).strip() for t in (c.get("tags") or []) if str(t).strip()]
+        if any(t.lower() == prov_low for t in ctags):
+            uk = f"idea:{c['id']}"
+            if uk not in seen_unit_keys:
+                seen_unit_keys.add(uk)
+                recycled_units.append({
+                    "unitType": "idea",
+                    "unitId": c["id"],
+                    "unitKey": uk,
+                    "name": str(c.get("name") or c["id"]),
+                    "outputCapability": str(c.get("outputCapability") or ""),
+                    "outputDomain": str(c.get("outputDomain") or ""),
+                    "provenanceTag": prov_tag,
+                })
+
+    recycled_units.sort(key=lambda u: (str(u["unitType"]), str(u["unitId"])))
+    return freed_capital_usd, recycled_units, len(salvaged_sas)
+
+
+def _find_reuse_matches_for_unit_keys(unit_keys: set[str], limit: int = 5) -> list[dict[str, Any]]:
+    if not unit_keys:
+        return []
+    synth = synthesize_reverse_circuits(limit=30, min_score=15.0)
+    matches: list[dict[str, Any]] = []
+    for bp in synth.get("blueprints") or []:
+        bp_keys = set(bp.get("nodeKeys") or [])
+        if bp_keys & unit_keys:
+            matches.append(bp)
+            if len(matches) >= limit:
+                break
+    return matches
+
+
+def _salvage_opportunity_assets(opp_id: str, actor: str = "founder") -> dict[str, Any]:
+    """
+    Transition opp_id stage assignments to 'salvaged' (preserving pre_salvage_status),
+    tag linked resources, verified entities/capabilities, and reusable sub-ideas with
+    'salvaged_from:<opp_id>', recalculate bench & fresh reuse matches, and log audit run.
+    """
+    act = db.normalize_actor(actor, default="founder")
+    meta = meta_loader.load_meta_bundle()
+    prov_tag = f"salvaged_from:{opp_id}"
+    prov_low = prov_tag.lower()
+    now = db.utc_now_iso()
+
+    newly_salvaged_sas = 0
+    newly_tagged = 0
+
+    with db._DB_LOCK:
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                state_now = db._read_state_from_conn(conn)
+                cand_by_id = {str(c["id"]): c for c in (state_now.get("candidates") or []) if isinstance(c, dict) and c.get("id")}
+                cand = cand_by_id.get(opp_id)
+                if cand is None:
+                    raise KeyError(f"Opportunity '{opp_id}' not found.")
+
+                ent_by_id = {str(e["id"]): e for e in (state_now.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+                res_by_id = {str(r["id"]): r for r in (state_now.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+
+                # 1. Mark stage assignments as 'salvaged', saving pre_salvage_status
+                sa_rows = conn.execute(
+                    "SELECT id, status, pre_salvage_status, assignee_type, assignee_id, capability_id FROM idea_stage_assignments WHERE idea_id = ?",
+                    (opp_id,),
+                ).fetchall()
+
+                linked_res_ids: set[str] = set()
+                linked_ent_caps: dict[str, set[str]] = {}
+                linked_sub_idea_ids: set[str] = set()
+
+                for sr in sa_rows:
+                    cur_st = str(sr["status"] or "planned").strip().lower()
+                    if cur_st != "salvaged":
+                        pre_st = db._norm_pre_salvage_status(cur_st) or "planned"
+                        conn.execute(
+                            "UPDATE idea_stage_assignments SET status = 'salvaged', pre_salvage_status = ?, updated_at = ? WHERE id = ?",
+                            (pre_st, now, str(sr["id"])),
+                        )
+                        newly_salvaged_sas += 1
+                    atype = str(sr["assignee_type"] or "").strip().lower()
+                    aid = str(sr["assignee_id"] or "").strip()
+                    cid = str(sr["capability_id"] or "").strip()
+                    if atype == "resource" and aid:
+                        linked_res_ids.add(aid)
+                    elif atype == "entity" and aid:
+                        caps_set = linked_ent_caps.setdefault(aid, set())
+                        if cid:
+                            caps_set.add(cid)
+                    elif atype == "idea" and aid and aid != opp_id:
+                        linked_sub_idea_ids.add(aid)
+
+                # Also gather linked resources, entities, and sub-ideas from idea_resources, circuit_flows, and linkedEntities
+                for ir in conn.execute(
+                    "SELECT DISTINCT resource_id FROM idea_resources WHERE idea_id = ?",
+                    (opp_id,),
+                ).fetchall():
+                    if ir["resource_id"]:
+                        linked_res_ids.add(str(ir["resource_id"]))
+
+                for cf in conn.execute(
+                    "SELECT from_node_type, from_node_id, to_node_type, to_node_id, flow_type FROM circuit_flows WHERE idea_id = ?",
+                    (opp_id,),
+                ).fetchall():
+                    fnt = str(cf["from_node_type"] or "").strip().lower()
+                    fni = str(cf["from_node_id"] or "").strip()
+                    tnt = str(cf["to_node_type"] or "").strip().lower()
+                    tni = str(cf["to_node_id"] or "").strip()
+                    ft = str(cf["flow_type"] or "").strip().lower()
+                    if fnt == "resource" and fni:
+                        linked_res_ids.add(fni)
+                    if tnt == "resource" and tni:
+                        linked_res_ids.add(tni)
+                    if fnt == "entity" and fni:
+                        linked_ent_caps.setdefault(fni, set())
+                    if tnt == "entity" and tni:
+                        linked_ent_caps.setdefault(tni, set())
+                    if fnt == "idea" and fni and fni != opp_id and ft != "revenue":
+                        linked_sub_idea_ids.add(fni)
+
+                for lk in cand.get("linkedEntities") or []:
+                    if isinstance(lk, dict) and lk.get("entityId"):
+                        linked_ent_caps.setdefault(str(lk["entityId"]).strip(), set())
+
+                # 2a. Tag owned/salvageable resources and promote is_standalone = 1
+                for rid in sorted(linked_res_ids):
+                    res = res_by_id.get(rid)
+                    if res is None:
+                        continue
+                    raw_rmeta = res.get("metadata")
+                    rmeta: dict[str, Any] = raw_rmeta if isinstance(raw_rmeta, dict) else {}
+                    is_owned_or_salvageable = bool(
+                        res.get("salvageable", True)
+                        or res.get("isStandalone")
+                        or rmeta.get("owned")
+                        or str(res.get("category") or "") in ("equipment", "facility", "capital_facility", "working_capital")
+                    )
+                    if not is_owned_or_salvageable:
+                        continue
+                    if not res.get("isStandalone"):
+                        conn.execute(
+                            "UPDATE resources SET is_standalone = 1, updated_at = ? WHERE id = ?",
+                            (now, rid),
+                        )
+                        newly_tagged += 1
+                    cur_tags = [str(t).strip() for t in (res.get("tags") or []) if str(t).strip()]
+                    if not any(t.lower() == prov_low for t in cur_tags):
+                        db.update_record_tags(conn, "resources", rid, [*cur_tags, prov_tag])
+                        newly_tagged += 1
+
+                # 2b. Tag verified entities & capabilities
+                for eid, cap_ids in sorted(linked_ent_caps.items()):
+                    ent = ent_by_id.get(eid)
+                    if ent is None:
+                        continue
+                    w_score = _compute_entity_weighted_score(ent, meta)
+                    ent_st = str(ent.get("status") or "").strip().lower()
+                    ent_qualified = (ent_st in ("active", "verified")) or (w_score >= 60)
+                    if ent_qualified:
+                        cur_etags = [str(t).strip() for t in (ent.get("tags") or []) if str(t).strip()]
+                        if not any(t.lower() == prov_low for t in cur_etags):
+                            db.update_record_tags(conn, "entities", eid, [*cur_etags, prov_tag])
+                            newly_tagged += 1
+                    for cap in ent.get("capabilities") or []:
+                        cid = str(cap.get("id") or "")
+                        if not cid:
+                            continue
+                        cap_qualified = bool(cap.get("verified")) or (cid in cap_ids) or ent_qualified
+                        if not cap_qualified:
+                            continue
+                        cur_ctags = [str(t).strip() for t in (cap.get("tags") or []) if str(t).strip()]
+                        if not any(t.lower() == prov_low for t in cur_ctags):
+                            db.update_record_tags(conn, "entity_capabilities", cid, [*cur_ctags, prov_tag])
+                            newly_tagged += 1
+
+                # 2c. Tag reusable sub-ideas (opp_id itself if outputCapability != '' AND composed sub-ideas with outputCapability != '')
+                for idea_chk_id in sorted({opp_id, *linked_sub_idea_ids}):
+                    ic = cand_by_id.get(idea_chk_id)
+                    if ic is None:
+                        continue
+                    if not str(ic.get("outputCapability") or "").strip():
+                        continue
+                    cur_itags = [str(t).strip() for t in (ic.get("tags") or []) if str(t).strip()]
+                    if not any(t.lower() == prov_low for t in cur_itags):
+                        db.update_record_tags(conn, "ideas", idea_chk_id, [*cur_itags, prov_tag])
+                        newly_tagged += 1
+
+                conn.commit()
+                fresh_state = db._read_state_from_conn(conn)
+                freed_capital_usd, recycled_units, salvaged_sa_cnt = _compute_salvage_freed_capital_and_units(
+                    opp_id,
+                    fresh_state,
+                    conn=conn,
+                    meta=meta,
+                )
+                db.export_snapshot(conn)
+            except Exception:
+                conn.rollback()
+                raise
+
+    # 3. Recalculate Bench status & fresh Reuse Radar matches outside lock
+    build_resource_graph_intelligence(state=fresh_state, meta=meta)
+    recycled_keys = {str(u["unitKey"]) for u in recycled_units}
+    new_reuse_matches = _find_reuse_matches_for_unit_keys(recycled_keys, limit=5)
+
+    salvage_manifest: dict[str, Any] = {
+        "killedIdeaId": opp_id,
+        "salvagedAssignmentCount": salvaged_sa_cnt,
+        "recycledUnits": recycled_units,
+        "newReuseMatches": new_reuse_matches,
+        "freedCapitalUsd": freed_capital_usd,
+    }
+
+    # 4. Append-only audit log with idempotency guard
+    prior_runs = [
+        r for r in db.list_agent_runs(limit=30, action="graveyard_salvage")
+        if (r.get("details") or {}).get("killedIdeaId") == opp_id
+    ]
+    already_logged_identical = False
+    if newly_salvaged_sas == 0 and newly_tagged == 0 and prior_runs:
+        last_det = prior_runs[0].get("details") or {}
+        last_keys = sorted(str(u.get("unitKey") or "") for u in (last_det.get("recycledUnits") or []))
+        cur_keys = sorted(str(u.get("unitKey") or "") for u in recycled_units)
+        if (
+            int(last_det.get("salvagedAssignmentCount") or 0) == salvaged_sa_cnt
+            and last_keys == cur_keys
+            and float(last_det.get("freedCapitalUsd") or 0.0) == float(freed_capital_usd)
+        ):
+            already_logged_identical = True
+
+    if not already_logged_identical:
+        db.record_agent_run(
+            actor=act,
+            action="graveyard_salvage",
+            dry_run=False,
+            affected_count=len(recycled_units),
+            summary=f"Salvaged {len(recycled_units)} unit(s) from killed idea {opp_id}",
+            details=salvage_manifest,
+            export_snap=True,
+        )
+
+    return salvage_manifest
+
+
+def _restore_salvaged_assets(opp_id: str) -> tuple[int, int]:
+    """Restore salvaged stage assignments and clear 'salvaged_from:<opp_id>' from all 4 tag tables."""
+    prov_low = f"salvaged_from:{opp_id}".lower()
+    now = db.utc_now_iso()
+    restored_cnt = 0
+    cleared_tags_cnt = 0
+
+    with db._DB_LOCK:
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                sa_rows = conn.execute(
+                    "SELECT id, pre_salvage_status FROM idea_stage_assignments WHERE idea_id = ? AND LOWER(status) = 'salvaged'",
+                    (opp_id,),
+                ).fetchall()
+                for sr in sa_rows:
+                    restored_status = db._norm_pre_salvage_status(sr["pre_salvage_status"]) or "planned"
+                    conn.execute(
+                        "UPDATE idea_stage_assignments SET status = ?, pre_salvage_status = '', updated_at = ? WHERE id = ?",
+                        (restored_status, now, str(sr["id"])),
+                    )
+                    restored_cnt += 1
+
+                for tbl in db.VALID_TAG_TABLES:
+                    rows = conn.execute(f"SELECT id, tags_json FROM {tbl}").fetchall()
+                    for row in rows:
+                        try:
+                            cur_tags = json.loads(row["tags_json"] or "[]")
+                        except json.JSONDecodeError:
+                            cur_tags = []
+                        if not isinstance(cur_tags, list) or not cur_tags:
+                            continue
+                        cleaned = [str(t).strip() for t in cur_tags if str(t).strip() and str(t).strip().lower() != prov_low]
+                        if len(cleaned) != len(cur_tags):
+                            db.update_record_tags(conn, tbl, str(row["id"]), cleaned)
+                            cleared_tags_cnt += 1
+
+                conn.commit()
+                db.export_snapshot(conn)
+            except Exception:
+                conn.rollback()
+                raise
+
+    return restored_cnt, cleared_tags_cnt
+
+
 def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
     """Create or update an OpportunityNode. Strictly enforces non-empty kill_reason when status='killed'."""
     if not isinstance(payload, dict):
@@ -559,21 +972,60 @@ def upsert_opportunity(payload: dict[str, Any], actor: str = "founder") -> dict[
     oid = str(payload.get("id") or f"opp-{uuid.uuid4().hex[:8]}").strip()
     existing_state = db.read_state_readonly()
     prev = next((c for c in (existing_state.get("candidates") or []) if c.get("id") == oid), None)
+    prev_status = _norm_opp_status(prev.get("oppStatus"), str(prev.get("reviewStatus") or "inbox")) if prev else ""
     oid, merged, status = build_merged_candidate({**payload, "id": oid}, prev=prev)
+
+    is_unkill = prev_status == "killed" and status != "killed"
+    if is_unkill:
+        prov_low = f"salvaged_from:{oid}".lower()
+        if isinstance(merged.get("tags"), list):
+            merged["tags"] = [t for t in merged["tags"] if str(t).strip().lower() != prov_low]
+        if "kill_reason" not in payload and "killReason" not in payload:
+            merged["killReason"] = ""
 
     saved_cand = db.upsert_idea(merged, prepend=(prev is None))
     act = db.normalize_actor(actor, default="founder")
-    db.record_agent_run(
-        actor=act,
-        action="kill_opportunity" if status == "killed" else "upsert_opportunity",
-        dry_run=False,
-        affected_count=1,
-        summary=f"{'Killed' if status == 'killed' else 'Saved'} opportunity '{saved_cand['name']}' ({status}).",
-        details={"opportunityId": oid, "status": status},
-    )
+
+    restored_cnt = 0
+    cleared_cnt = 0
+    if is_unkill:
+        restored_cnt, cleared_cnt = _restore_salvaged_assets(oid)
+        build_resource_graph_intelligence(state=db.read_state_readonly())
+        db.record_agent_run(
+            actor=act,
+            action="graveyard_restore",
+            dry_run=False,
+            affected_count=restored_cnt,
+            summary=f"Restored '{saved_cand['name']}' ({oid}) to '{status}' ({restored_cnt} assignment(s), {cleared_cnt} tag record(s)).",
+            details={
+                "ideaId": oid,
+                "targetStatus": status,
+                "restoredAssignments": restored_cnt,
+                "clearedTagsCount": cleared_cnt,
+            },
+            export_snap=True,
+        )
+        db.add_note(
+            idea_id=oid,
+            category="DECISION",
+            body=f"[RESTORED -> {status.upper()}] Restored {restored_cnt} salvaged assignment(s) and cleared {cleared_cnt} provenance tag record(s).",
+        )
+    else:
+        db.record_agent_run(
+            actor=act,
+            action="kill_opportunity" if status == "killed" else "upsert_opportunity",
+            dry_run=False,
+            affected_count=1,
+            summary=f"{'Killed' if status == 'killed' else 'Saved'} opportunity '{saved_cand['name']}' ({status}).",
+            details={"opportunityId": oid, "status": status},
+        )
     ds = get_decision_state()
     opp_view = next((o for o in ds["opportunities"] if o["id"] == oid), None)
-    return {"ok": True, "opportunity": opp_view, "candidate": saved_cand}
+    out: dict[str, Any] = {"ok": True, "opportunity": opp_view, "candidate": saved_cand}
+    if is_unkill:
+        out["restoredAssignmentCount"] = restored_cnt
+        out["clearedTagsCount"] = cleared_cnt
+    return out
 
 
 def kill_opportunity(
@@ -582,7 +1034,7 @@ def kill_opportunity(
     triggered_criteria: list[str] | None = None,
     actor: str = "founder",
 ) -> dict[str, Any]:
-    """Explicitly move an OpportunityNode to 'killed' (Graveyard) with mandatory kill_reason & triggered criteria."""
+    """Explicitly move an OpportunityNode to 'killed' (Graveyard) with mandatory kill_reason & triggered criteria, and salvage assets."""
     reason = str(kill_reason or "").strip()
     if not reason:
         raise ValueError("kill_reason is strictly required to move an Opportunity into the Graveyard.")
@@ -617,7 +1069,118 @@ def kill_opportunity(
         category="DECISION",
         body=f"[KILLED -> GRAVEYARD] {reason}",
     )
+    manifest = _salvage_opportunity_assets(opp_id, actor=actor)
+    res["salvageManifest"] = manifest
     return res
+
+
+def recycle_opportunity(
+    opp_id: str,
+    kill_reason: str = "",
+    actor: str = "founder",
+) -> dict[str, Any]:
+    """Idempotently harvest/salvage assets from a killed Graveyard opportunity (or kill + salvage if kill_reason supplied)."""
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == opp_id), None)
+    if cand is None:
+        raise KeyError(f"Opportunity '{opp_id}' not found.")
+    cur_status = _norm_opp_status(cand.get("oppStatus"), str(cand.get("reviewStatus") or "inbox"))
+    if cur_status != "killed":
+        reason = str(kill_reason or "").strip()
+        if not reason:
+            raise ValueError("kill_reason is strictly required to recycle a non-killed Opportunity into the Graveyard.")
+        killed_res = kill_opportunity(opp_id, kill_reason=reason, actor=actor)
+        return {
+            "ok": True,
+            "ideaId": opp_id,
+            "status": "killed",
+            "salvageManifest": killed_res["salvageManifest"],
+            "opportunity": killed_res.get("opportunity"),
+        }
+    manifest = _salvage_opportunity_assets(opp_id, actor=actor)
+    return {
+        "ok": True,
+        "ideaId": opp_id,
+        "status": "killed",
+        "salvageManifest": manifest,
+    }
+
+
+def get_opportunity_salvage_manifest(opp_id: str) -> dict[str, Any]:
+    """Read-only salvage manifest for a killed/restored opportunity."""
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == opp_id), None)
+    if cand is None:
+        raise KeyError(f"Opportunity '{opp_id}' not found.")
+    opp_status = _norm_opp_status(cand.get("oppStatus"), str(cand.get("reviewStatus") or "inbox"))
+    meta = meta_loader.load_meta_bundle()
+    with db._DB_LOCK:
+        db.init_db()
+        with db.get_connection() as conn:
+            freed_capital_usd, recycled_units, salvaged_sa_cnt = _compute_salvage_freed_capital_and_units(
+                opp_id,
+                state,
+                conn=conn,
+                meta=meta,
+            )
+    recycled_keys = {str(u["unitKey"]) for u in recycled_units}
+    new_reuse_matches = _find_reuse_matches_for_unit_keys(recycled_keys, limit=5)
+    audit_runs = [
+        r for r in db.list_agent_runs(limit=50, action="graveyard_salvage")
+        if (r.get("details") or {}).get("killedIdeaId") == opp_id
+    ]
+    return {
+        "ok": True,
+        "killedIdeaId": opp_id,
+        "status": opp_status,
+        "salvagedAssignmentCount": salvaged_sa_cnt,
+        "recycledUnits": recycled_units,
+        "newReuseMatches": new_reuse_matches,
+        "freedCapitalUsd": freed_capital_usd,
+        "auditRuns": audit_runs,
+    }
+
+
+def restore_opportunity(
+    opp_id: str,
+    target_status: str = "exploring",
+    actor: str = "founder",
+) -> dict[str, Any]:
+    """Restore a killed Graveyard opportunity back to active pipeline, recovering pre_salvage_status & clearing provenance tags."""
+    norm_target = str(target_status or "exploring").strip().lower()
+    if norm_target not in ("exploring", "validating", "active"):
+        raise ValueError(f"Invalid target_status '{target_status}' (expected exploring|validating|active).")
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == opp_id), None)
+    if cand is None:
+        raise KeyError(f"Opportunity '{opp_id}' not found.")
+
+    cur_status = _norm_opp_status(cand.get("oppStatus"), str(cand.get("reviewStatus") or "inbox"))
+    res = upsert_opportunity(
+        {
+            "id": opp_id,
+            "status": norm_target,
+            "kill_reason": "",
+        },
+        actor=actor,
+    )
+    restored_cnt = int(res.get("restoredAssignmentCount") or 0)
+    cleared_cnt = int(res.get("clearedTagsCount") or 0)
+    if cur_status != "killed":
+        # Clean up any leftover salvaged state idempotently
+        r_extra, c_extra = _restore_salvaged_assets(opp_id)
+        restored_cnt += r_extra
+        cleared_cnt += c_extra
+        if r_extra or c_extra:
+            build_resource_graph_intelligence(state=db.read_state_readonly())
+    return {
+        "ok": True,
+        "ideaId": opp_id,
+        "status": norm_target,
+        "restoredAssignmentCount": restored_cnt,
+        "clearedTagsCount": cleared_cnt,
+        "opportunity": res.get("opportunity"),
+    }
 
 
 def upsert_evidence(
@@ -1839,20 +2402,30 @@ def build_resource_graph_intelligence(
                 if iid in cand_by_id and iid not in idea_stages:
                     idea_stages[iid] = [{"assignmentId": "", "stage": "discovery", "sequenceStep": 1, "roleInStage": lk["relation"], "capabilityId": "", "equivalenceClassId": "", "isSwappable": True, "costEstimate": 0.0, "status": "linked", "notes": lk["note"]}]
 
-        assoc_ideas = [
-            {
+        assoc_ideas = []
+        for iid, st_list in sorted(idea_stages.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            i_status = _idea_status(iid)
+            is_active_usage = bool(
+                i_status != "killed"
+                and any(str(s.get("status") or "").lower() not in ("salvaged", "replaced") for s in st_list)
+            )
+            assoc_ideas.append({
                 "ideaId": iid,
                 "ideaTitle": _idea_title(iid),
-                "ideaStatus": _idea_status(iid),
+                "ideaStatus": i_status,
+                "isActiveUsage": is_active_usage,
                 "stages": st_list,
                 "repeatCount": len(st_list),
-            }
-            for iid, st_list in sorted(idea_stages.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-        ]
-        idea_cnt = len(assoc_ideas)
-        total_stage_usages = sum(ai["repeatCount"] for ai in assoc_ideas)
-        multi_stage_cnt = sum(1 for ai in assoc_ideas if ai["repeatCount"] >= 2)
-        reuse_tier = "hub" if idea_cnt >= 3 else ("shared" if idea_cnt == 2 else ("single" if idea_cnt == 1 else "bench"))
+            })
+        active_idea_cnt = sum(1 for ai in assoc_ideas if ai["isActiveUsage"])
+        idea_cnt = active_idea_cnt
+        total_stage_usages = sum(
+            len([s for s in ai["stages"] if str(s.get("status") or "").lower() not in ("salvaged", "replaced")])
+            for ai in assoc_ideas
+            if ai["ideaStatus"] != "killed"
+        )
+        multi_stage_cnt = sum(1 for ai in assoc_ideas if ai["isActiveUsage"] and ai["repeatCount"] >= 2)
+        reuse_tier = "hub" if active_idea_cnt >= 3 else ("shared" if active_idea_cnt == 2 else ("single" if active_idea_cnt == 1 else "bench"))
 
         ec_ids: list[str] = list(dict.fromkeys([
             *[str(x) for x in (ent.get("equivalenceClassIds") or []) if str(x)],
@@ -1904,6 +2477,8 @@ def build_resource_graph_intelligence(
             "equivalenceClasses": unit_ecs,
             "associatedIdeas": assoc_ideas,
             "ideaCount": idea_cnt,
+            "activeIdeaCount": active_idea_cnt,
+            "historicalIdeaCount": len(assoc_ideas),
             "totalStageUsages": total_stage_usages,
             "multiStageIdeaCount": multi_stage_cnt,
             "reuseTier": reuse_tier,
@@ -1952,20 +2527,30 @@ def build_resource_graph_intelligence(
                     "status": "itemized",
                     "notes": "",
                 }]
-        assoc_ideas_r = [
-            {
+        assoc_ideas_r = []
+        for iid, st_list in sorted(idea_stages_r.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            i_status_r = _idea_status(iid)
+            is_active_usage_r = bool(
+                i_status_r != "killed"
+                and any(str(s.get("status") or "").lower() not in ("salvaged", "replaced") for s in st_list)
+            )
+            assoc_ideas_r.append({
                 "ideaId": iid,
                 "ideaTitle": _idea_title(iid),
-                "ideaStatus": _idea_status(iid),
+                "ideaStatus": i_status_r,
+                "isActiveUsage": is_active_usage_r,
                 "stages": st_list,
                 "repeatCount": len(st_list),
-            }
-            for iid, st_list in sorted(idea_stages_r.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-        ]
-        idea_cnt_r = len(assoc_ideas_r)
-        total_st_r = sum(ai["repeatCount"] for ai in assoc_ideas_r)
-        multi_st_r = sum(1 for ai in assoc_ideas_r if ai["repeatCount"] >= 2)
-        reuse_tier_r = "hub" if idea_cnt_r >= 3 else ("shared" if idea_cnt_r == 2 else ("single" if idea_cnt_r == 1 else "bench"))
+            })
+        active_idea_cnt_r = sum(1 for ai in assoc_ideas_r if ai["isActiveUsage"])
+        idea_cnt_r = active_idea_cnt_r
+        total_st_r = sum(
+            len([s for s in ai["stages"] if str(s.get("status") or "").lower() not in ("salvaged", "replaced")])
+            for ai in assoc_ideas_r
+            if ai["ideaStatus"] != "killed"
+        )
+        multi_st_r = sum(1 for ai in assoc_ideas_r if ai["isActiveUsage"] and ai["repeatCount"] >= 2)
+        reuse_tier_r = "hub" if active_idea_cnt_r >= 3 else ("shared" if active_idea_cnt_r == 2 else ("single" if active_idea_cnt_r == 1 else "bench"))
 
         ec_ids_r: list[str] = list(dict.fromkeys([
             *([str(res.get("equivalenceClassId") or "")] if res.get("equivalenceClassId") else []),
@@ -2004,7 +2589,7 @@ def build_resource_graph_intelligence(
             "location": "",
             "corridor": "",
             "summary": str(res.get("spec") or ""),
-            "status": "Standalone" if res.get("isStandalone") and idea_cnt_r == 0 else "Active",
+            "status": "Standalone" if (res.get("isStandalone") and active_idea_cnt_r == 0) else ("Bench" if active_idea_cnt_r == 0 else "Active"),
             "unit": str(res.get("unit") or "pcs"),
             "unitCost": float(res.get("unitCost") or 0),
             "salvageable": bool(res.get("salvageable", True)),
@@ -2019,6 +2604,8 @@ def build_resource_graph_intelligence(
             "equivalenceClasses": unit_ecs_r,
             "associatedIdeas": assoc_ideas_r,
             "ideaCount": idea_cnt_r,
+            "activeIdeaCount": active_idea_cnt_r,
+            "historicalIdeaCount": len(assoc_ideas_r),
             "totalStageUsages": total_st_r,
             "multiStageIdeaCount": multi_st_r,
             "reuseTier": reuse_tier_r,
@@ -2076,7 +2663,7 @@ def build_resource_graph_intelligence(
     for u in units:
         if u["unitType"] != "entity":
             continue
-        linked_set = {ai["ideaId"] for ai in u["associatedIdeas"]}
+        linked_set = {ai["ideaId"] for ai in u["associatedIdeas"] if ai.get("isActiveUsage")}
         for cap in u["capabilities"]:
             cap_toks = _extract_semantic_tokens(f"{cap['name']} {cap.get('specs', '')} {' '.join(cap.get('tags') or [])}")
             all_provides.append((u, cap, cap_toks))
@@ -2431,7 +3018,9 @@ def build_resource_graph_intelligence(
                 list(dict.fromkeys(
                     (f"st::{st['stage']}", stage_label_map.get(st["stage"], st["stage"].replace("_", " ").title()))
                     for ai in u["associatedIdeas"]
+                    if ai.get("isActiveUsage", True)
                     for st in ai["stages"]
+                    if str(st.get("status") or "").lower() not in ("salvaged", "replaced")
                 ))
                 or [("st::bench", "Unassigned / Ready on Bench")]
             ),
@@ -2484,9 +3073,390 @@ def build_resource_graph_intelligence(
     }
 
 
+def _unit_salvaged_from_idea_ids(unit: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    raw_tags: list[str] = [str(t or "") for t in (unit.get("tags") or [])]
+    for cap in unit.get("capabilities") or []:
+        if isinstance(cap, dict):
+            raw_tags.extend(str(t or "") for t in (cap.get("tags") or []))
+    for t in raw_tags:
+        s = t.strip()
+        if s.lower().startswith("salvaged_from:") and ":" in s:
+            iid = s.split(":", 1)[1].strip()
+            if iid and iid not in seen:
+                seen.add(iid)
+                out.append(iid)
+    return sorted(out)
+
+
+def compute_portfolio_agency_leverage(
+    state: dict[str, Any] | None = None,
+    resource_graph: dict[str, Any] | None = None,
+    opportunities: list[dict[str, Any]] | None = None,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Compute cross-idea agency spend, portfolio concentration, MOQ pooling eligibility,
+    and dual-sided (supply+demand) entity bridge recommendations across active ideas.
+    """
+    m = meta or meta_loader.load_meta_bundle()
+    st = state if state is not None else db.read_state_readonly()
+
+    candidates = st.get("candidates") or []
+    entities = st.get("entities") or []
+    stage_assignments = st.get("stageAssignments") or []
+    circuit_flows = st.get("circuitFlows") or []
+
+    opp_status_by_id: dict[str, str] = {}
+    for o in opportunities or []:
+        if isinstance(o, dict) and o.get("id"):
+            opp_status_by_id[str(o["id"])] = _norm_opp_status(o.get("status"))
+    cand_by_id: dict[str, dict[str, Any]] = {}
+    for c in candidates:
+        if not isinstance(c, dict) or not c.get("id"):
+            continue
+        cid = str(c["id"])
+        cand_by_id[cid] = c
+        if cid not in opp_status_by_id:
+            opp_status_by_id[cid] = _norm_opp_status(c.get("oppStatus"), str(c.get("reviewStatus") or "inbox"))
+
+    active_idea_ids = {cid for cid, st_val in opp_status_by_id.items() if st_val != "killed"}
+    active_idea_total = len(active_idea_ids)
+
+    raw_eco = m.get("ecosystemRules")
+    eco_rules: dict[str, Any] = raw_eco if isinstance(raw_eco, dict) else {}
+    raw_rgs = eco_rules.get("roleGroups")
+    role_groups: dict[str, Any] = raw_rgs if isinstance(raw_rgs, dict) else {}
+    demand_roles = set(role_groups.get("demand") or ["Buyer", "Customer", "Client", "Integrator"])
+    supply_and_channel_roles = set(
+        list(role_groups.get("supply") or ["Supplier", "Vendor", "Seller", "Distributor", "Manufacturer", "Service Provider"])
+        + list(role_groups.get("supply_chain") or ["Supply Chain Manager", "Distributor", "Integrator"])
+        + list(role_groups.get("finance") or ["Financial Provider"])
+        + list(role_groups.get("enabling") or ["Partner"])
+    )
+    demand_stages = {"distribution", "pilot", "discovery"}
+    supply_stages = {"sourcing", "prototype", "build", "fulfillment", "finance", "support"}
+
+    # Index active stage assignments & active flows for entities
+    sas_by_ent_idea: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for sa in stage_assignments:
+        if not isinstance(sa, dict):
+            continue
+        iid = str(sa.get("ideaId") or "").strip()
+        sa_st = str(sa.get("status") or "planned").strip().lower()
+        if iid not in active_idea_ids or sa_st in ("salvaged", "replaced"):
+            continue
+        if str(sa.get("assigneeType") or "").strip().lower() == "entity":
+            eid = str(sa.get("assigneeId") or "").strip()
+            if eid:
+                sas_by_ent_idea.setdefault((eid, iid), []).append(sa)
+
+    flows_by_ent_idea: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for cf in circuit_flows:
+        if not isinstance(cf, dict):
+            continue
+        iid = str(cf.get("ideaId") or "").strip()
+        if iid not in active_idea_ids:
+            continue
+        fnt = str(cf.get("fromNodeType") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or "").strip()
+        tnt = str(cf.get("toNodeType") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or "").strip()
+        if fnt == "entity" and fni:
+            flows_by_ent_idea.setdefault((fni, iid), []).append(cf)
+        if tnt == "entity" and tni and (tnt != fnt or tni != fni):
+            flows_by_ent_idea.setdefault((tni, iid), []).append(cf)
+
+    linked_by_ent_idea: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for iid in active_idea_ids:
+        c = cand_by_id[iid]
+        for lk in c.get("linkedEntities") or []:
+            if isinstance(lk, dict) and lk.get("entityId"):
+                eid = str(lk["entityId"]).strip()
+                linked_by_ent_idea.setdefault((eid, iid), []).append(lk)
+
+    def _idea_units_per_mo(iid: str) -> float:
+        c = cand_by_id.get(iid) or {}
+        raw_econ = c.get("econ")
+        econ: dict[str, Any] = raw_econ if isinstance(raw_econ, dict) else {}
+        raw_u = econ.get("targetMonthlyUnits")
+        if raw_u is None:
+            return 1.0
+        try:
+            return max(0.0, float(raw_u))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _cap_unit_price(cap: dict[str, Any]) -> float:
+        for k in ("unitPrice", "unitCost", "minUnitPrice", "budgetSignal"):
+            v = cap.get(k)
+            if v is not None and v != "":
+                try:
+                    fv = float(v)
+                    if fv > 0:
+                        return fv
+                except (TypeError, ValueError):
+                    pass
+        return 0.0
+
+    agencies: list[dict[str, Any]] = []
+    dual_sided_entities: list[dict[str, Any]] = []
+
+    for ent in entities:
+        if not isinstance(ent, dict) or not ent.get("id"):
+            continue
+        eid = str(ent["id"])
+        ename = str(ent.get("name") or eid)
+        role = str(ent.get("role") or "Supplier")
+        rgroup = meta_loader.classify_entity_role_group(role, meta=m)
+        min_up = max(0.0, float(ent.get("minUnitPrice") or 0.0))
+        caps = [c for c in (ent.get("capabilities") or []) if isinstance(c, dict)]
+        needs = [n for n in (ent.get("needs") or []) if isinstance(n, dict)]
+        cap_by_id = {str(c.get("id") or ""): c for c in caps if c.get("id")}
+        default_cap_price = max((_cap_unit_price(c) for c in caps), default=0.0)
+
+        ent_idea_ids = sorted(
+            {iid for (e_k, iid) in sas_by_ent_idea if e_k == eid}
+            | {iid for (e_k, iid) in flows_by_ent_idea if e_k == eid}
+            | {iid for (e_k, iid) in linked_by_ent_idea if e_k == eid}
+        )
+
+        # Rollup active agency spend & stage slots
+        shared_breakdown: list[dict[str, Any]] = []
+        total_stage_slots = 0
+        total_monthly_spend = 0.0
+
+        for iid in ent_idea_ids:
+            sas = sas_by_ent_idea.get((eid, iid), [])
+            cfs = flows_by_ent_idea.get((eid, iid), [])
+            lks = linked_by_ent_idea.get((eid, iid), [])
+            units_mo = _idea_units_per_mo(iid)
+
+            stages_ordered: list[str] = []
+            seen_stages: set[str] = set()
+            sas_by_stage: dict[str, list[dict[str, Any]]] = {}
+            for sa in sas:
+                st_name = meta_loader.normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+                if st_name not in seen_stages:
+                    seen_stages.add(st_name)
+                    stages_ordered.append(st_name)
+                sas_by_stage.setdefault(st_name, []).append(sa)
+
+            flows_by_stage: dict[str, list[dict[str, Any]]] = {}
+            for cf in cfs:
+                st_name = meta_loader.normalize_idea_stage(cf.get("stage"), meta=m, default="build")
+                if st_name not in seen_stages:
+                    seen_stages.add(st_name)
+                    stages_ordered.append(st_name)
+                flows_by_stage.setdefault(st_name, []).append(cf)
+
+            if not stages_ordered and lks:
+                for lk in lks:
+                    st_name = db._infer_stage_from_relation_and_step(
+                        str(lk.get("relation") or role.lower().replace(" ", "_")),
+                        int(lk.get("sequenceStep") or 2),
+                    )
+                    if st_name not in seen_stages:
+                        seen_stages.add(st_name)
+                        stages_ordered.append(st_name)
+
+            idea_slots = len(sas) if sas else (len(cfs) if cfs else len(lks))
+            total_stage_slots += idea_slots
+
+            idea_monthly_spend = 0.0
+            for st_name in stages_ordered:
+                st_sas = sas_by_stage.get(st_name, [])
+                st_cfs = [
+                    cf for cf in flows_by_stage.get(st_name, [])
+                    if str(cf.get("flowType") or "").strip().lower() != "revenue"
+                ]
+                sa_cost = sum(max(0.0, float(s.get("costEstimate") or 0.0)) for s in st_sas)
+                if sa_cost > 0.0:
+                    stage_unit_cost = sa_cost
+                else:
+                    cf_cost = sum(max(0.0, float(f.get("unitValueUsd") or 0.0)) for f in st_cfs)
+                    if cf_cost > 0.0:
+                        stage_unit_cost = cf_cost
+                    else:
+                        cap_prices = [
+                            _cap_unit_price(cap_by_id[str(s.get("capabilityId") or "")])
+                            for s in st_sas
+                            if str(s.get("capabilityId") or "") in cap_by_id
+                        ]
+                        cap_sum = sum(p for p in cap_prices if p > 0.0)
+                        if cap_sum > 0.0:
+                            stage_unit_cost = cap_sum
+                        elif default_cap_price > 0.0 and st_name not in demand_stages:
+                            stage_unit_cost = default_cap_price
+                        elif min_up > 0.0 and (rgroup != "demand" or st_name not in demand_stages):
+                            stage_unit_cost = min_up
+                        else:
+                            stage_unit_cost = 0.0
+                idea_monthly_spend += stage_unit_cost * units_mo
+
+            idea_monthly_spend = round(idea_monthly_spend, 2)
+            total_monthly_spend += idea_monthly_spend
+            shared_breakdown.append({
+                "ideaId": iid,
+                "ideaTitle": str(cand_by_id[iid].get("name") or iid),
+                "stages": stages_ordered,
+                "stageSlots": idea_slots,
+                "monthlySpendUsd": idea_monthly_spend,
+            })
+
+        active_cnt = len(ent_idea_ids)
+        if active_cnt > 0:
+            proj_mo = round(total_monthly_spend, 2)
+            proj_yr = round(proj_mo * 12.0, 2)
+            conc_pct = round((active_cnt / max(1, active_idea_total)) * 100.0, 1) if active_idea_total > 0 else 0.0
+            moq_eligible = active_cnt >= 2
+            if conc_pct >= 50.0 and moq_eligible:
+                playbook = (
+                    f"High concentration ({conc_pct}% across {active_cnt} ideas, {total_stage_slots} stage slots, "
+                    f"~${proj_yr:,.0f}/yr): bundle MOQ volume for tiered rebates while qualifying a swap-pool backup."
+                )
+            elif moq_eligible:
+                playbook = (
+                    f"MOQ pooling eligible across {active_cnt} ideas ({total_stage_slots} slots, "
+                    f"~${proj_yr:,.0f}/yr): consolidate RFQs and negotiate volume rebate tiers."
+                )
+            elif conc_pct >= 50.0:
+                playbook = (
+                    f"Single-idea high concentration ({conc_pct}%, ~${proj_yr:,.0f}/yr): "
+                    f"lock price-protection terms and pre-qualify backup capacity."
+                )
+            else:
+                playbook = (
+                    f"Active in {active_cnt} idea ({total_stage_slots} slot(s), ~${proj_yr:,.0f}/yr): "
+                    f"monitor spend before expanding cross-idea commitments."
+                )
+            agencies.append({
+                "entityId": eid,
+                "name": ename,
+                "role": role,
+                "roleGroup": rgroup,
+                "activeIdeaCount": active_cnt,
+                "totalStageSlots": total_stage_slots,
+                "projectedMonthlySpendUsd": proj_mo,
+                "projectedAnnualSpendUsd": proj_yr,
+                "portfolioConcentrationPct": conc_pct,
+                "moqPoolingEligible": moq_eligible,
+                "negotiationPlaybook": playbook,
+                "sharedIdeaBreakdown": shared_breakdown,
+            })
+
+        # Dual-sided entity detection
+        supply_idea_ids: set[str] = set()
+        demand_idea_ids: set[str] = set()
+        supply_roles_set: set[str] = set()
+        demand_roles_set: set[str] = set()
+
+        if role in (supply_and_channel_roles - {"Integrator"}):
+            supply_roles_set.add(role)
+        if role in (demand_roles - {"Integrator"}):
+            demand_roles_set.add(role)
+        if caps:
+            supply_roles_set.add(f"{role} (provides)" if role else "Provides")
+        if needs:
+            demand_roles_set.add(f"{role} (needs)" if role else "Needs")
+
+        for iid in ent_idea_ids:
+            for sa in sas_by_ent_idea.get((eid, iid), []):
+                st_name = meta_loader.normalize_idea_stage(sa.get("stage"), meta=m, default="build")
+                if st_name in demand_stages:
+                    demand_idea_ids.add(iid)
+                    demand_roles_set.add(str(sa.get("roleInStage") or role or st_name))
+                if st_name in supply_stages:
+                    supply_idea_ids.add(iid)
+                    supply_roles_set.add(str(sa.get("roleInStage") or role or st_name))
+            for cf in flows_by_ent_idea.get((eid, iid), []):
+                ft = str(cf.get("flowType") or "").strip().lower()
+                st_name = meta_loader.normalize_idea_stage(cf.get("stage"), meta=m, default="build")
+                if ft == "revenue" or st_name in demand_stages:
+                    demand_idea_ids.add(iid)
+                    demand_roles_set.add(role or "Buyer")
+                if ft != "revenue" and st_name in supply_stages:
+                    supply_idea_ids.add(iid)
+                    supply_roles_set.add(role or "Supplier")
+            for lk in linked_by_ent_idea.get((eid, iid), []):
+                rel = str(lk.get("relation") or "").strip().lower()
+                if rel in ("buyer", "customer", "client"):
+                    demand_idea_ids.add(iid)
+                    demand_roles_set.add(rel.title())
+                elif rel in ("supplier", "vendor", "seller", "distributor", "supply_chain_manager", "manufacturer", "service_provider", "partner", "financial_provider"):
+                    supply_idea_ids.add(iid)
+                    demand_roles_set.discard("")
+                    supply_roles_set.add(rel.replace("_", " ").title())
+                elif rel == "integrator":
+                    if int(lk.get("sequenceStep") or 1) >= 4:
+                        demand_idea_ids.add(iid)
+                        demand_roles_set.add("Integrator")
+                    else:
+                        supply_idea_ids.add(iid)
+                        supply_roles_set.add("Integrator")
+
+        has_cap_and_need = len(needs) > 0 and len(caps) > 0
+        has_demand_side = bool(needs) or bool(demand_idea_ids) or (role in (demand_roles - {"Integrator"}))
+        has_supply_side = bool(caps) or bool(supply_idea_ids) or (role in (supply_and_channel_roles - {"Integrator"}))
+        if role == "Integrator":
+            if needs:
+                has_supply_side = True
+            if caps:
+                has_demand_side = True
+        is_dual = has_cap_and_need or (has_demand_side and has_supply_side)
+
+        if is_dual:
+            need_preview = ", ".join(str(n.get("name") or "") for n in needs[:2] if n.get("name")) or "target buyer demand"
+            cap_preview = ", ".join(str(c.get("name") or "") for c in caps[:2] if c.get("name")) or "supply/channel capability"
+            warm_rec = (
+                f"Dual-sided bridge for {ename}: pair their supply ({cap_preview}) with demand ({need_preview}) "
+                f"for warm cross-sell / barter reciprocity across {len(supply_idea_ids | demand_idea_ids)} idea(s)."
+            )
+            dual_sided_entities.append({
+                "entityId": eid,
+                "name": ename,
+                "role": role,
+                "supplyRoles": sorted(r for r in supply_roles_set if r),
+                "demandRoles": sorted(r for r in demand_roles_set if r),
+                "supplyIdeaIds": sorted(supply_idea_ids),
+                "demandIdeaIds": sorted(demand_idea_ids),
+                "warmBridgeRecommendation": warm_rec,
+            })
+
+    agencies.sort(key=lambda a: (-int(a["activeIdeaCount"]), -float(a["projectedAnnualSpendUsd"]), -int(a["totalStageSlots"]), str(a["name"])))
+    dual_sided_entities.sort(key=lambda d: (-(len(d["supplyIdeaIds"]) + len(d["demandIdeaIds"])), str(d["name"])))
+
+    return {
+        "ok": True,
+        "activeIdeaCount": active_idea_total,
+        "agencyCount": len(agencies),
+        "dualSidedCount": len(dual_sided_entities),
+        "moqPoolCount": sum(1 for a in agencies if a["moqPoolingEligible"]),
+        "highConcentrationCount": sum(1 for a in agencies if a["portfolioConcentrationPct"] >= 50.0),
+        "totalProjectedMonthlySpendUsd": round(sum(float(a["projectedMonthlySpendUsd"]) for a in agencies), 2),
+        "totalProjectedAnnualSpendUsd": round(sum(float(a["projectedAnnualSpendUsd"]) for a in agencies), 2),
+        "agencies": agencies,
+        "dualSidedEntities": dual_sided_entities,
+    }
+
+
 def get_resource_graph(filters: dict[str, Any] | None = None) -> dict[str, Any]:
     state = db.read_state_readonly()
     intel = build_resource_graph_intelligence(state=state)
+    leverage = compute_portfolio_agency_leverage(state=state, resource_graph=intel)
+    dual_ids = {d["entityId"] for d in leverage["dualSidedEntities"]}
+    agency_by_eid = {a["entityId"]: a for a in leverage["agencies"]}
+
+    for u in intel["units"]:
+        is_dual = u["unitType"] == "entity" and u["id"] in dual_ids
+        u["isDualSided"] = is_dual
+        if u["unitType"] == "entity" and u["id"] in agency_by_eid:
+            u["activeIdeaCount"] = agency_by_eid[u["id"]]["activeIdeaCount"]
+        else:
+            u["activeIdeaCount"] = u.get("activeIdeaCount", u["ideaCount"])
+        u["salvagedFromIdeaIds"] = _unit_salvaged_from_idea_ids(u)
+
     flt = filters if isinstance(filters, dict) else {}
     domain = str(flt.get("domain") or "").strip().lower()
     role_group = str(flt.get("roleGroup") or "").strip().lower()
@@ -2508,7 +3478,19 @@ def get_resource_graph(filters: dict[str, Any] | None = None) -> dict[str, Any]:
                 f"{' '.join(c['name'] for c in u['capabilities'])} {' '.join(n['name'] for n in u['needs'])}"
             ).lower()
         ]
-    return {"ok": True, **intel, "units": units}
+    return {
+        "ok": True,
+        **intel,
+        "units": units,
+        "portfolioLeverageSummary": {
+            "agencyCount": leverage["agencyCount"],
+            "dualSidedCount": leverage["dualSidedCount"],
+            "moqPoolCount": leverage["moqPoolCount"],
+            "highConcentrationCount": leverage["highConcentrationCount"],
+            "agencies": leverage["agencies"],
+            "dualSidedEntities": leverage["dualSidedEntities"],
+        },
+    }
 
 
 def get_unit_dossier(unit_type: str, unit_id: str) -> dict[str, Any]:
@@ -2520,6 +3502,26 @@ def get_unit_dossier(unit_type: str, unit_id: str) -> dict[str, Any]:
     unit = next((u for u in intel["units"] if u["unitKey"] == uk), None)
     if unit is None:
         raise KeyError(f"Resource unit '{uk}' not found.")
+
+    leverage = compute_portfolio_agency_leverage(state=state, resource_graph=intel)
+    agency_entry = next((a for a in leverage["agencies"] if a["entityId"] == uid), None) if ut == "entity" else None
+    dual_bridge = next((d for d in leverage["dualSidedEntities"] if d["entityId"] == uid), None) if ut == "entity" else None
+    salvaged_from_ids = _unit_salvaged_from_idea_ids(unit)
+
+    unit["isDualSided"] = dual_bridge is not None
+    unit["salvagedFromIdeaIds"] = salvaged_from_ids
+
+    portfolio_leverage = agency_entry or {
+        "entityId": uid if ut == "entity" else "",
+        "activeIdeaCount": unit.get("activeIdeaCount", unit["ideaCount"]),
+        "totalStageSlots": unit.get("totalStageUsages", 0),
+        "projectedMonthlySpendUsd": 0.0,
+        "projectedAnnualSpendUsd": 0.0,
+        "portfolioConcentrationPct": 0.0,
+        "moqPoolingEligible": False,
+        "negotiationPlaybook": "",
+        "sharedIdeaBreakdown": [],
+    }
 
     eq_ids = {ec["id"] for ec in unit["equivalenceClasses"]}
     pools = [p for p in intel["correlations"]["equivalenceSwapPools"] if p["id"] in eq_ids]
@@ -2548,6 +3550,9 @@ def get_unit_dossier(unit_type: str, unit_id: str) -> dict[str, Any]:
             "coOccurrencePairs": co_occ,
         },
         "explicitLinks": explicit_links,
+        "portfolioLeverage": portfolio_leverage,
+        "dualSidedBridge": dual_bridge,
+        "salvagedFromIdeaIds": salvaged_from_ids,
     }
 
 
@@ -2814,6 +3819,21 @@ def get_idea_circuit(idea_id: str) -> dict[str, Any]:
             "circuitLeadTimeDays": (sub_ev or {}).get("circuitLeadTimeDays", 0),
         })
 
+    ccc_ctx = {**ctx, "circuitEvaluation": evaluation}
+    ccc_sim = meta_loader.simulate_cash_conversion_cycle(cand, ccc_ctx, overrides=None, meta=ctx["meta"])
+    cash_cycle_summary = {
+        "cashConversionCycleDays": ccc_sim["cashConversionCycleDays"],
+        "daysSalesOutstanding": ccc_sim["daysSalesOutstanding"],
+        "daysPayableOutstanding": ccc_sim["daysPayableOutstanding"],
+        "daysInventoryAndBuild": ccc_sim["daysInventoryAndBuild"],
+        "peakWorkingCapitalDrawUsd": ccc_sim["peakWorkingCapitalDrawUsd"],
+        "peakDrawDay": ccc_sim["peakDrawDay"],
+        "endingCashDay90Usd": ccc_sim["endingCashDay90Usd"],
+        "isNegativeWorkingCapital": ccc_sim["isNegativeWorkingCapital"],
+        "passesCapitalCeiling": ccc_sim["passesCapitalCeiling"],
+        "cashStalled": ccc_sim["cashStalled"],
+    }
+
     return {
         "ok": True,
         "ideaId": iid,
@@ -2830,6 +3850,49 @@ def get_idea_circuit(idea_id: str) -> dict[str, Any]:
         "inferredFlows": inferred_flows,
         "stageAssignments": idea_sas,
         "subIdeas": sub_ideas,
+        "cashCycleSummary": cash_cycle_summary,
+    }
+
+
+def get_idea_cash_cycle(opp_id: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    iid = str(opp_id or "").strip()
+    if not iid:
+        raise ValueError("opp_id is required.")
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == iid), None)
+    if cand is None:
+        raise KeyError(f"Opportunity '{iid}' not found.")
+    ctx = _build_circuit_context(state=state)
+    ovr = overrides if isinstance(overrides, dict) and any(v is not None and str(v).strip() != "" for v in overrides.values()) else None
+    effective = meta_loader.simulate_cash_conversion_cycle(cand, ctx, overrides=ovr, meta=ctx["meta"])
+    baseline = meta_loader.simulate_cash_conversion_cycle(cand, ctx, overrides=None, meta=ctx["meta"]) if ovr else effective
+    return {
+        "ok": True,
+        "ideaId": iid,
+        "baseline": baseline,
+        "effective": effective,
+        **effective,
+    }
+
+
+def simulate_idea_cash_cycle(opp_id: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    iid = str(opp_id or "").strip()
+    if not iid:
+        raise ValueError("opp_id is required.")
+    state = db.read_state_readonly()
+    cand = next((c for c in (state.get("candidates") or []) if c.get("id") == iid), None)
+    if cand is None:
+        raise KeyError(f"Opportunity '{iid}' not found.")
+    ctx = _build_circuit_context(state=state)
+    ovr = overrides if isinstance(overrides, dict) else None
+    baseline = meta_loader.simulate_cash_conversion_cycle(cand, ctx, overrides=None, meta=ctx["meta"])
+    simulated = meta_loader.simulate_cash_conversion_cycle(cand, ctx, overrides=ovr, meta=ctx["meta"])
+    return {
+        "ok": True,
+        "ideaId": iid,
+        "baseline": baseline,
+        "simulated": simulated,
+        **simulated,
     }
 
 
@@ -3401,4 +4464,339 @@ def save_canvas_layout(payload: dict[str, Any], actor: str = "founder") -> dict[
         details={"viewKey": view_key, "reset": reset, "count": res["count"]},
     )
     return res
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 P1: Reverse-Circuit Opportunity Synthesizer & Materializer
+# ---------------------------------------------------------------------------
+
+
+def synthesize_reverse_circuits(
+    limit: int = 10,
+    include_bench_only: bool = False,
+    min_score: float = 25.0,
+    domain_filter: str = "",
+    category_filter: str = "",
+) -> dict[str, Any]:
+    """
+    Intersect unused capabilities, standalone/salvaged bench assets, internal sub-idea
+    outputCapabilities, documented buyer needs, and finance/channel agencies into
+    ranked, deduplicated Pre-Wired Opportunity Blueprints.
+    """
+    state = db.read_state_readonly()
+    meta = meta_loader.load_meta_bundle()
+    intel = build_resource_graph_intelligence(state=state, meta=meta)
+
+    unit_res_by_id = {
+        str(u["id"]): u
+        for u in intel["units"]
+        if u.get("unitType") == "resource" and u.get("id")
+    }
+    enriched_resources: list[dict[str, Any]] = []
+    for res in state.get("resources") or []:
+        if not isinstance(res, dict) or not res.get("id"):
+            continue
+        u = unit_res_by_id.get(str(res["id"]))
+        if u is not None:
+            enriched_resources.append({
+                **res,
+                "reuseTier": u["reuseTier"],
+                "dependentCount": u["activeIdeaCount"],
+            })
+        else:
+            enriched_resources.append(res)
+
+    context = {
+        "candidates": state.get("candidates") or [],
+        "entities": state.get("entities") or [],
+        "resources": enriched_resources,
+        "stageAssignments": state.get("stageAssignments") or [],
+        "circuitFlows": state.get("circuitFlows") or [],
+        "meta": meta,
+    }
+    options = {
+        "limit": limit,
+        "includeBenchOnly": bool(include_bench_only),
+        "minScore": float(min_score),
+        "domainFilter": str(domain_filter or "").strip().lower(),
+        "categoryFilter": str(category_filter or "").strip().lower(),
+    }
+    blueprints = meta_loader.synthesize_reverse_circuits_pure(context, options=options, meta=meta)
+
+    # Summary KPIs across the live workspace pools
+    cands = state.get("candidates") or []
+    non_killed_ids = {
+        str(c["id"])
+        for c in cands
+        if isinstance(c, dict) and c.get("id") and _norm_opp_status(c.get("oppStatus"), str(c.get("reviewStatus") or "inbox")) != "killed"
+    }
+    active_ent_ids: set[str] = set()
+    active_cap_ids: set[str] = set()
+    for sa in state.get("stageAssignments") or []:
+        if not isinstance(sa, dict):
+            continue
+        iid = str(sa.get("ideaId") or "")
+        st = str(sa.get("status") or "planned").lower()
+        if iid in non_killed_ids and st not in ("salvaged", "replaced"):
+            if str(sa.get("assigneeType") or "").lower() == "entity" and sa.get("assigneeId"):
+                active_ent_ids.add(str(sa["assigneeId"]))
+            if sa.get("capabilityId"):
+                active_cap_ids.add(str(sa["capabilityId"]))
+    for iid in non_killed_ids:
+        cand = next((c for c in cands if c.get("id") == iid), None)
+        if cand:
+            for lk in cand.get("linkedEntities") or []:
+                if isinstance(lk, dict) and lk.get("entityId"):
+                    active_ent_ids.add(str(lk["entityId"]))
+
+    total_bench_assets = sum(
+        1 for u in intel["units"]
+        if u["unitType"] == "resource" and (
+            u["reuseTier"] == "bench"
+            or u.get("isStandalone")
+            or any(str(t).lower().startswith("salvaged_from:") for t in (u.get("tags") or []))
+        )
+    )
+    total_unused_caps = 0
+    total_buyer_needs = 0
+    demand_roles = set(((meta.get("ecosystemRules") or {}).get("roleGroups") or {}).get("demand") or ["Buyer", "Customer", "Client", "Integrator"])
+    for ent in state.get("entities") or []:
+        if not isinstance(ent, dict):
+            continue
+        eid = str(ent.get("id") or "")
+        etags = [str(t).lower() for t in (ent.get("tags") or [])]
+        for cap in ent.get("capabilities") or []:
+            cid = str(cap.get("id") or "")
+            ctags = [*etags, *(str(t).lower() for t in (cap.get("tags") or []))]
+            is_salv = any(t.startswith("salvaged_from:") for t in ctags)
+            if (cid not in active_cap_ids and eid not in active_ent_ids) or is_salv:
+                total_unused_caps += 1
+        needs = ent.get("needs") or []
+        if needs:
+            total_buyer_needs += len(needs)
+        elif str(ent.get("role") or "") in demand_roles and str(ent.get("productOrReq") or ent.get("painQuote") or "").strip():
+            total_buyer_needs += 1
+
+    total_sub_ideas = sum(
+        1 for c in cands
+        if isinstance(c, dict) and str(c.get("id") or "") in non_killed_ids and str(c.get("outputCapability") or "").strip()
+    )
+    top_pre_wired = max((float(bp.get("preWiredPct") or 0.0) for bp in blueprints), default=0.0)
+
+    return {
+        "ok": True,
+        "count": len(blueprints),
+        "blueprints": blueprints,
+        "summary": {
+            "totalBenchAssets": total_bench_assets,
+            "totalUnusedCapabilities": total_unused_caps,
+            "totalSubIdeas": total_sub_ideas,
+            "totalBuyerNeeds": total_buyer_needs,
+            "topPreWiredPct": round(top_pre_wired, 1),
+        },
+    }
+
+
+def materialize_reverse_circuit(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    """Materialize a Reverse-Circuit Blueprint into a live OpportunityNode + wired flows + optional hop-closing research job."""
+    if not isinstance(payload, dict):
+        raise ValueError("Materialize payload must be a JSON object.")
+
+    act = db.normalize_actor(actor, default="founder")
+    blueprint = payload.get("blueprint") if isinstance(payload.get("blueprint"), dict) else None
+    if blueprint is None:
+        bp_id = str(payload.get("blueprintId") or payload.get("blueprint_id") or "").strip()
+        if not bp_id:
+            raise KeyError("Reverse-circuit blueprintId is required.")
+        synth = synthesize_reverse_circuits(limit=50, min_score=0.0)
+        blueprint = next((bp for bp in synth["blueprints"] if bp["blueprintId"] == bp_id), None)
+        if blueprint is None:
+            raise KeyError(f"Reverse-circuit blueprint '{bp_id}' not found.")
+
+    bp_id = str(blueprint.get("blueprintId") or f"bp-{uuid.uuid4().hex[:8]}").strip()
+
+    node_keys: list[str] = []
+    seen_nk: set[str] = set()
+    for raw_k in blueprint.get("nodeKeys") or []:
+        s = str(raw_k or "").strip()
+        if ":" in s and s not in seen_nk:
+            seen_nk.add(s)
+            node_keys.append(s)
+    for grp_k in (
+        "matchedProviderUnits",
+        "matchedBenchAssets",
+        "matchedSubIdeas",
+        "matchedChannelUnits",
+        "matchedBuyerUnits",
+    ):
+        for item in blueprint.get(grp_k) or []:
+            if not isinstance(item, dict):
+                continue
+            ut = str(item.get("unitType") or "").strip().lower()
+            ui = str(item.get("unitId") or "").strip()
+            if ut and ui:
+                nk = f"{ut}:{ui}"
+                if nk not in seen_nk:
+                    seen_nk.add(nk)
+                    node_keys.append(nk)
+
+    if not node_keys:
+        raise ValueError("Blueprint contains no valid nodeKeys to materialize.")
+
+    buyers = blueprint.get("matchedBuyerUnits") or []
+    default_buyer = str(buyers[0].get("name") or "") if buyers and isinstance(buyers[0], dict) else ""
+    title = str(payload.get("title") or blueprint.get("proposedTitle") or "Reverse-Synthesized Circuit").strip()
+    target_buyer = str(payload.get("targetBuyer") or payload.get("target_buyer") or default_buyer).strip()
+    problem_statement = str(
+        payload.get("problemStatement")
+        or payload.get("problem_statement")
+        or blueprint.get("rationale")
+        or ""
+    ).strip()
+    status = str(payload.get("status") or "exploring").strip().lower()
+
+    derive_payload: dict[str, Any] = {
+        "nodeKeys": node_keys,
+        "title": title,
+        "status": status,
+    }
+    if target_buyer:
+        derive_payload["targetBuyer"] = target_buyer
+    if problem_statement:
+        derive_payload["problemStatement"] = problem_statement
+
+    derived = derive_idea_from_nodes(derive_payload, actor=act)
+    new_idea_id = str(derived["idea"]["id"])
+
+    # Apply blueprint proposedFlows cleanly without double-counting generic flows from derive_idea_from_nodes
+    proposed_flows = [pf for pf in (blueprint.get("proposedFlows") or []) if isinstance(pf, dict)]
+    if proposed_flows:
+        existing_flows = list(derived.get("circuitFlows") or [])
+        for pf in proposed_flows:
+            ft = str(pf.get("flowType") or "material").strip().lower()
+            if ft not in db.VALID_FLOW_TYPES:
+                continue
+            st = db._norm_idea_stage(pf.get("stage"), default="build")
+            if st not in db.VALID_IDEA_STAGES:
+                continue
+            fnt = str(pf.get("fromNodeType") or "").strip().lower()
+            fni = str(pf.get("fromNodeId") or "").strip()
+            tnt = str(pf.get("toNodeType") or "").strip().lower()
+            tni = str(pf.get("toNodeId") or "").strip()
+            if fni == "__self__":
+                fnt, fni = "idea", new_idea_id
+            if tni == "__self__":
+                tnt, tni = "idea", new_idea_id
+            if not (fnt and fni and tnt and tni) or (fnt == tnt and fni == tni):
+                continue
+
+            other_key = (fnt, fni) if (tnt == "idea" and tni == new_idea_id) else ((tnt, tni) if (fnt == "idea" and fni == new_idea_id) else None)
+            if other_key is not None:
+                remaining_flows: list[dict[str, Any]] = []
+                for ef in existing_flows:
+                    ef_other = (
+                        (str(ef["fromNodeType"]), str(ef["fromNodeId"]))
+                        if (ef["toNodeType"] == "idea" and ef["toNodeId"] == new_idea_id)
+                        else ((str(ef["toNodeType"]), str(ef["toNodeId"])) if (ef["fromNodeType"] == "idea" and ef["fromNodeId"] == new_idea_id) else None)
+                    )
+                    if ef_other == other_key:
+                        db.delete_circuit_flow(str(ef["id"]))
+                    else:
+                        remaining_flows.append(ef)
+                existing_flows = remaining_flows
+
+            db.upsert_circuit_flow({
+                "ideaId": new_idea_id,
+                "fromNodeType": fnt,
+                "fromNodeId": fni,
+                "toNodeType": tnt,
+                "toNodeId": tni,
+                "flowType": ft,
+                "stage": st,
+                "label": str(pf.get("label") or "")[:80],
+                "unitValueUsd": max(0.0, float(pf.get("unitValueUsd") or 0.0)),
+                "latencyDays": max(0.0, float(pf.get("latencyDays") or 0.0)),
+                "paymentTermsDays": int(pf.get("paymentTermsDays") or 0),
+                "upfrontDepositPct": float(pf.get("upfrontDepositPct") or 0.0),
+                "billingCadence": str(pf.get("billingCadence") or "one_time"),
+            })
+
+    # Update starter econ (sellPrice, landedBom, capex) without double-counting explicit flows/sub-ideas
+    state_mid = db.read_state_readonly()
+    cand_mid = next((c for c in (state_mid.get("candidates") or []) if c.get("id") == new_idea_id), None)
+    if cand_mid is not None:
+        ctx_mid = _build_circuit_context(state=state_mid)
+        ev_mid = meta_loader.evaluate_idea_circuit(cand_mid, ctx_mid)
+        cur_econ = dict(cand_mid.get("econ") or {})
+        proj = blueprint.get("projectedEconomics") if isinstance(blueprint.get("projectedEconomics"), dict) else {}
+        est_price = float(proj.get("estimatedUnitPrice") or 0.0)
+        est_unit_cost = float(proj.get("estimatedUnitCost") or 0.0)
+        est_capex = float(blueprint.get("estimatedCapexUsd") or 0.0)
+
+        extra_bom = max(0.0, float(ev_mid.get("circuitDirectBom") or 0.0) - float(cur_econ.get("landedBom") or 0.0))
+        extra_capex = max(0.0, float(ev_mid.get("circuitCapex") or 0.0) - float(cur_econ.get("capex") or 0.0))
+
+        starter_econ = {
+            **cur_econ,
+            "sellPrice": round(max(1.0, est_price), 2) if est_price > 0.0 else float(cur_econ.get("sellPrice") or 500.0),
+            "landedBom": max(0.0, round(est_unit_cost - extra_bom, 2)),
+            "capex": max(0.0, round(est_capex - extra_capex, 2)),
+        }
+        db.upsert_idea({**cand_mid, "econ": starter_econ}, prepend=False)
+        existing_tags = [str(t).strip() for t in (cand_mid.get("tags") or []) if str(t).strip()]
+        db.update_record_tags(None, "ideas", new_idea_id, sorted(set(existing_tags) | {"reverse_circuit"}))
+
+    sync_circuit_economics(new_idea_id, actor=act)
+
+    research_job = None
+    wants_research = bool(payload.get("enqueueMissingHopsResearch") or payload.get("askGeminiToCloseHops"))
+    missing_hops = blueprint.get("missingHops") or []
+    if wants_research and missing_hops:
+        import research_queue
+
+        hop_desc = "; ".join(
+            f"{mh.get('code')}: {mh.get('message')}" if isinstance(mh, dict) else str(mh)
+            for mh in missing_hops
+        )
+        custom_brief = (
+            f"Close missing circuit hops for reverse-synthesized idea '{title}' ({new_idea_id}): {hop_desc}. "
+            f"Blueprint rationale: {blueprint.get('rationale') or ''}"
+        ).strip()
+        jq = research_queue.enqueue_job(
+            job_type="custom",
+            opportunity_id=new_idea_id,
+            custom_brief=custom_brief,
+            focus_node_key=f"idea:{new_idea_id}",
+            focus_subgraph_keys=list(node_keys),
+            source="manual",
+            actor=act,
+        )
+        research_job = jq.get("job")
+
+    db.record_agent_run(
+        actor=act,
+        action="reverse_circuit_materialize",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Materialized reverse-circuit blueprint '{bp_id}' into '{title}' ({new_idea_id}).",
+        details={
+            "ideaId": new_idea_id,
+            "blueprintId": bp_id,
+            "preWiredPct": blueprint.get("preWiredPct"),
+            "researchJobId": research_job.get("id") if isinstance(research_job, dict) else None,
+        },
+        export_snap=True,
+    )
+
+    circuit_final = get_idea_circuit(new_idea_id)
+    ds_final = get_decision_state()
+    opp_final = next((o for o in ds_final["opportunities"] if o["id"] == new_idea_id), derived["idea"])
+    return {
+        "ok": True,
+        "ideaId": new_idea_id,
+        "blueprintId": bp_id,
+        "opportunity": opp_final,
+        "circuit": circuit_final,
+        "researchJob": research_job,
+    }
 
