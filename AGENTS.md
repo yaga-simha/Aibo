@@ -3,8 +3,8 @@
 This workspace is a local-first **Aibo (Partner #1 · Entrepreneur Brain-to-Business OS)** governed declaratively by `meta/*.json` and persisted in SQLite (`data/aibo.db`).
 
 Deep specifications & contracts:
-- [WIKI.md](WIKI.md) — Complete 15-chapter universal reference manual (architecture, math, composable revenue circuits, autonomous circuit synthesis, cash-conversion engineering & portfolio compounding, UI, Cytoscape 4-mode canvas, Dual-Lane Gemini v1.5, Local Gemma, REST API, 29 MCP tools, creative playbooks, known gaps, and troubleshooting).
-- [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) — Complete REST endpoints, SQLite tables, 29 MCP tools (stdio + Streamable HTTP `/mcp`), Dual-Lane Research Queue (including Auto-Pilot Rule 4 circuit-defect scanning), exact MCDA/VoI/break-even/circuit-continuity/CCC/reverse-synthesis formulas, and invariants.
+- [WIKI.md](WIKI.md) — Complete 16-chapter universal reference manual (architecture, math, composable revenue circuits, autonomous circuit synthesis, cash-conversion engineering, chaos simulation, portfolio launch sequencing, calibration & blueprint templates, UI, Cytoscape 4-mode canvas, Dual-Lane Gemini v1.5, Local Gemma, REST API, 32 MCP tools, creative playbooks, known gaps, and troubleshooting).
+- [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) — Complete REST endpoints, SQLite tables, 32 MCP tools (stdio + Streamable HTTP `/mcp`), Dual-Lane Research Queue (including Auto-Pilot Rule 4 circuit-defect scanning), exact MCDA/VoI/break-even/circuit-continuity/CCC/reverse-synthesis/shock/sequence/variance formulas, and invariants.
 - [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md) — 10 end-to-end recipes for founders and autonomous agents.
 - [docs/OPERATIONS_AND_DEPLOYMENT.md](docs/OPERATIONS_AND_DEPLOYMENT.md) — Live Site Operations (`scripts/aibo_ops.py`, `scripts/aibo_ctl.sh`), state recovery playbooks, and deployment templates.
 - [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) — Batch JSON onboarding schema & local Gemma CLI workflows.
@@ -31,10 +31,15 @@ Deep specifications & contracts:
    ```
 6. **Dual-Lane Autonomous Research Queue (with Auto-Pilot Rule 4):**
    - Primary lane (`target_runner="gemini_app"`): jobs are persisted in SQLite (`research_jobs`) and mirrored to `research_bridge/outbox/pending/<job_id>__<slug>.md` + `research_bridge/outbox/QUEUE_INDEX.md`. Mount only `research_bridge/` in Gemini Mac App; results dropped in `research_bridge/inbox/` with matching `job_id` are auto-ingested via `scripts/ingest_research.py`.
-   - Secondary lane (`target_runner="antigravity"` / `"any"`): Antigravity Scheduled Automation or `python3 scripts/research_worker.py --once` claims jobs via MCP (`aibo_claim_next_research_job`), consults mid-research via `aibo_*` tools (29 MCP tools total), and commits via `aibo_submit_research_result` (Full Auto-Commit with alert badges; NEVER auto-kills an opportunity).
+   - Secondary lane (`target_runner="antigravity"` / `"any"`): Antigravity Scheduled Automation or `python3 scripts/research_worker.py --once` claims jobs via MCP (`aibo_claim_next_research_job`), consults mid-research via `aibo_*` tools (32 MCP tools total), and commits via `aibo_submit_research_result` (Full Auto-Commit with alert badges; NEVER auto-kills an opportunity).
    - Auto-Pilot Rule 4 (`autoEnqueueCircuitDefects`, `circuitDefectLimit` default `3`): scans active ideas for `spofFuses`, `OPEN_NO_DEMAND`, and `CASH_STALLED` defects with targeted `focusNodeKey`/`focusSubgraphKeys`, respecting `maxJobsPerDay` and cooldowns.
    - Setup & status: `python3 scripts/setup_automation.py --status`
 7. **Preserve Existing Data:** Never delete user thoughts, ideas, notes, buyers, or ledger rows autonomously; hygiene audits attach append-only `DECISION` notes.
+8. **Phase 4 Resilience, Sequencing & Circuit Calibration:**
+   - **Chaos & Failover Simulation:** Simulate node failures/cost spikes/lead delays via `POST /api/resources/shock-simulate` (or MCP `aibo_simulate_node_shock`) and apply `equivalenceClassId` failover swaps via `POST /api/resources/shock-apply-failover`.
+   - **Portfolio Launch Sequencing:** Schedule capital- and resource-constrained launch waves via `POST /api/portfolio/sequence-plan` (or MCP `aibo_plan_portfolio_sequence`).
+   - **Modeled-vs.-Actual Calibration:** Log verified RFQ/invoice quotes (`actualUnitCost`, `actualLeadDays`, `actualSourceNote`, `actualVerifiedAt`) via `POST /api/stage-assignments/<id>/actuals` (or MCP `aibo_log_circuit_actuals_and_variance`) and check drift via `GET /api/ideas/<id>/variance`.
+   - **Blueprint Templates & Portable Packs:** Instantiate `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) and exchange `circuit_pack_v1` bundles (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).
 
 ## Browser & Display Support Policy
 - **Modern / latest browsers only — zero legacy fallbacks or polyfills** (`@layer`, native `light-dark()`, `color-mix(in oklab, ...)`, `interpolate-size: allow-keywords`, `@starting-style` + `overlay`, `document.startViewTransition()`, `@container`). Do not introduce `@supports not` blocks, JS dialog-exit shims, or vendor-prefixed legacy workarounds.

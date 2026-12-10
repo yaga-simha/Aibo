@@ -280,3 +280,32 @@ python3 scripts/aibo_mcp.py --self-test
 - `aibo_synthesize_reverse_circuits` — Synthesize ranked Pre-Wired Opportunity Blueprints from unused capabilities, bench assets, sub-ideas, buyer needs, and finance/channel agencies.
 - `aibo_simulate_cash_cycle` — Run deterministic 90-day Cash-Conversion Cycle (CCC) and What-If working-capital buffer simulation for an idea.
 - `aibo_get_portfolio_leverage_and_salvage` — Aggregate cross-idea agency spend, concentration %, MOQ pooling, dual-sided entities, and optional Graveyard salvage manifest.
+
+
+---
+
+## Phase 4 Extensions (Shock Simulation, Portfolio Sequencer, Calibration & Circuit Packs)
+
+### Schema Additions (`idea_stage_assignments`)
+Additive nullable columns preserved across migrations:
+- `actual_unit_cost REAL` (`actualUnitCost`) — Verified quote or invoice unit cost.
+- `actual_lead_days REAL` (`actualLeadDays`) — Verified empirical lead time in days.
+- `actual_source_note TEXT` (`actualSourceNote`) — Provenance note (RFQ ID, vendor quote, onboarding log).
+- `actual_verified_at TEXT` (`actualVerifiedAt`) — ISO-8601 verification timestamp.
+
+### Phase 4 REST Endpoints (`server.py`)
+- `POST /api/resources/shock-simulate` — Run `simulate_node_shock()` (`nodeId`, `nodeType`, `shockMode`: `offline` | `cost_spike` | `lead_delay`, `shockMagnitude`) and return blast radius, affected circuits, mitigated hops, and ranked failover swaps.
+- `POST /api/resources/shock-apply-failover` — Swap an impacted `stageAssignmentId` to `newAssigneeId` (`newAssigneeType`, optional `note`) and refresh the graph.
+- `GET /api/portfolio/sequence-plan` & `POST /api/portfolio/sequence-plan` — Run `plan_portfolio_sequence()` across `horizonMonths` (6/12/18), `maxConcurrent` (1/2/3), `reinvestCash`, `prioritizeIds`, `excludeIds`.
+- `POST /api/stage-assignments/<id>/actuals` — Record verified `actualUnitCost`, `actualLeadDays`, `actualSourceNote`, `actualVerifiedAt` and return updated stage + `compute_circuit_variance()` summary.
+- `GET /api/ideas/<id>/variance` — Compute live modeled-vs.-actual calibration % and cost/lead drift for an idea circuit.
+- `GET /api/circuits/templates` — List reusable templates from `meta/circuit_templates.json`.
+- `POST /api/circuits/from-template` — Instantiate a parameterized template into a live opportunity + pre-wired stage assignments & flows.
+- `GET /api/ideas/<id>/circuit/export` — Export an idea's opportunity, stage assignments, circuit flows, and linked entities/resources as a portable `circuit_pack_v1` bundle.
+- `POST /api/circuits/import` — Import and validate a `circuit_pack_v1` JSON payload into SQLite.
+
+### Phase 4 MCP Tools (Total: 32 Tools)
+29 existing tools plus 3 Phase 4 tools:
+- `aibo_simulate_node_shock` — Simulate node offline/cost-spike/lead-delay shock and inspect blast radius & failover candidates.
+- `aibo_plan_portfolio_sequence` — Compute capital- and resource-constrained portfolio launch wave sequence.
+- `aibo_log_circuit_actuals_and_variance` — Record verified stage actuals and/or inspect modeled-vs.-actual circuit calibration variance.

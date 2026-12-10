@@ -2,7 +2,7 @@
 
 > **Version:** Aibo v3 (Partner #1 · Entrepreneur Brain-to-Business OS)  
 > **Audience:** Human Founders, Software Engineers, Autonomous AI Agents, and First-Time Visitors from Any Galaxy  
-> **Runtime Stack:** 100% Python 3 Standard Library Backend · SQLite WAL Persistence · Vanilla ES6 Browser Workbench + Vendored Cytoscape.js/Dagre · Dual-Transport MCP Server (29 Tools) · Optional Local Ollama Gemma · Dual-Lane Gemini Research Loop (v1.5)
+> **Runtime Stack:** 100% Python 3 Standard Library Backend · SQLite WAL Persistence · Vanilla ES6 Browser Workbench + Vendored Cytoscape.js/Dagre · Dual-Transport MCP Server (32 Tools) · Optional Local Ollama Gemma · Dual-Lane Gemini Research Loop (v1.5)
 
 ---
 
@@ -16,13 +16,14 @@
 6. [Bidirectional Gemini Loop & Dual-Lane Autonomous Research](#6-bidirectional-gemini-loop--dual-lane-autonomous-research)
 7. [Complete Local Offline Gemma Guide (Ollama)](#7-complete-local-offline-gemma-guide-ollama)
 8. [Complete HTTP REST API Reference](#8-complete-http-rest-api-reference)
-9. [Complete 29-Tool MCP Server Reference](#9-complete-29-tool-mcp-server-reference-scriptsaibo_mcppy)
+9. [Complete 32-Tool MCP Server Reference](#9-complete-29-tool-mcp-server-reference-scriptsaibo_mcppy)
 10. [Creative & Advanced Ways to Use Aibo](#10-creative--advanced-ways-to-use-aibo)
 11. [Known Gaps, Limitations & Operational Guardrails](#11-known-gaps-limitations--operational-guardrails)
 12. [Testing, Verification, Troubleshooting & Contributor Guide](#12-testing-verification-troubleshooting--contributor-guide)
 13. [First-Class Resources & Ecosystem Graph](#chapter-13--first-class-resources--ecosystem-graph-resources)
 14. [Composable Revenue Circuits & 4-Mode Cytoscape Canvas](#chapter-14--composable-revenue-circuits--4-mode-cytoscape-canvas)
 15. [Autonomous Circuit Synthesis, Cash-Conversion Engineering & Portfolio Compounding](#chapter-15--autonomous-circuit-synthesis-cash-conversion-engineering--portfolio-compounding)
+16. [Circuit Chaos Simulation, Portfolio Sequencer, Modeled-vs.-Actual Calibration & Blueprint Templates](#chapter-16--circuit-chaos-simulation-portfolio-sequencer-modeled-vs-actual-calibration--blueprint-templates)
 
 ---
 
@@ -834,3 +835,22 @@ Phase 3 turns Aibo's circuit graph from a passive evaluator into an autonomous c
 3. **Portfolio Agency Leverage & Dual-Sided Entities (`#/resources` & Unit Dossier):** `compute_portfolio_agency_leverage()` (`GET /api/resources/portfolio-leverage`) flags cross-idea spend, concentration %, MOQ pooling (`>= 2` active ideas), and **Dual-Sided Entities** spanning both supply/channel and demand roles.
 4. **Kill-to-Salvage Graveyard Recycling (`#/graveyard`):** Killing or clicking **Recycle to Bench / Reuse** (`POST /api/decision/opportunities/<id>/recycle`) transitions stage assignments to `'salvaged'` (saving `pre_salvage_status`), tags owned resources, verified capabilities/entities, and reusable sub-ideas with `salvaged_from:<opp_id>`, recalculates active-only `reuseTier` (`bench` when unused), and surfaces fresh reuse matches (`GET /api/decision/opportunities/<id>/salvage`). **Restore to Pipeline** (`POST .../restore`) reverses salvage losslessly.
 5. **Auto-Pilot Rule 4 (`#/queue`):** Configurable `autoEnqueueCircuitDefects` (default `true`) and `circuitDefectLimit` (default `3`) scan active ideas for `spofFuses`, `OPEN_NO_DEMAND`, and `CASH_STALLED` defects with targeted `focusNodeKey`/`focusSubgraphKeys`, bounded strictly by `maxJobsPerDay`, cooldowns, and the hard invariant that Auto-Pilot never auto-kills.
+
+
+---
+
+## Chapter 16 · Circuit Chaos Simulation, Portfolio Sequencer, Modeled-vs.-Actual Calibration & Blueprint Templates
+
+Phase 4 adds operational resilience, capital-aware launch ordering, empirical quote/lead calibration, and portable circuit blueprints across both `meta_loader.py` and `engine.js` (`maxDiff: 0` parity).
+
+1. **Circuit Chaos & Failover Lab (`#kgDrawerShockPanel` & `#resUnitBlastRadiusBtn`):**
+   - Select any entity, resource, or capability node in `#/patterns` (or open a unit dossier in `#/resources`) and trigger `Offline`, `+40% Cost`, or `+30d Delay` (`POST /api/resources/shock-simulate`, MCP `aibo_simulate_node_shock`).
+   - Cytoscape canvas styles and `.kg-semantic-mirror` highlight directly tripped hops (`is-shock-tripped`, `data-kg-shock="tripped"`) vs. equivalence-class cushioned hops (`is-shock-mitigated`, `data-kg-shock="mitigated"`), and allow 1-click failover swaps (`POST /api/resources/shock-apply-failover`).
+2. **Portfolio Launch Sequencer (`#patSequencePlannerDrawer`):**
+   - Located inside `#/patterns`, schedules concurrent circuit launches (`horizonMonths`: `6` / `12` / `18`, `maxConcurrent`: `1` / `2` / `3`, optional `reinvestCash`) via `GET/POST /api/portfolio/sequence-plan` (MCP `aibo_plan_portfolio_sequence`).
+   - Surfaces avoided shared CapEx, excluded bottleneck badges, wave timelines, and a monotone cubic spline SVG cumulative net cash curve rendered with `VentureSpline`.
+3. **Modeled-vs.-Actual Circuit Calibration (`#detCircuitCalibrationPill` & `#kgDrawerCalibrationPill`):**
+   - Extends `idea_stage_assignments` with `actual_unit_cost`, `actual_lead_days`, `actual_source_note`, and `actual_verified_at`.
+   - Log verified vendor RFQs or invoice lead times directly inline on `#/ideas/<id>` (`POST /api/stage-assignments/<id>/actuals`) or via MCP `aibo_log_circuit_actuals_and_variance` and monitor live calibration % and cost/lead drift (`GET /api/ideas/<id>/variance`), plus Local Gemma circuit drift hygiene audits.
+4. **Blueprint Templates & Portable Circuit Packs (`#kgFromTemplateSelect`, `#kgExportCircuitBtn`, `#detExportCircuitBtn`):**
+   - Instantiate pre-structured circuits from `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) or export/import portable `circuit_pack_v1` JSON bundles (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).

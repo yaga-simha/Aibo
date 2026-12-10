@@ -3,10 +3,141 @@
 
   const openDrawerKeys = new Set();
   const userToggledDrawerKeys = new Set();
+  const openActualsForms = new Set();
+  /** @type {Map<string, { rev: any, data: Record<string, any> }>} */
+  const varianceCacheByIdea = new Map();
   /** @type {Map<string, Record<string, any>>} */
   const cccOverridesByIdea = new Map();
   /** @type {Map<string, number>} */
   const cccSimGenByIdea = new Map();
+
+  function _cleanRound(val, digits = 2) {
+    const f = 10 ** digits;
+    return Math.round((Number(val) + Number.EPSILON) * f) / f;
+  }
+
+  /**
+   * Computes client-side modeled-vs-actual circuit variance matching domain_service.compute_circuit_variance().
+   * @param {string} ideaId
+   * @param {UiContext | null | undefined} ctx
+   * @returns {Record<string, any>}
+   */
+  function computeClientCircuitVariance(ideaId, ctx) {
+    const state = ctx?.state || {};
+    const cands = Array.isArray(state.candidates) ? state.candidates : [];
+    const cand = cands.find((x) => x.id === ideaId);
+    const entitiesById = new Map((state.entities || []).map((e) => [e.id, e]));
+    const resourcesById = new Map((state.resources || []).map((r) => [r.id, r]));
+    const ideaAssignments = (state.stageAssignments || []).filter((sa) => sa && sa.ideaId === ideaId);
+
+    const hops = ideaAssignments.map((sa) => {
+      const modeledCostUsd = Math.max(0, Number(sa.costEstimate || 0));
+      const ent = sa.assigneeType === "entity" ? entitiesById.get(sa.assigneeId) : null;
+      const res = sa.assigneeType === "resource" ? resourcesById.get(sa.assigneeId) : null;
+      const modeledLeadDays = ent ? Math.max(0, Number(ent.leadTimeDays || 0)) : 0;
+
+      const rawCost = /** @type {any} */ (sa).actualUnitCost ?? /** @type {any} */ (sa).actual_unit_cost;
+      const rawLead = /** @type {any} */ (sa).actualLeadDays ?? /** @type {any} */ (sa).actual_lead_days;
+      const rawNote = /** @type {any} */ (sa).actualSourceNote ?? /** @type {any} */ (sa).actual_source_note ?? "";
+      const rawVerified = /** @type {any} */ (sa).actualVerifiedAt ?? /** @type {any} */ (sa).actual_verified_at ?? "";
+
+      const actualUnitCost = rawCost !== null && rawCost !== undefined && String(rawCost).trim() !== "" && Number.isFinite(Number(rawCost))
+        ? Number(rawCost)
+        : null;
+      const actualLeadDays = rawLead !== null && rawLead !== undefined && String(rawLead).trim() !== "" && Number.isFinite(Number(rawLead))
+        ? Number(rawLead)
+        : null;
+      const hasActualCost = actualUnitCost !== null;
+      const hasActualLead = actualLeadDays !== null;
+      const effectiveCostUsd = hasActualCost ? actualUnitCost : modeledCostUsd;
+      const costVarianceUsd = hasActualCost ? _cleanRound(actualUnitCost - modeledCostUsd, 2) : 0;
+      const costVariancePct = hasActualCost
+        ? (modeledCostUsd > 0 ? _cleanRound(((actualUnitCost - modeledCostUsd) / modeledCostUsd) * 100, 1) : (actualUnitCost > 0 ? 100 : 0))
+        : 0;
+      const leadTimeVarianceDays = hasActualLead ? _cleanRound(actualLeadDays - modeledLeadDays, 1) : 0;
+
+      let calibrationStatus = "uncalibrated";
+      if (hasActualCost || hasActualLead) {
+        if ((hasActualCost && costVariancePct > 10) || (hasActualLead && leadTimeVarianceDays > 3)) {
+          calibrationStatus = "cost_overrun";
+        } else if ((hasActualCost && costVariancePct < -5) || (hasActualLead && leadTimeVarianceDays < -2)) {
+          calibrationStatus = "faster_cheaper";
+        } else {
+          calibrationStatus = "verified_on_track";
+        }
+      }
+
+      return {
+        assignmentId: sa.id,
+        stage: sa.stage || "build",
+        assigneeType: sa.assigneeType,
+        assigneeId: sa.assigneeId,
+        assigneeName: ent?.name || res?.name || sa.assigneeId,
+        modeledCostUsd: _cleanRound(modeledCostUsd, 2),
+        modeledLeadDays: _cleanRound(modeledLeadDays, 1),
+        actualUnitCost,
+        actualLeadDays,
+        actualSourceNote: String(rawNote || ""),
+        actualVerifiedAt: String(rawVerified || ""),
+        hasActualCost,
+        hasActualLead,
+        effectiveCostUsd: _cleanRound(effectiveCostUsd, 2),
+        costVarianceUsd,
+        costVariancePct,
+        leadTimeVarianceDays,
+        calibrationStatus
+      };
+    });
+
+    const totalModeledCostUsd = _cleanRound(hops.reduce((s, h) => s + h.modeledCostUsd, 0), 2);
+    const totalActualOrEstCostUsd = _cleanRound(hops.reduce((s, h) => s + h.effectiveCostUsd, 0), 2);
+    const calibratedModeledCostUsd = hops.filter((h) => h.hasActualCost).reduce((s, h) => s + h.modeledCostUsd, 0);
+    const calibratedHopCount = hops.filter((h) => h.hasActualCost || h.hasActualLead).length;
+    const calibrationPct = totalModeledCostUsd > 0
+      ? _cleanRound((calibratedModeledCostUsd / totalModeledCostUsd) * 100, 1)
+      : (hops.length > 0 ? _cleanRound((calibratedHopCount / hops.length) * 100, 1) : 0);
+    const netCostDriftPct = totalModeledCostUsd > 0
+      ? _cleanRound(((totalActualOrEstCostUsd - totalModeledCostUsd) / totalModeledCostUsd) * 100, 1)
+      : (totalActualOrEstCostUsd > 0 ? 100 : 0);
+    const netLeadTimeDriftDays = _cleanRound(hops.reduce((s, h) => s + h.leadTimeVarianceDays, 0), 1);
+
+    const ideaTitle = String(cand?.name || "").trim().toLowerCase();
+    let linkedLedgerOutflowUsd = 0;
+    let linkedLedgerInflowUsd = 0;
+    for (const tx of state.ledger || []) {
+      if (!tx) continue;
+      const hay = `${tx.item || ""} ${tx.notes || ""}`.toLowerCase();
+      const matched = tx.ideaId === ideaId || hay.includes(ideaId.toLowerCase()) || (ideaTitle.length >= 6 && hay.includes(ideaTitle));
+      if (matched) {
+        linkedLedgerOutflowUsd += Number(tx.outflow || 0);
+        linkedLedgerInflowUsd += Number(tx.inflow || 0);
+      }
+    }
+    const linkedBeliefSignals = (state.beliefUpdates || []).filter(
+      (b) => b && b.linkedIdeaId === ideaId && (b.sourceType === "vendor_rfq" || b.sourceType === "buyer_call")
+    );
+
+    return {
+      ok: true,
+      ideaId,
+      calibrationPct,
+      totalModeledCostUsd,
+      totalActualOrEstCostUsd,
+      netCostDriftPct,
+      netLeadTimeDriftDays,
+      linkedLedgerOutflowUsd: _cleanRound(linkedLedgerOutflowUsd, 2),
+      linkedLedgerInflowUsd: _cleanRound(linkedLedgerInflowUsd, 2),
+      linkedBeliefSignals,
+      hops
+    };
+  }
+
+  function _calibrationBadgeMeta(status) {
+    if (status === "cost_overrun") return { label: "Overrun", cls: "tag-crimson" };
+    if (status === "faster_cheaper") return { label: "Faster · Cheaper", cls: "tag-emerald" };
+    if (status === "verified_on_track") return { label: "Verified · On Track", cls: "tag-emerald" };
+    return { label: "Uncalibrated", cls: "tag-amber" };
+  }
 
   function ico(name, size = 13) {
     return root.AiboIcons?.svg?.(name, { size }) || "";
@@ -932,6 +1063,16 @@
     const isDeposit50Active = Number(savedCccOvr.buyerDepositPct) === 50;
     const isNet60CreditActive = Number(savedCccOvr.supplierTermsDays) === 60 && Number(savedCccOvr.creditLineUsd || 0) > 0;
     const isAnnualPrepayActive = savedCccOvr.billingCadenceOverride === "annual";
+    const revNow = ctx.stateRevision ?? "__no_rev__";
+    const cachedVar = varianceCacheByIdea.get(c.id);
+    const circuitVariance = (cachedVar && cachedVar.rev === revNow && cachedVar.data)
+      ? cachedVar.data
+      : computeClientCircuitVariance(c.id, ctx);
+    const hopBySaId = new Map((circuitVariance.hops || []).map((h) => [h.assignmentId, h]));
+    const calPct = Number(circuitVariance.calibrationPct || 0);
+    const netDriftPct = Number(circuitVariance.netCostDriftPct || 0);
+    const driftLabel = `${netDriftPct > 0 ? "+" : ""}${netDriftPct}%`;
+    const calToneCls = netDriftPct > 10 ? "tag-crimson" : (calPct > 0 ? "tag-emerald" : "tag-amber");
 
     host.innerHTML = `
       <div class="section-head">
@@ -1060,7 +1201,9 @@
           </div>
           <div class="head-actions">
             <span class="kg-verdict-pill ${verdictInfo.cssClass}" id="detCircuitVerdictPill">${ctx.escapeHtml(verdictInfo.label)}</span>
+            <span class="mono-tag det-calibration-pill ${calToneCls}" id="detCircuitCalibrationPill" title="Modeled vs. actual RFQ calibration coverage &amp; cost drift">Calibration ${calPct}% · Drift ${driftLabel}</span>
             <button type="button" class="btn btn-sm btn-ghost mono" id="detOpenCircuitCanvasBtn">${ico("compass", 13)} Open Circuit</button>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="detExportCircuitBtn" title="Export portable circuit_pack_1.0 JSON">${ico("download", 13)} Export Pack</button>
             <button type="button" class="btn btn-sm btn-primary mono" id="detSyncCircuitEconBtn">${ico("refresh", 13)} Sync Circuit Costs → Idea Economics</button>
           </div>
         </div>
@@ -1268,14 +1411,48 @@
                   const unitHref = sa.assigneeType === "idea"
                     ? `#/ideas/${encodeURIComponent(sa.assigneeId)}`
                     : `#/resources/${ctx.escapeHtml(sa.assigneeType)}/${encodeURIComponent(sa.assigneeId)}`;
+                  const hop = hopBySaId.get(sa.id);
+                  const calMeta = _calibrationBadgeMeta(hop?.calibrationStatus || "uncalibrated");
+                  const isActualsOpen = openActualsForms.has(sa.id);
+                  const actCostVal = hop?.actualUnitCost != null ? String(hop.actualUnitCost) : "";
+                  const actLeadVal = hop?.actualLeadDays != null ? String(hop.actualLeadDays) : "";
+                  const actNoteVal = hop?.actualSourceNote || "";
+                  const hasActuals = Boolean(hop && (hop.hasActualCost || hop.hasActualLead));
+                  const actualSummaryParts = [];
+                  if (hop?.hasActualCost) actualSummaryParts.push(`Actual ${ctx.formatCurrency(hop.actualUnitCost)} (${hop.costVariancePct > 0 ? "+" : ""}${hop.costVariancePct}%)`);
+                  if (hop?.hasActualLead) actualSummaryParts.push(`${hop.actualLeadDays}d (${hop.leadTimeVarianceDays > 0 ? "+" : ""}${hop.leadTimeVarianceDays}d)`);
                   return `
-                    <div class="res-stage-row">
-                      <span class="tag tag-cyan mono">S${sa.sequenceStep || 1} · ${ctx.escapeHtml(normStage)}</span>
-                      <a href="${unitHref}"><strong>${ctx.escapeHtml(label)}</strong></a>
-                      ${sa.assigneeType === "idea" ? `<span class="tag tag-cyan mono">Sub-Idea</span>` : ""}
-                      ${repeats >= 2 ? `<span class="tag tag-violet mono">${repeats}x in this idea</span>` : ""}
-                      <span class="mono-dim">${ctx.escapeHtml(sa.roleInStage || "")}${sa.costEstimate ? ` · ${ctx.formatCurrency(sa.costEstimate)}` : ""}</span>
-                      ${canSwap ? `<button type="button" class="btn btn-xs btn-ghost mono" data-det-swap="${ctx.escapeHtml(`${sa.id}|${sa.equivalenceClassId}|${sa.assigneeId}`)}">Swap (${pool.memberCount - 1} equiv)</button>` : ""}
+                    <div class="res-stage-row det-stage-row">
+                      <div class="det-stage-row-main">
+                        <span class="tag tag-cyan mono">S${sa.sequenceStep || 1} · ${ctx.escapeHtml(normStage)}</span>
+                        <a href="${unitHref}"><strong>${ctx.escapeHtml(label)}</strong></a>
+                        ${sa.assigneeType === "idea" ? `<span class="tag tag-cyan mono">Sub-Idea</span>` : ""}
+                        ${repeats >= 2 ? `<span class="tag tag-violet mono">${repeats}x in this idea</span>` : ""}
+                        <span class="mono-dim">${ctx.escapeHtml(sa.roleInStage || "")}${sa.costEstimate ? ` · ${ctx.formatCurrency(sa.costEstimate)}` : ""}</span>
+                        <span class="mono-tag det-hop-cal-badge ${calMeta.cls}">${ctx.escapeHtml(calMeta.label)}</span>
+                        ${actualSummaryParts.length ? `<span class="mono-dim">${ctx.escapeHtml(actualSummaryParts.join(" · "))}</span>` : ""}
+                      </div>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-xs btn-ghost mono" data-det-actuals-toggle="${ctx.escapeHtml(sa.id)}">${hasActuals ? "Edit Actuals" : "Log Actual Quote/Lead"}</button>
+                        ${canSwap ? `<button type="button" class="btn btn-xs btn-ghost mono" data-det-swap="${ctx.escapeHtml(`${sa.id}|${sa.equivalenceClassId}|${sa.assigneeId}`)}">Swap (${pool.memberCount - 1} equiv)</button>` : ""}
+                      </div>
+                      <form class="det-actuals-form" data-det-actuals-form="${ctx.escapeHtml(sa.id)}" ${isActualsOpen ? "" : "hidden"}>
+                        <div class="det-actuals-grid">
+                          <label class="kg-ctrl-select"><span>Actual Cost (${curSym})</span>
+                            <input type="number" name="actualUnitCost" min="0" step="0.01" value="${ctx.escapeHtml(actCostVal)}" placeholder="Modeled ${ctx.escapeHtml(String(sa.costEstimate || 0))}" />
+                          </label>
+                          <label class="kg-ctrl-select"><span>Actual Lead (d)</span>
+                            <input type="number" name="actualLeadDays" min="0" step="0.1" value="${ctx.escapeHtml(actLeadVal)}" placeholder="Days" />
+                          </label>
+                          <label class="kg-ctrl-select"><span>Quote / Source Note</span>
+                            <input type="text" name="actualSourceNote" value="${ctx.escapeHtml(actNoteVal)}" placeholder="Vendor RFQ # or quote note…" />
+                          </label>
+                        </div>
+                        <div class="row-actions">
+                          <button type="submit" class="btn btn-xs btn-primary mono">Save Actuals</button>
+                          <button type="button" class="btn btn-xs btn-ghost mono" data-det-actuals-cancel="${ctx.escapeHtml(sa.id)}">Cancel</button>
+                        </div>
+                      </form>
                     </div>
                   `;
                 }).join("")}
@@ -1527,6 +1704,98 @@
       }
     });
 
+    document.getElementById("detExportCircuitBtn")?.addEventListener("click", async () => {
+      const anyCtx = /** @type {any} */ (ctx);
+      if (typeof anyCtx.exportCircuitPack === "function") {
+        const pack = await anyCtx.exportCircuitPack(c.id);
+        if (pack && typeof document !== "undefined" && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+          const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${c.id}_circuit_pack.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      }
+    });
+
+    host.querySelectorAll("[data-det-actuals-toggle]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", () => {
+        const saId = btn.dataset.detActualsToggle;
+        if (!saId) return;
+        if (openActualsForms.has(saId)) openActualsForms.delete(saId);
+        else openActualsForms.add(saId);
+        const form = host.querySelector(`[data-det-actuals-form="${saId}"]`);
+        if (form instanceof HTMLElement) {
+          form.hidden = !openActualsForms.has(saId);
+        } else {
+          renderIdeaDetail(ctx, c.id);
+        }
+      });
+    });
+
+    host.querySelectorAll("[data-det-actuals-cancel]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", () => {
+        const saId = btn.dataset.detActualsCancel;
+        if (!saId) return;
+        openActualsForms.delete(saId);
+        const form = host.querySelector(`[data-det-actuals-form="${saId}"]`);
+        if (form instanceof HTMLElement) form.hidden = true;
+      });
+    });
+
+    host.querySelectorAll("[data-det-actuals-form]").forEach((form) => {
+      if (!(form instanceof HTMLElement)) return;
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const saId = form.dataset.detActualsForm;
+        if (!saId) return;
+        const costIn = /** @type {HTMLInputElement | null} */ (form.querySelector('input[name="actualUnitCost"]'));
+        const leadIn = /** @type {HTMLInputElement | null} */ (form.querySelector('input[name="actualLeadDays"]'));
+        const noteIn = /** @type {HTMLInputElement | null} */ (form.querySelector('input[name="actualSourceNote"]'));
+        const rawCost = String(costIn?.value ?? "").trim();
+        const rawLead = String(leadIn?.value ?? "").trim();
+        const rawNote = String(noteIn?.value ?? "").trim();
+        const payload = {
+          ...(rawCost !== "" ? { actualUnitCost: Math.max(0, Number(rawCost)) } : {}),
+          ...(rawLead !== "" ? { actualLeadDays: Math.max(0, Number(rawLead)) } : {}),
+          ...(rawNote !== "" ? { actualSourceNote: rawNote } : {})
+        };
+        if (!Object.keys(payload).length) return;
+        const anyCtx = /** @type {any} */ (ctx);
+        let out = null;
+        if (typeof anyCtx.recordStageActuals === "function") {
+          out = await anyCtx.recordStageActuals(saId, payload);
+        } else {
+          const targetSa = (ctx.state?.stageAssignments || []).find((x) => x.id === saId);
+          if (targetSa) {
+            if (payload.actualUnitCost !== undefined) /** @type {any} */ (targetSa).actualUnitCost = payload.actualUnitCost;
+            if (payload.actualLeadDays !== undefined) /** @type {any} */ (targetSa).actualLeadDays = payload.actualLeadDays;
+            if (payload.actualSourceNote !== undefined) /** @type {any} */ (targetSa).actualSourceNote = payload.actualSourceNote;
+            /** @type {any} */ (targetSa).actualVerifiedAt = new Date().toISOString();
+          }
+          out = { ok: true, assignment: targetSa, variance: computeClientCircuitVariance(c.id, ctx) };
+        }
+        if (out && out.assignment) {
+          const idx = (ctx.state?.stageAssignments || []).findIndex((x) => x.id === saId);
+          if (idx >= 0) ctx.state.stageAssignments[idx] = { ...ctx.state.stageAssignments[idx], ...out.assignment };
+        }
+        if (out && out.variance) {
+          varianceCacheByIdea.set(c.id, { rev: ctx.stateRevision ?? "__no_rev__", data: out.variance });
+        } else {
+          varianceCacheByIdea.delete(c.id);
+        }
+        openActualsForms.delete(saId);
+        const freshCtx = /** @type {any} */ (root).VentureAppHooks?.().buildUiCtx?.() || ctx;
+        renderIdeaDetail(freshCtx, c.id);
+      });
+    });
+
     const syncCccUi = (ovrMap, syncInputs = false) => {
       const cleaned = {};
       for (const [k, v] of Object.entries(ovrMap || {})) {
@@ -1756,5 +2025,5 @@
     });
   }
 
-  root.VentureIdeaDetail = { renderIdeaDetail };
+  root.VentureIdeaDetail = { renderIdeaDetail, computeClientCircuitVariance };
 })(typeof globalThis !== "undefined" ? globalThis : this);

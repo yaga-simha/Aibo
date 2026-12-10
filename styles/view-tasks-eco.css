@@ -1329,3 +1329,49 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
   border-color: var(--tone-salvage-fg);
   color: var(--tone-salvage-fg);
 }
+
+/* Phase 4: Resource Blast Radius & Failover Diagnostic */
+.res-blast-panel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--crimson-border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--crimson-soft) 55%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.res-blast-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.res-blast-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-2xs);
+}
+
+.res-blast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.res-blast-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: var(--text-xs);
+}

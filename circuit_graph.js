@@ -1197,7 +1197,7 @@
       else if (String(ev.verdict || "").startsWith("OPEN_")) openCount += 1;
     });
 
-    return {
+    return /** @type {any} */ ({
       mode,
       focusIdeaId,
       viewKey,
@@ -1206,6 +1206,7 @@
       compounds,
       quadrantBounds,
       circuitVerdictByIdea,
+      shockOverlay: /** @type {any} */ (ui).shockOverlay || null,
       metrics: {
         nodeCount: modelNodes.length,
         edgeCount: modelEdges.length,
@@ -1217,7 +1218,7 @@
         pinnedCount,
         explicitFlowCount: explicitFlows.length
       }
-    };
+    });
   }
 
   function _readThemeTokens(rootEl) {
@@ -1484,6 +1485,24 @@
         }
       },
       {
+        selector: "node.is-shock-tripped",
+        style: {
+          "border-color": crimson,
+          "border-width": 3.5,
+          "background-color": crimson,
+          "background-opacity": 0.18
+        }
+      },
+      {
+        selector: "node.is-shock-mitigated",
+        style: {
+          "border-color": amber,
+          "border-width": 3.5,
+          "background-color": amber,
+          "background-opacity": 0.18
+        }
+      },
+      {
         selector: "edge",
         style: {
           width: 2,
@@ -1530,6 +1549,22 @@
       {
         selector: "edge.is-highlighted, edge.is-zoomed-in",
         style: { opacity: 0.96, label: "data(label)" }
+      },
+      {
+        selector: "edge.is-shock-tripped",
+        style: {
+          "line-color": crimson,
+          "target-arrow-color": crimson,
+          width: 3
+        }
+      },
+      {
+        selector: "edge.is-shock-mitigated",
+        style: {
+          "line-color": amber,
+          "target-arrow-color": amber,
+          width: 2.8
+        }
       }
     ];
   }
@@ -1564,19 +1599,102 @@
     `;
   }
 
+  function _resolveShockOverlayHelper(shockOverlay) {
+    if (!shockOverlay || typeof shockOverlay !== "object") {
+      return { getNodeShock: () => "", getEdgeShock: () => "" };
+    }
+    const tgt = shockOverlay.target || {};
+    const targetKey = tgt.nodeKey || (tgt.nodeType && tgt.nodeId ? `${tgt.nodeType}:${tgt.nodeId}` : "");
+    const ideaStatusById = new Map();
+    let hasTripped = false;
+    for (const ai of shockOverlay.affectedIdeas || []) {
+      if (!ai || !ai.ideaId) continue;
+      const ms = String(ai.mitigationStatus || "").toLowerCase();
+      if (ms === "tripped") {
+        ideaStatusById.set(ai.ideaId, "tripped");
+        hasTripped = true;
+      } else if (ms === "degraded" || ms === "mitigated") {
+        ideaStatusById.set(ai.ideaId, "mitigated");
+      }
+    }
+    const slotTrippedByPool = new Map();
+    const slotMitigatedByPool = new Map();
+    let anySlotUnmitigated = false;
+    for (const sl of shockOverlay.affectedSlots || []) {
+      if (!sl) continue;
+      if (sl.failoverAvailable === false) {
+        anySlotUnmitigated = true;
+        if (sl.poolId) slotTrippedByPool.set(sl.poolId, true);
+      } else if (sl.poolId) {
+        slotMitigatedByPool.set(sl.poolId, true);
+      }
+    }
+    const affectedNodeSet = new Set(Array.isArray(shockOverlay.affectedNodeKeys) ? shockOverlay.affectedNodeKeys : []);
+
+    const getNodeShock = (nodeKey) => {
+      const k = String(nodeKey || "");
+      if (!k) return "";
+      if (k.startsWith("idea:")) {
+        const iid = k.slice(5);
+        if (ideaStatusById.has(iid)) return ideaStatusById.get(iid);
+      }
+      if (k === targetKey) {
+        if (hasTripped) return "tripped";
+        if (String(shockOverlay.shockType || "") === "offline" && anySlotUnmitigated) return "tripped";
+        if (shockOverlay.autoFailover === false && (shockOverlay.affectedIdeas || []).length > 0 && Number(shockOverlay.monthlyRevenueAtRiskUsd || 0) > 0) return "tripped";
+        return "mitigated";
+      }
+      if (k.startsWith("equivalence_class:")) {
+        const pid = k.slice("equivalence_class:".length);
+        if (slotTrippedByPool.get(pid)) return "tripped";
+        if (slotMitigatedByPool.get(pid) || affectedNodeSet.has(k)) return "mitigated";
+      }
+      if (affectedNodeSet.has(k)) {
+        return hasTripped ? "tripped" : "mitigated";
+      }
+      return "";
+    };
+
+    const getEdgeShock = (e) => {
+      if (!e) return "";
+      const srcSt = getNodeShock(e.sourceKey);
+      const tgtSt = getNodeShock(e.targetKey);
+      const ideaSt = e.ideaId ? (ideaStatusById.get(e.ideaId) || "") : "";
+      if (e.sourceKey === targetKey || e.targetKey === targetKey) {
+        if (srcSt === "tripped" || tgtSt === "tripped" || ideaSt === "tripped") return "tripped";
+        if (srcSt || tgtSt || ideaSt) return "mitigated";
+      }
+      if (ideaSt && (srcSt || tgtSt)) {
+        return (ideaSt === "tripped" || srcSt === "tripped" || tgtSt === "tripped") ? "tripped" : "mitigated";
+      }
+      return "";
+    };
+
+    return { getNodeShock, getEdgeShock };
+  }
+
   function _renderSemanticMirrorHtml(model, selectedSet) {
+    const shockHelper = _resolveShockOverlayHelper(/** @type {any} */ (model)?.shockOverlay);
     const nodesHtml = (model.nodes || []).map((n) => {
       const sel = selectedSet.has(n.nodeKey) ? " is-selected" : "";
       const verdictCls = n.verdict && VERDICT_META[n.verdict] ? ` ${VERDICT_META[n.verdict].cssClass}` : "";
+      const shockSt = shockHelper.getNodeShock(n.nodeKey);
+      const shockCls = shockSt ? ` is-shock-${shockSt}` : "";
+      const shockAttr = shockSt ? ` data-kg-shock="${shockSt}"` : "";
       const metaSummary = `${_humanizeLabel(n.type)} · ${n.verdict ? (VERDICT_META[n.verdict]?.label || n.verdict) : _humanizeLabel(n.status)} · ${n.degree || 0} links`;
-      return `<div class="kg-node${sel}${verdictCls}" tabindex="0" data-kg-key="${_esc(n.nodeKey)}" data-kg-type="${_esc(n.type)}" data-kg-id="${_esc(n.id)}" data-kg-x="${Number(n.x || 0).toFixed(1)}" data-kg-y="${Number(n.y || 0).toFixed(1)}" data-kg-label="${_esc(n.label)}" data-kg-verdict="${_esc(n.verdict || "")}" data-kg-meta="${_esc(metaSummary)}">${_esc(n.shortLabel)}</div>`;
+      return `<div class="kg-node${sel}${verdictCls}${shockCls}"${shockAttr} tabindex="0" data-kg-key="${_esc(n.nodeKey)}" data-kg-type="${_esc(n.type)}" data-kg-id="${_esc(n.id)}" data-kg-x="${Number(n.x || 0).toFixed(1)}" data-kg-y="${Number(n.y || 0).toFixed(1)}" data-kg-label="${_esc(n.label)}" data-kg-verdict="${_esc(n.verdict || "")}" data-kg-meta="${_esc(metaSummary)}">${_esc(n.shortLabel)}</div>`;
     }).join("");
 
-    const edgesHtml = (model.edges || []).map((e) => `
-      <div class="kg-edge" data-kg-edge-id="${_esc(e.id)}" data-kg-src="${_esc(e.sourceKey)}" data-kg-tgt="${_esc(e.targetKey)}" data-kg-flow-type="${_esc(e.flowType || "")}" data-kg-relation="${_esc(e.relation || "")}">
+    const edgesHtml = (model.edges || []).map((e) => {
+      const shockSt = shockHelper.getEdgeShock(e);
+      const shockCls = shockSt ? ` is-shock-${shockSt}` : "";
+      const shockAttr = shockSt ? ` data-kg-shock="${shockSt}"` : "";
+      return `
+      <div class="kg-edge${shockCls}"${shockAttr} data-kg-edge-id="${_esc(e.id)}" data-kg-src="${_esc(e.sourceKey)}" data-kg-tgt="${_esc(e.targetKey)}" data-kg-flow-type="${_esc(e.flowType || "")}" data-kg-relation="${_esc(e.relation || "")}">
         <span class="kg-edge-lbl">${_esc(e.label || _humanizeLabel(e.flowType || e.relation))}</span>
       </div>
-    `).join("");
+    `;
+    }).join("");
 
     return `${nodesHtml}${edgesHtml}`;
   }
@@ -1757,6 +1875,7 @@
 
       const elements = [];
       const collapsedCompoundIds = new Set();
+      const shockHelper = _resolveShockOverlayHelper(/** @type {any} */ (model)?.shockOverlay);
       if (model.mode === "constellation") {
         for (const comp of model.compounds || []) {
           if (comp.collapsed) collapsedCompoundIds.add(comp.id);
@@ -1777,6 +1896,7 @@
 
       for (const n of model.nodes) {
         const isHiddenChild = Boolean(n.parentCompoundId && collapsedCompoundIds.has(n.parentCompoundId));
+        const shockSt = shockHelper.getNodeShock(n.nodeKey);
         elements.push({
           group: "nodes",
           data: {
@@ -1793,7 +1913,8 @@
           position: n.pinnedPosition || { x: Number(n.x || 100), y: Number(n.y || 100) },
           classes: [
             selectedSet.has(n.nodeKey) ? "is-selected" : "",
-            isHiddenChild ? "is-collapsed-child" : ""
+            isHiddenChild ? "is-collapsed-child" : "",
+            shockSt ? `is-shock-${shockSt}` : ""
           ].filter(Boolean).join(" ")
         });
       }
@@ -1808,6 +1929,7 @@
           ? tgtNode.parentCompoundId
           : e.targetKey;
         if (srcId === tgtId) continue;
+        const edgeShockSt = shockHelper.getEdgeShock(e);
         elements.push({
           group: "edges",
           data: {
@@ -1819,7 +1941,8 @@
             label: e.label || "",
             isInferred: Boolean(e.isInferred),
             isCircuitFlow: Boolean(e.isCircuitFlow)
-          }
+          },
+          classes: edgeShockSt ? `is-shock-${edgeShockSt}` : ""
         });
       }
 

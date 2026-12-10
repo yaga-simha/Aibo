@@ -110,3 +110,10 @@ Via local Ollama (`scripts/local_hygiene.py`):
 - **Broad & Deep Use-Case Playbooks (Human + Agent):** [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md)
 - **Technical REST API, MCP & Formula Reference:** [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md)
 - **Companion Gemini Gem Instructions:** [GEMINI_GEM_PROMPT.md](GEMINI_GEM_PROMPT.md)
+
+
+## Phase 4 · Circuit Resilience, Portfolio Sequencing, Calibration & Portable Blueprints
+1. **Circuit Chaos & Failover Engine (`simulate_node_shock` / `Engine.simulateNodeShock`):** Models `offline`, `cost_spike`, and `lead_delay` perturbations on any entity/resource/capability node, computes blast-radius severity and tripped vs. `equivalenceClassId`-mitigated hops, surfaces visual overlays in Cytoscape & semantic mirror (`is-shock-tripped`, `is-shock-mitigated`), and applies 1-click failover swaps (`POST /api/resources/shock-simulate`, `POST /api/resources/shock-apply-failover`).
+2. **Portfolio Launch Sequencer (`plan_portfolio_sequence` / `Engine.planPortfolioSequence`):** Greedy marginal-bottleneck wave scheduler across 6/12/18-month horizons (`maxConcurrent` 1–3, optional cash reinvestment) calculating avoided shared CapEx, bottleneck exclusions, and monthly cumulative net cash (`GET/POST /api/portfolio/sequence-plan`).
+3. **Modeled-vs.-Actual Calibration (`compute_circuit_variance` / `Engine.computeCircuitVariance`):** Extends `idea_stage_assignments` with 4 nullable actuals columns (`actual_unit_cost`, `actual_lead_days`, `actual_source_note`, `actual_verified_at`), computes per-hop and circuit-wide drift & calibration % (`POST /api/stage-assignments/<id>/actuals`, `GET /api/ideas/<id>/variance`), and feeds Local Gemma drift/hygiene audits.
+4. **Circuit Blueprint Templates & Portable Circuit Packs:** Parameterized blueprint instantiation from `meta/circuit_templates.json` (`GET /api/circuits/templates`, `POST /api/circuits/from-template`) plus portable `circuit_pack_v1` export/import (`GET /api/ideas/<id>/circuit/export`, `POST /api/circuits/import`).
