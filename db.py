@@ -23,16 +23,33 @@ from typing import Any
 import meta_loader
 
 APP_DIR = Path(__file__).resolve().parent
-DATA_DIR = APP_DIR / "data"
+DATA_DIR = Path(os.environ.get("AIBO_DATA_DIR") or (APP_DIR / "data")).resolve()
 DB_PATH = DATA_DIR / "aibo.db"
 SNAPSHOT_PATH = DATA_DIR / "aibo_snapshot.json"
-SEED_JSON_PATH = DATA_DIR / "seed_data.json"
+SEED_JSON_PATH = APP_DIR / "data" / "seed_data.json"
 BACKUPS_DIR = DATA_DIR / "backups"
 BATCHES_DIR = APP_DIR / "research" / "batches"
 MAX_BACKUPS = 30
 
 _DB_LOCK = threading.RLock()
 _LAST_BATCH_SIG: tuple[tuple[str, int, int], ...] | None = None
+_INITIALIZED_DB_KEY: tuple[str, int, int] | None = None
+
+
+def reset_init_cache() -> None:
+    """Force the next init_db() call to re-run schema, migration, and batch checks."""
+    global _INITIALIZED_DB_KEY, _LAST_BATCH_SIG
+    with _DB_LOCK:
+        _INITIALIZED_DB_KEY = None
+        _LAST_BATCH_SIG = None
+
+
+def _current_db_identity() -> tuple[str, int, int] | None:
+    try:
+        st = DB_PATH.stat()
+        return (str(DB_PATH.resolve()), int(st.st_dev), int(st.st_ino))
+    except OSError:
+        return None
 
 PERSISTED_META_KEYS = (
     "schemaVersion",
@@ -294,6 +311,12 @@ CREATE TABLE IF NOT EXISTS idea_resources (
     PRIMARY KEY (idea_id, expense_group, sort_order)
 );
 
+CREATE INDEX IF NOT EXISTS idx_ideas_sort ON ideas(sort_order ASC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(opp_status, review_status);
+CREATE INDEX IF NOT EXISTS idx_idea_notes_idea ON idea_notes(idea_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_idea_entities_entity ON idea_entities(entity_id);
+CREATE INDEX IF NOT EXISTS idx_experiments_cand ON experiments(candidate_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_opp_links_opp ON evidence_opportunity_links(opportunity_id);
 CREATE INDEX IF NOT EXISTS idx_idea_resources_resource ON idea_resources(resource_id);
 CREATE INDEX IF NOT EXISTS idx_idea_resources_res_idea ON idea_resources(resource_id, idea_id);
 CREATE INDEX IF NOT EXISTS idx_idea_resources_idea ON idea_resources(idea_id);
@@ -453,7 +476,7 @@ def normalize_actor(value: Any, default: str = "founder", strict: bool = False) 
 
 
 def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
 def _valid_roles_and_relations(meta: dict[str, Any] | None = None) -> tuple[set[str], set[str]]:
@@ -473,14 +496,68 @@ class _AutoCloseConnection(sqlite3.Connection):
 
 
 def get_connection() -> sqlite3.Connection:
+    """Open a tuned read/write SQLite connection with auto-close context manager."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False, factory=_AutoCloseConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 10000;")
-    conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA temp_store = MEMORY;")
+    conn.execute("PRAGMA cache_size = -16000;")
     return conn
+
+
+def get_readonly_connection() -> sqlite3.Connection:
+    """Open a tuned read-only SQLite connection against DB_PATH."""
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0, check_same_thread=False, factory=_AutoCloseConnection)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA temp_store = MEMORY;")
+    conn.execute("PRAGMA cache_size = -16000;")
+    return conn
+
+
+def integrity_check(db_path: Path | None = None) -> tuple[bool, list[str]]:
+    """Run SQLite PRAGMA integrity_check on db_path (defaults to active DB_PATH)."""
+    target = Path(db_path) if db_path is not None else DB_PATH
+    if not target.is_file() or target.stat().st_size == 0:
+        return False, ["Database file is missing or empty."]
+    try:
+        with sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=5.0, factory=_AutoCloseConnection) as conn:
+            rows = [str(r[0]) for r in conn.execute("PRAGMA integrity_check;").fetchall()]
+        ok = len(rows) == 1 and rows[0].lower() == "ok"
+        return ok, rows
+    except Exception as exc:
+        return False, [f"{type(exc).__name__}: {exc}"]
+
+
+def foreign_key_check(db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Run SQLite PRAGMA foreign_key_check and return any violation records."""
+    target = Path(db_path) if db_path is not None else DB_PATH
+    if not target.is_file():
+        return []
+    with sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=5.0, factory=_AutoCloseConnection) as conn:
+        rows = conn.execute("PRAGMA foreign_key_check;").fetchall()
+    return [
+        {"table": r[0], "rowid": r[1], "parent": r[2], "fkid": r[3]}
+        for r in rows
+    ]
+
+
+def checkpoint_wal(mode: str = "PASSIVE") -> dict[str, int]:
+    """Checkpoint the SQLite WAL journal safely (mode: PASSIVE|FULL|RESTART|TRUNCATE)."""
+    clean_mode = str(mode or "PASSIVE").strip().upper()
+    if clean_mode not in ("PASSIVE", "FULL", "RESTART", "TRUNCATE"):
+        raise ValueError(f"Invalid WAL checkpoint mode: {mode}")
+    with _DB_LOCK:
+        if not DB_PATH.exists():
+            return {"busy": 0, "log": 0, "checkpointed": 0}
+        with get_connection() as conn:
+            row = conn.execute(f"PRAGMA wal_checkpoint({clean_mode});").fetchone()
+            if not row:
+                return {"busy": 0, "log": 0, "checkpointed": 0}
+            return {"busy": int(row[0]), "log": int(row[1]), "checkpointed": int(row[2])}
 
 
 def get_db_version_token(watch_conn: sqlite3.Connection | None = None) -> dict[str, Any]:
@@ -495,7 +572,7 @@ def get_db_version_token(watch_conn: sqlite3.Connection | None = None) -> dict[s
             data_ver = 0
     elif DB_PATH.exists():
         try:
-            with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2.0) as tmp:
+            with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2.0, factory=_AutoCloseConnection) as tmp:
                 row = tmp.execute("PRAGMA data_version;").fetchone()
                 if row is not None:
                     data_ver = int(row[0])
@@ -547,7 +624,7 @@ def _norm_scores(raw: Any) -> dict[str, int]:
 
     def _v(k: str) -> int:
         try:
-            n = int(round(float(s.get(k, 3))))
+            n = round(float(s.get(k, 3)))
         except (TypeError, ValueError):
             n = 3
         return max(1, min(5, n))
@@ -854,12 +931,13 @@ def _upsert_idea_row(
                 })
 
     try:
-        req_hrs = max(0.0, float(c.get("requiredWeeklyHours") if c.get("requiredWeeklyHours") is not None else c.get("required_weekly_hours", 15)))
+        raw_hrs = c.get("requiredWeeklyHours") if c.get("requiredWeeklyHours") is not None else c.get("required_weekly_hours", 15)
+        req_hrs = max(0.0, float(raw_hrs) if raw_hrs is not None else 15.0)
     except (TypeError, ValueError):
         req_hrs = 15.0
     try:
         raw_pb = c.get("paybackDays") if c.get("paybackDays") is not None else c.get("payback_days")
-        payback_days = max(1, int(round(float(raw_pb)))) if raw_pb is not None else int(meta_loader.parse_time_to_cash_days(c.get("timeToCash")))
+        payback_days = max(1, round(float(raw_pb))) if raw_pb is not None else int(meta_loader.parse_time_to_cash_days(c.get("timeToCash")))
     except (TypeError, ValueError):
         payback_days = 45
 
@@ -1453,7 +1531,7 @@ def _resolve_entity_id_for_upsert(
     base_id = str(ent["id"])
     if base_id not in existing_entity_ids:
         return base_id
-    digest = hashlib.sha1(f"{norm_key[0]}|{norm_key[1]}".encode("utf-8")).hexdigest()[:6]
+    digest = hashlib.sha1(f"{norm_key[0]}|{norm_key[1]}".encode()).hexdigest()[:6]
     return f"{base_id[:56].rstrip('-')}-{digest}"
 
 
@@ -1497,9 +1575,12 @@ def _sync_batches(conn: sqlite3.Connection, meta: dict[str, Any] | None = None) 
                 continue
 
             if isinstance(payload, dict):
-                raw_entities = payload.get("entities") if isinstance(payload.get("entities"), list) else []
-                raw_cands = payload.get("candidates") if isinstance(payload.get("candidates"), list) else []
-                raw_links = payload.get("links") if isinstance(payload.get("links"), list) else []
+                pe = payload.get("entities")
+                pc = payload.get("candidates")
+                pl = payload.get("links")
+                raw_entities: list[Any] = pe if isinstance(pe, list) else []
+                raw_cands: list[Any] = pc if isinstance(pc, list) else []
+                raw_links: list[Any] = pl if isinstance(pl, list) else []
             elif isinstance(payload, list):
                 raw_entities = []
                 raw_cands = payload
@@ -1764,11 +1845,15 @@ def _restore_from_snapshot(conn: sqlite3.Connection, snap: dict, meta: dict[str,
 
 
 def init_db() -> None:
-    global _LAST_BATCH_SIG
+    global _LAST_BATCH_SIG, _INITIALIZED_DB_KEY
     with _DB_LOCK:
+        cur_id = _current_db_identity()
+        if cur_id is not None and cur_id == _INITIALIZED_DB_KEY:
+            return
         should_export = False
         meta = meta_loader.load_meta_bundle()
         with get_connection() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
             conn.executescript(SCHEMA_SQL)
             added_cols = _ensure_additive_columns(conn)
             row = conn.execute("SELECT COUNT(*) AS cnt FROM ideas").fetchone()
@@ -1794,6 +1879,7 @@ def init_db() -> None:
             conn.commit()
             if added_cols or changed or backfilled or prov_backfilled or should_export or not SNAPSHOT_PATH.exists():
                 export_snapshot(conn)
+        _INITIALIZED_DB_KEY = _current_db_identity()
 
 
 def _sync_batches_if_needed() -> None:
@@ -1909,7 +1995,8 @@ def _hydrate_meta_precedence(state: dict[str, Any], meta: dict[str, Any]) -> Non
 
     state["profile"] = meta_loader.merge_profile(state.get("profile"), meta)
 
-    persisted_list = state.get("coherenceAudit") if isinstance(state.get("coherenceAudit"), list) else []
+    raw_persisted = state.get("coherenceAudit")
+    persisted_list: list[Any] = raw_persisted if isinstance(raw_persisted, list) else []
     persisted_by_id = {
         str(item.get("id")): item
         for item in persisted_list
@@ -2014,7 +2101,7 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
                 "qty": int(qty_v) if qty_v.is_integer() else qty_v,
                 "unit": ir["unit"],
                 "unitCost": int(uc_v) if uc_v.is_integer() else uc_v,
-                "lineTotal": int(round(lt_v)),
+                "lineTotal": round(lt_v),
                 "isOts": bool(ir["is_ots"]) if ir["is_ots"] is not None else True,
                 "salvagePct": int(salv_v) if salv_v.is_integer() else salv_v,
                 "sourceUrl": ir["source_url"],
@@ -2284,7 +2371,7 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
 def read_state_readonly() -> dict:
     meta = meta_loader.load_meta_bundle()
     if DB_PATH.exists():
-        ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0)
+        ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0, factory=_AutoCloseConnection)
         ro_conn.row_factory = sqlite3.Row
         try:
             return _read_state_from_conn(ro_conn, include_internal_meta=False)
@@ -2877,9 +2964,38 @@ def onboard_bundle(
         }
 
 
-def list_entities() -> list[dict]:
+def delete_idea(idea_id: str) -> bool:
+    """Delete an idea/opportunity and clean up its dependent links, evidence, bets, and orphan resources."""
+    iid = str(idea_id or "").strip()
+    if not iid:
+        return False
     with _DB_LOCK:
         init_db()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            exists = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (iid,)).fetchone()
+            if not exists:
+                conn.rollback()
+                return False
+            conn.execute("DELETE FROM validation_bets WHERE opportunity_id = ?", (iid,))
+            conn.execute("DELETE FROM evidence_ledger WHERE opportunity_id = ?", (iid,))
+            conn.execute(
+                "DELETE FROM idea_links WHERE (source_type = 'idea' AND source_id = ?) OR (target_type = 'idea' AND target_id = ?)",
+                (iid, iid),
+            )
+            cur = conn.execute("DELETE FROM ideas WHERE id = ?", (iid,))
+            _prune_orphan_resources(conn)
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def list_entities(role: str | None = None) -> list[dict]:
+    """List ecosystem entities, optionally filtered by role (case-insensitive)."""
+    with _DB_LOCK:
+        init_db()
+        clean_role = str(role or "").strip().lower()
         with get_connection() as conn:
             links_rows = conn.execute("SELECT idea_id, entity_id FROM idea_entities").fetchall()
             idea_ids_by_entity: dict[str, list[str]] = {}
@@ -2887,10 +3003,14 @@ def list_entities() -> list[dict]:
                 idea_ids_by_entity.setdefault(lr["entity_id"], [])
                 if lr["idea_id"] not in idea_ids_by_entity[lr["entity_id"]]:
                     idea_ids_by_entity[lr["entity_id"]].append(lr["idea_id"])
-            return [
-                _row_to_entity(r, idea_ids_by_entity.get(r["id"], []))
-                for r in conn.execute("SELECT * FROM entities ORDER BY role ASC, name ASC").fetchall()
-            ]
+            if clean_role:
+                rows = conn.execute(
+                    "SELECT * FROM entities WHERE LOWER(role) = ? ORDER BY role ASC, name ASC",
+                    (clean_role,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM entities ORDER BY role ASC, name ASC").fetchall()
+            return [_row_to_entity(r, idea_ids_by_entity.get(r["id"], [])) for r in rows]
 
 
 def upsert_entity(payload: dict) -> dict:
@@ -2902,7 +3022,8 @@ def upsert_entity(payload: dict) -> dict:
         eid = str(payload.get("id") or "").strip() or f"ent-{uuid.uuid4().hex[:8]}"
         ent_data = dict(payload)
         ent_data["id"] = eid
-        role = ent_data.get("role") if ent_data.get("role") in valid_roles else "Supplier"
+        raw_role = ent_data.get("role")
+        role = str(raw_role) if isinstance(raw_role, str) and raw_role in valid_roles else "Supplier"
         ent_data["role"] = role
         rel = role.lower()
         if rel not in valid_relations:
@@ -3254,7 +3375,7 @@ def apply_hygiene_report(
         ko_tag = ", ".join(str(k).strip().upper() for k in failed if str(k).strip()) or "K1-K5"
         reason = str(item.get("reason") or "Flagged by local Gemma knockout pre-screener.").strip()
         body = f"[LOCAL_HYGIENE_PRE_SCREEN] Suspect ({ko_tag}): {reason}"
-        nid = "note-hyg-" + hashlib.sha1(f"suspect|{iid}|{ko_tag}|{reason[:80]}".encode("utf-8")).hexdigest()[:10]
+        nid = "note-hyg-" + hashlib.sha1(f"suspect|{iid}|{ko_tag}|{reason[:80]}".encode()).hexdigest()[:10]
         if nid not in seen_note_ids:
             seen_note_ids.add(nid)
             planned_notes.append({"id": nid, "ideaId": iid, "category": "DECISION", "body": body, "kind": "knockout_suspect"})
@@ -3273,7 +3394,7 @@ def apply_hygiene_report(
             except (TypeError, ValueError):
                 sim_str = str(sim)
             body = f"[LOCAL_HYGIENE_NEAR_DUP] Near-duplicate candidate (cosine={sim_str}) with {a_id} — review before manual merge."
-            nid = "note-hyg-" + hashlib.sha1(f"dup|{a_id}|{b_id}".encode("utf-8")).hexdigest()[:10]
+            nid = "note-hyg-" + hashlib.sha1(f"dup|{a_id}|{b_id}".encode()).hexdigest()[:10]
             if nid not in seen_note_ids:
                 seen_note_ids.add(nid)
                 planned_notes.append({"id": nid, "ideaId": b_id, "category": "DECISION", "body": body, "kind": "near_duplicate"})
@@ -3292,7 +3413,7 @@ def apply_hygiene_report(
             except (TypeError, ValueError):
                 sim_str = str(sim)
             body = f"[LOCAL_GEMMA_CORRELATION] Strong thematic/buyer synergy (cosine={sim_str}) with {b_id}."
-            nid = "note-cor-" + hashlib.sha1(f"corr|{a_id}|{b_id}".encode("utf-8")).hexdigest()[:10]
+            nid = "note-cor-" + hashlib.sha1(f"corr|{a_id}|{b_id}".encode()).hexdigest()[:10]
             if nid not in seen_note_ids:
                 seen_note_ids.add(nid)
                 planned_notes.append({"id": nid, "ideaId": a_id, "category": "DECISION", "body": body, "kind": "correlated_pair"})
@@ -3435,7 +3556,7 @@ def get_merged_aliases_readonly(meta: dict[str, Any] | None = None) -> dict[str,
             if k and v:
                 aliases[str(k).strip()] = str(v).strip()
     if DB_PATH.exists():
-        ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0)
+        ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0, factory=_AutoCloseConnection)
         ro_conn.row_factory = sqlite3.Row
         try:
             row = ro_conn.execute("SELECT value_json FROM meta_kv WHERE key = 'merged_idea_aliases'").fetchone()
@@ -3577,7 +3698,7 @@ def _upsert_self_graph_row(
     cap = max(0.0, float(sg.get("capitalCeiling", sg.get("capital_ceiling", base["capitalCeiling"]))))
     runway = max(0.5, float(sg.get("runwayMonths", sg.get("runway_months", base["runwayMonths"]))))
     hrs = max(1.0, float(sg.get("weeklyHoursAvailable", sg.get("weekly_hours_available", base["weeklyHoursAvailable"]))))
-    payback = max(1, int(round(float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", base["paybackHorizonDays"]))))))
+    payback = max(1, round(float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", base["paybackHorizonDays"])))))
     risk = str(sg.get("riskTolerance") or sg.get("risk_tolerance") or base["riskTolerance"]).strip().lower()
     if risk not in ("conservative", "balanced", "aggressive"):
         risk = "balanced"
@@ -3692,7 +3813,9 @@ def _upsert_evidence_row(
     ts = now or utc_now_iso()
     ev_id = str(ev.get("id") or f"ev-{uuid.uuid4().hex[:10]}").strip()
     opp_id = str(ev.get("opportunityId") or ev.get("opportunity_id") or "").strip()
-    raw_opp_ids = ev.get("opportunityIds") if isinstance(ev.get("opportunityIds"), list) else (ev.get("opportunity_ids") if isinstance(ev.get("opportunity_ids"), list) else [])
+    raw_oids_a = ev.get("opportunityIds")
+    raw_oids_b = ev.get("opportunity_ids")
+    raw_opp_ids: list[Any] = raw_oids_a if isinstance(raw_oids_a, list) else (raw_oids_b if isinstance(raw_oids_b, list) else [])
     opp_ids = [str(x).strip() for x in raw_opp_ids if str(x).strip()]
     if opp_id and opp_id not in opp_ids:
         opp_ids.insert(0, opp_id)
@@ -3714,12 +3837,14 @@ def _upsert_evidence_row(
     if conf_raw not in ("Verified", "Assumed", "Contradicted", "Unknown"):
         raise ValueError(f"Invalid confidence '{ev.get('confidence')}' (expected Verified|Assumed|Contradicted|Unknown).")
 
-    rw = int(round(float(ev.get("riskWeight") if ev.get("riskWeight") is not None else ev.get("risk_weight", 3))))
+    raw_rw = ev.get("riskWeight") if ev.get("riskWeight") is not None else ev.get("risk_weight", 3)
+    rw = round(float(raw_rw) if raw_rw is not None else 3.0)
     rw = max(1, min(5, rw))
     mode = str(ev.get("evidenceMode") or ev.get("evidence_mode") or "desk").strip().lower()
     if mode not in ("desk", "market"):
         mode = "desk"
-    kc_idx = int(ev.get("killCriterionIndex") if ev.get("killCriterionIndex") is not None else ev.get("kill_criterion_index", -1))
+    raw_kc = ev.get("killCriterionIndex") if ev.get("killCriterionIndex") is not None else ev.get("kill_criterion_index", -1)
+    kc_idx = int(raw_kc) if raw_kc is not None else -1
     src_url = str(ev.get("sourceUrl") or ev.get("source_url") or "").strip()
     c_id_raw = ev.get("contradictsId") if "contradictsId" in ev else ev.get("contradicts_id")
     c_id = str(c_id_raw).strip() if c_id_raw else None
@@ -3734,7 +3859,7 @@ def _upsert_evidence_row(
         if raw is None or raw == "":
             return None
         try:
-            return max(0, min(100, int(round(float(raw)))))
+            return max(0, min(100, round(float(raw))))
         except (TypeError, ValueError):
             return None
 
@@ -3843,8 +3968,10 @@ def _upsert_validation_bet_row(
         raise ValueError("Validation Bet requires opportunity_id, hypothesis, and success_metric.")
     title = str(bet.get("title") or hyp[:64]).strip()
     deadline = str(bet.get("deadline") or "").strip()
-    tb_hrs = max(0.5, float(bet.get("timeBoxHours") if bet.get("timeBoxHours") is not None else bet.get("time_box_hours", 4)))
-    budget = max(0.0, float(bet.get("budgetUsd") if bet.get("budgetUsd") is not None else bet.get("budget_usd", 0)))
+    raw_tb = bet.get("timeBoxHours") if bet.get("timeBoxHours") is not None else bet.get("time_box_hours", 4)
+    tb_hrs = max(0.5, float(raw_tb) if raw_tb is not None else 4.0)
+    raw_bud = bet.get("budgetUsd") if bet.get("budgetUsd") is not None else bet.get("budget_usd", 0)
+    budget = max(0.0, float(raw_bud) if raw_bud is not None else 0.0)
     st = str(bet.get("status") or "planned").strip().lower()
     if st not in ("planned", "running", "passed", "failed"):
         st = "planned"
@@ -3995,9 +4122,12 @@ def _upsert_thought_row(conn: sqlite3.Connection, th: dict[str, Any], now: str |
         energy = max(1, min(5, int(th.get("energyScore", th.get("energy_score", 3)))))
     except (TypeError, ValueError):
         energy = 3
-    tags_raw = th.get("tags") if isinstance(th.get("tags"), list) else []
+    raw_tags_v = th.get("tags")
+    tags_raw: list[Any] = raw_tags_v if isinstance(raw_tags_v, list) else []
     tags = [str(t).strip().lower() for t in tags_raw if str(t).strip()]
-    linked_raw = th.get("linkedIdeaIds") if isinstance(th.get("linkedIdeaIds"), list) else (th.get("linked_idea_ids") if isinstance(th.get("linked_idea_ids"), list) else [])
+    raw_lnk_a = th.get("linkedIdeaIds")
+    raw_lnk_b = th.get("linked_idea_ids")
+    linked_raw: list[Any] = raw_lnk_a if isinstance(raw_lnk_a, list) else (raw_lnk_b if isinstance(raw_lnk_b, list) else [])
     linked = list(dict.fromkeys(str(x).strip() for x in linked_raw if str(x).strip()))
     promoted_id = str(th.get("promotedIdeaId") if th.get("promotedIdeaId") is not None else th.get("promoted_idea_id", "")).strip()
     if promoted_id and status == "raw":
@@ -4114,7 +4244,7 @@ def _upsert_idea_link_row(conn: sqlite3.Connection, lk: dict[str, Any], now: str
     origin = str(lk.get("origin") or "manual").strip().lower()
     if origin not in ("manual", "gemini", "local_gemma"):
         origin = "manual"
-    lid = str(lk.get("id") or f"lk-{hashlib.sha1(f'{src_type}:{src_id}|{tgt_type}:{tgt_id}|{relation}'.encode('utf-8')).hexdigest()[:10]}").strip()
+    lid = str(lk.get("id") or f"lk-{hashlib.sha1(f'{src_type}:{src_id}|{tgt_type}:{tgt_id}|{relation}'.encode()).hexdigest()[:10]}").strip()
     created_at = str(lk.get("createdAt") or lk.get("created_at") or ts)
 
     conn.execute(
@@ -4215,7 +4345,7 @@ def _normalize_autopilot_config(raw: Any) -> dict[str, Any]:
     ):
         if int_k in raw and raw[int_k] is not None:
             try:
-                cfg[int_k] = max(lo, min(hi, int(round(float(raw[int_k])))))
+                cfg[int_k] = max(lo, min(hi, round(float(raw[int_k]))))
             except (TypeError, ValueError):
                 pass
     if "topVoiMinScore" in raw and raw["topVoiMinScore"] is not None:
@@ -4683,7 +4813,7 @@ def maybe_periodic_backup(min_interval_sec: int = 3600) -> dict | None:
         if BACKUPS_DIR.is_dir():
             existing = sorted(BACKUPS_DIR.glob("aibo_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
             if existing:
-                age = dt.datetime.now().timestamp() - existing[0].stat().st_mtime
+                age = dt.datetime.now(dt.UTC).timestamp() - existing[0].stat().st_mtime
                 if age < max(60, int(min_interval_sec)):
                     return None
         return backup_db()
@@ -4691,6 +4821,7 @@ def maybe_periodic_backup(min_interval_sec: int = 3600) -> dict | None:
 
 def reset_to_seed() -> dict[str, Any]:
     with _DB_LOCK:
+        reset_init_cache()
         init_db()
         meta = meta_loader.load_meta_bundle()
         with get_connection() as conn:
@@ -4724,12 +4855,63 @@ def reset_to_seed() -> dict[str, Any]:
             return _read_state_from_conn(conn)
 
 
+def restore_from_snapshot_file(snapshot_path: Path | None = None) -> dict[str, Any]:
+    """Rebuild DB_PATH atomically from a validated JSON snapshot file."""
+    src = Path(snapshot_path) if snapshot_path is not None else SNAPSHOT_PATH
+    if not src.is_file():
+        raise FileNotFoundError(f"Snapshot file not found: {src}")
+    snap = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(snap, dict):
+        raise ValueError("Snapshot JSON must be an object.")
+    with _DB_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        meta = meta_loader.load_meta_bundle()
+        fd, tmp_name = tempfile.mkstemp(prefix=".aibo_restore_", suffix=".db", dir=str(DATA_DIR))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with sqlite3.connect(str(tmp_path), factory=_AutoCloseConnection) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.executescript(SCHEMA_SQL)
+                _ensure_additive_columns(conn)
+                _restore_from_snapshot(conn, snap, meta=meta)
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            ok_chk, msgs = integrity_check(tmp_path)
+            if not ok_chk:
+                raise RuntimeError(f"Rebuilt DB failed integrity_check: {msgs}")
+            for suffix in ("-wal", "-shm"):
+                side = Path(str(tmp_path) + suffix)
+                if side.exists():
+                    side.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):
+                old_side = Path(str(DB_PATH) + suffix)
+                if old_side.exists():
+                    old_side.unlink(missing_ok=True)
+            os.replace(str(tmp_path), str(DB_PATH))
+            reset_init_cache()
+            init_db()
+            return {"ok": True, "source": str(src), "stats": get_stats()}
+        except Exception:
+            for suffix in ("", "-wal", "-shm"):
+                p = Path(str(tmp_path) + suffix)
+                if p.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            raise
+
+
 def backup_db(backups_dir: Path | None = None) -> dict:
+    """Create a verified SQLite online backup in backups_dir, prune excess copies, and export snapshot."""
     target_dir = backups_dir if backups_dir is not None else BACKUPS_DIR
     with _DB_LOCK:
         init_db()
         target_dir.mkdir(parents=True, exist_ok=True)
-        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%d_%H%M%S")
         db_name = f"aibo_{stamp}.db"
         db_dest = target_dir / db_name
         with get_connection() as src_conn:

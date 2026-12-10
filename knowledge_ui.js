@@ -66,6 +66,14 @@
     inspired_by: "var(--amber)"
   };
 
+  function _makeKgLabelBox(x, y, w, h, anchor) {
+    const left = anchor === "start" ? x : (anchor === "end" ? x - w : x - w / 2);
+    const right = left + w;
+    const top = y - 12;
+    const bottom = top + h;
+    return { left, right, top, bottom };
+  }
+
   function _esc(ctx, txt) {
     if (ctx && typeof ctx.escapeHtml === "function") return ctx.escapeHtml(txt);
     return String(txt ?? "")
@@ -398,8 +406,7 @@
           if (status) status.textContent = "Copied prompt to clipboard!";
         } catch (_) {
           ta.select();
-          document.execCommand("copy");
-          if (status) status.textContent = "Prompt text selected for copy.";
+          if (status) status.textContent = "Prompt text selected for manual copy (Cmd/Ctrl+C).";
         }
       };
     }
@@ -1182,7 +1189,7 @@
             const tags = n.tags || [];
             if (tags.length) {
               // Prefer the tag shared by the most visible nodes
-              const best = [...tags].sort((a, b) => (tagFreq.get(b) || 0) - (tagFreq.get(a) || 0) || a.localeCompare(b))[0];
+              const best = tags.toSorted((a, b) => (tagFreq.get(b) || 0) - (tagFreq.get(a) || 0) || a.localeCompare(b))[0];
               addToGroup(`theme:${best}`, `#${best}`, n, n.type === "theme");
             } else {
               addToGroup("theme:__untagged", "Untagged", n);
@@ -1606,7 +1613,7 @@
     // Greedy 2D Label Collision Solver for visible node & #theme labels
     const ptsAll = [...pos.values()];
     const nodePriority = (p) => (p.n.type === "idea" ? 0 : (p.n.type === "thought" ? 1 : 2));
-    const orderedPts = [...ptsAll].sort(
+    const orderedPts = ptsAll.toSorted(
       (a, b) => nodePriority(a) - nodePriority(b)
         || (b.n.degree || 0) - (a.n.degree || 0)
         || String(a.n.nodeKey).localeCompare(String(b.n.nodeKey))
@@ -1647,7 +1654,7 @@
         x = Math.max(minX + w / 2, Math.min(maxX - w / 2, x));
       }
       y = Math.max(minY, Math.min(maxY, y));
-      return { x, y, anchor, box: makeLabelBox(x, y, w, h, anchor) };
+      return { x, y, anchor, box: _makeKgLabelBox(x, y, w, h, anchor) };
     };
 
     const countDotOverlaps = (box, selfKey) => {
@@ -2039,7 +2046,7 @@
         ? `${feasLabel} · Pull ${m.market_pull ?? 50} · Edge ${m.personal_edge ?? 50} · Interest ${m.interest_fit ?? 50} · Conf ${m.confidence ?? 25}% · ${deg} links`
         : `${_humanizeLabel(n.type)} (${_humanizeLabel(n.status)}) · Interest ${m.interest_fit ?? 50} · ${deg} links`;
 
-      const pillBox = lbl.box || makeLabelBox(lbl.x, lbl.y, lbl.w || Math.max(48, String(lbl.shortLbl || "").length * 6.4 + 12), lbl.h || 16, lbl.anchor || "middle");
+      const pillBox = lbl.box || _makeKgLabelBox(lbl.x, lbl.y, lbl.w || Math.max(48, String(lbl.shortLbl || "").length * 6.4 + 12), lbl.h || 16, lbl.anchor || "middle");
       const showNodeLbl = !(isTheme && lbl.ownedByHalo && patternUiState.layout === "cluster");
       const lblPillSvg = showNodeLbl
         ? `<rect x="${(pillBox.left - 2).toFixed(1)}" y="${(pillBox.top + 1).toFixed(1)}" width="${(pillBox.right - pillBox.left + 4).toFixed(1)}" height="${(pillBox.bottom - pillBox.top).toFixed(1)}" rx="4" class="kg-lbl-pill ${lbl.deferred ? "kg-lbl-deferred" : ""}" />`

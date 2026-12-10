@@ -6,6 +6,7 @@ Deep specifications & contracts:
 - [WIKI.md](WIKI.md) — Complete 12-chapter universal reference manual (architecture, math, UI, Dual-Lane Gemini, Local Gemma, REST API, 20 MCP tools, creative playbooks, known gaps, and troubleshooting).
 - [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) — Complete REST endpoints, SQLite tables, 20 MCP tools (stdio + Streamable HTTP `/mcp`), Dual-Lane Research Queue, exact MCDA/VoI/break-even formulas, and invariants.
 - [docs/USE_CASES_AND_RECIPES.md](docs/USE_CASES_AND_RECIPES.md) — 10 end-to-end recipes for founders and autonomous agents.
+- [docs/OPERATIONS_AND_DEPLOYMENT.md](docs/OPERATIONS_AND_DEPLOYMENT.md) — Live Site Operations (`scripts/aibo_ops.py`, `scripts/aibo_ctl.sh`), state recovery playbooks, and deployment templates.
 - [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) — Batch JSON onboarding schema & local Gemma CLI workflows.
 - [SPEC.md](SPEC.md) — Full product architecture & 6-entity specification.
 
@@ -41,8 +42,13 @@ Deep specifications & contracts:
 ```bash
 python3 scripts/check_meta_coherence.py
 node tests/test_engine_parity.mjs
-python3 -W default -m unittest discover -s tests -v
+python3 -W error -m unittest discover -s tests -v
 node tests/test_ui_contracts.mjs
+node tests/test_js_modules.mjs
+uvx ruff check .
+uvx pyright
+npx -y typescript@latest --noEmit -p tsconfig.core.json
+npx -y typescript@latest --noEmit -p jsconfig.json
 python3 scripts/aibo_mcp.py --self-test
 python3 scripts/research_worker.py --self-test
 ```

@@ -74,7 +74,7 @@
           .replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;");
 
-      const weightSel = document.getElementById("ecoWeightPreset");
+      const weightSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("ecoWeightPreset"));
       if (weightSel && Object.keys(WEIGHT_PRESETS).length) {
         weightSel.innerHTML = Object.entries(WEIGHT_PRESETS)
           .map(([k, v]) => `<option value="${escape(k)}">${escape(_humanizePresetLabel(v.label))}</option>`)
@@ -201,7 +201,7 @@
     const picked = entities.filter((e) => localState.compareIds.has(e.id));
     if (picked.length < 2) {
       panel.classList.add("hidden");
-      panel.innerHTML = "";
+      panel.replaceChildren();
       return;
     }
 
@@ -270,10 +270,11 @@
     if (!controlsBound) {
       controlsBound = true;
       document.getElementById("ecoRolePills")?.addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-eco-role]");
-        if (!btn) return;
+        const btn = e.target instanceof Element ? e.target.closest("[data-eco-role]") : null;
+        if (!(btn instanceof HTMLElement)) return;
         localState.roleFilter = btn.dataset.ecoRole;
         document.querySelectorAll("#ecoRolePills [data-eco-role]").forEach((b) => {
+          if (!(b instanceof HTMLElement)) return;
           const act = b.dataset.ecoRole === localState.roleFilter;
           b.classList.toggle("active", act);
           b.setAttribute("aria-pressed", String(act));
@@ -282,15 +283,17 @@
       });
 
       document.getElementById("ecoOutreachFilter")?.addEventListener("change", (e) => {
-        localState.outreachFilter = e.target.value || "all";
+        const target = /** @type {HTMLSelectElement | null} */ (e.target);
+        localState.outreachFilter = target?.value || "all";
         renderEcosystem(latestCtx);
       });
 
       document.getElementById("ecoOutreachPills")?.addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-eco-outreach]");
-        if (!btn) return;
+        const btn = e.target instanceof Element ? e.target.closest("[data-eco-outreach]") : null;
+        if (!(btn instanceof HTMLElement)) return;
         localState.outreachFilter = btn.dataset.ecoOutreach;
         document.querySelectorAll("#ecoOutreachPills [data-eco-outreach]").forEach((b) => {
+          if (!(b instanceof HTMLElement)) return;
           const act = b.dataset.ecoOutreach === localState.outreachFilter;
           b.classList.toggle("active", act);
           b.setAttribute("aria-pressed", String(act));
@@ -299,17 +302,20 @@
       });
 
       document.getElementById("ecoSearchInput")?.addEventListener("input", (e) => {
-        localState.searchQuery = e.target.value.trim().toLowerCase();
+        const target = /** @type {HTMLInputElement | null} */ (e.target);
+        localState.searchQuery = (target?.value || "").trim().toLowerCase();
         renderEcosystem(latestCtx);
       });
 
       document.getElementById("ecoIdeaFilter")?.addEventListener("change", (e) => {
-        localState.ideaFilter = e.target.value;
+        const target = /** @type {HTMLSelectElement | null} */ (e.target);
+        localState.ideaFilter = target?.value || "all";
         renderEcosystem(latestCtx);
       });
 
       document.getElementById("ecoWeightPreset")?.addEventListener("change", (e) => {
-        localState.weightPreset = e.target.value;
+        const target = /** @type {HTMLSelectElement | null} */ (e.target);
+        localState.weightPreset = target?.value || localState.weightPreset;
         renderEcosystem(latestCtx);
       });
 
@@ -322,7 +328,7 @@
       });
     }
 
-    const ideaSel = document.getElementById("ecoIdeaFilter");
+    const ideaSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("ecoIdeaFilter"));
     if (ideaSel) {
       const cands = ctx.state.candidates || [];
       const capped = cands.length <= 250
@@ -358,10 +364,10 @@
       ideaSel.value = localState.ideaFilter;
     }
 
-    const outreachSel = document.getElementById("ecoOutreachFilter");
+    const outreachSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("ecoOutreachFilter"));
     if (outreachSel) outreachSel.value = localState.outreachFilter;
 
-    const weightSel = document.getElementById("ecoWeightPreset");
+    const weightSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("ecoWeightPreset"));
     if (weightSel && !weightSel.options.length && Object.keys(WEIGHT_PRESETS).length) {
       weightSel.innerHTML = Object.entries(WEIGHT_PRESETS)
         .map(([k, v]) => `<option value="${ctx.escapeHtml(k)}">${ctx.escapeHtml(_humanizePresetLabel(v.label))}</option>`)
@@ -410,7 +416,7 @@
       return true;
     });
 
-    filtered = [...filtered].sort((a, b) => computeEntityScore(b) - computeEntityScore(a));
+    filtered = filtered.toSorted((a, b) => computeEntityScore(b) - computeEntityScore(a));
 
     const supplyCnt = entities.filter((e) => ["Supplier", "Vendor", "Distributor"].includes(e.role)).length;
     const buyerEntities = entities.filter(isBuyerRole);
@@ -550,6 +556,7 @@
           .join("");
 
         tbody.querySelectorAll("[data-eco-cmp]").forEach((cb) => {
+          if (!(cb instanceof HTMLInputElement)) return;
           cb.addEventListener("change", () => {
             if (cb.checked) {
               if (localState.compareIds.size >= 4) {
@@ -565,10 +572,12 @@
         });
 
         tbody.querySelectorAll("[data-eco-edit]").forEach((btn) => {
+          if (!(btn instanceof HTMLElement)) return;
           btn.addEventListener("click", () => ctx.onOpenEntityModal(btn.dataset.ecoEdit, null));
         });
 
         tbody.querySelectorAll("[data-eco-del]").forEach((btn) => {
+          if (!(btn instanceof HTMLElement)) return;
           btn.addEventListener("click", () => {
             const doDel = () => {
               localState.compareIds.delete(btn.dataset.ecoDel);

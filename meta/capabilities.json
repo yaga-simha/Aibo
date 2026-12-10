@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "service": {
     "name": "Aibo",
     "codename": "AIBO // PARTNER #1",
@@ -94,6 +94,13 @@
       "method": "GET",
       "path": "/api/health",
       "purpose": "Liveness check, workspace ID, SQLite integrity stats, and SWR cache telemetry.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "GET",
+      "path": "/api/ready",
+      "purpose": "Readiness probe verifying meta/*.json loadability and SQLite PRAGMA integrity_check (200 ready / 503 degraded).",
       "mutates_db": false,
       "payload_schema": { "query": {} }
     },

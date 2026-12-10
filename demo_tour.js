@@ -101,7 +101,7 @@
     if (typeof document === "undefined") return;
     for (const id of TOUR_DIALOG_IDS) {
       if (id === exceptId) continue;
-      const dlg = document.getElementById(id);
+      const dlg = /** @type {HTMLDialogElement | null} */ (document.getElementById(id));
       if (dlg && dlg.open && typeof dlg.close === "function") {
         dlg.close();
       }
@@ -184,19 +184,13 @@
       setTimeout(() => { btnEl.textContent = origLabel; }, 1600);
     };
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => {});
-    } else if (typeof document !== "undefined") {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-        done();
-      } catch (_) {}
+      navigator.clipboard.writeText(text).then(done).catch(() => {
+        btnEl.textContent = "Copy failed";
+        setTimeout(() => { btnEl.textContent = origLabel; }, 1600);
+      });
+    } else {
+      btnEl.textContent = "Copy unavailable";
+      setTimeout(() => { btnEl.textContent = origLabel; }, 1600);
     }
   }
 
@@ -282,9 +276,9 @@
     const snap = tourState.savedFilterBackup;
     tourState.savedFilterBackup = null;
     if (typeof document === "undefined") return;
-    const capEl = document.getElementById("cfbCapRange");
-    const hrsEl = document.getElementById("cfbHrsRange");
-    const payEl = document.getElementById("cfbPayRange");
+    const capEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cfbCapRange"));
+    const hrsEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cfbHrsRange"));
+    const payEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cfbPayRange"));
     const sg = (hooks && hooks.getState && hooks.getState().selfGraph) || {};
     const capVal = snap ? snap.cap : (sg.capitalCeiling ?? 15000);
     const hrsVal = snap ? snap.hrs : (sg.weeklyHoursAvailable ?? 18);
@@ -305,9 +299,9 @@
 
   function _toggleDemoSliders(hooks) {
     if (typeof document === "undefined") return;
-    const capEl = document.getElementById("cfbCapRange");
-    const hrsEl = document.getElementById("cfbHrsRange");
-    const payEl = document.getElementById("cfbPayRange");
+    const capEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cfbCapRange"));
+    const hrsEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cfbHrsRange"));
+    const payEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cfbPayRange"));
     if (!capEl || !hrsEl || !payEl) return;
 
     if (!tourState.limitsExpandedInDemo) {
@@ -332,7 +326,7 @@
   function _applySampleGeminiReply() {
     if (typeof document === "undefined") return;
     const hooks = _getHooks();
-    const ta = document.getElementById("geminiIngestTextarea");
+    const ta = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("geminiIngestTextarea"));
     const prevBtn = document.getElementById("geminiPreviewBtn");
     if (!ta) return;
     const state = hooks?.getState ? hooks.getState() : {};
@@ -342,7 +336,7 @@
 
   function _tryDemoSearch(queryText = "SOC2") {
     if (typeof document === "undefined") return;
-    const inp = document.getElementById("globalSearchInput");
+    const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("globalSearchInput"));
     if (!inp) return;
     inp.value = queryText;
     inp.dispatchEvent(new Event("input", { bubbles: true }));
@@ -433,7 +427,7 @@
       _closeTourDialogs("globalSearchDialog");
       _clearSpotlight();
       if (hooks.openGlobalSearch) hooks.openGlobalSearch();
-      const dlg = document.getElementById("globalSearchDialog");
+      const dlg = /** @type {HTMLDialogElement | null} */ (document.getElementById("globalSearchDialog"));
       _dockCardInside(dlg && dlg.open ? dlg : document.body);
       _renderStepCard();
       return;
@@ -445,7 +439,7 @@
       if (DecisionUI && typeof DecisionUI.openOpportunityDrawer === "function" && tourState.targetOppId) {
         DecisionUI.openOpportunityDrawer(hooks.buildUiCtx(), tourState.targetOppId, hooks.getDecisionCallbacks());
       }
-      const dlg = document.getElementById("opportunityDrawerDialog");
+      const dlg = /** @type {HTMLDialogElement | null} */ (document.getElementById("opportunityDrawerDialog"));
       _dockCardInside(dlg && dlg.open ? dlg : document.body);
       _renderStepCard();
       return;
@@ -466,7 +460,7 @@
           hooks.getDecisionCallbacks()
         );
       }
-      const dlg = document.getElementById("geminiPromptDialog");
+      const dlg = /** @type {HTMLDialogElement | null} */ (document.getElementById("geminiPromptDialog"));
       _dockCardInside(dlg && dlg.open ? dlg : document.body);
       _renderStepCard();
       return;
@@ -476,7 +470,7 @@
       _closeTourDialogs("geminiIngestDialog");
       _clearSpotlight();
       if (hooks.openGeminiIngest) hooks.openGeminiIngest(tourState.targetOppId);
-      const dlg = document.getElementById("geminiIngestDialog");
+      const dlg = /** @type {HTMLDialogElement | null} */ (document.getElementById("geminiIngestDialog"));
       _dockCardInside(dlg && dlg.open ? dlg : document.body);
       _renderStepCard();
       return;
@@ -495,7 +489,7 @@
       _closeTourDialogs("gemmaCorrelationDialog");
       _clearSpotlight();
       if (hooks.openGemmaModal) hooks.openGemmaModal();
-      const dlg = document.getElementById("gemmaCorrelationDialog");
+      const dlg = /** @type {HTMLDialogElement | null} */ (document.getElementById("gemmaCorrelationDialog"));
       _dockCardInside(dlg && dlg.open ? dlg : document.body);
       _renderStepCard();
     }
@@ -703,6 +697,7 @@
         _enterStep(1);
       });
       card.querySelectorAll("[data-demo-track]").forEach((btn) => {
+        if (!(btn instanceof HTMLElement)) return;
         btn.addEventListener("click", () => {
           tourState.trackId = btn.dataset.demoTrack || "full";
           _enterStep(1);
@@ -886,27 +881,28 @@
         try {
           sessionStorage.setItem(HIDE_WELCOME_KEY, "1");
         } catch (_) {}
-        host.innerHTML = "";
+        host.replaceChildren();
       });
       return;
     }
 
-    host.innerHTML = "";
+    host.replaceChildren();
   }
 
   function _bindActionButtons(container, hooks) {
     if (!container || !hooks) return;
+    const helpDlg = /** @type {HTMLDialogElement | null} */ (document.getElementById("helpGlossaryDialog"));
     container.querySelectorAll("[data-help-nav]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const tab = btn.dataset.helpNav || "dashboard";
-        document.getElementById("helpGlossaryDialog")?.close();
+        helpDlg?.close();
         hooks.switchTab(tab);
       });
     });
     container.querySelectorAll("[data-help-modal]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const modal = btn.dataset.helpModal || "";
-        document.getElementById("helpGlossaryDialog")?.close();
+        helpDlg?.close();
         if (modal === "search") hooks.openGlobalSearch?.();
         else if (modal === "selfgraph") hooks.openSelfGraphModal?.();
         else if (modal === "gemma") hooks.openGemmaModal?.();
@@ -916,7 +912,7 @@
     container.querySelectorAll("[data-help-track]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const trackId = btn.dataset.helpTrack || "full";
-        document.getElementById("helpGlossaryDialog")?.close();
+        helpDlg?.close();
         start(hooks, trackId);
       });
     });
@@ -1243,7 +1239,7 @@
       {
         title: "16GB MacBook Pro Local Ollama Gemma Setup",
         badge: "compact_16gb · Zero Cloud",
-        desc: "Supports gemma4, gemma4:e4b, gemma4:e2b, gemma3:4b-it-qat, gemma3:4b-it-q4_K_M, gemma3:12b-it-qat, gemma3n:e4b, gemma2:2b-instruct-q4_K_M, plus embeddinggemma:300m-qat-q8_0 / q4_0. Profile compact_16gb auto-sizes to 4K context and unloads models sequentially (launch from ⋯ Workspace Menu → Local Gemma).",
+        desc: "Supports gemma4:e2b, gemma4:e4b, gemma4:12b, gemma4:26b, gemma4:31b, gemma3:4b-it-qat, gemma3n:e4b, plus embeddinggemma-2 / embeddinggemma:300m-qat-q8_0. Profile compact_16gb auto-sizes to 4K context and unloads models sequentially (launch from ⋯ Workspace Menu → Local Gemma).",
         cmd: "ollama serve && ollama pull embeddinggemma:300m-qat-q8_0 && ollama pull gemma4:e4b\npython3 scripts/gemma_correlate.py --profile compact_16gb --dry-run",
         actions: [
           { label: "Open Local Gemma", attr: `data-help-modal="gemma"`, icon: "sparkle", ai: true }

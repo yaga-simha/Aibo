@@ -1,3 +1,8 @@
+// @ts-check
+/**
+ * @param {any} root
+ * @param {() => AiboIconsApi} factory
+ */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) {
@@ -9,9 +14,10 @@
   if (typeof window !== "undefined") {
     window.AiboIcons = api;
   }
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : /** @type {any} */ (this), function () {
   "use strict";
 
+  /** @type {Readonly<Record<string, string>>} */
   const ICONS = Object.freeze({
     search:
       '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -115,11 +121,13 @@
       '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8" r="0.6" fill="currentColor" stroke="none"/>'
   });
 
+  /** @param {unknown} value @returns {string} */
   function sanitizeClass(value) {
     if (!value) return "";
     return String(value).replace(/[^a-zA-Z0-9 _-]/g, "").trim();
   }
 
+  /** @param {string} name @param {AiboIconOptions=} options @returns {string} */
   function svg(name, options) {
     const key = String(name || "");
     const body = ICONS[key];
@@ -139,6 +147,7 @@
 
   var _brandUid = 0;
 
+  /** @param {number=} size @param {string=} extraClass @returns {string} */
   function brandMark(size, extraClass) {
     var px = Number(size) || 24;
     var uid = "abm" + (++_brandUid);
@@ -178,6 +187,7 @@
     );
   }
 
+  /** @param {number=} size @param {string=} extraClass @returns {string} */
   function brandBadge(size, extraClass) {
     var box = Number(size) || 36;
     var inner = Math.round(box * 0.72);
@@ -185,10 +195,12 @@
     return '<span class="' + cls + '" aria-hidden="true">' + brandMark(inner) + '</span>';
   }
 
+  /** @returns {string[]} */
   function names() {
     return Object.keys(ICONS);
   }
 
+  /** @param {string} name @returns {boolean} */
   function has(name) {
     return Object.prototype.hasOwnProperty.call(ICONS, String(name || ""));
   }

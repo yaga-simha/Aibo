@@ -665,6 +665,12 @@
   gap: 6px;
 }
 
+.idea-tile:nth-child(n + 10),
+.atlas-card:nth-child(n + 10) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 220px;
+}
+
 .idea-tile-title {
   font-family: var(--font-display);
   font-size: 0.875rem;

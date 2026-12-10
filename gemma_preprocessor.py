@@ -21,7 +21,6 @@ for p in (str(APP_DIR), str(SCRIPTS_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import db  # noqa: E402
 import domain_service  # noqa: E402
 import local_hygiene  # noqa: E402
 
@@ -81,8 +80,8 @@ def compute_bayesian_update(prior_prob: float, strength: str, stance: str) -> di
     num = p0 * lr
     den = num + (1.0 - p0)
     p1 = max(0.02, min(0.98, num / max(1e-9, den)))
-    prior_pct = int(round(p0 * 100.0))
-    post_pct = int(round(p1 * 100.0))
+    prior_pct = round(p0 * 100.0)
+    post_pct = round(p1 * 100.0)
     return {
         "commitmentStrength": st_clean,
         "likelihoodRatio": lr,
@@ -353,11 +352,14 @@ def preprocess_raw_notes(
                 "",
                 'Return ONLY JSON object: {"claims": [{"claim": "...", "belief_id": "...", "commitment_strength": "Opinion|Time|Cash", "stance": "supports|refutes|neutral", "category": "demand|pricing|buyer_access|feasibility|unit_economics|competition|regulatory", "rationale": "..."}]}',
             ])
+            raw_prof = st.get("activeProfile")
+            prof: dict[str, Any] = raw_prof if isinstance(raw_prof, dict) else {}
             resp_obj = local_hygiene.chat_json(
-                ollama_url,
-                st["llmModel"],
                 prompt,
-                memory_profile=st.get("memoryProfile") or "compact_16gb",
+                ollama_url,
+                str(st["llmModel"]),
+                num_ctx=int(st.get("recommendedNumCtx") or prof.get("numCtx") or 4096),
+                keep_alive=prof.get("keepAlive"),
             )
             if isinstance(resp_obj.get("claims"), list) and resp_obj["claims"]:
                 extracted_rows = [c for c in resp_obj["claims"] if isinstance(c, dict) and str(c.get("claim") or "").strip()]

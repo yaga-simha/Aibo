@@ -686,7 +686,7 @@
 
   function convexHull(pts) {
     if (pts.length <= 2) return pts;
-    const sorted = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
+    const sorted = pts.toSorted((a, b) => a.x - b.x || a.y - b.y);
     const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
     const lower = [];
     for (const p of sorted) {
@@ -1731,7 +1731,7 @@
         viewOptsBtn.setAttribute("aria-expanded", String(!isHidden));
       });
       document.addEventListener("click", (e) => {
-        if (!viewOptsPop.classList.contains("hidden") && !viewOptsPop.contains(e.target) && e.target !== viewOptsBtn) {
+        if (!viewOptsPop.classList.contains("hidden") && e.target instanceof Node && !viewOptsPop.contains(e.target) && e.target !== viewOptsBtn) {
           viewOptsPop.classList.add("hidden");
           viewOptsBtn.setAttribute("aria-expanded", "false");
         }
@@ -2158,7 +2158,7 @@
 
     if (picked.length === 0) {
       panel.classList.add("hidden");
-      panel.innerHTML = "";
+      panel.replaceChildren();
       return;
     }
 
@@ -2463,7 +2463,7 @@
 
     if (!chips.length) {
       bar.classList.add("hidden");
-      bar.innerHTML = "";
+      bar.replaceChildren();
       return;
     }
     bar.classList.remove("hidden");
@@ -2828,7 +2828,7 @@
     };
 
     latestGroupColorMap = groupColorMap;
-    latestNavigableList = [...matchedItems].sort(sortFn);
+    latestNavigableList = matchedItems.toSorted(sortFn);
     const activeId =
       (localState.pinnedId && latestNavigableList.some((x) => x.candidate.id === localState.pinnedId) ? localState.pinnedId : null) ||
       (localState.hoveredId && latestNavigableList.some((x) => x.candidate.id === localState.hoveredId) ? localState.hoveredId : null) ||
@@ -2936,7 +2936,7 @@
             })()
           : plotted;
 
-        const orderedPlotted = [...renderParallelPool].sort((a, b) => {
+        const orderedPlotted = renderParallelPool.toSorted((a, b) => {
           const am = isMatchedItem(a) ? 1 : 0;
           const bm = isMatchedItem(b) ? 1 : 0;
           if (am !== bm) return am - bm;
@@ -3320,12 +3320,10 @@
           document.getElementById("gapCopyBtn")?.addEventListener("click", async () => {
             const ta = document.getElementById("gapBriefTextarea");
             try {
-              if (navigator.clipboard && navigator.clipboard.writeText) {
-                await navigator.clipboard.writeText(ta.value);
-              } else {
-                ta.select();
-                document.execCommand("copy");
+              if (!navigator.clipboard || !navigator.clipboard.writeText) {
+                throw new Error("Clipboard unavailable");
               }
+              await navigator.clipboard.writeText(ta.value);
               localState.gapCopyStatus = "COPIED TO CLIPBOARD";
             } catch (_) {
               ta.select();
@@ -3645,7 +3643,7 @@
         if (localState.excludedClusters.has(grp.key)) continue;
         const filteredGrpItems = isParallel ? grp.items.filter(passesBrushes) : grp.items;
         if (!filteredGrpItems.length) continue;
-        const sortedGroup = [...filteredGrpItems].sort(sortFn);
+        const sortedGroup = filteredGrpItems.toSorted(sortFn);
         const isExpanded = localState.expandedClusters.has(grp.key);
         const visibleGroup = isExpanded ? sortedGroup : sortedGroup.slice(0, CLUSTER_CARD_CAP);
         const cardsHtml = visibleGroup.map(renderIdeaCard).join("");

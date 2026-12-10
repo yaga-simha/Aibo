@@ -149,7 +149,7 @@
         }
       }
       const nonZeroCosts = grp.costs.filter((c) => c > 0).sort((a, b) => a - b);
-      const sortedCosts = nonZeroCosts.length ? nonZeroCosts : [...grp.costs].sort((a, b) => a - b);
+      const sortedCosts = nonZeroCosts.length ? nonZeroCosts : grp.costs.toSorted((a, b) => a - b);
       const minCost = sortedCosts.length ? sortedCosts[0] : 0;
       const maxCost = sortedCosts.length ? sortedCosts[sortedCosts.length - 1] : 0;
       const medCost = sortedCosts.length ? sortedCosts[Math.floor(sortedCosts.length / 2)] : 0;
@@ -279,7 +279,7 @@
       return true;
     });
 
-    list = [...list].sort((a, b) => {
+    list = list.toSorted((a, b) => {
       if (localState.sortBy === "unit_cost_desc") {
         return Number(b.unitCost || 0) - Number(a.unitCost || 0) || Number(b.dependentCount || 0) - Number(a.dependentCount || 0);
       }
@@ -662,13 +662,15 @@
     `;
 
     document.getElementById("resCatSelect")?.addEventListener("change", (e) => {
-      localState.categoryFilter = e.target.value || "all";
+      const target = /** @type {HTMLSelectElement | null} */ (e.target);
+      localState.categoryFilter = target?.value || "all";
       localState.pageLimit = 100;
       renderResources(latestCtx);
     });
 
     document.getElementById("resUsageSelect")?.addEventListener("change", (e) => {
-      localState.usageFilter = e.target.value || "all";
+      const target = /** @type {HTMLSelectElement | null} */ (e.target);
+      localState.usageFilter = target?.value || "all";
       localState.pageLimit = 100;
       renderResources(latestCtx);
     });
@@ -687,10 +689,11 @@
     });
 
     document.getElementById("resSearchInput")?.addEventListener("input", (e) => {
-      localState.searchQuery = e.target.value.trim().toLowerCase();
+      const target = /** @type {HTMLInputElement | null} */ (e.target);
+      localState.searchQuery = (target?.value || "").trim().toLowerCase();
       localState.pageLimit = 100;
       renderResources(latestCtx);
-      const inp = document.getElementById("resSearchInput");
+      const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("resSearchInput"));
       if (inp) {
         inp.focus();
         inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -698,7 +701,8 @@
     });
 
     document.getElementById("resSortSelect")?.addEventListener("change", (e) => {
-      localState.sortBy = e.target.value;
+      const target = /** @type {HTMLSelectElement | null} */ (e.target);
+      localState.sortBy = target?.value || localState.sortBy;
       localState.pageLimit = 100;
       renderResources(latestCtx);
     });
@@ -725,6 +729,7 @@
     });
 
     host.querySelectorAll("[data-res-drill]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const rid = btn.dataset.resDrill;
@@ -735,8 +740,9 @@
     });
 
     host.querySelectorAll("tr[data-res-row]").forEach((row) => {
+      if (!(row instanceof HTMLElement)) return;
       row.addEventListener("click", (e) => {
-        if (e.target.closest("a, button")) return;
+        if (e.target instanceof Element && e.target.closest("a, button")) return;
         localState.selectedResourceId = row.dataset.resRow;
         localState.drillLimit = 50;
         renderResources(latestCtx);

@@ -1,3 +1,5 @@
+// @ts-check
+/** @param {any} root */
 (function (root) {
   "use strict";
 
@@ -21,12 +23,12 @@
     }
   };
 
-  if (typeof module === "object" && module.exports) {
-    const fs = require("fs");
-    const path = require("path");
-    const seedPath = path.join(__dirname, "data", "seed_data.json");
-    module.exports = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+  if (typeof module === "object" && module.exports && typeof require === "function") {
+    const nodeFs = require("fs");
+    const nodePath = require("path");
+    const seedPath = nodePath.join(__dirname, "data", "seed_data.json");
+    module.exports = JSON.parse(nodeFs.readFileSync(seedPath, "utf8"));
   } else {
     root.VENTURE_SEED = EMPTY_SEED_SHELL;
   }
-})(typeof globalThis !== "undefined" ? globalThis : this);
+})(typeof globalThis !== "undefined" ? globalThis : /** @type {any} */ (this));

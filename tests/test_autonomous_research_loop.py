@@ -145,6 +145,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         c_explicit = research_queue.claim_next_job(worker_id="agy-worker-1", job_id=j1["id"])
         self.assertEqual(c_explicit["job"]["id"], j1["id"])
         refreshed = db.get_research_job(j1["id"], include_events=False)
+        assert refreshed is not None
         self.assertIn("outbox/running/", refreshed["outboxRelPath"])
         self.assertTrue((self.tmp_path / refreshed["outboxRelPath"]).exists())
 
@@ -220,6 +221,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertEqual(len(rec2), 1)
         self.assertEqual(rec2[0]["nextStatus"], "dead_letter")
         final_job = db.get_research_job(jid)
+        assert final_job is not None
         self.assertEqual(final_job["status"], "dead_letter")
         self.assertIn("outbox/failed/", final_job["outboxRelPath"])
 
@@ -269,6 +271,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertFalse(drop_file.exists(), "Processed inbox file must be moved to inbox/processed/")
 
         job = db.get_research_job(jid)
+        assert job is not None
         self.assertEqual(job["status"], "completed")
         self.assertIn("outbox/done/", job["outboxRelPath"])
         alert_codes = {a["code"] for a in job["alerts"]}
@@ -369,6 +372,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             },
             bridge,
         )
+        assert enq_resp is not None
         enq_data = json.loads(enq_resp["result"]["content"][0]["text"])
         self.assertTrue(enq_data["ok"])
         jid = enq_data["job"]["id"]
@@ -385,6 +389,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             },
             bridge,
         )
+        assert claim_resp is not None
         claim_data = json.loads(claim_resp["result"]["content"][0]["text"])
         self.assertEqual(claim_data["job"]["id"], jid)
         lease = claim_data["leaseToken"]
@@ -402,9 +407,11 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             },
             bridge,
         )
+        assert consult_resp is not None
         consult_data = json.loads(consult_resp["result"]["content"][0]["text"])
         self.assertTrue(consult_data["ok"])
         job_after_consult = db.get_research_job(jid)
+        assert job_after_consult is not None
         self.assertTrue(any(ev["eventType"] == "mcp_consult" for ev in job_after_consult["events"]))
 
         # Schema error on submit returns structured errors & keeps job leased/running for in-turn self-correction
@@ -424,10 +431,13 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             },
             bridge,
         )
+        assert bad_resp is not None
         bad_data = json.loads(bad_resp["result"]["content"][0]["text"])
         self.assertFalse(bad_data["ok"])
         self.assertTrue(bad_data.get("retryableInTurn"))
-        self.assertIn(db.get_research_job(jid)["status"], ("leased", "running"))
+        job_after_bad = db.get_research_job(jid)
+        assert job_after_bad is not None
+        self.assertIn(job_after_bad["status"], ("leased", "running"))
 
         # 2. Streamable HTTP POST /mcp with Bearer token auth + REST queue endpoints
         prev_token = os.environ.get("AIBO_MCP_TOKEN")
@@ -495,7 +505,9 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertTrue(r1["ok"])
         self.assertEqual(r1["processedCount"], 1)
         self.assertEqual(r1["processed"][0]["commitPath"], "mcp")
-        self.assertEqual(db.get_research_job(e1["job"]["id"])["status"], "completed")
+        j1_done = db.get_research_job(e1["job"]["id"])
+        assert j1_done is not None
+        self.assertEqual(j1_done["status"], "completed")
 
         # Enqueue custom job -> mock stdout fallback
         e2 = research_queue.enqueue_job(
@@ -509,7 +521,9 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertTrue(r2["ok"])
         self.assertEqual(r2["processedCount"], 1)
         self.assertEqual(r2["processed"][0]["commitPath"], "stdout_fallback")
-        self.assertEqual(db.get_research_job(e2["job"]["id"])["status"], "completed")
+        j2_done = db.get_research_job(e2["job"]["id"])
+        assert j2_done is not None
+        self.assertEqual(j2_done["status"], "completed")
 
     def test_07_docs_wiki_api_and_path_traversal_guard(self):
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)

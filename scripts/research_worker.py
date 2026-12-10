@@ -52,7 +52,9 @@ _PREFERRED_AGY_MODELS = (
     "gemini-4-neon-high",
     "gemini-4-hydrogen-medium",
     "gemini-4-carbon-high",
+    "gemini-4-hydrogen-high",
     "gemini-4-neon-low",
+    "claude-sonnet-5-5-medium",
 )
 _VALID_AGY_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max")
 _VALID_AGY_MODES = ("", "auto", "accept-edits", "plan")
@@ -161,7 +163,8 @@ def extract_job_cli_params(
     default_mode: str = "",
 ) -> dict[str, Any]:
     """Merge per-job CLI driver params (`job.params`) over autopilot/worker defaults."""
-    p = (job or {}).get("params") if isinstance((job or {}).get("params"), dict) else {}
+    raw_params = (job or {}).get("params")
+    p: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
     raw_runner = str(p.get("cliRunner") or default_runner or "agy").strip().lower()
     runner = raw_runner if raw_runner in ("agy", "gemini", "mock") else str(default_runner or "agy")
     model = str(p.get("model") if p.get("model") is not None else default_model).strip()[:120]
@@ -170,8 +173,9 @@ def extract_job_cli_params(
     raw_mode = str(p.get("mode") if p.get("mode") is not None else default_mode).strip().lower()
     mode = raw_mode if raw_mode in _VALID_AGY_MODES else ""
     try:
-        raw_t = p.get("timeoutSec") if p.get("timeoutSec") not in (None, "") else default_timeout
-        timeout_sec = max(30, min(1800, int(round(float(raw_t)))))
+        raw_t = p.get("timeoutSec")
+        t_val = raw_t if raw_t not in (None, "") else default_timeout
+        timeout_sec = max(30, min(1800, round(float(t_val))))
     except (TypeError, ValueError):
         timeout_sec = max(30, min(1800, int(default_timeout or 420)))
     disable_slash = bool(p.get("disableSlashCommands", True))
@@ -593,8 +597,10 @@ def run_self_test() -> int:
             )["job"]
             out2 = drain_queue_once(runner="mock", worker_id="mock-worker", max_jobs=1)
             assert out2["processedCount"] == 1 and out2["processed"][0]["commitPath"] == "stdout_fallback"
-            assert db.get_research_job(j1["id"])["status"] == "completed"
-            assert db.get_research_job(j2["id"])["status"] == "completed"
+            j1_after = db.get_research_job(j1["id"])
+            j2_after = db.get_research_job(j2["id"])
+            assert j1_after is not None and j1_after["status"] == "completed"
+            assert j2_after is not None and j2_after["status"] == "completed"
         finally:
             db.DATA_DIR, db.DB_PATH, db.SNAPSHOT_PATH, db.BACKUPS_DIR = orig_db
             research_queue.OUTBOX_DIR = orig_outbox

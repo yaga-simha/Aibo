@@ -52,8 +52,15 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 APP_DIR = SCRIPT_DIR.parent
 DEFAULT_BASE_URL = "http://127.0.0.1:8790"
-PROTOCOL_VERSION = "2024-11-05"
-SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26"}
+SERVER_VERSION = "1.1.0"
+PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_PROTOCOL_VERSIONS = {
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+}
 
 for sub in (APP_DIR, APP_DIR / "research", APP_DIR / "scripts"):
     if str(sub) not in sys.path:
@@ -687,7 +694,7 @@ class VentureOSBridge:
         res = self._http_json("GET", "/api/capabilities")
         if isinstance(res, dict) and res.get("ok"):
             return res
-        hyg_path = APP_DIR / "data" / "hygiene_report.json"
+        hyg_path = db.DATA_DIR / "hygiene_report.json"
         hyg_summary: dict[str, Any] = {
             "available": False,
             "endpoint": "/api/hygiene/report",
@@ -887,7 +894,8 @@ class VentureOSBridge:
             state = self._load_state()
             existing = next((e for e in (state.get("entities") or []) if e.get("id") == eid), {})
 
-        mom_existing = existing.get("momTest") if isinstance(existing.get("momTest"), dict) else {}
+        raw_mom = existing.get("momTest")
+        mom_existing: dict[str, Any] = raw_mom if isinstance(raw_mom, dict) else {}
         mom_test = {
             "pastBehavior": bool(args["past_behavior"]) if "past_behavior" in args else bool(mom_existing.get("pastBehavior", False)),
             "spendConfirmed": bool(args["spend_confirmed"]) if "spend_confirmed" in args else bool(mom_existing.get("spendConfirmed", False)),
@@ -1000,7 +1008,8 @@ AiboMCPBridge = VentureOSBridge
 def handle_rpc_message(msg: dict[str, Any], bridge: VentureOSBridge) -> dict[str, Any] | None:
     method = str(msg.get("method") or "")
     req_id = msg.get("id")
-    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    raw_params = msg.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
     if req_id is None and method.startswith("notifications/"):
         return None
@@ -1013,8 +1022,21 @@ def handle_rpc_message(msg: dict[str, Any], bridge: VentureOSBridge) -> dict[str
             "id": req_id,
             "result": {
                 "protocolVersion": chosen_ver,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "aibo-mcp", "version": "2.0.0"},
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "aibo-mcp", "version": SERVER_VERSION},
+            },
+        }
+
+    if method == "server/discover":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "supportedProtocolVersions": sorted(SUPPORTED_PROTOCOL_VERSIONS),
+                "serverInfo": {"name": "aibo-mcp", "version": SERVER_VERSION},
+                "capabilities": {"tools": {"listChanged": False}},
+                "tools": TOOLS,
             },
         }
 
@@ -1026,7 +1048,8 @@ def handle_rpc_message(msg: dict[str, Any], bridge: VentureOSBridge) -> dict[str
 
     if method == "tools/call":
         tool_name = str(params.get("name") or "")
-        tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        raw_args = params.get("arguments")
+        tool_args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
         try:
             result_obj = bridge.dispatch_tool(tool_name, tool_args)
             return {
@@ -1091,9 +1114,18 @@ def run_self_test(base_url: str, actor: str) -> int:
 
     init_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}, bridge)
     assert init_resp and init_resp["result"]["serverInfo"]["name"] == "aibo-mcp"
+    assert init_resp["result"]["serverInfo"]["version"] == SERVER_VERSION
     assert init_resp["result"]["protocolVersion"] == "2025-03-26"
 
+    init_latest = handle_rpc_message({"jsonrpc": "2.0", "id": 11, "method": "initialize", "params": {"protocolVersion": PROTOCOL_VERSION}}, bridge)
+    assert init_latest and init_latest["result"]["protocolVersion"] == PROTOCOL_VERSION
+
+    disc_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 12, "method": "server/discover"}, bridge)
+    assert disc_resp and disc_resp["result"]["protocolVersion"] == PROTOCOL_VERSION
+    assert len(disc_resp["result"]["tools"]) == 20
+
     list_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bridge)
+    assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
     assert len(tool_names) == 20, f"Expected 20 tools, got {len(tool_names)}: {tool_names}"
     for req_t in ("aibo_claim_next_research_job", "aibo_submit_research_result", "aibo_search_workspace", "vos_get_capabilities", "vos_log_buyer_signal"):
@@ -1177,6 +1209,7 @@ def run_self_test(base_url: str, actor: str) -> int:
 
             # Verify consultation events were logged
             full_j = db.get_research_job(jid, include_events=True)
+            assert full_j is not None
             consult_cnt = sum(1 for e in (full_j.get("events") or []) if e["eventType"] == "mcp_consult")
             assert consult_cnt >= 6, f"Expected >=6 mcp_consult events, got {consult_cnt}"
         finally:
@@ -1185,7 +1218,8 @@ def run_self_test(base_url: str, actor: str) -> int:
 
     summary = {
         "ok": True,
-        "protocolVersion": "2025-03-26",
+        "protocolVersion": PROTOCOL_VERSION,
+        "serverVersion": SERVER_VERSION,
         "toolsCount": len(tool_names),
         "toolsVerified": tool_names,
         "isolatedToolsCheck": "passed",

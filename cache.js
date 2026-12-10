@@ -1,14 +1,23 @@
+// @ts-check
 /**
  * Aibo — Persistent In-Browser IndexedDB Cache (30-Min Stale-While-Revalidate)
  * Eliminates synchronous localStorage 5 MB quota freezes and enables instant UI paint
  * on refresh across ideas and cross-project resources.
+ */
+/**
+ * @typedef {{ key: string, data: any, etag: string | null, savedAtMs: number, savedAtIso: string, ttlMs: number, count: number, source: string }} CacheEntry
+ * @typedef {{ etag?: string | null, ttlMs?: number, count?: number, source?: string }} CacheSetMeta
+ */
+/**
+ * @param {any} root
+ * @param {(root: any) => Record<string, any>} factory
  */
 (function (root, factory) {
   const api = factory(root);
   if (root && typeof root === "object") root.VentureCache = api;
   if (typeof window !== "undefined") window.VentureCache = api;
   if (typeof module === "object" && module.exports) module.exports = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
+})(typeof globalThis !== "undefined" ? globalThis : /** @type {any} */ (this), /** @param {any} _root */ function (_root) {
   "use strict";
 
   const DB_NAME = "AiboCacheV1";
@@ -16,7 +25,9 @@
   const STORE_NAME = "snapshots";
   const DEFAULT_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
+  /** @type {Map<string, CacheEntry>} */
   const memFallback = new Map();
+  /** @type {Promise<IDBDatabase | null> | null} */
   let dbPromise = null;
 
   function hasIndexedDb() {
@@ -34,13 +45,19 @@
       try {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = (e) => {
-          const db = e.target.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
+          const target = /** @type {IDBOpenDBRequest | null} */ (e.target);
+          const db = target && target.result;
+          if (db && !db.objectStoreNames.contains(STORE_NAME)) {
             db.createObjectStore(STORE_NAME, { keyPath: "key" });
           }
         };
         req.onsuccess = (e) => {
-          const db = e.target.result;
+          const target = /** @type {IDBOpenDBRequest | null} */ (e.target);
+          const db = target && target.result;
+          if (!db) {
+            resolve(null);
+            return;
+          }
           db.onversionchange = () => {
             try {
               db.close();
@@ -58,6 +75,7 @@
     return dbPromise;
   }
 
+  /** @param {string} key @returns {Promise<CacheEntry | null>} */
   async function get(key) {
     const cleanKey = String(key || "");
     if (!cleanKey) return null;
@@ -78,6 +96,7 @@
     });
   }
 
+  /** @param {string} key @param {any} data @param {CacheSetMeta=} meta @returns {Promise<boolean>} */
   async function set(key, data, meta = {}) {
     const cleanKey = String(key || "");
     if (!cleanKey) return false;
@@ -109,6 +128,7 @@
     });
   }
 
+  /** @param {string} key @returns {Promise<boolean>} */
   async function del(key) {
     const cleanKey = String(key || "");
     memFallback.delete(cleanKey);
@@ -142,12 +162,14 @@
     });
   }
 
+  /** @param {CacheEntry | null | undefined} entry @param {number=} ttlMs @returns {boolean} */
   function isFresh(entry, ttlMs = DEFAULT_TTL_MS) {
     if (!entry || !entry.savedAtMs) return false;
     const limit = Number(ttlMs || entry.ttlMs || DEFAULT_TTL_MS);
     return Date.now() - Number(entry.savedAtMs) < limit;
   }
 
+  /** @param {number | null | undefined} savedAtMs @returns {string} */
   function formatAge(savedAtMs) {
     if (!savedAtMs) return "cold";
     const sec = Math.max(0, Math.round((Date.now() - Number(savedAtMs)) / 1000));
@@ -173,6 +195,7 @@
         const store = tx.objectStore(STORE_NAME);
         const req = store.getAll();
         req.onsuccess = () => {
+          /** @type {CacheEntry[]} */
           const rows = Array.isArray(req.result) ? req.result : [];
           resolve({
             backend: "indexeddb",

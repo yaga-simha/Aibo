@@ -535,7 +535,7 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or float(raw_val) < 0 or float(raw_val) > 100:
                 errors.append(f"{label} must be numeric between 0 and 100.")
                 return None
-            return int(round(float(raw_val)))
+            return round(float(raw_val))
 
         prior_raw = a.get("bayesian_prior_pct") if "bayesian_prior_pct" in a else a.get("bayesianPriorPct")
         post_raw = a.get("bayesian_posterior_pct") if "bayesian_posterior_pct" in a else a.get("bayesianPosteriorPct")
@@ -557,7 +557,7 @@ def validate_gemini_response(payload: dict[str, Any]) -> dict[str, Any]:
             "sourceUrl": src_url,
             "contradictsId": str(a.get("contradicts_id")).strip() if a.get("contradicts_id") else None,
             "stance": stance,
-            "killCriterionIndex": int(a.get("kill_criterion_index") if a.get("kill_criterion_index") is not None else -1),
+            "killCriterionIndex": int(kci) if (kci := a.get("kill_criterion_index")) is not None else -1,
             "_isSyntheticGap": bool(a.get("_is_synthetic_gap")),
         })
 
@@ -972,7 +972,7 @@ def commit_gemini_ingestion(
     act = db.normalize_actor(actor, default="gemini")
     verdict_obj = norm.get("belief_verdict")
 
-    created_opps: list[dict[str, Any]] = []
+    created_opps: list[str] = []
     created_links: list[dict[str, Any]] = []
     committed_atoms: list[dict[str, Any]] = []
     flipped_ids: list[str] = []
@@ -1147,7 +1147,7 @@ def commit_gemini_ingestion(
                             ev_id = updated_belief_id
                         elif committed_atoms:
                             ev_id = committed_atoms[0]["id"]
-                        dl = (dt.date.today() + dt.timedelta(days=int(b.get("deadlineDays") or 5))).isoformat()
+                        dl = (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=int(b.get("deadlineDays") or 5))).isoformat()
                         bet_id = db._upsert_validation_bet_row(
                             conn,
                             {
@@ -1179,7 +1179,7 @@ def commit_gemini_ingestion(
                         "beliefId": updated_belief_id,
                         "evidenceIds": [a["id"] for a in committed_atoms],
                         "createdOpportunityIds": created_opps,
-                        "createdLinkIds": [l["id"] for l in created_links],
+                        "createdLinkIds": [lnk["id"] for lnk in created_links],
                         "contradictions": preview["contradictions"],
                         "flippedAssumedIds": flipped_ids,
                         "triggeredKillCriteria": triggered_kc_ids,
@@ -1203,7 +1203,7 @@ def commit_gemini_ingestion(
             "createdOpportunitiesCount": len(created_opps),
             "createdOpportunityIds": created_opps,
             "createdLinksCount": len(created_links),
-            "createdLinkIds": [l["id"] for l in created_links],
+            "createdLinkIds": [lnk["id"] for lnk in created_links],
             "contradictionsFlagged": len(preview["contradictions"]),
             "contradictions": preview["contradictions"],
             "flippedAssumedIds": flipped_ids,
@@ -1318,14 +1318,13 @@ def compile_pattern_synthesis_prompt(
     opps = [o for o in ds["activeOpportunities"] if not sel_set or o["id"] in sel_set][:12]
     dead = ds["graveyard"][:6]
     links = ds.get("ideaLinks") or []
-    pat = ds.get("patternSummary") or {}
 
     opp_lines = [
         f"  - [{o['id']}] ({o['status']} · Fit={o['constraints']['passes']} · Edge={o['scores']['personal_edge']} · Pull={o['scores']['market_pull']} · Int={o['scores'].get('interest_fit', 50)}%): {o['title']} | Buyer: {o['target_buyer']}"
         for o in opps
     ] or ["  - (No active opportunities yet)"]
     dead_lines = [f"  - [KILLED {d['id']}]: {d['title']} -> Reason: {d['kill_reason']}" for d in dead] or ["  - (None)"]
-    link_lines = [f"  - {l['sourceId']} --[{l['relation']}]--> {l['targetId']} ({l['note']})" for l in links[:12]] or ["  - (None)"]
+    link_lines = [f"  - {lnk['sourceId']} --[{lnk['relation']}]--> {lnk['targetId']} ({lnk['note']})" for lnk in links[:12]] or ["  - (None)"]
 
     schema_obj = load_response_schema()
     rendered_tpl = prompt_templates.render_template(
@@ -1423,7 +1422,8 @@ def compile_autonomous_job_prompt(job: dict[str, Any]) -> str:
     ev_id = str(job.get("evidenceId") or job.get("evidence_id") or "").strip() or None
     th_ids = job.get("thoughtIds") or job.get("thought_ids") or []
     opp_ids = job.get("opportunityIds") or job.get("opportunity_ids") or []
-    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+    raw_params = job.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
     inner_prompt = str(job.get("promptText") or job.get("prompt_text") or "").strip()
     try:
@@ -1450,7 +1450,7 @@ def compile_autonomous_job_prompt(job: dict[str, Any]) -> str:
             "job_id": jid,
             "lease_token": str(job.get("leaseToken") or job.get("lease_token") or "(none — use Connected Folders Path B)"),
             "job_type": jtype,
-            "chain_depth": int(job.get("chainDepth") if job.get("chainDepth") is not None else job.get("chain_depth", 0)),
+            "chain_depth": int(cd_raw) if (cd_raw := job.get("chainDepth") if job.get("chainDepth") is not None else job.get("chain_depth", 0)) is not None else 0,
             "target_runner": str(job.get("targetRunner") or job.get("target_runner") or "gemini_app"),
             "output_filename": f"{jid}_result.md",
             "inner_prompt": inner_prompt,

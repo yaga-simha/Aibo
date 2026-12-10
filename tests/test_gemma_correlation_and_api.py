@@ -62,7 +62,7 @@ def _mock_vector_for_text(text: str) -> list[float]:
 
 
 class _MockOllamaHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
     def _send_json(self, obj: Any, status: int = 200) -> None:
@@ -73,7 +73,7 @@ class _MockOllamaHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self.path == "/api/tags":
             self._send_json({
                 "models": [
@@ -84,7 +84,7 @@ class _MockOllamaHandler(http.server.BaseHTTPRequestHandler):
             return
         self._send_json({"error": "not found"}, status=404)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
 
@@ -470,7 +470,8 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(fetched_rep["available"])
         etag = hdrs.get("etag")
-        self.assertTrue(etag)
+        self.assertIsNotNone(etag)
+        assert etag is not None
         code304, _, _ = _http_json(f"{self.app_url}/api/hygiene/report", headers={"If-None-Match": etag})
         self.assertEqual(code304, 304)
 
@@ -510,7 +511,7 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
         recorded_embed_payloads: list[dict[str, Any]] = []
 
         class _MultiVariantHandler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            def log_message(self, format: str, *args: Any) -> None:
                 return
 
             def _send_json(self, obj: Any, status: int = 200) -> None:
@@ -521,7 +522,7 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 if self.path == "/api/tags":
                     self._send_json({
                         "models": [
@@ -550,7 +551,7 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
                     return
                 self._send_json({"error": "not found"}, status=404)
 
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
                 if self.path == "/api/embed":
@@ -664,7 +665,7 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
 
         # Layer B (Gemma semantic audit via POST /api/gemma/audit-anti-goals against a dedicated mock Ollama)
         class _AntiGoalMockHandler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            def log_message(self, format: str, *args: Any) -> None:
                 return
 
             def _send_json(self, obj: Any, status: int = 200) -> None:
@@ -675,15 +676,16 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 if self.path == "/api/tags":
                     self._send_json({"models": [{"name": "gemma4:e4b", "size": 4 * 1024 ** 3}]})
                     return
                 self._send_json({"error": "not found"}, status=404)
 
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                if length > 0:
+                    json.loads(self.rfile.read(length).decode("utf-8"))
                 if self.path == "/api/chat":
                     verdicts_payload = {
                         "verdicts": [

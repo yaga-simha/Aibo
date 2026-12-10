@@ -1,0 +1,88 @@
+# Universal allowlist-first .dockerignore (compatible with both Podman/Buildah & Docker BuildKit)
+# Keeps build context to 84 runtime files (~2.8 MB; excludes 14 MB screenshots, 11 MB backups,
+# live SQLite DBs, tests, .git, and Python bytecode caches).
+*
+
+# Core Python stdlib backend
+!server.py
+!db.py
+!meta_loader.py
+!domain_service.py
+!cache_store.py
+!gemini_bridge.py
+!gemma_preprocessor.py
+!prompt_templates.py
+!research_queue.py
+!pyproject.toml
+
+# Frontend HTML, CSS & zero-build JS modules
+!index.html
+!style.css
+!favicon.svg
+!favicon.ico
+!icons.js
+!spline.js
+!cache.js
+!engine.js
+!seed_data.js
+!atlas.js
+!idea_detail.js
+!resources.js
+!ecosystem.js
+!decision_ui.js
+!knowledge_ui.js
+!queue_ui.js
+!wiki_ui.js
+!demo_tour.js
+!app.js
+
+!styles
+styles/*
+!styles/*.css
+
+!assets
+assets/*
+!assets/aibo_logo.svg
+
+# Declarative meta rules, prompt templates & immutable blank-slate/sample seeds
+!meta
+meta/*
+!meta/*.json
+
+!prompts
+prompts/*
+!prompts/*.md
+
+!data
+data/*
+!data/seed_data.json
+!data/sample_decision_seed.json
+
+# Research & CLI/ops helpers
+!research
+research/*
+!research/*.py
+!research/research_cursor.json
+
+!scripts
+scripts/*
+!scripts/*.py
+
+# Built-in Wiki markdown docs served by /api/docs
+!WIKI.md
+!HOW_TO_USE.md
+!SPEC.md
+!AGENTS.md
+!GEMINI_GEM_PROMPT.md
+!DATA_SAFETY_CONTRACT.md
+
+!docs
+docs/*
+!docs/AGENT_AND_API_REFERENCE.md
+!docs/USE_CASES_AND_RECIPES.md
+!docs/OPERATIONS_AND_DEPLOYMENT.md
+
+# Never copy Python bytecode caches
+**/__pycache__
+**/*.pyc
+**/*.pyo

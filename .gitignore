@@ -12,6 +12,11 @@ data/backups/*.db-shm
 data/aibo_snapshot.json
 data/aibo_snapshot.md
 data/hygiene_report.json
+data/aibo.pid
+data/aibo.log
+data/aibo.log.*
+data/quarantine/
+data/ops_bundles/
 research/batches/*.json
 !research/batches/.gitkeep
 !data/backups/.gitkeep

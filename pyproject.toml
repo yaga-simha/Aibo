@@ -1,0 +1,25 @@
+[project]
+name = "aibo"
+version = "1.1.0"
+description = "Aibo (Partner #1) — Local-first Entrepreneur Brain-to-Business OS"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.ruff]
+target-version = "py312"
+line-length = 140
+exclude = ["data", "research_bridge", "assets", ".git", "**/__pycache__"]
+
+[tool.ruff.lint]
+select = ["F", "E4", "E7", "E9", "W", "UP", "B", "DTZ", "RUF", "PIE", "C4", "ISC"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+extraPaths = [".", "research", "scripts"]
+exclude = ["data", "research_bridge", "assets", "**/__pycache__"]
+reportUnnecessaryTypeIgnoreComment = "error"
+reportDuplicateImport = "error"
+reportWildcardImportFromLibrary = "error"

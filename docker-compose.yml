@@ -1,0 +1,20 @@
+services:
+  aibo:
+    build: .
+    image: aibo:1.1.0
+    container_name: aibo
+    restart: unless-stopped
+    ports:
+      # Bound to host loopback by default for personal laptop usage.
+      # Change to "8790:8790" if you want LAN or VM-level access.
+      - "127.0.0.1:8790:8790"
+    volumes:
+      - aibo_data:/data
+    environment:
+      AIBO_HOST: "0.0.0.0"
+      AIBO_PORT: "8790"
+      AIBO_DATA_DIR: "/data"
+      AIBO_BRIDGE_DIR: "/data/research_bridge"
+
+volumes:
+  aibo_data:

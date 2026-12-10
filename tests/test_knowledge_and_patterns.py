@@ -12,7 +12,6 @@ Tests for Aibo v2 Entrepreneur Thinking, Knowledge Graph & Pattern Engine:
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 import tempfile
 import threading

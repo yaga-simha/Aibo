@@ -114,7 +114,8 @@ def _read_json_safe(path: Path) -> dict[str, Any]:
 def get_automation_status() -> dict[str, Any]:
     """Return sanitized readiness status (zero raw user home paths exposed)."""
     mcp_obj = _read_json_safe(_mcp_config_path())
-    mcp_servers = mcp_obj.get("mcpServers") if isinstance(mcp_obj.get("mcpServers"), dict) else {}
+    raw_servers = mcp_obj.get("mcpServers")
+    mcp_servers = raw_servers if isinstance(raw_servers, dict) else {}
     aibo_mcp_registered = "aibo" in mcp_servers
 
     sidecar_path = _sidecar_json_path()
@@ -123,7 +124,8 @@ def get_automation_status() -> dict[str, Any]:
     sidecar_cron = str((sidecar_obj.get("args") or [""])[0]) if isinstance(sidecar_obj.get("args"), list) else ""
 
     plist_installed = _launchd_plist_path().is_file()
-    outbox_dir = APP_DIR / "research_bridge" / "outbox" / "pending"
+    bridge_dir = Path(os.environ.get("AIBO_BRIDGE_DIR") or (APP_DIR / "research_bridge")).resolve()
+    outbox_dir = bridge_dir / "outbox" / "pending"
     outbox_pending = len(list(outbox_dir.glob("*.md"))) if outbox_dir.is_dir() else 0
 
     return {
@@ -158,7 +160,8 @@ def install_mcp() -> dict[str, Any]:
     cfg_path = _mcp_config_path()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     existing = _read_json_safe(cfg_path)
-    servers = existing.get("mcpServers") if isinstance(existing.get("mcpServers"), dict) else {}
+    raw_servers = existing.get("mcpServers")
+    servers = raw_servers if isinstance(raw_servers, dict) else {}
     servers["aibo"] = {
         "command": py_bin,
         "args": [mcp_script, "--actor", "antigravity"],

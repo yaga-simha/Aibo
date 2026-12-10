@@ -28,7 +28,7 @@ import meta_loader  # noqa: E402
 
 
 def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -67,7 +67,8 @@ def _inspect_candidate_resources(cand: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(cand, dict):
         return {"isItemized": False, "missingCapex": False, "missingBom": False, "needsBackfill": True}
 
-    res_obj = cand.get("resources") if isinstance(cand.get("resources"), dict) else {}
+    raw_res = cand.get("resources")
+    res_obj: dict[str, Any] = raw_res if isinstance(raw_res, dict) else {}
     has_capex_key, capex_items = _pick_resource_list(res_obj, ("capexItems", "capex_items", "equipment"))
     if not has_capex_key:
         has_capex_key, capex_items = _pick_resource_list(cand, ("capexItems", "capex_items", "equipment"))
@@ -80,9 +81,9 @@ def _inspect_candidate_resources(cand: dict[str, Any]) -> dict[str, Any]:
         res_obj, ("workingCapitalItems", "working_capital_items", "initialInventoryItems")
     )
 
-    ue = cand.get("econ") if isinstance(cand.get("econ"), dict) else (
-        cand.get("unitEcon") if isinstance(cand.get("unitEcon"), dict) else {}
-    )
+    raw_econ = cand.get("econ")
+    raw_ue = cand.get("unitEcon")
+    ue: dict[str, Any] = raw_econ if isinstance(raw_econ, dict) else (raw_ue if isinstance(raw_ue, dict) else {})
     econ_capex = _safe_nonneg_float(ue.get("capex"))
     econ_bom = _safe_nonneg_float(ue.get("landedBom"))
 
@@ -154,11 +155,11 @@ def _load_completed_cells() -> list[str]:
 
 def _format_bound(val: float, fmt_type: str, sym: str = "$") -> str:
     if fmt_type in ("int", "days"):
-        return str(int(round(val)))
+        return str(round(val))
     if fmt_type in ("pct0", "pct1"):
         return f"{val:.0f}%" if abs(val - round(val)) < 0.05 else f"{val:.1f}%"
     if fmt_type in ("k0", "k1", "k2"):
-        return f"{sym}{val:.1f}k" if abs(val - round(val)) >= 0.05 else f"{sym}{int(round(val))}k"
+        return f"{sym}{val:.1f}k" if abs(val - round(val)) >= 0.05 else f"{sym}{round(val)}k"
     return f"{val:.1f}".rstrip("0").rstrip(".")
 
 
@@ -187,7 +188,7 @@ def _analyze_axis_bins(
         elif v > hi:
             above_max += 1
         clamped = _clamp(v, lo, hi)
-        idx = int(math.floor(((clamped - lo) / span) * bins_count))
+        idx = math.floor(((clamped - lo) / span) * bins_count)
         idx = max(0, min(bins_count - 1, idx))
         counts[idx] += 1
 
@@ -395,7 +396,7 @@ def compute_6d_gap_plan(
     in_limits_count = 0
     out_limits_count = 0
 
-    lens_counts: dict[str, int] = {str(l["code"]): 0 for l in lenses}
+    lens_counts: dict[str, int] = {str(lens["code"]): 0 for lens in lenses}
     arch_counts: dict[str, int] = {str(a["code"]): 0 for a in archetypes}
     geo_counts: dict[str, int] = {str(g["code"]): 0 for g in geos}
     observed_cells: dict[str, int] = {}
@@ -480,8 +481,8 @@ def compute_6d_gap_plan(
 
     completed_cells = set(_load_completed_cells()) | set(observed_cells.keys())
     all_cells: list[tuple[int, str, str, str, str]] = []
-    for l in lenses:
-        lc = str(l["code"])
+    for lens in lenses:
+        lc = str(lens["code"])
         for a in archetypes:
             ac = str(a["code"])
             for g in geos:
@@ -499,12 +500,12 @@ def compute_6d_gap_plan(
     sparse_lenses = sorted(
         [
             {
-                "code": str(l["code"]),
-                "shortName": str(l.get("shortName") or l["code"]),
-                "huntFor": str(l.get("huntFor") or ""),
-                "ideaCount": lens_counts.get(str(l["code"]), 0),
+                "code": str(lens["code"]),
+                "shortName": str(lens.get("shortName") or lens["code"]),
+                "huntFor": str(lens.get("huntFor") or ""),
+                "ideaCount": lens_counts.get(str(lens["code"]), 0),
             }
-            for l in lenses
+            for lens in lenses
         ],
         key=lambda x: (x["ideaCount"], x["code"]),
     )
@@ -527,8 +528,8 @@ def compute_6d_gap_plan(
     used_cells: set[str] = set()
     used_lenses: dict[str, int] = {}
 
-    def _pick_cells_for_shard(preferred_archetypes: list[str], want: int = 2) -> list[dict[str, str]]:
-        chosen: list[dict[str, str]] = []
+    def _pick_cells_for_shard(preferred_archetypes: list[str], want: int = 2) -> list[dict[str, Any]]:
+        chosen: list[dict[str, Any]] = []
         candidates_pool = sorted(
             all_cells,
             key=lambda item: (
@@ -543,7 +544,7 @@ def compute_6d_gap_plan(
                 continue
             used_cells.add(code)
             used_lenses[lc] = used_lenses.get(lc, 0) + 1
-            lens_obj = next((l for l in lenses if l["code"] == lc), {})
+            lens_obj = next((lens for lens in lenses if lens["code"] == lc), {})
             chosen.append({
                 "cell": code,
                 "lensCode": lc,
@@ -600,14 +601,14 @@ def compute_6d_gap_plan(
     fc = meta.get("founderConstraints", {}) or {}
     res_policy = fc.get("resourcePolicy", {}) if isinstance(fc.get("resourcePolicy"), dict) else {}
     max_delta_ratio = float(res_policy.get("reconcileIngestMaxDeltaRatio", 0.20))
-    capex_min_tol = int(round(float(res_policy.get("reconcileIngestMinTolerance", 100))))
-    bom_min_tol = int(round(float(res_policy.get("reconcileIngestBomMinTolerance", 50))))
+    capex_min_tol = round(float(res_policy.get("reconcileIngestMinTolerance", 100)))
+    bom_min_tol = round(float(res_policy.get("reconcileIngestBomMinTolerance", 50)))
     warn_delta_ratio = float(res_policy.get("coherenceWarnDeltaRatio", 0.05))
     resource_summary = (
         f"resources.capexItems[] (when econ.capex>0) and resources.bomItems[] (when econ.landedBom>0) "
         f"required plus optional workingCapitalItems[]; reconcile within "
-        f"{int(round(max_delta_ratio * 100))}% (min {sym}{capex_min_tol} CapEx / {sym}{bom_min_tol} BoM; "
-        f"coherence warn >{int(round(warn_delta_ratio * 100))}%)"
+        f"{round(max_delta_ratio * 100)}% (min {sym}{capex_min_tol} CapEx / {sym}{bom_min_tol} BoM; "
+        f"coherence warn >{round(warn_delta_ratio * 100)}%)"
     )
 
     backfill_candidates.sort(key=lambda item: (0 if item[0] else 1, -item[1], item[2]))

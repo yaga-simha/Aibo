@@ -569,6 +569,7 @@
 
     // Bind document switcher links (pills, footer, inline .md links)
     host.querySelectorAll("[data-wiki-doc]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
       btn.addEventListener("click", (ev) => {
         ev.preventDefault();
         wikiState.searchQuery = "";
@@ -578,6 +579,7 @@
 
     // Bind TOC & inline #anchor smooth scroll (do not clobber #/wiki hash route!)
     host.querySelectorAll("[data-wiki-anchor]").forEach((lnk) => {
+      if (!(lnk instanceof HTMLElement)) return;
       lnk.addEventListener("click", (ev) => {
         ev.preventDefault();
         const targetId = lnk.dataset.wikiAnchor;
@@ -603,7 +605,7 @@
     });
 
     // Bind live search input
-    const searchInp = host.querySelector("#wikiSearchInput");
+    const searchInp = /** @type {HTMLInputElement | null} */ (host.querySelector("#wikiSearchInput"));
     if (searchInp) {
       searchInp.addEventListener("input", () => {
         wikiState.searchQuery = searchInp.value;

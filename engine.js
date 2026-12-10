@@ -1090,6 +1090,7 @@
       const cid = String(cand.id || "").trim();
       if (!cid) continue;
       const normRes = normalizeIdeaResources(cand);
+      /** @type {Array<[string, Array<Record<string, any>>]>} */
       const groups = [
         ["capex", normRes.capexItems],
         ["bom", normRes.bomItems],
@@ -1686,7 +1687,7 @@
   function deriveTagsAndCluster(candidate, evalInfo = {}) {
     const tax = TAXONOMY || {};
     const tagDefs = tax.tagDefinitions || {};
-    const semanticClusters = [...(tax.semanticClusters || [])].sort(
+    const semanticClusters = (tax.semanticClusters || []).toSorted(
       (a, b) => Number(a.priority ?? 999) - Number(b.priority ?? 999)
     );
 
@@ -2578,7 +2579,40 @@
     return [];
   }
 
-  function computeOpportunityMcda(opp, selfGraph, evidenceAtoms, bets, profile, buyers, experiments) {
+  function _indexByOpportunity(evidenceAtoms, bets) {
+    const evByOpp = new Map();
+    for (const a of evidenceAtoms || []) {
+      if (!a || typeof a !== "object") continue;
+      const aIds = Array.isArray(a.opportunityIds) ? a.opportunityIds : (Array.isArray(a.opportunity_ids) ? a.opportunity_ids : []);
+      const aPrim = String(a.opportunityId || a.opportunity_id || "");
+      const seen = new Set();
+      if (aPrim) {
+        seen.add(aPrim);
+        if (!evByOpp.has(aPrim)) evByOpp.set(aPrim, []);
+        evByOpp.get(aPrim).push(a);
+      }
+      for (const rawOid of aIds) {
+        const oid = String(rawOid || "");
+        if (oid && !seen.has(oid)) {
+          seen.add(oid);
+          if (!evByOpp.has(oid)) evByOpp.set(oid, []);
+          evByOpp.get(oid).push(a);
+        }
+      }
+    }
+    const betsByOpp = new Map();
+    for (const b of bets || []) {
+      if (!b || typeof b !== "object") continue;
+      const oid = String(b.opportunityId || b.opportunity_id || "");
+      if (oid) {
+        if (!betsByOpp.has(oid)) betsByOpp.set(oid, []);
+        betsByOpp.get(oid).push(b);
+      }
+    }
+    return { evByOpp, betsByOpp };
+  }
+
+  function computeOpportunityMcda(opp, selfGraph, evidenceAtoms, bets, profile, buyers, experiments, opts) {
     const sg = selfGraph && typeof selfGraph === "object" ? selfGraph : getDefaultSelfGraph();
     const oid = String(opp?.id || "");
     const ev = evaluateCandidate(opp, { profile, buyers: buyers || [], experiments: experiments || [] });
@@ -2587,18 +2621,25 @@
       : ((opp && typeof opp.scores === "object" && opp.scores) || {});
     const ue = ev.unitEcon || {};
 
-    const linkedAtoms = [];
-    for (const a of evidenceAtoms || []) {
-      if (!a || typeof a !== "object") continue;
-      const aIds = Array.isArray(a.opportunityIds) ? a.opportunityIds : (Array.isArray(a.opportunity_ids) ? a.opportunity_ids : []);
-      const aPrim = String(a.opportunityId || a.opportunity_id || "");
-      if (oid && (aPrim === oid || aIds.includes(oid))) {
-        linkedAtoms.push(a);
+    let linkedAtoms;
+    if (opts && Array.isArray(opts.linkedAtoms)) {
+      linkedAtoms = opts.linkedAtoms;
+    } else {
+      linkedAtoms = [];
+      for (const a of evidenceAtoms || []) {
+        if (!a || typeof a !== "object") continue;
+        const aIds = Array.isArray(a.opportunityIds) ? a.opportunityIds : (Array.isArray(a.opportunity_ids) ? a.opportunity_ids : []);
+        const aPrim = String(a.opportunityId || a.opportunity_id || "");
+        if (oid && (aPrim === oid || aIds.includes(oid))) {
+          linkedAtoms.push(a);
+        }
       }
     }
-    const linkedBets = (bets || []).filter(
-      (b) => b && typeof b === "object" && String(b.opportunityId || b.opportunity_id || "") === oid
-    );
+    const linkedBets = (opts && Array.isArray(opts.linkedBets))
+      ? opts.linkedBets
+      : (bets || []).filter(
+          (b) => b && typeof b === "object" && String(b.opportunityId || b.opportunity_id || "") === oid
+        );
 
     const execPts =
       Math.max(0, Math.min(10, Number(scores.blackBoxPurity || 0))) +
@@ -2654,7 +2695,7 @@
       Math.max(0, Math.min(10, Number(scores.unitEcon || 0))) +
       Math.max(0, Math.min(5, Number(scores.volumeSafety || 0)));
     const commScore = (commPts / 65) * 78;
-    const gm = Number(ue.grossMarginPct || 0);
+    const gm = Number(/** @type {any} */ (ue).grossMarginPct || 0);
     const gmBonus = gm >= 55 ? 12 : (gm >= 35 ? 6 : 0);
     const mktCats = new Set(["demand", "pricing", "buyer_access", "competition"]);
     const verMkt = linkedAtoms.filter((a) => mktCats.has(String(a.category || "").toLowerCase()) && a.confidence === "Verified").length;
@@ -2715,7 +2756,7 @@
     }
     const confidence = pyRound(Math.max(0, Math.min(100, confRaw)));
 
-    const cEval = evaluateSelfGraphConstraints(opp, sg, profile);
+    const cEval = (opts && opts.constraintEval) ? opts.constraintEval : evaluateSelfGraphConstraints(opp, sg, profile);
     const met = cEval.metrics;
     const capLim = Math.max(1, Number(sg.capitalCeiling ?? sg.capital_ceiling ?? 25000));
     const hrsLim = Math.max(1, Number(sg.weeklyHoursAvailable ?? sg.weekly_hours_available ?? 20));
@@ -2755,11 +2796,15 @@
     };
   }
 
-  function rankNextBestActions(opportunities, selfGraph, evidenceAtoms, bets, profile, buyers, experiments) {
+  function rankNextBestActions(opportunities, selfGraph, evidenceAtoms, bets, profile, buyers, experiments, opts) {
     const sg = selfGraph && typeof selfGraph === "object" ? selfGraph : getDefaultSelfGraph();
     const oppById = new Map();
     const mcdaById = new Map();
     const cById = new Map();
+
+    const preMcda = opts && opts.mcdaById instanceof Map ? opts.mcdaById : null;
+    const preConstraints = opts && opts.constraintsById instanceof Map ? opts.constraintsById : null;
+    const indexed = preMcda ? null : _indexByOpportunity(evidenceAtoms, bets);
 
     for (const o of opportunities || []) {
       if (!o || typeof o !== "object" || !o.id) continue;
@@ -2767,8 +2812,18 @@
       const st = String(o.oppStatus || o.status || (o.reviewStatus === "dismissed" ? "killed" : "exploring")).toLowerCase();
       if (st === "killed") continue;
       oppById.set(oid, o);
-      mcdaById.set(oid, computeOpportunityMcda(o, sg, evidenceAtoms, bets, profile, buyers, experiments));
-      cById.set(oid, evaluateSelfGraphConstraints(o, sg, profile));
+      const cEval = (preConstraints && preConstraints.has(oid))
+        ? preConstraints.get(oid)
+        : evaluateSelfGraphConstraints(o, sg, profile);
+      cById.set(oid, cEval);
+      const mcda = (preMcda && preMcda.has(oid))
+        ? preMcda.get(oid)
+        : computeOpportunityMcda(o, sg, evidenceAtoms, bets, profile, buyers, experiments, {
+            linkedAtoms: indexed.evByOpp.get(oid) || [],
+            linkedBets: indexed.betsByOpp.get(oid) || [],
+            constraintEval: cEval
+          });
+      mcdaById.set(oid, mcda);
     }
 
     const betByEv = new Map();

@@ -1,3 +1,15 @@
+// @ts-check
+/**
+ * @typedef {{ x: number, y: number }} SplinePoint
+ * @typedef {{ minY: number, maxY: number }} SplineBounds
+ * @typedef {{ bounds?: SplineBounds | null }} MonotoneSplineOptions
+ * @typedef {{ natural?: boolean }} AreaPathOptions
+ * @typedef {{ baselineY?: number, durationMs?: number, natural?: boolean }} AnimateSplineOptions
+ */
+/**
+ * @param {any} root
+ * @param {() => Record<string, any>} factory
+ */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) {
@@ -11,15 +23,18 @@
     window.VentureSpline = api;
     if (!window.Spline) window.Spline = api;
   }
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : /** @type {any} */ (this), function () {
   "use strict";
 
+  /** @type {WeakMap<Element, number>} */
   const activeAnimations = new WeakMap();
 
   /**
    * True G2 curvature-continuous quintic smoothstep:
    * f(t) = 6t^5 - 15t^4 + 10t^3
    * Satisfies f(0)=0, f(1)=1, f'(0)=f'(1)=0, f''(0)=f''(1)=0 (zero mechanical jerk).
+   * @param {number} t
+   * @returns {number}
    */
   function quinticSmoothstep(t) {
     const x = Math.min(1, Math.max(0, Number(t) || 0));
@@ -29,21 +44,30 @@
   /**
    * Solves natural C2 cubic spline second derivatives M_i (with M_0 = M_{n-1} = 0)
    * using the O(n) Thomas tridiagonal algorithm.
+   * @param {number[]} xs
+   * @param {number[]} ys
+   * @returns {number[]}
    */
   function solveNaturalCubicSecondDerivatives(xs, ys) {
     const n = xs.length;
+    /** @type {number[]} */
     const M = new Array(n).fill(0);
     if (n <= 2) return M;
 
+    /** @type {number[]} */
     const h = new Array(n - 1);
     for (let i = 0; i < n - 1; i++) {
       h[i] = Math.max(1e-6, xs[i + 1] - xs[i]);
     }
 
     const m = n - 2; // interior unknowns M_1 .. M_{n-2}
+    /** @type {number[]} */
     const a = new Array(m).fill(0);
+    /** @type {number[]} */
     const b = new Array(m).fill(0);
+    /** @type {number[]} */
     const c = new Array(m).fill(0);
+    /** @type {number[]} */
     const d = new Array(m).fill(0);
 
     for (let i = 0; i < m; i++) {
@@ -77,6 +101,8 @@
   /**
    * Converts a sequence of {x, y} points into an exact C2 natural cubic spline SVG path
    * using exact cubic polynomial -> cubic Bezier control point conversion.
+   * @param {SplinePoint[] | null | undefined} points
+   * @returns {string}
    */
   function naturalCubicSplineToSvgPath(points) {
     if (!points || points.length === 0) return "";
@@ -112,6 +138,9 @@
   /**
    * Converts a sequence of {x, y} points into a Fritsch-Carlson monotone C1 cubic Hermite
    * spline SVG path. Curves strictly respect adjacent endpoint min/max bounds (zero overshoot).
+   * @param {SplinePoint[] | null | undefined} points
+   * @param {MonotoneSplineOptions | null=} opts
+   * @returns {string}
    */
   function monotoneCubicSplineToSvgPath(points, opts = null) {
     if (!points || points.length === 0) return "";
@@ -119,8 +148,9 @@
     const hasBounds = Boolean(
       bounds && Number.isFinite(Number(bounds.minY)) && Number.isFinite(Number(bounds.maxY))
     );
-    const bMinY = hasBounds ? Math.min(Number(bounds.minY), Number(bounds.maxY)) : -Infinity;
-    const bMaxY = hasBounds ? Math.max(Number(bounds.minY), Number(bounds.maxY)) : Infinity;
+    const bMinY = hasBounds && bounds ? Math.min(Number(bounds.minY), Number(bounds.maxY)) : -Infinity;
+    const bMaxY = hasBounds && bounds ? Math.max(Number(bounds.minY), Number(bounds.maxY)) : Infinity;
+    /** @param {number} y @returns {number} */
     const clampY = (y) => (hasBounds ? Math.max(bMinY, Math.min(bMaxY, y)) : y);
 
     if (points.length === 1) {
@@ -192,6 +222,10 @@
 
   /**
    * Builds a closed area SVG path under the spline down to baselineY.
+   * @param {SplinePoint[] | null | undefined} points
+   * @param {number} baselineY
+   * @param {AreaPathOptions=} options
+   * @returns {string}
    */
   function buildAreaPath(points, baselineY, options = {}) {
     if (!points || points.length < 2) return "";
@@ -205,6 +239,14 @@
 
   /**
    * Maps a 1D numeric series to normalized SVG coordinate points inside [padX..width-padX, padY..height-padY].
+   * @param {Array<number | string> | null | undefined} values
+   * @param {number} width
+   * @param {number} height
+   * @param {number=} padX
+   * @param {number=} padY
+   * @param {number | null=} fixedMin
+   * @param {number | null=} fixedMax
+   * @returns {SplinePoint[]}
    */
   function mapSeriesToPoints(values, width, height, padX = 4, padY = 5, fixedMin = null, fixedMax = null) {
     const clean = (values || []).map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0));
@@ -225,11 +267,17 @@
     });
   }
 
+  /**
+   * @param {SplinePoint[] | null | undefined} points
+   * @param {number} targetCount
+   * @returns {SplinePoint[]}
+   */
   function resamplePoints(points, targetCount) {
     if (!points || points.length === 0 || targetCount <= 0) return [];
     if (points.length === targetCount) return points.map((p) => ({ x: p.x, y: p.y }));
     if (points.length === 1) return Array.from({ length: targetCount }, () => ({ x: points[0].x, y: points[0].y }));
 
+    /** @type {SplinePoint[]} */
     const out = [];
     for (let i = 0; i < targetCount; i++) {
       const pos = (i / (targetCount - 1)) * (points.length - 1);
@@ -247,6 +295,12 @@
   /**
    * Smoothly morphs an SVG C2 spline path (and optional area path) from old points to new points
    * along the G2 quintic smoothstep curve.
+   * @param {Element | null} pathEl
+   * @param {Element | null} areaEl
+   * @param {SplinePoint[] | null | undefined} fromPoints
+   * @param {SplinePoint[] | null | undefined} toPoints
+   * @param {AnimateSplineOptions=} options
+   * @returns {void}
    */
   function animateSplinePath(pathEl, areaEl, fromPoints, toPoints, options = {}) {
     if (!pathEl || !toPoints || toPoints.length === 0) return;
@@ -276,7 +330,9 @@
     const endPts = resamplePoints(toPoints, count);
     const startTime = performance.now();
 
+    /** @param {number} now */
     function frame(now) {
+      if (!pathEl) return;
       const rawT = Math.min(1, (now - startTime) / durationMs);
       const k = quinticSmoothstep(rawT);
       const interp = startPts.map((sp, i) => ({

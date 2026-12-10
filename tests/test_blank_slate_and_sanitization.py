@@ -143,7 +143,7 @@ class BlankSlateAndSanitizationTests(unittest.TestCase):
         self.assertEqual(cur["symbol"], "$")
 
     def test_04_zero_personal_leakage_across_all_files_and_db_dump(self) -> None:
-        compiled_icase = [re.compile(pat, flags=re.IGNORECASE) for pat in BANNED_LITERAL_PATTERNS + [BANNED_COUNTRY_WORD]]
+        compiled_icase = [re.compile(pat, flags=re.IGNORECASE) for pat in [*BANNED_LITERAL_PATTERNS, BANNED_COUNTRY_WORD]]
         compiled_cs = [re.compile(pat) for pat in BANNED_CASE_SENSITIVE_PATTERNS]
         compiled_all = compiled_icase + compiled_cs
         findings: list[str] = []

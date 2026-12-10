@@ -15,7 +15,8 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 DEFAULT_TTL_SECONDS = max(
     5,
@@ -24,7 +25,7 @@ DEFAULT_TTL_SECONDS = max(
 
 
 def _utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
 @dataclass
@@ -276,3 +277,11 @@ class ServerCache:
                 "revalidatingKeys": sorted(self._bg_revalidating),
                 "entries": entries_out,
             }
+
+
+DEFAULT_CACHE = ServerCache()
+
+
+def invalidate_all(reason: str = "mutation") -> None:
+    """Invalidate all entries in the default process-wide ServerCache."""
+    DEFAULT_CACHE.invalidate_all(reason=reason)

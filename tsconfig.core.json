@@ -1,0 +1,16 @@
+{
+  "extends": "./jsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "useUnknownInCatchVariables": true
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "icons.js",
+    "spline.js",
+    "cache.js",
+    "seed_data.js"
+  ]
+}

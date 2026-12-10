@@ -96,6 +96,10 @@
   overflow: hidden;
   transition: border-color var(--dur-fast) ease;
 }
+.thought-card:nth-child(n + 9) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 160px;
+}
 .thought-card .chip-grid {
   min-width: 0;
 }

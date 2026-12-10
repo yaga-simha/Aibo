@@ -1,0 +1,251 @@
+// Ambient TypeScript declarations for Aibo's zero-build browser & UMD JS modules.
+// Verified with `npx -y typescript@latest --noEmit -p tsconfig.core.json` and `-p jsconfig.json`.
+
+interface AiboIconOptions {
+  size?: number;
+  className?: string;
+  strokeWidth?: number;
+  title?: string;
+}
+
+interface AiboIconsApi {
+  readonly VERSION?: string;
+  svg(name: string, options?: AiboIconOptions): string;
+  brandMark(size?: number, extraClass?: string): string;
+  brandBadge(size?: number, extraClass?: string): string;
+  has(name: string): boolean;
+  names(): string[];
+}
+
+interface CurrencyConfig {
+  code: string;
+  symbol: string;
+  locale: string;
+  atlasUnit?: string;
+  atlasDivisor?: number;
+}
+
+interface SelfGraph {
+  id?: string;
+  capitalCeiling?: number;
+  runwayMonths?: number;
+  weeklyHoursAvailable?: number;
+  paybackHorizonDays?: number;
+  riskTolerance?: "conservative" | "balanced" | "aggressive" | string;
+  antiGoals?: Array<Record<string, any> | string>;
+  verifiableSkills?: Array<Record<string, any> | string>;
+  ownedAssets?: Array<Record<string, any> | string>;
+  socialAgency?: Array<Record<string, any> | string>;
+  interests?: Array<Record<string, any> | string>;
+  groundRealitiesNote?: string;
+  [key: string]: any;
+}
+
+interface EvidenceAtom {
+  id: string;
+  opportunityId?: string;
+  opportunityIds?: string[];
+  claim: string;
+  category?: string;
+  confidence?: "Verified" | "Assumed" | "Contradicted" | "Unknown" | string;
+  riskWeight?: number;
+  evidenceMode?: "desk" | "market" | string;
+  sourceUrl?: string;
+  contradictsId?: string | null;
+  stance?: string;
+  commitmentTier?: string;
+  [key: string]: any;
+}
+
+interface ValidationBet {
+  id: string;
+  opportunityId: string;
+  evidenceId?: string;
+  title?: string;
+  hypothesis: string;
+  successMetric: string;
+  deadline?: string;
+  timeBoxHours?: number;
+  budgetUsd?: number;
+  status?: "planned" | "running" | "passed" | "failed" | string;
+  outcome?: string;
+  [key: string]: any;
+}
+
+interface ThoughtRecord {
+  id: string;
+  title?: string;
+  body?: string;
+  kind?: string;
+  tags?: string[];
+  energyScore?: number;
+  status?: string;
+  linkedIdeaIds?: string[];
+  promotedIdeaId?: string;
+  [key: string]: any;
+}
+
+interface IdeaLink {
+  id: string;
+  sourceType?: string;
+  sourceId: string;
+  targetType?: string;
+  targetId: string;
+  relation: string;
+  note?: string;
+  strength?: number;
+  origin?: string;
+  [key: string]: any;
+}
+
+interface EntityRecord {
+  id: string;
+  name: string;
+  role: string;
+  status?: string;
+  linkedIdeaIds?: string[];
+  momTest?: Record<string, any>;
+  [key: string]: any;
+}
+
+interface ResearchJob {
+  id: string;
+  jobType?: string;
+  status?: string;
+  targetRunner?: string;
+  title?: string;
+  opportunityId?: string;
+  evidenceId?: string;
+  params?: Record<string, any>;
+  alerts?: Array<Record<string, any>>;
+  events?: Array<Record<string, any>>;
+  [key: string]: any;
+}
+
+interface AutopilotConfig {
+  enabled?: boolean;
+  defaultTargetRunner?: string;
+  autoChainRecommendedGaps?: boolean;
+  maxChainDepth?: number;
+  [key: string]: any;
+}
+
+interface UnitEcon {
+  capex?: number;
+  landedBom?: number;
+  outsourcedMfg?: number;
+  pkgShip?: number;
+  sellPrice?: number;
+  targetMonthlyUnits?: number;
+  initialInventory?: number;
+  scrapPct?: number;
+  liquidationPct?: number;
+  [key: string]: any;
+}
+
+interface Candidate {
+  id: string;
+  name: string;
+  track?: string;
+  reviewStatus?: string;
+  oppStatus?: string;
+  buyer?: string;
+  whatItIs?: string;
+  econ?: UnitEcon;
+  knockouts?: Record<string, boolean>;
+  flags?: Record<string, boolean>;
+  scores?: Record<string, number>;
+  dossier?: Record<string, any>;
+  resources?: Record<string, any>;
+  killCriteria?: Array<Record<string, any> | string>;
+  killReason?: string;
+  [key: string]: any;
+}
+
+interface McdaScore {
+  personal_edge: number;
+  market_pull: number;
+  confidence: number;
+  effort: number;
+  interest_fit?: number;
+  composite?: number;
+  quadrant?: string;
+  [key: string]: any;
+}
+
+interface ConstraintEval {
+  passes: boolean;
+  metrics?: Record<string, any>;
+  breaches?: Array<Record<string, any>>;
+  [key: string]: any;
+}
+
+interface MetaBundle {
+  founderConstraints?: Record<string, any>;
+  knockouts?: Record<string, any>;
+  rubric?: Record<string, any>;
+  coherenceRules?: Record<string, any>;
+  ecosystemRules?: Record<string, any>;
+  taxonomy?: Record<string, any>;
+  narrativePolicy?: Record<string, any>;
+  [key: string]: any;
+}
+
+interface AiboState {
+  profile?: Record<string, any>;
+  selfGraph?: SelfGraph;
+  candidates?: Candidate[];
+  entities?: EntityRecord[];
+  evidence?: EvidenceAtom[];
+  validationBets?: ValidationBet[];
+  thoughts?: ThoughtRecord[];
+  ideaLinks?: IdeaLink[];
+  resources?: Array<Record<string, any>>;
+  autopilotConfig?: AutopilotConfig;
+  researchQueueSummary?: Record<string, any>;
+  unreadResearchAlerts?: Array<Record<string, any>>;
+  [key: string]: any;
+}
+
+interface UiContext {
+  state: AiboState;
+  decisionState?: Record<string, any> | null;
+  engine?: Record<string, any>;
+  escapeHtml?: (val: any) => string;
+  fmtMoney?: (val: any) => string;
+  fmtCompact?: (val: any) => string;
+  [key: string]: any;
+}
+
+interface Window {
+  AiboIcons?: AiboIconsApi;
+  VentureEngine?: Record<string, any>;
+  VentureSpline?: Record<string, any>;
+  Spline?: Record<string, any>;
+  VentureCache?: Record<string, any>;
+  VentureAtlas?: Record<string, any>;
+  VentureIdeaDetail?: Record<string, any>;
+  VentureResources?: Record<string, any>;
+  VentureEcosystem?: Record<string, any>;
+  VentureDecisionUI?: Record<string, any>;
+  VentureKnowledgeUI?: Record<string, any>;
+  VentureQueueUI?: Record<string, any>;
+  VentureWikiUI?: Record<string, any>;
+  VentureDemoTour?: Record<string, any>;
+  VentureAppHooks?: Record<string, any>;
+  SEED_DATA?: AiboState;
+  [key: string]: any;
+}
+
+// Minimal UMD / Node interop declarations for browser-first dual-mode modules (no @types/node required).
+declare var module: { exports: any } | undefined;
+declare var require: ((id: string) => any) | undefined;
+declare var __dirname: string;
+declare module "fs" {
+  const fsMod: any;
+  export = fsMod;
+}
+declare module "path" {
+  const pathMod: any;
+  export = pathMod;
+}

@@ -150,31 +150,54 @@ def project_opportunity(
     experiments: list[dict[str, Any]] | None = None,
     meta: dict[str, Any] | None = None,
     anti_goal_verdicts: list[dict[str, Any]] | None = None,
+    *,
+    _linked_atoms: list[dict[str, Any]] | None = None,
+    _linked_bets: list[dict[str, Any]] | None = None,
+    _constraint_eval: dict[str, Any] | None = None,
+    _mcda: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project a candidate row + linked evidence/bets into a full OpportunityNode view."""
     m = meta or meta_loader.load_meta_bundle()
     c = copy.deepcopy(cand)
     oid = str(c.get("id") or "")
     opp_status = _norm_opp_status(c.get("oppStatus") or c.get("status"), str(c.get("reviewStatus") or "inbox"))
-    mcda = meta_loader.compute_opportunity_mcda(
-        c,
-        self_graph=self_graph,
-        evidence_atoms=evidence_atoms,
-        bets=bets,
-        profile=profile,
-        buyers=buyers,
-        experiments=experiments,
-        meta=m,
+    linked_atoms = (
+        _linked_atoms
+        if _linked_atoms is not None
+        else [
+            a for a in evidence_atoms
+            if oid and (str(a.get("opportunityId") or "") == oid or oid in (a.get("opportunityIds") or []))
+        ]
     )
-    constraint_eval = meta_loader.evaluate_self_graph_constraints(c, self_graph=self_graph, profile=profile, meta=m)
-    constraint_eval = _reconcile_anti_goal_advisories(constraint_eval, oid, anti_goal_verdicts)
+    linked_bets = (
+        _linked_bets
+        if _linked_bets is not None
+        else [b for b in bets if str(b.get("opportunityId") or "") == oid]
+    )
+    raw_constraint_eval = (
+        _constraint_eval
+        if _constraint_eval is not None
+        else meta_loader.evaluate_self_graph_constraints(c, self_graph=self_graph, profile=profile, meta=m)
+    )
+    mcda = (
+        _mcda
+        if _mcda is not None
+        else meta_loader.compute_opportunity_mcda(
+            c,
+            self_graph=self_graph,
+            evidence_atoms=evidence_atoms,
+            bets=bets,
+            profile=profile,
+            buyers=buyers,
+            experiments=experiments,
+            meta=m,
+            _linked_atoms=linked_atoms,
+            _linked_bets=linked_bets,
+            _constraint_eval=raw_constraint_eval,
+        )
+    )
+    constraint_eval = _reconcile_anti_goal_advisories(raw_constraint_eval, oid, anti_goal_verdicts)
     econ = c.get("econ") if isinstance(c.get("econ"), dict) else {}
-
-    linked_atoms = [
-        a for a in evidence_atoms
-        if oid and (str(a.get("opportunityId") or "") == oid or oid in (a.get("opportunityIds") or []))
-    ]
-    linked_bets = [b for b in bets if str(b.get("opportunityId") or "") == oid]
 
     return {
         "id": oid,
@@ -187,7 +210,7 @@ def project_opportunity(
         "reviewStatus": str(c.get("reviewStatus") or "inbox"),
         "kill_criteria": list(c.get("killCriteria") or []),
         "kill_reason": str(c.get("killReason") or ""),
-        "required_weekly_hours": float(c.get("requiredWeeklyHours") if c.get("requiredWeeklyHours") is not None else 15.0),
+        "required_weekly_hours": float(req_hrs) if (req_hrs := c.get("requiredWeeklyHours")) is not None else 15.0,
         "capital_required": constraint_eval["metrics"]["capitalRequired"],
         "payback_days": constraint_eval["metrics"]["paybackDays"],
         "econ": econ,
@@ -231,9 +254,17 @@ def get_decision_state(constraint_overrides: dict[str, Any] | None = None) -> di
     profile = state.get("profile")
 
     anti_goal_verdicts = _load_cached_anti_goal_verdicts()
+    ev_by_opp, bets_by_opp = meta_loader._index_by_opportunity(evidence, bets)
 
-    opportunities = [
-        project_opportunity(
+    precomputed_mcda: dict[str, dict[str, Any]] = {}
+    precomputed_constraints: dict[str, dict[str, Any]] = {}
+    opportunities: list[dict[str, Any]] = []
+    for c in candidates:
+        oid = str(c.get("id") or "")
+        linked_atoms = ev_by_opp.get(oid, [])
+        linked_bets = bets_by_opp.get(oid, [])
+        c_eval = meta_loader.evaluate_self_graph_constraints(c, self_graph=effective_sg, profile=profile, meta=meta)
+        mcda = meta_loader.compute_opportunity_mcda(
             c,
             self_graph=effective_sg,
             evidence_atoms=evidence,
@@ -242,10 +273,30 @@ def get_decision_state(constraint_overrides: dict[str, Any] | None = None) -> di
             buyers=buyers,
             experiments=experiments,
             meta=meta,
-            anti_goal_verdicts=anti_goal_verdicts,
+            _linked_atoms=linked_atoms,
+            _linked_bets=linked_bets,
+            _constraint_eval=c_eval,
         )
-        for c in candidates
-    ]
+        if oid:
+            precomputed_mcda[oid] = mcda
+            precomputed_constraints[oid] = c_eval
+        opportunities.append(
+            project_opportunity(
+                c,
+                self_graph=effective_sg,
+                evidence_atoms=evidence,
+                bets=bets,
+                profile=profile,
+                buyers=buyers,
+                experiments=experiments,
+                meta=meta,
+                anti_goal_verdicts=anti_goal_verdicts,
+                _linked_atoms=linked_atoms,
+                _linked_bets=linked_bets,
+                _constraint_eval=c_eval,
+                _mcda=mcda,
+            )
+        )
 
     active_opps = [o for o in opportunities if o["status"] != "killed"]
     graveyard = [o for o in opportunities if o["status"] == "killed"]
@@ -258,6 +309,8 @@ def get_decision_state(constraint_overrides: dict[str, Any] | None = None) -> di
         buyers=buyers,
         experiments=experiments,
         meta=meta,
+        _precomputed_mcda=precomputed_mcda,
+        _precomputed_constraints=precomputed_constraints,
     )
 
     thoughts = state.get("thoughts") or []
@@ -401,7 +454,7 @@ def build_merged_candidate(payload: dict[str, Any], prev: dict[str, Any] | None 
 
     if "title" in payload or "name" in payload:
         merged["name"] = str(payload.get("title") or payload.get("name") or merged.get("name") or "Untitled Opportunity").strip()
-    if "track" in payload and payload["track"]:
+    if payload.get("track"):
         merged["track"] = str(payload["track"]).strip()
     if isinstance(payload.get("flags"), dict):
         merged["flags"] = {**(merged.get("flags") or {}), **payload["flags"]}
@@ -622,7 +675,7 @@ def upsert_validation_bet(payload: dict[str, Any], actor: str = "founder") -> di
         raise ValueError("Validation Bet payload must be a JSON object.")
     act = db.normalize_actor(actor, default="founder")
     if not payload.get("deadline"):
-        default_dl = (dt.date.today() + dt.timedelta(days=5)).isoformat()
+        default_dl = (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=5)).isoformat()
         payload = {**payload, "deadline": default_dl}
     saved = db.upsert_validation_bet(payload)
     db.record_agent_run(
@@ -976,7 +1029,7 @@ def search_workspace(
 ) -> dict[str, Any]:
     """Full-text multi-term ranked search across Thoughts, Ideas, Graveyard, Evidence, Bets, Links, Entities & Resources."""
     q_clean = str(query or "").strip().lower()
-    terms = [t for t in re.findall(r"[a-z0-9_+.-]{2,}", q_clean)]
+    terms = list(re.findall(r"[a-z0-9_+.-]{2,}", q_clean))
     type_filter = {str(t).strip().lower() for t in (types or []) if str(t).strip()}
     tag_filter = {str(t).strip().lower() for t in (tags or []) if str(t).strip()}
 
@@ -1178,7 +1231,6 @@ def _build_pattern_summary(
     state: dict[str, Any],
 ) -> dict[str, Any]:
     opp_title_map = {str(o["id"]): str(o.get("title") or o["id"]) for o in opportunities}
-    th_title_map = {str(t["id"]): str(t.get("title") or t["id"]) for t in thoughts}
 
     # 1. Recurring Themes across Thoughts + Opportunities
     theme_map: dict[str, dict[str, Any]] = {}

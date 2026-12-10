@@ -109,7 +109,7 @@ class ReviewUpgradesTests(unittest.TestCase):
         time.sleep(0.4)
 
         # Simulate external CLI writer updating SQLite directly
-        ext_conn = sqlite3.connect(str(db.DB_PATH), timeout=10.0)
+        ext_conn = sqlite3.connect(str(db.DB_PATH), timeout=10.0, factory=db._AutoCloseConnection)
         try:
             ext_conn.execute("PRAGMA busy_timeout = 10000;")
             ext_conn.execute(

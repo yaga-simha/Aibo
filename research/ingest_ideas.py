@@ -22,7 +22,7 @@ from typing import Any
 
 RESEARCH_DIR = Path(__file__).resolve().parent
 APP_DIR = RESEARCH_DIR.parent
-DATA_DIR = APP_DIR / "data"
+DATA_DIR = Path(os.environ.get("AIBO_DATA_DIR") or (APP_DIR / "data")).resolve()
 BACKUPS_DIR = DATA_DIR / "backups"
 CURSOR_FILE = RESEARCH_DIR / "research_cursor.json"
 MAX_BACKUPS = 30
@@ -33,7 +33,7 @@ import meta_loader  # noqa: E402
 
 
 def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -140,7 +140,7 @@ def _plan_and_validate_bundle(
             elif ent_copy["id"] not in known_entity_ids:
                 eid = ent_copy["id"]
             else:
-                digest = hashlib.sha1(f"{norm_key[0]}|{norm_key[1]}".encode("utf-8")).hexdigest()[:6]
+                digest = hashlib.sha1(f"{norm_key[0]}|{norm_key[1]}".encode()).hexdigest()[:6]
                 eid = f"{ent_copy['id'][:56].rstrip('-')}-{digest}"
             ent_copy["id"] = eid
         else:
@@ -390,7 +390,7 @@ def onboard_payload(
         if archive_file and res["addedCandidates"]:
             batches_dir = RESEARCH_DIR / "batches"
             batches_dir.mkdir(parents=True, exist_ok=True)
-            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%d_%H%M%S")
             archive_path = batches_dir / f"batch_ingested_{stamp}_{uuid.uuid4().hex[:6]}.json"
             archive_doc: dict[str, Any] = {
                 "batchMeta": batch_meta or {"parametricCell": "MANUAL", "generatedAt": utc_now_iso()},

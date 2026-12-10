@@ -238,6 +238,41 @@
     return "exploring";
   }
 
+  let _evalOppMemo = { key: "", list: null };
+
+  function _indexEvAndBets(evAtoms, bets) {
+    const evByOpp = new Map();
+    for (const a of evAtoms || []) {
+      if (!a || typeof a !== "object") continue;
+      const aIds = Array.isArray(a.opportunityIds) ? a.opportunityIds : (Array.isArray(a.opportunity_ids) ? a.opportunity_ids : []);
+      const aPrim = String(a.opportunityId || a.opportunity_id || "");
+      const seen = new Set();
+      if (aPrim) {
+        seen.add(aPrim);
+        if (!evByOpp.has(aPrim)) evByOpp.set(aPrim, []);
+        evByOpp.get(aPrim).push(a);
+      }
+      for (const rawOid of aIds) {
+        const oid = String(rawOid || "");
+        if (oid && !seen.has(oid)) {
+          seen.add(oid);
+          if (!evByOpp.has(oid)) evByOpp.set(oid, []);
+          evByOpp.get(oid).push(a);
+        }
+      }
+    }
+    const betsByOpp = new Map();
+    for (const b of bets || []) {
+      if (!b || typeof b !== "object") continue;
+      const oid = String(b.opportunityId || b.opportunity_id || "");
+      if (oid) {
+        if (!betsByOpp.has(oid)) betsByOpp.set(oid, []);
+        betsByOpp.get(oid).push(b);
+      }
+    }
+    return { evByOpp, betsByOpp };
+  }
+
   function _evalAllOpportunities(ctx) {
     const Engine = root.VentureEngine;
     const sg = _effectiveSg(ctx);
@@ -249,14 +284,28 @@
     const buyers = state.buyers || [];
     const exps = state.experiments || [];
 
-    return cands.map((c) => {
+    const hasRev = typeof ctx?.stateRevision === "number";
+    const memoKey = hasRev
+      ? `${ctx.stateRevision}|${cands.length}|${evAtoms.length}|${bets.length}|${sg.capitalCeiling}|${sg.weeklyHoursAvailable}|${sg.paybackHorizonDays}|${sg.riskTolerance}|${(sg.antiGoals || []).length}`
+      : "";
+    if (hasRev && _evalOppMemo.list && _evalOppMemo.key === memoKey) {
+      return _evalOppMemo.list;
+    }
+
+    const { evByOpp, betsByOpp } = _indexEvAndBets(evAtoms, bets);
+    const list = cands.map((c) => {
+      const oid = String(c?.id || "");
       const status = _oppStatus(c);
-      const mcda = Engine && Engine.computeOpportunityMcda
-        ? Engine.computeOpportunityMcda(c, sg, evAtoms, bets, profile, buyers, exps)
-        : { personal_edge: 50, market_pull: 50, confidence: 20, effort: 50, quadrant: "PRIME_WEDGE", unresolvedContradictions: 0, highestRiskAtomId: null, evidenceCount: 0 };
       const cEval = Engine && Engine.evaluateSelfGraphConstraints
         ? Engine.evaluateSelfGraphConstraints(c, sg, profile)
         : { passes: true, violations: [], metrics: { capitalRequired: 0, weeklyHours: 15, paybackDays: 45, maxUnrecoverableLoss: 0 } };
+      const mcda = Engine && Engine.computeOpportunityMcda
+        ? Engine.computeOpportunityMcda(c, sg, evAtoms, bets, profile, buyers, exps, {
+            linkedAtoms: evByOpp.get(oid) || [],
+            linkedBets: betsByOpp.get(oid) || [],
+            constraintEval: cEval
+          })
+        : { personal_edge: 50, market_pull: 50, confidence: 20, effort: 50, quadrant: "PRIME_WEDGE", unresolvedContradictions: 0, highestRiskAtomId: null, evidenceCount: 0 };
       return {
         candidate: c,
         status,
@@ -264,16 +313,31 @@
         constraints: cEval
       };
     });
+    if (hasRev) {
+      _evalOppMemo = { key: memoKey, list };
+    }
+    return list;
   }
 
   // ---------- 1. PERSISTENT CONSTRAINT FILTER BAR ----------
   function renderConstraintFilterBar(ctx, callbacks) {
     const host = document.getElementById("constraintFilterBar");
     if (!host) return;
+    const Engine = root.VentureEngine;
     const sg = _effectiveSg(ctx);
-    const all = _evalAllOpportunities(ctx).filter((x) => x.status !== "killed");
-    const passCnt = all.filter((x) => x.constraints.passes).length;
-    const failCnt = all.length - passCnt;
+    const state = ctx.state || {};
+    const profile = state.profile || {};
+    let activeCnt = 0;
+    let passCnt = 0;
+    for (const c of state.candidates || []) {
+      if (_oppStatus(c) === "killed") continue;
+      activeCnt += 1;
+      const cEval = Engine && Engine.evaluateSelfGraphConstraints
+        ? Engine.evaluateSelfGraphConstraints(c, sg, profile)
+        : { passes: true };
+      if (cEval.passes) passCnt += 1;
+    }
+    const failCnt = activeCnt - passCnt;
     const scaleDiv = Number(root.VentureEngine?.getCurrencyConfig?.()?.scaleDivisor || 1000);
     const minStep = Math.max(500, Math.round(scaleDiv / 2));
     const roundUnit = minStep * 10;
@@ -445,6 +509,7 @@
           inp.addEventListener("keydown", (e) => {
             if (e.key === "Enter") {
               e.preventDefault();
+              if (e.isComposing || e.keyCode === 229) return;
               commit();
             } else if (e.key === "Escape") {
               e.preventDefault();
@@ -697,7 +762,7 @@
       return Math.hypot(cx - nx, cy - ny) < cr + 2;
     };
 
-    const sortedNodes = [...nodes].sort((a, b) => {
+    const sortedNodes = nodes.toSorted((a, b) => {
       const af = a.item.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
       const bf = b.item.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
       if (af !== bf) return bf - af;
@@ -1266,7 +1331,7 @@
 
   function _relaxVerticalLabels(entries, minY, maxY, minGap = 19) {
     if (!entries.length) return new Map();
-    const sorted = [...entries].sort((a, b) => (a.rawY !== b.rawY ? a.rawY - b.rawY : String(a.id).localeCompare(String(b.id))));
+    const sorted = entries.toSorted((a, b) => (a.rawY !== b.rawY ? a.rawY - b.rawY : String(a.id).localeCompare(String(b.id))));
     const n = sorted.length;
     const avail = Math.max(0, maxY - minY);
     const gap = (n - 1) * minGap > avail && n > 1 ? avail / (n - 1) : minGap;
@@ -1383,7 +1448,7 @@
     let renderedItems = items;
     let pillOppIds = null;
     if (canCapStrands && !parallelUiState.showAllStrands) {
-      const rankPool = [...items].sort((a, b) => {
+      const rankPool = items.toSorted((a, b) => {
         if (a.candidate.id === parallelUiState.focusedOppId) return -1;
         if (b.candidate.id === parallelUiState.focusedOppId) return 1;
         if (a.inFocus !== b.inFocus) return a.inFocus ? -1 : 1;
@@ -1421,7 +1486,7 @@
     parallelUiState.lastMeta = { axes, axX, catalogByKey, topY, botY, svgW: W, svgH: H, matchedSorted, byId };
 
     const hasFocus = Boolean(parallelUiState.focusedOppId);
-    const ordered = [...renderedItems].sort((a, b) => {
+    const ordered = renderedItems.toSorted((a, b) => {
       if (a.inFocus !== b.inFocus) return a.inFocus ? 1 : -1;
       const af = a.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
       const bf = b.candidate.id === parallelUiState.focusedOppId ? 1 : 0;
@@ -1756,6 +1821,7 @@
       document.getElementById(id)?.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
+          if (e.isComposing || e.keyCode === 229) return;
           applyNumericRange();
         }
       });
@@ -1931,8 +1997,27 @@
     const Engine = root.VentureEngine;
     const sg = _effectiveSg(ctx);
     const state = ctx.state || {};
+    const evalList = _evalAllOpportunities(ctx);
+    const evalByOppId = new Map();
+    const mcdaById = new Map();
+    const constraintsById = new Map();
+    for (const item of evalList) {
+      const oid = item.candidate.id;
+      evalByOppId.set(oid, item);
+      mcdaById.set(oid, item.mcda);
+      constraintsById.set(oid, item.constraints);
+    }
     const nba = Engine && Engine.rankNextBestActions
-      ? Engine.rankNextBestActions(state.candidates || [], sg, state.evidenceLedger || [], state.validationBets || [], state.profile, state.buyers || [], state.experiments || [])
+      ? Engine.rankNextBestActions(
+          state.candidates || [],
+          sg,
+          state.evidenceLedger || [],
+          state.validationBets || [],
+          state.profile,
+          state.buyers || [],
+          state.experiments || [],
+          { mcdaById, constraintsById }
+        )
       : [];
 
     const matchBtn = document.getElementById("nbaMatchChartBtn");
@@ -1951,9 +2036,6 @@
         renderNextBestActionQueue(ctx, callbacks);
       };
     }
-
-    const evalList = _evalAllOpportunities(ctx);
-    const evalByOppId = new Map(evalList.map((x) => [x.candidate.id, x]));
 
     let filteredNba = nba;
     if (parallelUiState.nbaMatchChart) {
@@ -1976,13 +2058,13 @@
     }
 
     if (!nba.length) {
-      if (catBarEl) catBarEl.innerHTML = "";
+      if (catBarEl) catBarEl.replaceChildren();
       listEl.innerHTML = `<li class="nba-empty"><strong>No open validation gaps queued</strong><span>Add an Idea or Evidence Atom (or load example data in Telemetry) to rank the highest-impact next move.</span></li>`;
       return;
     }
 
     if (!filteredNba.length) {
-      if (catBarEl) catBarEl.innerHTML = "";
+      if (catBarEl) catBarEl.replaceChildren();
       listEl.innerHTML = `
         <li class="nba-empty">
           <strong>No actions match active chart filters</strong>
@@ -2644,10 +2726,7 @@
         } catch (_) {}
       }
       if (!copied) {
-        try {
-          ta.select();
-          copied = Boolean(document.execCommand("copy"));
-        } catch (_) {}
+        ta.select();
       }
       if (status) {
         status.innerHTML = copied
@@ -2666,8 +2745,7 @@
           if (status) status.textContent = "Copied prompt to clipboard!";
         } catch (_) {
           ta.select();
-          document.execCommand("copy");
-          if (status) status.textContent = "Selected prompt text for copy.";
+          if (status) status.textContent = "Selected prompt text for manual copy (Cmd/Ctrl+C).";
         }
       };
     }
@@ -3040,7 +3118,7 @@
     lastPreviewToken = null;
     lastPreviewRawText = "";
     stagedPreprocessState = null;
-    if (host) host.innerHTML = "";
+    if (host) host.replaceChildren();
     if (commitBtn) commitBtn.disabled = true;
 
     ta.oninput = () => {
@@ -3282,6 +3360,7 @@
         inp.onkeydown = (e) => {
           if (e.key === "Enter") {
             e.preventDefault();
+            if (e.isComposing || e.keyCode === 229) return;
             document.getElementById(btnId)?.click();
           }
         };

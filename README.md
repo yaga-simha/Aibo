@@ -18,26 +18,74 @@
 | **Architecture & Product Spec** | [SPEC.md](SPEC.md) | System vision, 6-entity data model, Pattern Engine, and non-negotiable invariants. |
 | **Companion Gemini Gem Setup** | [GEMINI_GEM_PROMPT.md](GEMINI_GEM_PROMPT.md) | Paste-ready system prompt + strict v1.0/v1.1 JSON Schema for any business domain. |
 | **AI Coding / Research Agents** | [AGENTS.md](AGENTS.md) · [docs/AGENT_AND_API_REFERENCE.md](docs/AGENT_AND_API_REFERENCE.md) | Complete REST API, SQLite schema, 20 MCP tools (stdio + HTTP `/mcp`), Dual-Lane Research Queue, deterministic formulas, and safety checks. |
+| **Live Site Ops & Deployment** | [docs/OPERATIONS_AND_DEPLOYMENT.md](docs/OPERATIONS_AND_DEPLOYMENT.md) | Process supervision (`scripts/aibo_ctl.sh`, systemd/launchd/Caddy), 10-point `doctor` diagnostics, and automated state recovery (`scripts/aibo_ops.py`). |
 | **Batch Research Onboarding** | [docs/AGENT_ONBOARDING.md](docs/AGENT_ONBOARDING.md) | Dry-run batch validation, itemized BoM/CapEx standards, and offline Gemma commands. |
 
 ---
 
 ## Super-Simple Quick Start
 
-1. **Launch Aibo** (100% Python stdlib + zero external runtime dependencies):
-   ```bash
-   ./start.sh
-   # or: python3 server.py --port 8790 (or double-click start_aibo.command)
-   ```
-   Open **`http://127.0.0.1:8790/`** in your browser.
-2. **Explore in 1 Click (`? Help & Learn`, `⋯ Workspace Menu`, or `⌘K Search`):**
+### Option A: Run Locally / Natively (Python 3.12+, Zero Dependencies)
+```bash
+./start.sh
+# or: python3 server.py --port 8790 (or double-click start_aibo.command on macOS)
+```
+Open **`http://127.0.0.1:8790/`** in your browser.
+
+For background daemon supervision and automated state recovery on your host machine:
+```bash
+./scripts/aibo_ctl.sh start --daemon        # Start in background & wait for /api/ready
+./scripts/aibo_ctl.sh status                # Check PID and /api/ready
+./scripts/aibo_ctl.sh health                # Run 10-point Live-Site Ops doctor
+./scripts/aibo_ctl.sh stop                  # Graceful SIGTERM stop + WAL checkpoint
+./scripts/aibo_ctl.sh recover-and-restart   # Auto-recover invalid state & restart
+```
+
+### Option B: Run in a Container (Docker or Podman)
+Aibo ships with an ultra-compact `python:3.13-alpine` OCI image (zero pip dependencies, 2.82 MB / 84-file build context via allowlist `.dockerignore`, persistent SQLite WAL state mounted on `/data`).
+
+**Docker (Compose or CLI):**
+```bash
+# Recommended — persists SQLite DB & research bridge in named volume `aibo_data`
+docker compose up -d --build
+
+# Or build & run directly
+docker build -t aibo:1.1.0 .
+docker run -d --name aibo -p 127.0.0.1:8790:8790 -v aibo_data:/data aibo:1.1.0
+```
+
+**Podman (macOS & rootless Linux):**
+```bash
+# macOS one-time VM setup
+podman machine init --cpus 2 --memory 2048 --disk-size 20
+podman machine start
+
+# Build (--format docker preserves the HEALTHCHECK instruction)
+podman build --format docker -t aibo:1.1.0 .
+
+# Run with a named volume (recommended — /data 10001:10001 ownership works automatically)
+podman run -d --name aibo -p 127.0.0.1:8790:8790 -v aibo_data:/data aibo:1.1.0
+
+# Or run with a host bind mount in rootless Podman (maps host UID to 10001; :Z for SELinux)
+podman run -d --name aibo -p 127.0.0.1:8790:8790 \
+  --userns=keep-id:uid=10001,gid=10001 \
+  -v ./aibo_data:/data:Z aibo:1.1.0
+```
+
+- **Open in browser:** **`http://127.0.0.1:8790/`**
+- **End-to-end container smoke test (auto-detects `podman` or `docker`):** `./scripts/container_smoke_test.sh`
+- **In-container Live-Site Ops:** `docker exec aibo python3 scripts/aibo_ops.py doctor` (or `podman exec ...` / `podman healthcheck run aibo`)
+- **Linux rootless auto-start:** Install the Podman Quadlet unit [deploy/aibo.container](deploy/aibo.container) into `~/.config/containers/systemd/` (see [docs/OPERATIONS_AND_DEPLOYMENT.md](docs/OPERATIONS_AND_DEPLOYMENT.md)).
+
+### First-Run Tour & Sample Data
+1. **Explore in 1 Click (`? Help & Learn`, `⋯ Workspace Menu`, or `⌘K Search`):**
    - Click **`? Help & Learn`** for the **4-tab Help Center** (*Start Here*, *Use Cases*, *AI, Gemma & API*, *Glossary & Formulas*) plus 1-click launch buttons (`Full 9-Step Demo`, `Brain Dump Demo (4)`, `Load Example Project`, `Clear to Blank Slate`, `Browse All 8 Use Cases →`, and `Full Wiki →` for `#/wiki`).
    - Guided Demo Tour & Docs & Reference Wiki are also directly accessible from **`⋯ Workspace Menu → Learn & Docs`** and **`⌘K Search`**.
-3. **Top-Bar Workspace Map:**
+2. **Top-Bar Workspace Map:**
    - **6 Primary Views:** `Overview` (Executive Cockpit: 6D Parallel Axes with `Axes (6/10)` & `Range` toggle + 2D Cluster `X/Y/Color` switcher + persistent `Match Chart` + KPI strip + top-3 above-the-fold Next-Best Action) · `Thoughts` (1-line spark capture + collapsible `+ Add Details, Tags & Link` + single `Promoted → Idea` pill) · `Ideas` (2-row Studio bar + `Filters & Tags` track filters + clickable card titles + track-aware progressive Idea Detail drawers) · `Patterns` (non-overlapping `.kg-bar-top`, `Graph Options` popover, collapsible `Legend`, Constellation Graph with deferred `#theme` labels & frosted pills) · `Tasks` (segmented `Type` & `State` filters + unified Mom-Test verification) · `Graveyard` (collapsible `View Original Thesis & Evidence`).
    - **6 Global Top-Bar Controls:** `⌘K Search` · `Queue` (`#/queue`) · `+ Ingest` (violet `.btn-ai`) · **1-Click Theme Toggle** (Sun/Moon) · `? Help & Learn` · `⋯ Workspace Menu` (`Learn & Docs` Tour & Wiki, `Resources Repository`, `Buyers & Ecosystem`, `Runway & Telemetry`, `Local Gemma (Ollama)`, `Log Focus Time`, `Sync from SQLite`, `Backup Snapshot`).
    - **Contextual Constraint Ribbon:** Auto-shows on decision views (`Overview`, `Ideas`, `Patterns`, `Tasks`, `Telemetry`) and hides on reading/capture views (`Thoughts`, `Graveyard`, `Queue`, `Wiki`, `Resources`, `Ecosystem`).
-4. **Reset or Reload the Example Anytime:**
+3. **Reset or Reload the Example Anytime:**
    ```bash
    python3 scripts/seed_sample_data.py --reset   # Clean 0-record blank slate
    python3 scripts/seed_sample_data.py --apply   # Load the 5-thought / 4-idea Example Project
@@ -96,7 +144,7 @@ ollama pull gemma4:e4b                      # ~5.5 GB Edge 4B (or gemma3:4b-it-q
 ```
 
 - **RAM Profiles:** `compact_16gb` (sequential model unload, 4K context), `balanced_24gb`, `full_32gb_plus`, or `auto` detection.
-- **Supported Gemma Variants:** `gemma4`, `gemma4:e4b`, `gemma4:e2b`, `gemma3:4b-it-qat`, `gemma3:4b-it-q4_K_M`, `gemma3:12b-it-qat`, `gemma3n:e4b`, `gemma2:2b-instruct-q4_K_M`, plus `embeddinggemma:300m-qat-q8_0` / `embeddinggemma:300m-qat-q4_0`.
+- **Supported Gemma Variants:** `gemma4:e2b`, `gemma4:e4b`, `gemma4:12b`, `gemma4:26b`, `gemma4:31b`, `gemma3:4b-it-qat`, `gemma3:12b-it-qat`, `gemma3n:e4b`, plus `embeddinggemma-2` / `embeddinggemma:300m-qat-q8_0` / `embeddinggemma:300m-qat-q4_0`.
 - Trigger via **`⋯ → Local Gemma (Ollama)`** in the UI, or CLI:
   ```bash
   python3 scripts/gemma_correlate.py --profile compact_16gb --dry-run
@@ -117,6 +165,9 @@ ollama pull gemma4:e4b                      # ~5.5 GB Edge 4B (or gemma3:4b-it-q
 | `scripts/aibo_mcp.py` | 20-tool dual-transport MCP server (stdio JSON-RPC 2.0 + Streamable HTTP `POST /mcp`) for queue orchestration, mid-research consultation (`aibo_*`), and legacy `vos_*` tools. |
 | `scripts/research_worker.py`, `scripts/setup_automation.py` | Headless `agy -p` / `gemini` / `mock` worker with zero-token idle exit & lease heartbeats; idempotent local MCP + Antigravity Automation sidecar installer. |
 | `research/ingest_ideas.py`, `research/gap_planner.py` | Strict schema batch ingestor & 6D coverage gap prompt planner. |
+| `scripts/aibo_ops.py`, `scripts/aibo_ctl.sh` | Live-Site Operations (`doctor`, quarantine-first `recover`, point-in-time `restore`, `queue-repair`, `db-maintain`, `bundle`) & daemon process controller. |
+| `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `deploy/aibo.container`, `scripts/container_smoke_test.sh` | Ultra-compact `python:3.13-alpine` Docker/Podman packaging, rootless Linux Quadlet unit, and end-to-end container smoke test. |
+| `pyproject.toml`, `jsconfig.json`, `tsconfig.core.json`, `types/aibo.d.ts` | Zero-runtime-dependency Ruff, Pyright, and TypeScript 7 (`checkJs`) static analysis & type declarations. |
 | `index.html`, `style.css`, `styles/*.css`, `icons.js` | Modern-only zero-build UI shell, 12 modular `@layer` CSS stylesheets (`tokens`, `base`, `shell`, `components`, `charts`, `view-*`, `overlays-motion`, `responsive`), and 50-icon Lucide-style SVG UMD kit (`window.AiboIcons`, zero raw OS emojis). |
 | `app.js`, `decision_ui.js`, `knowledge_ui.js`, `queue_ui.js`, `wiki_ui.js`, `demo_tour.js`, `atlas.js`, `idea_detail.js`, `resources.js`, `ecosystem.js`, `spline.js` | Browser workbench (6 primary tabs + Research Queue Launchpad + live `#/wiki` Markdown viewer, 1-click enqueue, 4-tab Help Center, Multi-Track Demo Tour, `⌘K` Command Palette, Non-Overlapping Constellation Graph, 6D Parallel Axes with `Axes (6/10)` switcher, 2-row Ideas Studio & clickable cards, 3-Tier Kill-Sheet). |
 
@@ -141,9 +192,15 @@ Aibo supports two complementary autonomous research lanes backed by one atomic S
 python3 db.py --verify
 python3 scripts/check_meta_coherence.py
 node tests/test_engine_parity.mjs
-python3 -W default -m unittest discover -s tests -v
+python3 -W error -m unittest discover -s tests -v
 node tests/test_ui_contracts.mjs
+node tests/test_js_modules.mjs
+uvx ruff check .
+uvx pyright
+npx -y typescript@latest --noEmit -p tsconfig.core.json
+npx -y typescript@latest --noEmit -p jsconfig.json
 python3 scripts/aibo_mcp.py --self-test
 python3 scripts/research_worker.py --self-test
 ./scripts/verify_and_backup.sh
+./scripts/container_smoke_test.sh   # when Docker or Podman is running
 ```

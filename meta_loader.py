@@ -13,9 +13,18 @@ import hashlib
 import json
 import math
 import re
+import threading
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> list[Any]:
+    return val if isinstance(val, list) else []
 
 APP_DIR = Path(__file__).resolve().parent
 META_DIR = APP_DIR / "meta"
@@ -30,26 +39,72 @@ META_FILES = {
     "narrativePolicy": "narrative_policy.json",
 }
 
+_META_CACHE_LOCK = threading.RLock()
+_META_BUNDLE_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], dict[str, Any]]] = {}
+_CAPABILITIES_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+
+
+def clear_meta_cache() -> None:
+    """Clear in-memory mtime-keyed caches for meta/*.json and capabilities.json."""
+    with _META_CACHE_LOCK:
+        _META_BUNDLE_CACHE.clear()
+        _CAPABILITIES_CACHE.clear()
+
+
+def get_meta_signature(meta_dir: Path | None = None) -> tuple[tuple[str, int, int], ...]:
+    """Return a lightweight (filename, mtime_ns, size) signature for all canonical meta/*.json files."""
+    base = (meta_dir or META_DIR).resolve()
+    sig: list[tuple[str, int, int]] = []
+    for filename in META_FILES.values():
+        p = base / filename
+        try:
+            st = p.stat()
+            sig.append((filename, int(st.st_mtime_ns), int(st.st_size)))
+        except OSError:
+            sig.append((filename, 0, 0))
+    return tuple(sig)
+
 
 def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
 def load_meta_bundle(meta_dir: Path | None = None) -> dict[str, Any]:
-    """Read all canonical meta/*.json files and return the unified camelCase bundle."""
-    base = meta_dir or META_DIR
+    """Read all canonical meta/*.json files with mtime-keyed in-memory caching."""
+    base = (meta_dir or META_DIR).resolve()
+    dir_key = str(base)
+    sig = get_meta_signature(base)
+    with _META_CACHE_LOCK:
+        cached = _META_BUNDLE_CACHE.get(dir_key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
     bundle: dict[str, Any] = {}
     for key, filename in META_FILES.items():
         path = base / filename
         bundle[key] = json.loads(path.read_text(encoding="utf-8"))
+    with _META_CACHE_LOCK:
+        _META_BUNDLE_CACHE[dir_key] = (sig, bundle)
     return bundle
 
 
 def load_capabilities(meta_dir: Path | None = None) -> dict[str, Any]:
-    """Read machine-readable meta/capabilities.json manifest."""
-    base = meta_dir or META_DIR
+    """Read machine-readable meta/capabilities.json manifest with mtime-keyed caching."""
+    base = (meta_dir or META_DIR).resolve()
     path = base / "capabilities.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    dir_key = str(base)
+    try:
+        st = path.stat()
+        sig = (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        sig = (0, 0)
+    with _META_CACHE_LOCK:
+        cached = _CAPABILITIES_CACHE.get(dir_key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    with _META_CACHE_LOCK:
+        _CAPABILITIES_CACHE[dir_key] = (sig, data)
+    return data
 
 
 def get_currency_config(meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -94,7 +149,7 @@ def sanitize_candidate_defaults(meta: dict[str, Any] | None = None) -> dict[str,
     rubric_items = rubric_cfg.get("rubric", [])
     rubric_caps = {item["key"]: int(item["max"]) for item in rubric_items}
     default_scores = {
-        item["key"]: int(round(float(item["max"]) * float(item.get("defaultRatio", 0.65))))
+        item["key"]: round(float(item["max"]) * float(item.get("defaultRatio", 0.65)))
         for item in rubric_items
     }
     default_flags = {
@@ -161,7 +216,7 @@ def detect_profile_mismatches(
 ) -> list[dict[str, str]]:
     m = meta or load_meta_bundle()
     active_profile = merge_profile(profile, m)
-    flags = candidate.get("flags") if isinstance(candidate.get("flags"), dict) else {}
+    flags = _as_dict(candidate.get("flags"))
     rules = m.get("founderConstraints", {}).get("profileMismatchRules", [])
     mismatches: list[dict[str, str]] = []
     for rule in rules:
@@ -190,7 +245,7 @@ def classify_limit_status(
 
     reasons: list[str] = []
 
-    ko = candidate.get("knockouts") if isinstance(candidate.get("knockouts"), dict) else {}
+    ko = _as_dict(candidate.get("knockouts"))
     ko_ids = [item["id"] for item in ko_cfg.get("knockouts", [])] or ["k1", "k2", "k3", "k4", "k5"]
     if limit_policy.get("requireAllKnockoutsPass", True):
         if any(not bool(ko.get(k, True)) for k in ko_ids):
@@ -200,7 +255,7 @@ def classify_limit_status(
         if detect_profile_mismatches(candidate, active_profile, m):
             reasons.append("PROFILE_MISMATCH")
 
-    econ = candidate.get("econ") if isinstance(candidate.get("econ"), dict) else {}
+    econ = _as_dict(candidate.get("econ"))
     try:
         capex = float(econ.get("capex") or 0)
     except (TypeError, ValueError):
@@ -218,7 +273,7 @@ def classify_limit_status(
     if (capex + initial_inv) > max_car:
         reasons.append("CAPITAL_AT_RISK_ABOVE_CAP")
 
-    raw_reasons = candidate.get("limitReasons") if isinstance(candidate.get("limitReasons"), list) else []
+    raw_reasons = _as_list(candidate.get("limitReasons"))
     if candidate.get("outOfLimits") is True or "EXPLICIT_OUT_OF_LIMITS" in raw_reasons:
         reasons.append("EXPLICIT_OUT_OF_LIMITS")
 
@@ -244,7 +299,7 @@ def infer_links_and_sequence(
         str((cand.get("dossier") or {}).get("physicalForm") or ""),
     ]).lower()
 
-    dossier = cand.get("dossier") if isinstance(cand.get("dossier"), dict) else {}
+    dossier = _as_dict(cand.get("dossier"))
     seq_templates = eco_rules.get("integrationSequenceTemplates", {})
     if not isinstance(dossier.get("integrationSequence"), list) or not dossier.get("integrationSequence"):
         mech_kws = seq_templates.get("mechanicalKeywords", [])
@@ -310,7 +365,7 @@ def slugify_idea_id(name: str, idea_kind: str = "product") -> str:
     prefix = "meta-" if idea_kind == "meta" else "cand-"
     slug = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
     if not slug:
-        slug = f"idea-{int(dt.datetime.now().timestamp())}"
+        slug = f"idea-{int(dt.datetime.now(dt.UTC).timestamp())}"
     if not re.match(r"^(cand|meta|ref)-", slug):
         slug = f"{prefix}{slug}"
     return slug[:64].rstrip("-")
@@ -319,7 +374,7 @@ def slugify_idea_id(name: str, idea_kind: str = "product") -> str:
 def slugify_entity_id(name: str, role: str | None = None) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
     if not slug:
-        slug = f"entity-{int(dt.datetime.now().timestamp())}"
+        slug = f"entity-{int(dt.datetime.now(dt.UTC).timestamp())}"
     if not slug.startswith(("ent-", "b-")):
         slug = f"ent-{slug}"
     return slug[:64].rstrip("-")
@@ -534,7 +589,7 @@ def _normalize_resource_item(item: Any, default_category: str) -> dict[str, Any]
         if k in item:
             raw_total = item.get(k)
             break
-    line_total = int(round(float(raw_total))) if (_is_finite_number(raw_total) and float(raw_total) >= 0) else int(round(qty * unit_cost))
+    line_total = round(float(raw_total)) if (_is_finite_number(raw_total) and float(raw_total) >= 0) else round(qty * unit_cost)
 
     raw_ots = item.get("isOts") if "isOts" in item else item.get("is_ots")
     is_ots = True if raw_ots is None else bool(raw_ots)
@@ -604,7 +659,7 @@ def compute_expense_breakdown(
     default_liq = float(ue_def.get("liquidationPct", 50))
 
     c = cand if isinstance(cand, dict) else {}
-    econ = c.get("econ") if isinstance(c.get("econ"), dict) else {}
+    econ = _as_dict(c.get("econ"))
     resources = normalize_idea_resources(c, meta=m)
     ue = compute_unit_economics(econ, profile=profile, meta=m)
 
@@ -849,7 +904,7 @@ def build_resource_repository(
     return out
 
 
-def _is_finite_number(val: Any) -> bool:
+def _is_finite_number(val: Any) -> TypeGuard[int | float | str]:
     if isinstance(val, bool) or val is None:
         return False
     try:
@@ -993,7 +1048,7 @@ def sanitize_candidate(
             val = raw_scores[key]
             if not _is_finite_number(val) or float(val) < 0 or float(val) > max_v:
                 return None, f"Candidate '{name}' score '{key}'={val!r} out of range [0, {max_v}]."
-            scores[key] = int(round(float(val)))
+            scores[key] = round(float(val))
         else:
             scores[key] = defaults["scores"][key]
 
@@ -1024,10 +1079,10 @@ def sanitize_candidate(
         else:
             econ[key] = defaults["econ"][key]
 
-    raw_dossier = raw.get("dossier") if isinstance(raw.get("dossier"), dict) else {}
-    raw_bp = raw_dossier.get("ballpark") if isinstance(raw_dossier.get("ballpark"), dict) else {}
-    raw_swot = raw_dossier.get("swot") if isinstance(raw_dossier.get("swot"), dict) else {}
-    raw_risks = raw_dossier.get("fourRisks") if isinstance(raw_dossier.get("fourRisks"), dict) else {}
+    raw_dossier = _as_dict(raw.get("dossier"))
+    raw_bp = _as_dict(raw_dossier.get("ballpark"))
+    raw_swot = _as_dict(raw_dossier.get("swot"))
+    raw_risks = _as_dict(raw_dossier.get("fourRisks"))
 
     def _str_list(v: Any, fallback: list[str]) -> list[str]:
         if isinstance(v, list):
@@ -1245,7 +1300,7 @@ def sanitize_entity(
             v = raw_scores[k]
             if not _is_finite_number(v) or float(v) < lo or float(v) > hi:
                 return None, f"Entity '{name}' scores.{k}={v!r} out of range [{lo}, {hi}]."
-            scores[k] = int(round(float(v)))
+            scores[k] = round(float(v))
         else:
             scores[k] = default_v
 
@@ -1333,14 +1388,14 @@ def sanitize_link(
         return None, f"Link ({idea_id} -> {entity_id}) has invalid relation '{rel}' (expected one of {sorted(valid_relations)})."
 
     step_raw = raw.get("sequenceStep", 1)
-    if not _is_finite_number(step_raw) or int(round(float(step_raw))) < 1 or int(round(float(step_raw))) > 20:
+    if not _is_finite_number(step_raw) or round(float(step_raw)) < 1 or round(float(step_raw)) > 20:
         return None, f"Link ({idea_id} -> {entity_id}) sequenceStep={step_raw!r} must be in [1, 20]."
 
     return {
         "ideaId": idea_id,
         "entityId": entity_id,
         "relation": rel,
-        "sequenceStep": int(round(float(step_raw))),
+        "sequenceStep": round(float(step_raw)),
         "roleNote": str(raw.get("roleNote") or "").strip(),
     }, None
 
@@ -1481,7 +1536,7 @@ def _validate_candidate_resources(
     bom_ok, bom_sum = _check_items(bom_list, "bomItems", "component")
     _check_items(wc_list or [], "workingCapitalItems", "working_capital")
 
-    econ = cand.get("econ") if isinstance(cand.get("econ"), dict) else {}
+    econ = _as_dict(cand.get("econ"))
     econ_capex = max(0.0, float(econ.get("capex") or 0))
     econ_bom = max(0.0, float(econ.get("landedBom") or 0))
 
@@ -1531,7 +1586,7 @@ def validate_idea_payload(
         raw_entities: Any = []
         raw_links: Any = []
     elif isinstance(payload, dict):
-        batch_meta = payload.get("batchMeta") if isinstance(payload.get("batchMeta"), dict) else {}
+        batch_meta = _as_dict(payload.get("batchMeta"))
         raw_candidates = payload.get("candidates")
         raw_entities = payload.get("entities")
         raw_links = payload.get("links")
@@ -1656,7 +1711,7 @@ _SEMANTIC_STOP_WORDS = frozenset({
 
 
 def _semantic_tokens(cand: dict[str, Any]) -> list[str]:
-    dos = cand.get("dossier") if isinstance(cand.get("dossier"), dict) else {}
+    dos = _as_dict(cand.get("dossier"))
     raw = " ".join([
         str(cand.get("name") or ""),
         str(cand.get("whatItIs") or ""),
@@ -2029,7 +2084,7 @@ def is_mom_test_verified(buyer: dict[str, Any] | None, meta: dict[str, Any] | No
         return True
     proof_keys = gate.get("proofKeys", ["pastBehavior", "spendConfirmed", "concreteCommitment"])
     req = int(gate.get("requiredProofs", 2))
-    mt = buyer.get("momTest") if isinstance(buyer.get("momTest"), dict) else {}
+    mt = _as_dict(buyer.get("momTest"))
     return sum(1 for k in proof_keys if bool(mt.get(k))) >= req
 
 
@@ -2110,11 +2165,11 @@ def get_capital_step_size(
     div = float(scale_divisor if scale_divisor is not None else cur.get("scaleDivisor", 1000))
     cfg_min = int(cur.get("minCapitalStep") or 0)
     if scale_divisor is not None:
-        min_step = max(500, int(round(div / 2.0)))
+        min_step = max(500, round(div / 2.0))
     else:
-        min_step = cfg_min if cfg_min > 0 else max(500, int(round(div / 2.0)))
+        min_step = cfg_min if cfg_min > 0 else max(500, round(div / 2.0))
     cap = max(0.0, float(total_cap or 0))
-    prop_step = int(math.floor((cap / 50.0) / min_step + 0.5)) * min_step
+    prop_step = math.floor((cap / 50.0) / min_step + 0.5) * min_step
     return max(min_step, prop_step)
 
 
@@ -2137,10 +2192,10 @@ def scale_budget_tranches(
     out: list[dict[str, Any]] = []
     for idx, tr in enumerate(defs):
         if idx == len(defs) - 1:
-            out.append({**tr, "cap": max(0, int(round(remaining)))})
+            out.append({**tr, "cap": max(0, round(remaining))})
         else:
             raw = cap * (max(0.0, float(tr.get("cap") or 0)) / base_sum)
-            scaled = int(math.floor(raw / step + 0.5)) * step
+            scaled = math.floor(raw / step + 0.5) * step
             if raw > 0 and scaled < step and cap >= step * len(defs):
                 scaled = step
             scaled = int(min(remaining, max(0, scaled)))
@@ -2181,15 +2236,15 @@ def compute_heuristic_details(
     rules = heur.get("rules", {})
 
     c = candidate or {}
-    ko = c.get("knockouts") if isinstance(c.get("knockouts"), dict) else {}
-    fl = c.get("flags") if isinstance(c.get("flags"), dict) else {}
-    econ = c.get("econ") if isinstance(c.get("econ"), dict) else {}
-    dos = c.get("dossier") if isinstance(c.get("dossier"), dict) else {}
-    fr = dos.get("fourRisks") if isinstance(dos.get("fourRisks"), dict) else {}
-    bp = dos.get("ballpark") if isinstance(dos.get("ballpark"), dict) else {}
+    ko = _as_dict(c.get("knockouts"))
+    fl = _as_dict(c.get("flags"))
+    econ = _as_dict(c.get("econ"))
+    dos = _as_dict(c.get("dossier"))
+    fr = _as_dict(dos.get("fourRisks"))
+    bp = _as_dict(dos.get("ballpark"))
     sources = [s for s in (c.get("sources") or []) if str(s).strip()]
     dpv = bool(c.get("deskPriceVerified"))
-    links = c.get("linkedEntities") if isinstance(c.get("linkedEntities"), list) else []
+    links = _as_list(c.get("linkedEntities"))
     idea_kind = str(c.get("ideaKind") or "product").strip().lower()
 
     ttc_days = parse_time_to_cash_days(c.get("timeToCash"), int(parsing_cfg.get("defaultTimeToCashDays", 90)))
@@ -2512,12 +2567,11 @@ def audit_score_coherence(
     m = meta or load_meta_bundle()
     sym = get_currency_symbol(m)
     c = candidate or {}
-    ko = c.get("knockouts") if isinstance(c.get("knockouts"), dict) else {}
-    fl = c.get("flags") if isinstance(c.get("flags"), dict) else {}
-    sc = c.get("scores") if isinstance(c.get("scores"), dict) else {}
-    econ = c.get("econ") if isinstance(c.get("econ"), dict) else {}
-    dos = c.get("dossier") if isinstance(c.get("dossier"), dict) else {}
-    bp = dos.get("ballpark") if isinstance(dos.get("ballpark"), dict) else {}
+    ko = _as_dict(c.get("knockouts"))
+    sc = _as_dict(c.get("scores"))
+    econ = _as_dict(c.get("econ"))
+    dos = _as_dict(c.get("dossier"))
+    bp = _as_dict(dos.get("ballpark"))
     sources = [s for s in (c.get("sources") or []) if str(s).strip()]
     dpv = bool(c.get("deskPriceVerified"))
 
@@ -2652,7 +2706,7 @@ def _resolve_effective_scores(
     """Resolve effective 9-key rubric scores, falling back to heuristic scores when empty or all-zero."""
     m = meta or load_meta_bundle()
     rubric_items = m.get("rubric", {}).get("rubric", [])
-    stored = candidate.get("scores") if isinstance(candidate.get("scores"), dict) else {}
+    stored = _as_dict(candidate.get("scores"))
     all_zero_or_missing = not stored or all(float(stored.get(item["key"]) or 0) <= 0 for item in rubric_items)
     if all_zero_or_missing:
         heur = compute_heuristic_details(candidate, profile=profile, meta=m, buyers=buyers)
@@ -2682,7 +2736,7 @@ def evaluate_candidate(
     m = meta or load_meta_bundle()
     active_profile = merge_profile(profile, m)
     ko_list = m.get("knockouts", {}).get("knockouts", [])
-    ko = candidate.get("knockouts") if isinstance(candidate.get("knockouts"), dict) else {}
+    ko = _as_dict(candidate.get("knockouts"))
     failed_ko = [k["id"] for k in ko_list if ko.get(k["id"]) is False]
     all_ko_pass = len(failed_ko) == 0
 
@@ -2697,7 +2751,7 @@ def evaluate_candidate(
         for item in rubric_items
     )
     effective_readiness = min(raw_score, int(evidence.get("cap", 25))) if all_ko_pass else 0
-    econ = candidate.get("econ") if isinstance(candidate.get("econ"), dict) else {}
+    econ = _as_dict(candidate.get("econ"))
     ue = compute_unit_economics(econ, profile=active_profile, meta=m)
     cons = compute_conservative_alive(econ, profile=active_profile, meta=m)
     ttc_days = parse_time_to_cash_days(candidate.get("timeToCash"))
@@ -2840,10 +2894,10 @@ def derive_tags_and_cluster(
     idea_kind = str(c.get("ideaKind") or ("meta" if cid.startswith("meta-") else "product")).strip().lower()
     track = str(c.get("track") or "")
     lens, _, geo = parse_cell_parts(c.get("parametricCell"))
-    ko = c.get("knockouts") if isinstance(c.get("knockouts"), dict) else {}
-    fl = c.get("flags") if isinstance(c.get("flags"), dict) else {}
-    econ = c.get("econ") if isinstance(c.get("econ"), dict) else {}
-    dos = c.get("dossier") if isinstance(c.get("dossier"), dict) else {}
+    ko = _as_dict(c.get("knockouts"))
+    fl = _as_dict(c.get("flags"))
+    econ = _as_dict(c.get("econ"))
+    dos = _as_dict(c.get("dossier"))
     sources = [s for s in (c.get("sources") or []) if str(s).strip()]
 
     ev = eval_info or {}
@@ -2966,19 +3020,19 @@ def evaluate_self_graph_constraints(
 ) -> dict[str, Any]:
     m = meta or load_meta_bundle()
     sg = self_graph if isinstance(self_graph, dict) else get_default_self_graph(m)
-    econ = opp.get("econ") if isinstance(opp.get("econ"), dict) else {}
+    econ = _as_dict(opp.get("econ"))
     ue = compute_unit_economics(econ, profile=profile, meta=m)
 
     cap_req = round(max(0.0, float(econ.get("capex") or 0)) + max(0.0, float(econ.get("initialInventory") or 0)))
     raw_hrs = opp.get("requiredWeeklyHours") if opp.get("requiredWeeklyHours") is not None else opp.get("required_weekly_hours", 15)
     try:
-        weekly_hrs = max(0.0, float(raw_hrs))
+        weekly_hrs = max(0.0, float(raw_hrs) if raw_hrs is not None else 15.0)
     except (TypeError, ValueError):
         weekly_hrs = 15.0
     raw_pb = opp.get("paybackDays") if opp.get("paybackDays") is not None else opp.get("payback_days")
     if raw_pb is not None:
         try:
-            payback_days = max(1, int(round(float(raw_pb))))
+            payback_days = max(1, round(float(raw_pb)))
         except (TypeError, ValueError):
             payback_days = parse_time_to_cash_days(opp.get("timeToCash"))
     else:
@@ -2986,9 +3040,9 @@ def evaluate_self_graph_constraints(
 
     cap_limit = max(0.0, float(sg.get("capitalCeiling", sg.get("capital_ceiling", 25000))))
     hrs_limit = max(1.0, float(sg.get("weeklyHoursAvailable", sg.get("weekly_hours_available", 20))))
-    pb_limit = max(1, int(round(float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", 60))))))
+    pb_limit = max(1, round(float(sg.get("paybackHorizonDays", sg.get("payback_horizon_days", 60)))))
     runway_months = max(0.5, float(sg.get("runwayMonths", sg.get("runway_months", 12))))
-    runway_days = max(15, int(round(runway_months * 30.0)))
+    runway_days = max(15, round(runway_months * 30.0))
     risk_tol = str(sg.get("riskTolerance") or sg.get("risk_tolerance") or "balanced").strip().lower()
 
     violations: list[dict[str, Any]] = []
@@ -3028,8 +3082,8 @@ def evaluate_self_graph_constraints(
             "limit": round(cap_limit * 0.25),
         })
 
-    lev_raw = opp.get("leverageTags") if isinstance(opp.get("leverageTags"), list) else (opp.get("leverage_tags") if isinstance(opp.get("leverage_tags"), list) else [])
-    dossier = opp.get("dossier") if isinstance(opp.get("dossier"), dict) else {}
+    lev_raw = _as_list(opp.get("leverageTags")) or _as_list(opp.get("leverage_tags"))
+    dossier = _as_dict(opp.get("dossier"))
     raw_what = str(opp.get("whatItIs") or opp.get("problem_statement") or "")
     stripped_what = _strip_customer_pain_clauses(raw_what)
     opp_hay = " ".join([
@@ -3149,10 +3203,42 @@ def _extract_leverage_tokens(item: Any) -> list[str]:
             str(item.get(k) or "")
             for k in ("name", "domain", "category", "network", "distribution_reach", "distributionReach", "notes")
         )
-        kws = item.get("keywords") if isinstance(item.get("keywords"), list) else []
+        kws = _as_list(item.get("keywords"))
         raw = f"{raw} {' '.join(str(x) for x in kws)}"
         return _tokenize_with_singulars(raw, filter_stop=True)
     return []
+
+
+def _index_by_opportunity(
+    evidence_atoms: list[dict[str, Any]] | None,
+    bets: list[dict[str, Any]] | None,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """Pre-index evidence atoms and validation bets by opportunity ID in O(M + B)."""
+    ev_by_opp: dict[str, list[dict[str, Any]]] = {}
+    for a in evidence_atoms or []:
+        if not isinstance(a, dict):
+            continue
+        a_ids = _as_list(a.get("opportunityIds")) or _as_list(a.get("opportunity_ids"))
+        a_prim = str(a.get("opportunityId") or a.get("opportunity_id") or "")
+        seen: set[str] = set()
+        if a_prim:
+            seen.add(a_prim)
+            ev_by_opp.setdefault(a_prim, []).append(a)
+        for raw_oid in a_ids:
+            oid = str(raw_oid or "")
+            if oid and oid not in seen:
+                seen.add(oid)
+                ev_by_opp.setdefault(oid, []).append(a)
+
+    bets_by_opp: dict[str, list[dict[str, Any]]] = {}
+    for b in bets or []:
+        if not isinstance(b, dict):
+            continue
+        oid = str(b.get("opportunityId") or b.get("opportunity_id") or "")
+        if oid:
+            bets_by_opp.setdefault(oid, []).append(b)
+
+    return ev_by_opp, bets_by_opp
 
 
 def compute_opportunity_mcda(
@@ -3164,26 +3250,36 @@ def compute_opportunity_mcda(
     buyers: list[dict[str, Any]] | None = None,
     experiments: list[dict[str, Any]] | None = None,
     meta: dict[str, Any] | None = None,
+    *,
+    _linked_atoms: list[dict[str, Any]] | None = None,
+    _linked_bets: list[dict[str, Any]] | None = None,
+    _constraint_eval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     m = meta or load_meta_bundle()
     sg = self_graph if isinstance(self_graph, dict) else get_default_self_graph(m)
     oid = str(opp.get("id") or "")
     ev = evaluate_candidate(opp, profile=profile, meta=m, buyers=buyers, experiments=experiments)
-    scores = ev.get("effectiveScores") if isinstance(ev.get("effectiveScores"), dict) else (opp.get("scores") if isinstance(opp.get("scores"), dict) else {})
+    scores = _as_dict(ev.get("effectiveScores")) or _as_dict(opp.get("scores"))
     ue = ev.get("unitEcon") or {}
 
-    linked_atoms: list[dict[str, Any]] = []
-    for a in evidence_atoms or []:
-        if not isinstance(a, dict):
-            continue
-        a_ids = a.get("opportunityIds") if isinstance(a.get("opportunityIds"), list) else (a.get("opportunity_ids") if isinstance(a.get("opportunity_ids"), list) else [])
-        a_prim = str(a.get("opportunityId") or a.get("opportunity_id") or "")
-        if oid and (a_prim == oid or oid in a_ids):
-            linked_atoms.append(a)
-    linked_bets = [
-        b for b in (bets or [])
-        if isinstance(b, dict) and str(b.get("opportunityId") or b.get("opportunity_id") or "") == oid
-    ]
+    if _linked_atoms is not None:
+        linked_atoms = _linked_atoms
+    else:
+        linked_atoms = []
+        for a in evidence_atoms or []:
+            if not isinstance(a, dict):
+                continue
+            a_ids = _as_list(a.get("opportunityIds")) or _as_list(a.get("opportunity_ids"))
+            a_prim = str(a.get("opportunityId") or a.get("opportunity_id") or "")
+            if oid and (a_prim == oid or oid in a_ids):
+                linked_atoms.append(a)
+    if _linked_bets is not None:
+        linked_bets = _linked_bets
+    else:
+        linked_bets = [
+            b for b in (bets or [])
+            if isinstance(b, dict) and str(b.get("opportunityId") or b.get("opportunity_id") or "") == oid
+        ]
 
     # 1. Personal Edge (0..100)
     exec_pts = (
@@ -3193,7 +3289,7 @@ def compute_opportunity_mcda(
     )
     exec_score = (exec_pts / 25.0) * 45.0
 
-    lev_raw = opp.get("leverageTags") if isinstance(opp.get("leverageTags"), list) else (opp.get("leverage_tags") if isinstance(opp.get("leverage_tags"), list) else [])
+    lev_raw = _as_list(opp.get("leverageTags")) or _as_list(opp.get("leverage_tags"))
     opp_hay = " ".join([
         str(opp.get("name") or opp.get("title") or ""),
         str(opp.get("track") or ""),
@@ -3224,7 +3320,7 @@ def compute_opportunity_mcda(
 
     if interests:
         int_hits = sum(1 for it in interests if any(tok in opp_tokens for tok in _extract_leverage_tokens(it)))
-        interest_fit = int(round(max(0.0, min(100.0, (int_hits / max(1, min(3, len(interests)))) * 100.0))))
+        interest_fit = round(max(0.0, min(100.0, (int_hits / max(1, min(3, len(interests)))) * 100.0)))
         interest_delta = (interest_fit - 50.0) * 0.16
     else:
         interest_fit = 50
@@ -3232,7 +3328,7 @@ def compute_opportunity_mcda(
 
     mismatches = ev.get("mismatches") or []
     edge_fit_bonus = 10.0 if len(mismatches) == 0 else (-15.0 * len(mismatches))
-    personal_edge = int(round(max(0.0, min(100.0, exec_score + lev_score + edge_fit_bonus + interest_delta))))
+    personal_edge = round(max(0.0, min(100.0, exec_score + lev_score + edge_fit_bonus + interest_delta)))
 
     # 2. Market Pull (0..100)
     comm_pts = (
@@ -3249,7 +3345,7 @@ def compute_opportunity_mcda(
     ver_mkt = sum(1 for a in linked_atoms if str(a.get("category") or "").lower() in mkt_cats and a.get("confidence") == "Verified")
     con_mkt = sum(1 for a in linked_atoms if str(a.get("category") or "").lower() in mkt_cats and a.get("confidence") == "Contradicted")
     mkt_ev_delta = min(18.0, 6.0 * ver_mkt) - min(30.0, 12.0 * con_mkt)
-    market_pull = int(round(max(0.0, min(100.0, comm_score + gm_bonus + mkt_ev_delta))))
+    market_pull = round(max(0.0, min(100.0, comm_score + gm_bonus + mkt_ev_delta)))
 
     # 3. Confidence (0..100) & Research Coverage (0..100)
     contradicted_ids = {
@@ -3290,16 +3386,16 @@ def compute_opportunity_mcda(
             weighted_sum += w * coef
         penalty = 15.0 * contradicted_cnt + 10.0 * active_refute_only_cnt
         conf_raw = (weighted_sum / max(5.0, total_w)) * 100.0 - penalty
-        research_coverage = int(round(max(0.0, min(100.0, (resolved_w / max(5.0, total_w)) * 100.0))))
+        research_coverage = round(max(0.0, min(100.0, (resolved_w / max(5.0, total_w)) * 100.0)))
     else:
         passed_bets = sum(1 for b in linked_bets if str(b.get("status") or "").lower() == "passed")
         ev_lvl = int((ev.get("evidence") or {}).get("level") or 0)
         conf_raw = min(40.0, ev_lvl * 10.0 + passed_bets * 15.0)
         research_coverage = 0
-    confidence = int(round(max(0.0, min(100.0, conf_raw))))
+    confidence = round(max(0.0, min(100.0, conf_raw)))
 
     # 4. Effort (0..100)
-    c_eval = evaluate_self_graph_constraints(opp, sg, profile=profile, meta=m)
+    c_eval = _constraint_eval if _constraint_eval is not None else evaluate_self_graph_constraints(opp, sg, profile=profile, meta=m)
     met = c_eval["metrics"]
     cap_lim = max(1.0, float(sg.get("capitalCeiling", sg.get("capital_ceiling", 25000))))
     hrs_lim = max(1.0, float(sg.get("weeklyHoursAvailable", sg.get("weekly_hours_available", 20))))
@@ -3307,7 +3403,7 @@ def compute_opportunity_mcda(
     cap_ratio = min(1.5, float(met["capitalRequired"]) / cap_lim)
     hrs_ratio = min(1.5, float(met["weeklyHours"]) / hrs_lim)
     pb_ratio = min(1.5, float(met["paybackDays"]) / pb_lim)
-    effort = int(round(max(0.0, min(100.0, (0.4 * cap_ratio + 0.35 * hrs_ratio + 0.25 * pb_ratio) * 66.6667))))
+    effort = round(max(0.0, min(100.0, (0.4 * cap_ratio + 0.35 * hrs_ratio + 0.25 * pb_ratio) * 66.6667)))
 
     if market_pull >= 50 and personal_edge >= 50:
         quadrant = "PRIME_WEDGE"
@@ -3318,11 +3414,15 @@ def compute_opportunity_mcda(
     else:
         quadrant = "ELIMINATE_OR_DEFER"
 
+    def _atom_risk_weight(atom: dict[str, Any]) -> int:
+        raw_rw = atom.get("riskWeight") if atom.get("riskWeight") is not None else atom.get("risk_weight")
+        return int(raw_rw) if raw_rw is not None else 3
+
     unresolved = [a for a in linked_atoms if a.get("confidence") != "Verified"]
     unresolved.sort(
         key=lambda a: (
             -(2 if a.get("confidence") == "Contradicted" else (1 if a.get("confidence") == "Unknown" else 0)),
-            -int(3 if (a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight")) is None else (a.get("riskWeight") if a.get("riskWeight") is not None else a.get("risk_weight"))),
+            -_atom_risk_weight(a),
             str(a.get("id") or ""),
         )
     )
@@ -3350,12 +3450,18 @@ def rank_next_best_actions(
     buyers: list[dict[str, Any]] | None = None,
     experiments: list[dict[str, Any]] | None = None,
     meta: dict[str, Any] | None = None,
+    *,
+    _precomputed_mcda: dict[str, dict[str, Any]] | None = None,
+    _precomputed_constraints: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     m = meta or load_meta_bundle()
     sg = self_graph if isinstance(self_graph, dict) else get_default_self_graph(m)
     opp_by_id: dict[str, dict[str, Any]] = {}
     mcda_by_id: dict[str, dict[str, Any]] = {}
     c_by_id: dict[str, dict[str, Any]] = {}
+
+    need_index = _precomputed_mcda is None
+    ev_by_opp, bets_by_opp = _index_by_opportunity(evidence_atoms, bets) if need_index else ({}, {})
 
     for o in opportunities or []:
         if not isinstance(o, dict) or not o.get("id"):
@@ -3365,10 +3471,29 @@ def rank_next_best_actions(
         if st == "killed":
             continue
         opp_by_id[oid] = o
-        mcda_by_id[oid] = compute_opportunity_mcda(
-            o, sg, evidence_atoms=evidence_atoms, bets=bets, profile=profile, buyers=buyers, experiments=experiments, meta=m
+        c_eval = (
+            _precomputed_constraints[oid]
+            if (_precomputed_constraints is not None and oid in _precomputed_constraints)
+            else evaluate_self_graph_constraints(o, sg, profile=profile, meta=m)
         )
-        c_by_id[oid] = evaluate_self_graph_constraints(o, sg, profile=profile, meta=m)
+        c_by_id[oid] = c_eval
+        mcda_by_id[oid] = (
+            _precomputed_mcda[oid]
+            if (_precomputed_mcda is not None and oid in _precomputed_mcda)
+            else compute_opportunity_mcda(
+                o,
+                sg,
+                evidence_atoms=evidence_atoms,
+                bets=bets,
+                profile=profile,
+                buyers=buyers,
+                experiments=experiments,
+                meta=m,
+                _linked_atoms=ev_by_opp.get(oid, []),
+                _linked_bets=bets_by_opp.get(oid, []),
+                _constraint_eval=c_eval,
+            )
+        )
 
     bet_by_ev: dict[str, dict[str, Any]] = {}
     for b in bets or []:
@@ -3386,7 +3511,7 @@ def rank_next_best_actions(
     for a in evidence_atoms or []:
         if not isinstance(a, dict) or str(a.get("confidence") or "") == "Verified":
             continue
-        raw_ids = a.get("opportunityIds") if isinstance(a.get("opportunityIds"), list) else (a.get("opportunity_ids") if isinstance(a.get("opportunity_ids"), list) else [])
+        raw_ids = _as_list(a.get("opportunityIds")) or _as_list(a.get("opportunity_ids"))
         prim = str(a.get("opportunityId") or a.get("opportunity_id") or "")
         cand_ids = [str(x) for x in raw_ids if str(x) in opp_by_id]
         if prim in opp_by_id and prim not in cand_ids:

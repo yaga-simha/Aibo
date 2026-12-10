@@ -1,0 +1,28 @@
+# Podman Quadlet unit for rootless Linux systemd --user
+# Install:
+#   mkdir -p ~/.config/containers/systemd
+#   cp deploy/aibo.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload && systemctl --user enable --now aibo.service
+
+[Unit]
+Description=Aibo (Partner #1) — Entrepreneur Brain-to-Business OS
+After=network-online.target
+
+[Container]
+Image=aibo:1.1.0
+ContainerName=aibo
+PublishPort=127.0.0.1:8790:8790
+Volume=aibo_data:/data
+Environment=AIBO_HOST=0.0.0.0
+Environment=AIBO_PORT=8790
+Environment=AIBO_DATA_DIR=/data
+Environment=AIBO_BRIDGE_DIR=/data/research_bridge
+AutoUpdate=local
+
+[Service]
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

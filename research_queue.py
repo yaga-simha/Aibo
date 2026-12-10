@@ -15,17 +15,16 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-import os
 import re
-import shutil
 import sqlite3
+import os
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
 APP_DIR = Path(__file__).resolve().parent
-BRIDGE_DIR = APP_DIR / "research_bridge"
+BRIDGE_DIR = Path(os.environ.get("AIBO_BRIDGE_DIR") or (APP_DIR / "research_bridge")).resolve()
 OUTBOX_DIR = BRIDGE_DIR / "outbox"
 
 for sub in (APP_DIR, APP_DIR / "research", APP_DIR / "scripts"):
@@ -63,7 +62,7 @@ _STATUS_TO_SUBDIR = {
 
 
 def _utc_now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 def _iso(ts: dt.datetime) -> str:
@@ -107,7 +106,7 @@ def _compute_dedup_key(
         reg = str(p.get("regimeCode") or "shard").strip().lower()
         cell = str(p.get("cell") or "auto").strip().lower()
         return f"gap_6d_shard:{reg}:{cell}"
-    digest = hashlib.sha1(f"{opportunity_id}|{custom_brief.strip().lower()}".encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha1(f"{opportunity_id}|{custom_brief.strip().lower()}".encode()).hexdigest()[:12]
     return f"custom:{digest}"
 
 
@@ -154,7 +153,7 @@ def _sync_job_outbox_file(job: dict[str, Any], prompt_override: str | None = Non
     dest_path = dirs[target_sub] / filename
 
     # Remove stale copies in other status subdirs for this job_id
-    for sub_name, sub_dir in dirs.items():
+    for _sub_name, sub_dir in dirs.items():
         for existing in sub_dir.glob(f"{jid}__*.md"):
             if existing.resolve() != dest_path.resolve():
                 try:
@@ -195,7 +194,7 @@ def _refresh_queue_index() -> Path | None:
     cfg = db.get_autopilot_config()
     if not cfg.get("syncOutboxMarkdown", True):
         return None
-    dirs = _ensure_outbox_dirs()
+    _ensure_outbox_dirs()
     queued_jobs = db.list_research_jobs(status="queued", limit=100, include_prompt=False)
     gemini_jobs = [j for j in queued_jobs if j.get("targetRunner") in ("gemini_app", "any")]
     agy_jobs = [j for j in queued_jobs if j.get("targetRunner") == "antigravity"]
@@ -606,7 +605,8 @@ def claim_next_job(
     # Enforce daily Antigravity quota cap on scheduled sidecar runs (explicit manual job_id bypasses cap)
     if runner_type == "antigravity_sidecar" and not job_id:
         summary_pre = db.get_research_queue_summary()
-        ag_cap = int(cfg.get("maxAntigravityJobsPerDay") if cfg.get("maxAntigravityJobsPerDay") is not None else 3)
+        raw_cap = cfg.get("maxAntigravityJobsPerDay")
+        ag_cap = int(raw_cap) if raw_cap is not None else 3
         if summary_pre["todayAntigravity"] >= ag_cap:
             db.upsert_worker_heartbeat(
                 worker_id,
@@ -1030,8 +1030,9 @@ def submit_job_result(
                 chain_depth=int(job.get("chainDepth") or 0) + 1,
                 actor=act,
             )
-            if ch_res.get("ok") and ch_res.get("job"):
-                chained_job = ch_res["job"]
+            raw_ch_job = ch_res.get("job")
+            if ch_res.get("ok") and isinstance(raw_ch_job, dict):
+                chained_job = raw_ch_job
                 db.append_job_event(
                     jid,
                     "chained",
@@ -1194,7 +1195,7 @@ def _sanitize_cli_params_patch(patch: dict[str, Any] | None) -> dict[str, Any]:
             out["mode"] = md
     if "timeoutSec" in patch and patch.get("timeoutSec") not in (None, ""):
         try:
-            out["timeoutSec"] = max(30, min(1800, int(round(float(patch["timeoutSec"])))))
+            out["timeoutSec"] = max(30, min(1800, round(float(patch["timeoutSec"]))))
         except (TypeError, ValueError):
             pass
     if "disableSlashCommands" in patch:

@@ -107,7 +107,7 @@
   // ---------- UTILITIES ----------
   function cloneDeep(obj) {
     if (obj === undefined || obj === null) return obj;
-    return JSON.parse(JSON.stringify(obj));
+    return structuredClone(obj);
   }
 
   function escapeHtml(value) {
@@ -260,7 +260,7 @@
     const now = new Date();
     const endStr = profile?.runwayEnd || "2027-12-04";
     const end = new Date(endStr + "T00:00:00");
-    const daysLeft = Math.max(0, Math.round((end - now) / 86400000));
+    const daysLeft = Math.max(0, Math.round((end.getTime() - now.getTime()) / 86400000));
     return {
       months: Math.max(0, Math.round((daysLeft / 30) * 10) / 10),
       daysLeft,
@@ -454,7 +454,8 @@
 
   async function loadSeedBundle(serverHealth) {
     const shell = SEED && typeof SEED === "object" ? cloneDeep(SEED) : createEmptyStateShell();
-    const needsFallback = !serverHealth?.ok || !Array.isArray(shell.candidates) || shell.candidates.length === 0;
+    const serverHasData = Boolean(serverHealth?.ok && Number(serverHealth.stats?.ideasCount || 0) > 0);
+    const needsFallback = !serverHasData && (!serverHealth?.ok || !Array.isArray(shell.candidates) || shell.candidates.length === 0);
     if (needsFallback) {
       try {
         const res = await fetch("./data/seed_data.json", { cache: "no-store" });
@@ -1295,36 +1296,9 @@
     const runway = computeRunwayInfo(state.selfGraph, state.profile);
     const daysLeft = runway.daysLeft;
 
-    // Top Header counters & phase bar
-    const totalTasks = buildUnifiedTasks(false).length;
-    document.getElementById("navTaskCount").textContent = String(totalTasks);
-    document.getElementById("navFindCount").textContent = String(state.candidates.length);
-    const resCountEl = document.getElementById("navResCount");
-    if (resCountEl) {
-      resCountEl.textContent = String(getCachedResourceRepo().length);
-    }
-    const ecoCountEl = document.getElementById("navEcoCount");
-    if (ecoCountEl) ecoCountEl.textContent = String((state.entities || []).length);
-    const grvCountEl = document.getElementById("navGraveyardCount");
-    if (grvCountEl) {
-      const grvCnt = (state.candidates || []).filter((c) => (c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring")) === "killed").length;
-      grvCountEl.textContent = String(grvCnt);
-    }
-    const qSum = state.researchQueueSummary || {};
-    const qActive = Number(qSum.active || 0);
-    const qCountEl = document.getElementById("navQueueCount");
-    if (qCountEl) qCountEl.textContent = String(qActive);
-    const qMoreEl = document.getElementById("navQueueMoreCount");
-    if (qMoreEl) qMoreEl.textContent = String(qActive);
-    const qAlertDot = document.getElementById("navAlertDot");
-    if (qAlertDot) qAlertDot.classList.toggle("hidden", !(Number(qSum.highAlerts || 0) > 0));
-    document.getElementById("navDaysCount").textContent = `${daysLeft}D`;
+    // Top Header counters & phase bar (reuses canonical updateNavCounts)
+    updateNavCounts();
     document.getElementById("overviewClockPill").textContent = runway.pillLabel;
-
-    const gate0Pct = Math.min(100, Math.round(((focus.contacted >= 3 ? 35 : focus.contacted * 12) + Math.min(3, focus.confirmedSignals) * 22)));
-    document.getElementById("headerPhaseLabel").textContent = `Gate 0 · ${focus.confirmedSignals}/3 Verified`;
-    document.getElementById("headerPhasePct").textContent = `${gate0Pct}%`;
-    document.getElementById("headerPhaseBar").style.width = `${gate0Pct}%`;
 
     // Telemetry Notice Banner
     const alertEl = document.getElementById("focusAlertBanner");
@@ -4421,7 +4395,7 @@ Regards,
 
     const calcStats = (arr) => {
       if (!arr.length) return { count: 0, mean: 0, median: 0 };
-      const sorted = [...arr].sort((a, b) => a - b);
+      const sorted = arr.toSorted((a, b) => a - b);
       const mean = arr.reduce((s, v) => s + v, 0) / arr.length;
       const mid = Math.floor(sorted.length / 2);
       const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
@@ -5644,7 +5618,7 @@ Regards,
         });
       });
       document.addEventListener("click", (e) => {
-        if (moreMenu.open && !moreMenu.contains(e.target)) {
+        if (moreMenu.open && e.target instanceof Node && !moreMenu.contains(e.target)) {
           moreMenu.open = false;
         }
       });
@@ -6538,14 +6512,27 @@ Regards,
     refreshResearchCursor();
     connectLiveEvents();
     if (bgPollTimer) clearInterval(bgPollTimer);
-    bgPollTimer = setInterval(async () => {
+    let hiddenSinceMs = 0;
+    const pollIfChanged = async () => {
       if (storageMode !== "local-disk") return;
+      if (typeof document !== "undefined" && document.hidden) return;
       const st = await fetchServerCacheStatus();
       const cached = CacheStore ? await CacheStore.get("state_snapshot") : null;
       if (st?.stateEtag && cached?.etag !== st.stateEtag) {
         syncStateFromDisk({ background: true, prevStateEtag: cached?.etag });
       }
-    }, CACHE_TTL_MS);
+    };
+    bgPollTimer = setInterval(pollIfChanged, CACHE_TTL_MS);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          hiddenSinceMs = Date.now();
+        } else if (hiddenSinceMs && Date.now() - hiddenSinceMs >= 60000) {
+          hiddenSinceMs = 0;
+          pollIfChanged();
+        }
+      });
+    }
   }
 
   boot();

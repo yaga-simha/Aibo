@@ -751,6 +751,8 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 .graveyard-card {
   border-color: color-mix(in srgb, var(--crimson) 45%, var(--border));
   box-shadow: var(--shadow-sm);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 180px;
 }
 .graveyard-card .mono-tag {
   white-space: normal;

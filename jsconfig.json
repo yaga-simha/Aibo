@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "noImplicitThis": true,
+    "alwaysStrict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "useUnknownInCatchVariables": false,
+    "skipLibCheck": true
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "icons.js",
+    "spline.js",
+    "cache.js",
+    "seed_data.js",
+    "engine.js",
+    "wiki_ui.js",
+    "resources.js",
+    "ecosystem.js",
+    "idea_detail.js",
+    "demo_tour.js"
+  ]
+}

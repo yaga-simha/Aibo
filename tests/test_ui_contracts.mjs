@@ -573,6 +573,18 @@ class MockElement {
     return this.checkValidity();
   }
 
+  replaceChildren(...nodes) {
+    for (const ch of this.childNodes) ch.parentNode = null;
+    this.childNodes = [];
+    for (const node of nodes) {
+      if (node == null) continue;
+      if (typeof node === "string") {
+        this.childNodes.push(new MockTextNode(node, this.ownerDocument));
+      } else if (typeof node === "object") {
+        this.appendChild(node);
+      }
+    }
+  }
   matches(selector) {
     return matchesSelectorList(this, selector);
   }
@@ -859,6 +871,7 @@ function createSandbox({ fetchHandler, htmlText, deferRaf = false } = {}) {
     String,
     Boolean,
     Promise,
+    structuredClone: globalThis.structuredClone,
     URLSearchParams,
     Intl,
     Event: MockEvent,
@@ -887,6 +900,11 @@ function createSandbox({ fetchHandler, htmlText, deferRaf = false } = {}) {
       },
     },
     HTMLDialogElement: { prototype: { closedBy: "any" } },
+    Node: MockElement,
+    Element: MockElement,
+    HTMLElement: MockElement,
+    HTMLInputElement: MockElement,
+    HTMLDetailsElement: MockElement,
     HTMLButtonElement: MockElement,
     CSS: { escape: (s) => String(s ?? ""), supports: () => false },
     FileReader: class {

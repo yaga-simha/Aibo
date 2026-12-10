@@ -34,7 +34,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 APP_DIR = SCRIPT_DIR.parent
 DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-DEFAULT_REPORT_PATH = APP_DIR / "data" / "hygiene_report.json"
+DEFAULT_REPORT_PATH = Path(os.environ.get("AIBO_DATA_DIR") or (APP_DIR / "data")).resolve() / "hygiene_report.json"
 
 DEFAULT_EMBED_PREF = (
     "embeddinggemma-2",
@@ -89,25 +89,24 @@ RECOMMENDED_MODEL_CATALOG: dict[str, Any] = {
             {"tag": "embeddinggemma:300m-qat-q8_0", "approxRamGb": 0.4, "note": "Quantized 300M QAT embedder (fastest for 16GB)"},
             {"tag": "embeddinggemma:300m-qat-q4_0", "approxRamGb": 0.3, "note": "Ultra-light Q4 embedding variant"},
             {"tag": "embeddinggemma", "approxRamGb": 0.6, "note": "Standard EmbeddingGemma"},
+            {"tag": "embeddinggemma-2", "approxRamGb": 0.8, "note": "EmbeddingGemma 2"},
         ],
         "llm": [
-            {"tag": "gemma4:e4b", "approxRamGb": 5.5, "note": "Gemma 4 Edge 4B (recommended default for 16GB MacBook Pro)"},
-            {"tag": "gemma4:e2b", "approxRamGb": 3.5, "note": "Gemma 4 Edge 2B (ultra-fast, smallest RAM footprint)"},
-            {"tag": "gemma3:4b-it-qat", "approxRamGb": 4.2, "note": "Gemma 3 4B QAT instruct (high precision/memory ratio)"},
-            {"tag": "gemma3:4b-it-q4_K_M", "approxRamGb": 3.8, "note": "Gemma 3 4B Q4_K_M quantized"},
-            {"tag": "gemma3n:e4b", "approxRamGb": 5.2, "note": "Gemma 3n mobile/laptop optimized E4B"},
-            {"tag": "gemma2:2b-instruct-q4_K_M", "approxRamGb": 2.4, "note": "Compact Gemma 2 2B Q4"},
+            {"tag": "gemma4:e4b", "approxRamGb": 5.5, "note": "Gemma 4 Edge 4B (recommended default for 16GB MacBook Pro, 128K ctx)"},
+            {"tag": "gemma4:e2b", "approxRamGb": 3.5, "note": "Gemma 4 Edge 2B (ultra-fast, smallest RAM footprint, 128K ctx)"},
+            {"tag": "gemma3:4b-it-qat", "approxRamGb": 4.2, "note": "Gemma 3 4B QAT instruct (fallback)"},
+            {"tag": "gemma3n:e4b", "approxRamGb": 5.2, "note": "Gemma 3n mobile/laptop optimized E4B (fallback)"},
         ],
     },
     "balanced_24gb": {
         "embed": [
-            {"tag": "embeddinggemma", "approxRamGb": 0.6, "note": "Standard EmbeddingGemma"},
             {"tag": "embeddinggemma-2", "approxRamGb": 0.8, "note": "EmbeddingGemma 2"},
+            {"tag": "embeddinggemma", "approxRamGb": 0.6, "note": "Standard EmbeddingGemma"},
         ],
         "llm": [
-            {"tag": "gemma3:12b-it-qat", "approxRamGb": 10.5, "note": "Gemma 3 12B QAT instruct"},
-            {"tag": "gemma3:12b-it-q4_K_M", "approxRamGb": 9.8, "note": "Gemma 3 12B Q4_K_M"},
+            {"tag": "gemma4:12b", "approxRamGb": 8.5, "note": "Gemma 4 12B (recommended default for 24GB, 256K ctx)"},
             {"tag": "gemma4:e4b", "approxRamGb": 5.5, "note": "Fast Gemma 4 Edge 4B"},
+            {"tag": "gemma3:12b-it-qat", "approxRamGb": 10.5, "note": "Gemma 3 12B QAT instruct (fallback)"},
         ],
     },
     "full_32gb_plus": {
@@ -116,9 +115,10 @@ RECOMMENDED_MODEL_CATALOG: dict[str, Any] = {
             {"tag": "embeddinggemma", "approxRamGb": 0.6, "note": "Standard EmbeddingGemma"},
         ],
         "llm": [
+            {"tag": "gemma4:26b", "approxRamGb": 17.0, "note": "Gemma 4 26B MoE (4B active, fastest flagship, 256K ctx)"},
+            {"tag": "gemma4:31b", "approxRamGb": 21.0, "note": "Gemma 4 31B Dense flagship (256K ctx)"},
+            {"tag": "gemma4:12b", "approxRamGb": 8.5, "note": "Gemma 4 12B (fast balanced)"},
             {"tag": "gemma4", "approxRamGb": 18.0, "note": "Full Gemma 4"},
-            {"tag": "gemma3:27b-it-qat", "approxRamGb": 22.0, "note": "Gemma 3 27B QAT"},
-            {"tag": "gemma3:12b-it-qat", "approxRamGb": 10.5, "note": "Gemma 3 12B QAT"},
         ],
     },
 }
@@ -154,13 +154,13 @@ class OllamaSetupError(RuntimeError):
         super().__init__(message)
         self.commands = commands or [
             "ollama serve",
-            "ollama pull embeddinggemma",
-            "ollama pull gemma4",
+            "ollama pull embeddinggemma:300m-qat-q8_0",
+            "ollama pull gemma4:e4b",
         ]
 
 
 def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -296,7 +296,8 @@ def parse_model_metadata(model_entry: dict[str, Any] | str) -> dict[str, Any]:
         entry = model_entry or {}
     name = str(entry.get("name") or entry.get("model") or "").strip()
     low = name.lower()
-    details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+    raw_details = entry.get("details")
+    details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
 
     param_raw = str(details.get("parameter_size") or "").strip()
     param_b = _parse_param_billions(param_raw) or _parse_param_billions(low)
@@ -313,7 +314,7 @@ def parse_model_metadata(model_entry: dict[str, Any] | str) -> dict[str, Any]:
         disk_gb = disk_gb or 0.45
 
     is_embed = any(p in low for p in DEFAULT_EMBED_PREF) or "embed" in low
-    is_gemma_llm = (not is_embed) and any(low == f or low.startswith(f"{f}:") or low.startswith(f"{f}-") for f in DEFAULT_LLM_PREF)
+    is_gemma_llm = (not is_embed) and any(low == f or low.startswith((f"{f}:", f"{f}-")) for f in DEFAULT_LLM_PREF)
 
     if disk_gb is not None:
         kv_overhead = 0.4 if is_embed else max(1.1, min(3.5, (param_b or 4.0) * 0.28))
@@ -329,7 +330,7 @@ def parse_model_metadata(model_entry: dict[str, Any] | str) -> dict[str, Any]:
         "name": name,
         "family": str(details.get("family") or low.split(":")[0]),
         "role": "embed" if is_embed else ("llm" if is_gemma_llm else "other"),
-        "parameterSize": param_raw or (f"{param_b}B" if param_b and param_b >= 1 else (f"{int(round(param_b * 1000))}M" if param_b else "auto")),
+        "parameterSize": param_raw or (f"{param_b}B" if param_b and param_b >= 1 else (f"{round(param_b * 1000)}M" if param_b else "auto")),
         "paramBillions": param_b,
         "quantization": quant,
         "diskGb": disk_gb,
@@ -358,7 +359,7 @@ def list_ollama_models(base_url: str) -> list[str]:
 def _matches_pref(model_name: str, pref: str) -> bool:
     low = model_name.lower()
     p = pref.lower()
-    return low == p or low.startswith(f"{p}:") or low.startswith(f"{p}-")
+    return low == p or low.startswith((f"{p}:", f"{p}-"))
 
 
 def resolve_model(
@@ -455,6 +456,8 @@ def check_ollama_status(
             "recommendedCatalog": RECOMMENDED_MODEL_CATALOG,
             "embedModel": None,
             "llmModel": None,
+            "embedReady": False,
+            "llmReady": False,
             "missingModels": [default_embed_pull, default_llm_pull],
             "setupCommands": setup_cmds,
             "error": str(exc),
@@ -474,6 +477,8 @@ def check_ollama_status(
             "recommendedCatalog": RECOMMENDED_MODEL_CATALOG,
             "embedModel": None,
             "llmModel": None,
+            "embedReady": False,
+            "llmReady": False,
             "missingModels": [default_embed_pull, default_llm_pull],
             "setupCommands": setup_cmds,
             "error": str(exc),
@@ -507,6 +512,8 @@ def check_ollama_status(
         "recommendedCatalog": RECOMMENDED_MODEL_CATALOG,
         "embedModel": resolved_embed,
         "llmModel": resolved_llm,
+        "embedReady": bool(resolved_embed),
+        "llmReady": bool(resolved_llm),
         "selectedLlmMeta": selected_llm_meta,
         "missingModels": missing,
         "setupCommands": [f"ollama pull {m}" for m in missing] if missing else [],
@@ -541,7 +548,7 @@ def normalize_vec(vec: list[float]) -> list[float]:
 
 
 def dot(a: list[float], b: list[float]) -> float:
-    return sum(x * y for x, y in zip(a, b))
+    return sum(x * y for x, y in zip(a, b, strict=False))
 
 
 def embed_texts_batched(
@@ -732,7 +739,8 @@ def find_exact_cosine_pairs(
 
 
 def _build_idea_embed_text(cand: dict[str, Any]) -> str:
-    dossier = cand.get("dossier") if isinstance(cand.get("dossier"), dict) else {}
+    raw_dos = cand.get("dossier")
+    dossier: dict[str, Any] = raw_dos if isinstance(raw_dos, dict) else {}
     parts = [
         str(cand.get("name") or ""),
         f"Buyer: {cand.get('buyer') or ''}",
@@ -1084,7 +1092,8 @@ def run_anti_goal_semantic_audit(
         chunk = active_ideas[i : i + step]
         items_txt = []
         for c in chunk:
-            dos = c.get("dossier") if isinstance(c.get("dossier"), dict) else {}
+            raw_dos = c.get("dossier")
+            dos: dict[str, Any] = raw_dos if isinstance(raw_dos, dict) else {}
             items_txt.append(
                 f"ID: {c.get('id')}\n"
                 f"Name: {c.get('name')}\n"
@@ -1479,7 +1488,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL, help=f"Local Ollama URL (default: {DEFAULT_OLLAMA_URL})")
     parser.add_argument("--embed-model", default=None, help="Explicit Ollama embedding model name or quant tag (e.g. embeddinggemma:300m-qat-q8_0)")
-    parser.add_argument("--llm-model", default=None, help="Explicit Ollama Gemma variant/quant tag (e.g. gemma4:e4b, gemma3:4b-it-qat, gemma3n:e4b)")
+    parser.add_argument("--llm-model", default=None, help="Explicit Ollama Gemma variant/quant tag (e.g. gemma4:e4b, gemma4:12b, gemma4:26b, gemma4:31b)")
     parser.add_argument("--profile", default="auto", choices=["auto", "compact_16gb", "balanced_24gb", "full_32gb_plus"], help="Memory profile for 16GB/24GB/32GB+ systems (default: auto)")
     parser.add_argument("--num-ctx", type=int, default=None, help="Override Ollama context window tokens (default: profile-based 4096/8192/16384)")
     parser.add_argument("--limit", type=int, default=0, help="Process only the first N ideas (0 = all)")

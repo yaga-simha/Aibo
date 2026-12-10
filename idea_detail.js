@@ -1042,6 +1042,7 @@
     `;
 
     host.querySelectorAll("details.dossier-drawer[data-dossier-drawer]").forEach((det) => {
+      if (!(det instanceof HTMLDetailsElement)) return;
       det.addEventListener("toggle", () => {
         const key = det.dataset.dossierDrawer;
         if (!key) return;
@@ -1052,6 +1053,7 @@
     });
 
     host.querySelectorAll("[data-det-triage]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
       btn.addEventListener("click", () => ctx.onTriage(c.id, btn.dataset.detTriage));
     });
     document.getElementById("detSimBtn")?.addEventListener("click", () => ctx.onSimulate(c.id));
@@ -1067,10 +1069,12 @@
     document.getElementById("detNewBuyerBtn")?.addEventListener("click", () => ctx.onOpenEntityModal(null, c.id, "Buyer"));
 
     host.querySelectorAll("[data-det-edit-ent]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
       btn.addEventListener("click", () => ctx.onOpenEntityModal(btn.dataset.detEditEnt, c.id));
     });
 
     host.querySelectorAll("[data-det-unlink]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
       btn.addEventListener("click", () => {
         const doUnlink = () => ctx.onUnlinkEntity(c.id, btn.dataset.detUnlink, btn.dataset.rel);
         if (typeof root.VentureArmConfirm === "function") {
@@ -1083,38 +1087,41 @@
 
     document.getElementById("detLinkSupplyForm")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const sel = document.getElementById("detSupplySel");
-      const opt = sel.options[sel.selectedIndex];
-      const step = Number(document.getElementById("detSupplyStep").value) || 1;
-      if (sel.value) ctx.onLinkEntity(c.id, sel.value, opt?.dataset?.role || "supplier", step);
+      const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("detSupplySel"));
+      const opt = sel?.options[sel.selectedIndex];
+      const stepEl = /** @type {HTMLInputElement | null} */ (document.getElementById("detSupplyStep"));
+      const step = Number(stepEl?.value) || 1;
+      if (sel?.value) ctx.onLinkEntity(c.id, sel.value, opt?.dataset?.role || "supplier", step);
     });
 
     document.getElementById("detLinkBuyerForm")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const sel = document.getElementById("detBuyerSel");
-      const opt = sel.options[sel.selectedIndex];
-      const step = Number(document.getElementById("detBuyerStep").value) || 4;
-      if (sel.value) ctx.onLinkEntity(c.id, sel.value, opt?.dataset?.role || "buyer", step);
+      const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById("detBuyerSel"));
+      const opt = sel?.options[sel.selectedIndex];
+      const stepEl = /** @type {HTMLInputElement | null} */ (document.getElementById("detBuyerStep"));
+      const step = Number(stepEl?.value) || 4;
+      if (sel?.value) ctx.onLinkEntity(c.id, sel.value, opt?.dataset?.role || "buyer", step);
     });
 
     document.getElementById("detAddSeqForm")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const phase = document.getElementById("seqPhase").value.trim();
-      const partyRole = document.getElementById("seqRole").value.trim();
-      const detail = document.getElementById("seqDetail").value.trim();
+      const phase = (/** @type {HTMLInputElement | null} */ (document.getElementById("seqPhase"))?.value || "").trim();
+      const partyRole = (/** @type {HTMLInputElement | null} */ (document.getElementById("seqRole"))?.value || "").trim();
+      const detail = (/** @type {HTMLInputElement | null} */ (document.getElementById("seqDetail"))?.value || "").trim();
       if (!phase || !detail) return;
       ctx.onAddSequenceStep(c.id, { phase, partyRole, detail });
     });
 
     document.getElementById("detAddNoteForm")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const category = document.getElementById("detNoteCat").value;
-      const body = document.getElementById("detNoteBody").value.trim();
+      const category = /** @type {HTMLSelectElement | null} */ (document.getElementById("detNoteCat"))?.value || "FIELD_NOTE";
+      const body = (/** @type {HTMLTextAreaElement | null} */ (document.getElementById("detNoteBody"))?.value || "").trim();
       if (!body) return;
       ctx.onAddNote(c.id, category, body);
     });
 
     host.querySelectorAll("[data-del-note]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
       btn.addEventListener("click", () => {
         const doDel = () => ctx.onDeleteNote(btn.dataset.delNote);
         if (typeof root.VentureArmConfirm === "function") {

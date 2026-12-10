@@ -26,7 +26,7 @@ import db  # noqa: E402
 import gemini_bridge  # noqa: E402
 import research_queue  # noqa: E402
 
-DEFAULT_INBOX_DIR = APP_DIR / "research_bridge" / "inbox"
+DEFAULT_INBOX_DIR = research_queue.BRIDGE_DIR / "inbox"
 _JOB_ID_RX = re.compile(r"\b(job-[a-f0-9]{6,16})\b", flags=re.IGNORECASE)
 
 
