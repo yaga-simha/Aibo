@@ -115,6 +115,7 @@ _MUTATING_MCP_TOOLS = frozenset({
     "aibo_swap_or_reuse_resource",
     "aibo_wire_circuit_flow",
     "aibo_derive_idea_from_resources",
+    "aibo_log_circuit_actuals_and_variance",
     "vos_log_belief_update",
     "vos_log_buyer_signal",
 })
@@ -360,6 +361,106 @@ def _parse_cash_cycle_overrides(raw_map: dict[str, Any] | None) -> dict[str, Any
     return overrides or None
 
 
+def _parse_bool_flag(raw: Any, field_name: str) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return bool(raw)
+    low = str(raw or "").strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Invalid boolean value for '{field_name}': {raw!r}")
+
+
+def _parse_sequence_plan_options(
+    qs: dict[str, list[str]],
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    raw_map: dict[str, Any] = {k: vals[0] for k, vals in qs.items() if vals}
+    if isinstance(body, dict):
+        if "options" in body and body["options"] is not None:
+            if not isinstance(body["options"], dict):
+                raise ValueError("'options' must be a JSON object.")
+            raw_map.update(body["options"])
+        for k in (
+            "horizonMonths",
+            "horizon_months",
+            "maxConcurrentIdeas",
+            "max_concurrent_ideas",
+            "reinvestSurplus",
+            "reinvest_surplus",
+            "includeIdeaIds",
+            "include_idea_ids",
+        ):
+            if k in body and body[k] is not None:
+                raw_map[k] = body[k]
+
+    opts: dict[str, Any] = {}
+    for src_k in ("horizonMonths", "horizon_months"):
+        if src_k in raw_map and raw_map[src_k] is not None and str(raw_map[src_k]).strip() != "":
+            val = _num_clean(raw_map[src_k])
+            if isinstance(val, float) and not val.is_integer():
+                raise ValueError("'horizonMonths' must be an integer.")
+            opts["horizonMonths"] = int(val)
+            break
+    for src_k in ("maxConcurrentIdeas", "max_concurrent_ideas"):
+        if src_k in raw_map and raw_map[src_k] is not None and str(raw_map[src_k]).strip() != "":
+            val = _num_clean(raw_map[src_k])
+            if isinstance(val, float) and not val.is_integer():
+                raise ValueError("'maxConcurrentIdeas' must be an integer.")
+            opts["maxConcurrentIdeas"] = int(val)
+            break
+    for src_k in ("reinvestSurplus", "reinvest_surplus"):
+        if src_k in raw_map and raw_map[src_k] is not None and str(raw_map[src_k]).strip() != "":
+            opts["reinvestSurplus"] = _parse_bool_flag(raw_map[src_k], "reinvestSurplus")
+            break
+    for src_k in ("includeIdeaIds", "include_idea_ids"):
+        if src_k in raw_map and raw_map[src_k] is not None:
+            raw_inc = raw_map[src_k]
+            if isinstance(raw_inc, list):
+                opts["includeIdeaIds"] = [str(x).strip() for x in raw_inc if str(x).strip()]
+            elif isinstance(raw_inc, str):
+                opts["includeIdeaIds"] = [s.strip() for s in raw_inc.split(",") if s.strip()]
+            else:
+                raise ValueError("'includeIdeaIds' must be an array or comma-separated string.")
+            break
+    return opts or None
+
+
+def _parse_circuit_import_request(
+    qs: dict[str, list[str]],
+    body: dict[str, Any],
+) -> tuple[dict[str, Any], bool, str]:
+    if "pack" in body and body["pack"] is not None:
+        raw_pack = body["pack"]
+        if not isinstance(raw_pack, dict):
+            raise ValueError("'pack' must be a JSON object.")
+        pack = raw_pack
+    else:
+        pack = body
+
+    dry_run = True
+    if qs.get("dryRun"):
+        dry_run = _parse_bool_flag(qs["dryRun"][0], "dryRun")
+    elif qs.get("dry_run"):
+        dry_run = _parse_bool_flag(qs["dry_run"][0], "dry_run")
+    elif body.get("dryRun") is not None:
+        dry_run = _parse_bool_flag(body["dryRun"], "dryRun")
+    elif body.get("dry_run") is not None:
+        dry_run = _parse_bool_flag(body["dry_run"], "dry_run")
+
+    conflict_policy = str(
+        body.get("conflictPolicy")
+        or body.get("conflict_policy")
+        or (qs.get("conflictPolicy") or [""])[0]
+        or (qs.get("conflict_policy") or [""])[0]
+        or "remap"
+    ).strip() or "remap"
+    return pack, dry_run, conflict_policy
+
+
 def _sha1_etag(payload_bytes: bytes) -> str:
     return '"' + hashlib.sha1(payload_bytes).hexdigest()[:16] + '"'
 
@@ -449,7 +550,7 @@ _DOC_CATALOG: list[dict[str, str]] = [
     {"slug": "wiki", "title": "Complete Reference Manual & Wiki", "path": "WIKI.md", "badge": "MASTER WIKI"},
     {"slug": "how-to-use", "title": "60-Second Founder Quickstart", "path": "HOW_TO_USE.md", "badge": "START HERE"},
     {"slug": "spec", "title": "Product Architecture & Spec", "path": "SPEC.md", "badge": "SPEC"},
-    {"slug": "api", "title": "REST API, SQLite & 29-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
+    {"slug": "api", "title": "REST API, SQLite & 32-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
     {"slug": "recipes", "title": "10 End-to-End Use Cases & Recipes", "path": "docs/USE_CASES_AND_RECIPES.md", "badge": "PLAYBOOKS"},
     {"slug": "ops", "title": "Live Site Operations, Recovery & Deployment", "path": "docs/OPERATIONS_AND_DEPLOYMENT.md", "badge": "OPS & DEPLOY"},
     {"slug": "gemini-gem", "title": "Companion Gemini Gem Prompt", "path": "GEMINI_GEM_PROMPT.md", "badge": "GEMINI"},
@@ -883,6 +984,20 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/portfolio/sequence-plan":
+                try:
+                    seq_opts = _parse_sequence_plan_options(qs)
+                    self._send_json(domain_service.plan_portfolio_sequence(options=seq_opts), cache_control="no-cache")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
+            if path == "/api/circuits/templates":
+                self._send_json(domain_service.list_circuit_templates(), cache_control="no-cache")
+                return
+
             if path.startswith("/api/resources/units/") and path.count("/") == 5:
                 parts_u = path[len("/api/resources/units/") :].split("/")
                 utype = urllib.parse.unquote(parts_u[0]).strip()
@@ -1147,6 +1262,26 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            if path.startswith("/api/ideas/") and path.endswith("/circuit/export"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit/export")]).strip("/")
+                try:
+                    self._send_json(domain_service.export_circuit_pack(idea_id), cache_control="no-store")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/variance"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/variance")]).strip("/")
+                try:
+                    self._send_json(domain_service.compute_circuit_variance(idea_id), cache_control="no-cache")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
             if path.startswith("/api/ideas/") and path.endswith("/circuit"):
                 idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit")]).strip("/")
                 try:
@@ -1343,6 +1478,54 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(res, status=status_code)
             return True
 
+        if path == "/api/resources/shock-simulate":
+            res = domain_service.simulate_node_shock(body)
+            self._send_json(res)
+            return True
+
+        if path == "/api/resources/shock-apply-failover":
+            res = domain_service.apply_shock_failover(body, actor=actor)
+            _invalidate_and_notify("shock_apply_failover")
+            self._send_json(res)
+            return True
+
+        if path == "/api/portfolio/sequence-plan":
+            seq_opts = _parse_sequence_plan_options(qs, body=body)
+            res = domain_service.plan_portfolio_sequence(options=seq_opts)
+            self._send_json(res)
+            return True
+
+        if path == "/api/circuits/from-template":
+            tpl_id = str(body.get("templateId") or body.get("template_id") or "").strip()
+            if not tpl_id:
+                raise ValueError("templateId is required.")
+            custom_title = str(body.get("customTitle") or body.get("custom_title") or "").strip()
+            raw_ovr = body.get("overrides")
+            if raw_ovr is not None and not isinstance(raw_ovr, dict):
+                raise ValueError("'overrides' must be a JSON object.")
+            res = domain_service.instantiate_circuit_template(
+                tpl_id,
+                custom_title=custom_title,
+                overrides=raw_ovr,
+                actor=actor,
+            )
+            _invalidate_and_notify("instantiate_circuit_template")
+            self._send_json(res, status=201)
+            return True
+
+        if path == "/api/circuits/import":
+            pack, dry_run, conflict_policy = _parse_circuit_import_request(qs, body)
+            res = domain_service.import_circuit_pack(
+                pack,
+                dry_run=dry_run,
+                conflict_policy=conflict_policy,
+                actor=actor,
+            )
+            if not dry_run and res.get("ok"):
+                _invalidate_and_notify("import_circuit_pack")
+            self._send_json(res)
+            return True
+
         if path == "/api/equivalence-classes":
             try:
                 res = domain_service.upsert_equivalence_class(body, actor=actor)
@@ -1375,6 +1558,15 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(res)
             except KeyError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path.startswith("/api/stage-assignments/") and path.endswith("/actuals"):
+            sa_id = urllib.parse.unquote(path[len("/api/stage-assignments/") : -len("/actuals")]).strip("/")
+            if not sa_id:
+                raise ValueError("Stage assignment ID is required.")
+            res = domain_service.record_stage_actuals(sa_id, body, actor=actor)
+            _invalidate_and_notify("record_stage_actuals")
+            self._send_json(res)
             return True
 
         if path.startswith("/api/stage-assignments/") and path.endswith("/swap/preview"):

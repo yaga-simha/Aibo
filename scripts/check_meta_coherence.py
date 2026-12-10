@@ -125,18 +125,18 @@ def check_meta_coherence() -> dict[str, Any]:
             if req_prop not in gem_props:
                 errors.append(f"gemini_research_response.schema.json missing property '{req_prop}'")
 
-    # 8. MCP tools count & capabilities.json parity (29 tools)
+    # 8. MCP tools count & capabilities.json parity (32 tools)
     cap_mcp_tools = caps.get("mcpTools") or []
     cap_mcp_names = [str(t.get("name") or "") for t in cap_mcp_tools if isinstance(t, dict)]
     srv_mcp_names = [str(t.get("name") or "") for t in aibo_mcp.TOOLS]
-    if len(cap_mcp_names) != 29:
-        errors.append(f"capabilities.json mcpTools count expected 29, got {len(cap_mcp_names)}")
-    if len(srv_mcp_names) != 29:
-        errors.append(f"aibo_mcp.TOOLS count expected 29, got {len(srv_mcp_names)}")
+    if len(cap_mcp_names) != 32:
+        errors.append(f"capabilities.json mcpTools count expected 32, got {len(cap_mcp_names)}")
+    if len(srv_mcp_names) != 32:
+        errors.append(f"aibo_mcp.TOOLS count expected 32, got {len(srv_mcp_names)}")
     if cap_mcp_names != srv_mcp_names:
         errors.append(f"capabilities.json mcpTools mismatch vs aibo_mcp.TOOLS: cap={cap_mcp_names} vs srv={srv_mcp_names}")
 
-    # 9. Phase 3 HTTP endpoints mutates_db contract in capabilities.json
+    # 9. Phase 3 & Phase 4 HTTP endpoints mutates_db contract in capabilities.json + server.py
     http_eps = caps.get("httpEndpoints") or []
     ep_map = {
         (str(ep.get("method") or "").upper(), str(ep.get("path") or "")): ep
@@ -161,6 +161,109 @@ def check_meta_coherence() -> dict[str, Any]:
             errors.append(
                 f"capabilities.json httpEndpoints {method_k} {path_k} mutates_db expected {expected_mut}, got {ep.get('mutates_db')}"
             )
+
+    expected_phase4_eps = (
+        ("POST", "/api/resources/shock-simulate", False),
+        ("POST", "/api/resources/shock-apply-failover", True),
+        ("GET", "/api/portfolio/sequence-plan", False),
+        ("POST", "/api/portfolio/sequence-plan", False),
+        ("POST", "/api/stage-assignments/<id>/actuals", True),
+        ("GET", "/api/ideas/<id>/variance", False),
+        ("GET", "/api/circuits/templates", False),
+        ("POST", "/api/circuits/from-template", True),
+        ("GET", "/api/ideas/<id>/circuit/export", False),
+        ("POST", "/api/circuits/import", True),
+    )
+    for method_k, path_k, expected_mut in expected_phase4_eps:
+        ep = ep_map.get((method_k, path_k))
+        if ep is None:
+            errors.append(f"capabilities.json httpEndpoints missing Phase 4 route: {method_k} {path_k}")
+        elif bool(ep.get("mutates_db")) is not expected_mut:
+            errors.append(
+                f"capabilities.json httpEndpoints {method_k} {path_k} mutates_db expected {expected_mut}, got {ep.get('mutates_db')}"
+            )
+
+    server_path = APP_DIR / "server.py"
+    if not server_path.is_file():
+        errors.append("Missing server.py")
+    else:
+        server_src = server_path.read_text(encoding="utf-8")
+        if '"aibo_log_circuit_actuals_and_variance"' not in server_src:
+            errors.append("server.py _MUTATING_MCP_TOOLS missing 'aibo_log_circuit_actuals_and_variance'")
+        server_route_markers = (
+            "/api/resources/shock-simulate",
+            "/api/resources/shock-apply-failover",
+            "/api/portfolio/sequence-plan",
+            "/actuals",
+            "/variance",
+            "/api/circuits/templates",
+            "/api/circuits/from-template",
+            "/circuit/export",
+            "/api/circuits/import",
+        )
+        for marker in server_route_markers:
+            if marker not in server_src:
+                errors.append(f"server.py missing Phase 4 route marker '{marker}'")
+
+    # 10. Phase 4 Declarative Circuit Blueprint Templates (meta/circuit_templates.json)
+    tpl_path = APP_DIR / "meta" / "circuit_templates.json"
+    expected_tpl_ids = {
+        "micro_saas_zero_egress",
+        "hardware_3pl_subscription",
+        "concierge_to_software_swap",
+        "agency_arbitrage_channel",
+        "platform_enabler_vertical",
+    }
+    valid_tracks = {str(t or "").strip() for t in (tax.get("tracks") or []) if str(t or "").strip()}
+    valid_flow_types = set(db.VALID_FLOW_TYPES)
+    if not tpl_path.is_file():
+        errors.append("Missing meta/circuit_templates.json")
+    else:
+        tpl_raw = tpl_path.read_text(encoding="utf-8")
+        for bad_sym in ("\u20b9", "\u20ac", "\u00a3", "\u00a5"):
+            if bad_sym in tpl_raw:
+                errors.append(f"meta/circuit_templates.json contains non-USD currency symbol {bad_sym!r}")
+        tpl_doc = json.loads(tpl_raw)
+        tpl_list = tpl_doc.get("templates") if isinstance(tpl_doc, dict) else None
+        if not isinstance(tpl_list, list):
+            errors.append("meta/circuit_templates.json 'templates' must be an array")
+        else:
+            seen_tpl_ids: list[str] = []
+            for idx, tpl in enumerate(tpl_list):
+                if not isinstance(tpl, dict):
+                    errors.append(f"circuit_templates.json templates[{idx}] must be an object")
+                    continue
+                tid = str(tpl.get("id") or "").strip()
+                seen_tpl_ids.append(tid)
+                t_track = str(tpl.get("track") or "").strip()
+                if t_track not in valid_tracks:
+                    errors.append(f"circuit_templates.json '{tid}' has invalid track '{t_track}'")
+                t_curr = tpl.get("currency")
+                if t_curr is not None and str(t_curr).strip().upper() != "USD":
+                    errors.append(f"circuit_templates.json '{tid}' must use USD currency, got {t_curr!r}")
+                stages = tpl.get("stages")
+                if not isinstance(stages, list) or not stages:
+                    errors.append(f"circuit_templates.json '{tid}' must define non-empty stages[]")
+                else:
+                    for s_idx, st_obj in enumerate(stages):
+                        st_key = str((st_obj or {}).get("stage") or "").strip()
+                        if st_key not in stage_key_set:
+                            errors.append(f"circuit_templates.json '{tid}'.stages[{s_idx}] has invalid stage '{st_key}'")
+                flows = tpl.get("flows")
+                if not isinstance(flows, list) or not flows:
+                    errors.append(f"circuit_templates.json '{tid}' must define non-empty flows[]")
+                else:
+                    for f_idx, fl_obj in enumerate(flows):
+                        fl_type = str((fl_obj or {}).get("flowType") or "").strip().lower()
+                        fl_stage = str((fl_obj or {}).get("stage") or "").strip()
+                        if fl_type not in valid_flow_types:
+                            errors.append(f"circuit_templates.json '{tid}'.flows[{f_idx}] has invalid flowType '{fl_type}'")
+                        if fl_stage not in stage_key_set:
+                            errors.append(f"circuit_templates.json '{tid}'.flows[{f_idx}] has invalid stage '{fl_stage}'")
+            if len(seen_tpl_ids) != 5 or len(set(seen_tpl_ids)) != 5 or set(seen_tpl_ids) != expected_tpl_ids:
+                errors.append(
+                    f"meta/circuit_templates.json template IDs must match exact 5 IDs {sorted(expected_tpl_ids)}, got {seen_tpl_ids}"
+                )
 
     return {
         "ok": len(errors) == 0,
