@@ -222,6 +222,27 @@
       "payload_schema": { "body": { "name": "string", "category": "string", "resourceDomain": "physical|financial|digital|operational", "unitCost": "number" } }
     },
     {
+      "method": "GET",
+      "path": "/api/resources/reverse-circuits",
+      "purpose": "Synthesize deduplicated, ranked Pre-Wired Opportunity Blueprints intersecting unused capabilities, bench assets, sub-ideas, buyer needs, and finance/channel agencies.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "limit": "optional integer", "includeBenchOnly": "optional 0|1", "minScore": "optional number", "domain": "optional", "category": "optional" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/resources/reverse-circuits/materialize",
+      "purpose": "Materialize a synthesized reverse-circuit blueprint into a pre-wired OpportunityNode (and optionally enqueue a Gemini research job to close missingHops).",
+      "mutates_db": true,
+      "payload_schema": { "body": { "blueprintId": "string", "blueprint": "optional object", "title": "optional string", "enqueueMissingHopsResearch": "optional boolean" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/resources/portfolio-leverage",
+      "purpose": "Compute cross-idea agency spend, portfolio concentration %, MOQ pooling eligibility, and Dual-Sided Entity bridges across active ideas.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
       "method": "POST",
       "path": "/api/resources/reuse",
       "purpose": "1-click Pick Up & Reuse an existing participant, capability, or resource into a target idea and lifecycle stage.",
@@ -269,6 +290,20 @@
       "purpose": "Evaluate an idea's directed revenue circuit, Continuity Verdict, circuit defects, CapEx amortization, implied P&L, circuit flows, and composed sub-ideas.",
       "mutates_db": false,
       "payload_schema": { "path": { "id": "idea id" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/ideas/<id>/cash-cycle",
+      "purpose": "Compute deterministic 90-day Cash-Conversion Cycle (DIO, DSO, DPO, CCC), peak working-capital draw, and Day-90 cash curve for an idea.",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "idea id" }, "query": { "buyerDepositPct": "optional number", "buyerPaymentTermsDays": "optional integer", "supplierTermsDays": "optional integer", "creditLineUsd": "optional number" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ideas/<id>/cash-cycle/simulate",
+      "purpose": "Read-only What-If simulation of 90-day Cash-Conversion Cycle and working-capital buffer delta with custom payment term, deposit, billing cadence, or credit line overrides.",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "idea id" }, "body": { "buyerDepositPct": "optional number", "buyerPaymentTermsDays": "optional integer", "supplierTermsDays": "optional integer", "creditLineUsd": "optional number", "creditAprPct": "optional number", "billingCadenceOverride": "optional one_time|monthly|annual", "monthlyUnitsOverride": "optional number" } }
     },
     {
       "method": "POST",
@@ -510,8 +545,29 @@
     },
     {
       "method": "POST",
+      "path": "/api/decision/opportunities/<id>/recycle",
+      "purpose": "Idempotently salvage stage assignments, resources, verified capabilities/entities, and reusable sub-ideas from a killed Graveyard opportunity back to the Bench.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "opportunity id" }, "body": { "kill_reason": "optional string (required if not already killed)" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/decision/opportunities/<id>/salvage",
+      "purpose": "Retrieve the Graveyard salvage manifest, freed capital, recycled units, and fresh Reuse Radar matches for an opportunity.",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "opportunity id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/decision/opportunities/<id>/restore",
+      "purpose": "Restore a killed Graveyard opportunity back into the active pipeline, reverting salvaged stage assignments and clearing salvaged_from provenance tags.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "opportunity id" }, "body": { "target_status": "optional exploring|validating|active" } }
+    },
+    {
+      "method": "POST",
       "path": "/mcp",
-      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 26 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
+      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 29 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
       "mutates_db": true,
       "payload_schema": { "body": { "jsonrpc": "2.0", "id": "number|string", "method": "initialize|ping|tools/list|tools/call", "params": "object" } }
     }
@@ -556,7 +612,7 @@
     {
       "name": "aibo_mcp",
       "path": "scripts/aibo_mcp.py",
-      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 26 traceable Aibo queue, consultation, resource, circuit, and legacy tools (with SQLite fallback).",
+      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 29 traceable Aibo queue, consultation, resource, circuit, synthesis, cash-cycle, and leverage tools (with SQLite fallback).",
       "default_safety_mode": "stdio JSON-RPC 2.0 bridge (--self-test is read-only/isolated)",
       "mutates_db": false,
       "flags": ["--base-url URL", "--actor ACTOR", "--self-test"],
@@ -607,6 +663,9 @@
     { "name": "vos_get_idea_dossier", "mutates_db": false, "purpose": "Fetch full Kill-Sheet, economics, provenance, linked entities, and audit notes for an idea." },
     { "name": "vos_log_belief_update", "mutates_db": true, "purpose": "Log a real-world surprise or buyer contradiction into belief_updates with actor trace." },
     { "name": "vos_log_buyer_signal", "mutates_db": true, "purpose": "Update buyer stage and Mom-Test proofs with actor trace." },
-    { "name": "vos_get_agent_runs", "mutates_db": false, "purpose": "Inspect recent append-only cross-agent actions." }
+    { "name": "vos_get_agent_runs", "mutates_db": false, "purpose": "Inspect recent append-only cross-agent actions." },
+    { "name": "aibo_synthesize_reverse_circuits", "mutates_db": false, "purpose": "Synthesize ranked Pre-Wired Opportunity Blueprints from unused capabilities, bench assets, sub-ideas, buyer needs, and channel agencies." },
+    { "name": "aibo_simulate_cash_cycle", "mutates_db": false, "purpose": "Run deterministic 90-day Cash-Conversion Cycle (CCC) and What-If working-capital buffer simulation for an idea." },
+    { "name": "aibo_get_portfolio_leverage_and_salvage", "mutates_db": false, "purpose": "Aggregate cross-idea agency spend, concentration %, MOQ pooling, dual-sided entities, and optional Graveyard salvage manifest." }
   ]
 }

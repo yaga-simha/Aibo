@@ -5,7 +5,7 @@ Bridges external agents (Antigravity Scheduled Tasks, agy CLI, Gemini CLI, local
 directly to Aibo HTTP API (http://127.0.0.1:8790) with transparent SQLite fallback so
 scheduled research runs 24/7 even when server.py is not running.
 
-Exposed MCP Tools (26):
+Exposed MCP Tools (29):
   Queue Lifecycle (6):
     1. aibo_list_research_queue
     2. aibo_claim_next_research_job
@@ -37,6 +37,10 @@ Exposed MCP Tools (26):
    24. vos_log_belief_update
    25. vos_log_buyer_signal
    26. vos_get_agent_runs
+  Reverse-Circuit Synthesis, Cash-Conversion & Portfolio Leverage (3):
+   27. aibo_synthesize_reverse_circuits
+   28. aibo_simulate_cash_cycle
+   29. aibo_get_portfolio_leverage_and_salvage
 
 Usage:
   python3 scripts/aibo_mcp.py [--base-url http://127.0.0.1:8790] [--actor antigravity]
@@ -515,6 +519,52 @@ TOOLS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
                 "actor": {"type": "string", "enum": ACTOR_ENUM},
                 "action": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    # --- Phase 3: Reverse-Circuit Synthesis, Cash-Cycle & Portfolio Leverage (3) ---
+    {
+        "name": "aibo_synthesize_reverse_circuits",
+        "description": "Synthesize deduplicated, ranked Pre-Wired Opportunity Blueprints by intersecting unused participant capabilities, standalone bench assets, sub-idea output capabilities, documented buyer needs, and finance/channel agencies.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+                "include_bench_only": {"type": "boolean", "default": False},
+                "min_score": {"type": "number", "minimum": 0, "maximum": 100, "default": 25.0},
+                "domain": {"type": "string"},
+                "category": {"type": "string"},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_simulate_cash_cycle",
+        "description": "Run deterministic 90-day Cash-Conversion Cycle (DIO, DSO, DPO, CCC), peak working-capital draw, day-90 ending cash, negative working-capital status, and What-If buffer delta simulation for an idea.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "string", "description": "Target idea/opportunity ID."},
+                "overrides": {
+                    "type": "object",
+                    "description": "Optional What-If overrides (buyerDepositPct, buyerPaymentTermsDays, supplierTermsDays, creditLineUsd, creditAprPct, billingCadenceOverride, monthlyUnitsOverride).",
+                },
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "required": ["opportunity_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_get_portfolio_leverage_and_salvage",
+        "description": "Compute cross-idea agency spend, portfolio concentration %, MOQ pooling opportunities, and Dual-Sided Entity bridges; optionally also fetch the Graveyard salvage manifest for a specific opportunity_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "opportunity_id": {"type": "string", "description": "Optional opportunity_id to include its Graveyard salvage manifest."},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
             },
             "additionalProperties": False,
         },
@@ -1301,6 +1351,169 @@ class VentureOSBridge:
         runs = db.list_agent_runs(limit=limit, actor=actor, action=action)
         return {"ok": True, "agentRuns": runs, "count": len(runs)}
 
+    # ---------------- Phase 3: Reverse-Circuit Synthesis, CCC & Portfolio Leverage (3) ----------------
+
+    def aibo_synthesize_reverse_circuits(self, args: dict[str, Any]) -> dict[str, Any]:
+        limit = max(1, min(50, int(args.get("limit") or 10)))
+        include_bench_only = bool(args.get("include_bench_only", False))
+        raw_min = args.get("min_score")
+        min_score = float(raw_min) if raw_min is not None else 25.0
+        domain_f = str(args.get("domain") or "").strip()
+        cat_f = str(args.get("category") or "").strip()
+
+        qs_params: dict[str, Any] = {
+            "limit": limit,
+            "includeBenchOnly": "1" if include_bench_only else "0",
+            "minScore": min_score,
+        }
+        if domain_f:
+            qs_params["domain"] = domain_f
+        if cat_f:
+            qs_params["category"] = cat_f
+        http_res = self._http_json("GET", f"/api/resources/reverse-circuits?{urllib.parse.urlencode(qs_params)}")
+        if isinstance(http_res, dict) and http_res.get("ok"):
+            res: dict[str, Any] = http_res
+        else:
+            synth_fn = getattr(domain_service, "synthesize_reverse_circuits", None)
+            if callable(synth_fn):
+                raw_res = synth_fn(
+                    limit=limit,
+                    include_bench_only=include_bench_only,
+                    min_score=min_score,
+                    domain_filter=domain_f,
+                    category_filter=cat_f,
+                )
+                res = raw_res if isinstance(raw_res, dict) else {"ok": True, "blueprints": []}
+            else:
+                ctx = domain_service._build_circuit_context()
+                blueprints = meta_loader.synthesize_reverse_circuits_pure(
+                    ctx,
+                    options={
+                        "limit": limit,
+                        "includeBenchOnly": include_bench_only,
+                        "minScore": min_score,
+                        "domainFilter": domain_f,
+                        "categoryFilter": cat_f,
+                    },
+                    meta=ctx["meta"],
+                )
+                res = {
+                    "ok": True,
+                    "count": len(blueprints),
+                    "blueprints": blueprints,
+                    "summary": {
+                        "topPreWiredPct": blueprints[0]["preWiredPct"] if blueprints else 0.0,
+                    },
+                }
+
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_synthesize_reverse_circuits",
+            summary=f"Synthesized {len(res.get('blueprints') or [])} reverse-circuit blueprint(s)",
+            details={"limit": limit, "includeBenchOnly": include_bench_only, "domain": domain_f, "category": cat_f},
+            actor=self.default_actor,
+        )
+        return res
+
+    def aibo_simulate_cash_cycle(self, args: dict[str, Any]) -> dict[str, Any]:
+        opp_id = str(args.get("opportunity_id") or "").strip()
+        if not opp_id:
+            raise ValueError("opportunity_id is required.")
+        raw_ovr = args.get("overrides")
+        overrides: dict[str, Any] | None = raw_ovr if isinstance(raw_ovr, dict) else None
+
+        http_res = self._http_json(
+            "POST",
+            f"/api/ideas/{urllib.parse.quote(opp_id, safe='')}/cash-cycle/simulate",
+            body=overrides or {},
+        )
+        if isinstance(http_res, dict) and http_res.get("ok"):
+            res: dict[str, Any] = http_res
+        else:
+            sim_fn = getattr(domain_service, "simulate_idea_cash_cycle", None)
+            if callable(sim_fn):
+                raw_res = sim_fn(opp_id, overrides=overrides)
+                res = raw_res if isinstance(raw_res, dict) else {"ok": True}
+            else:
+                state = db.read_state_readonly()
+                cand = next((c for c in (state.get("candidates") or []) if c.get("id") == opp_id), None)
+                if cand is None:
+                    raise KeyError(f"Idea '{opp_id}' not found.")
+                ctx = domain_service._build_circuit_context(state=state)
+                sim = meta_loader.simulate_cash_conversion_cycle(cand, ctx, overrides=overrides, meta=ctx["meta"])
+                res = {"ok": True, "ideaId": opp_id, "simulation": sim, **sim}
+
+        raw_sim = res.get("simulation")
+        sim_obj: dict[str, Any] = raw_sim if isinstance(raw_sim, dict) else res
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_simulate_cash_cycle",
+            summary=f"Simulated CCC for '{opp_id}' -> CCC={sim_obj.get('cashConversionCycleDays')}d, peakDraw=${sim_obj.get('peakWorkingCapitalDrawUsd')}",
+            details={"opportunityId": opp_id, "hasOverrides": bool(overrides)},
+            actor=self.default_actor,
+        )
+        return res
+
+    def aibo_get_portfolio_leverage_and_salvage(self, args: dict[str, Any]) -> dict[str, Any]:
+        opp_id = str(args.get("opportunity_id") or "").strip()
+
+        http_lev = self._http_json("GET", "/api/resources/portfolio-leverage")
+        if isinstance(http_lev, dict) and http_lev.get("ok"):
+            lev_res: dict[str, Any] = http_lev
+        else:
+            lev_fn = getattr(domain_service, "compute_portfolio_agency_leverage", None)
+            if callable(lev_fn):
+                raw_lev = lev_fn()
+                lev_res = raw_lev if isinstance(raw_lev, dict) else {"ok": True, "agencies": [], "dualSidedEntities": []}
+            else:
+                state = db.read_state_readonly()
+                active_ideas = [
+                    c for c in (state.get("candidates") or [])
+                    if isinstance(c, dict) and str(c.get("oppStatus") or "").lower() != "killed"
+                ]
+                lev_res = {
+                    "ok": True,
+                    "activeIdeaCount": len(active_ideas),
+                    "agencies": [],
+                    "dualSidedEntities": [],
+                }
+
+        out: dict[str, Any] = {
+            "ok": True,
+            "portfolioLeverage": lev_res,
+            "agencies": lev_res.get("agencies") or [],
+            "dualSidedEntities": lev_res.get("dualSidedEntities") or [],
+        }
+
+        if opp_id:
+            http_sal = self._http_json("GET", f"/api/decision/opportunities/{urllib.parse.quote(opp_id, safe='')}/salvage")
+            if isinstance(http_sal, dict) and http_sal.get("ok"):
+                sal_res: dict[str, Any] = http_sal
+            else:
+                sal_fn = getattr(domain_service, "get_opportunity_salvage_manifest", None)
+                if callable(sal_fn):
+                    raw_sal = sal_fn(opp_id)
+                    sal_res = raw_sal if isinstance(raw_sal, dict) else {"ok": True, "killedIdeaId": opp_id}
+                else:
+                    sal_res = {
+                        "ok": True,
+                        "killedIdeaId": opp_id,
+                        "salvagedAssignmentCount": 0,
+                        "recycledUnits": [],
+                        "newReuseMatches": [],
+                        "freedCapitalUsd": 0.0,
+                    }
+            out["salvageManifest"] = sal_res
+
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_get_portfolio_leverage_and_salvage",
+            summary=f"Checked portfolio leverage ({len(out['agencies'])} agencies, {len(out['dualSidedEntities'])} dual-sided)" + (f" + salvage({opp_id})" if opp_id else ""),
+            details={"opportunityId": opp_id or None},
+            actor=self.default_actor,
+        )
+        return out
+
     def dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         handlers = {
             "aibo_list_research_queue": self.aibo_list_research_queue,
@@ -1329,6 +1542,9 @@ class VentureOSBridge:
             "vos_log_belief_update": self.vos_log_belief_update,
             "vos_log_buyer_signal": self.vos_log_buyer_signal,
             "vos_get_agent_runs": self.vos_get_agent_runs,
+            "aibo_synthesize_reverse_circuits": self.aibo_synthesize_reverse_circuits,
+            "aibo_simulate_cash_cycle": self.aibo_simulate_cash_cycle,
+            "aibo_get_portfolio_leverage_and_salvage": self.aibo_get_portfolio_leverage_and_salvage,
         }
         fn = handlers.get(name)
         if fn is None:
@@ -1442,7 +1658,7 @@ def _write_stdio_message(stream: Any, payload: dict[str, Any], mode: str) -> Non
 
 
 def run_self_test(base_url: str, actor: str) -> int:
-    """Verify JSON-RPC handshake, tools/list, and all 20 tools on isolated temp DB + temp outbox."""
+    """Verify JSON-RPC handshake, tools/list, and all 29 tools on isolated temp DB + temp outbox."""
     db.init_db()
     bridge = VentureOSBridge(base_url=base_url, default_actor=actor, use_http=False)
 
@@ -1456,12 +1672,12 @@ def run_self_test(base_url: str, actor: str) -> int:
 
     disc_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 12, "method": "server/discover"}, bridge)
     assert disc_resp and disc_resp["result"]["protocolVersion"] == PROTOCOL_VERSION
-    assert len(disc_resp["result"]["tools"]) == 26
+    assert len(disc_resp["result"]["tools"]) == 29
 
     list_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bridge)
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 26, f"Expected 26 tools, got {len(tool_names)}: {tool_names}"
+    assert len(tool_names) == 29, f"Expected 29 tools, got {len(tool_names)}: {tool_names}"
     for req_t in (
         "aibo_claim_next_research_job",
         "aibo_submit_research_result",
@@ -1474,6 +1690,9 @@ def run_self_test(base_url: str, actor: str) -> int:
         "aibo_derive_idea_from_resources",
         "vos_get_capabilities",
         "vos_log_buyer_signal",
+        "aibo_synthesize_reverse_circuits",
+        "aibo_simulate_cash_cycle",
+        "aibo_get_portfolio_leverage_and_salvage",
     ):
         assert req_t in tool_names
 
@@ -1585,6 +1804,24 @@ def run_self_test(base_url: str, actor: str) -> int:
             assert derived["ok"] is True and derived["idea"]["id"]
             assert len(derived["circuitFlows"]) >= 2
 
+            # Phase 3 MCP tools check (27-29)
+            synth = _call("aibo_synthesize_reverse_circuits", {"limit": 5, "min_score": 0, "job_id": jid})
+            assert synth["ok"] is True and isinstance(synth.get("blueprints"), list)
+            ccc_sim = _call("aibo_simulate_cash_cycle", {
+                "opportunity_id": "opp-soc2-drift",
+                "overrides": {"buyerDepositPct": 50, "creditLineUsd": 5000},
+                "job_id": jid,
+            })
+            assert ccc_sim["ok"] is True
+            raw_ccc_p = ccc_sim.get("simulation")
+            ccc_payload: dict[str, Any] = raw_ccc_p if isinstance(raw_ccc_p, dict) else ccc_sim
+            assert "cashConversionCycleDays" in ccc_payload and len(ccc_payload.get("dailyCashCurve") or []) == 91
+            lev_sal = _call("aibo_get_portfolio_leverage_and_salvage", {
+                "opportunity_id": "opp-soc2-drift",
+                "job_id": jid,
+            })
+            assert lev_sal["ok"] is True and "portfolioLeverage" in lev_sal and "salvageManifest" in lev_sal
+
             enq2 = _call("aibo_enqueue_research_job", {"job_type": "custom", "custom_brief": "Check SOC2 audit pricing tiers", "target_runner": "antigravity"})
             clm2 = _call("aibo_claim_next_research_job", {"worker_id": "self-test-worker", "job_id": enq2["job"]["id"]})
             assert _call("aibo_fail_research_job", {"job_id": clm2["jobId"], "lease_token": clm2["leaseToken"], "error_message": "Self-test fail", "retryable": False})["status"] == "failed"
@@ -1614,7 +1851,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Aibo Stdio JSON-RPC 2.0 MCP Server (stdlib only).")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"HTTP server base URL (default: {DEFAULT_BASE_URL}).")
     parser.add_argument("--actor", default="antigravity", help="Default actor for agent_runs traceability (default: antigravity).")
-    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 26-tool self-test (zero live DB mutation) and exit.")
+    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 29-tool self-test (zero live DB mutation) and exit.")
     args = parser.parse_args(argv)
 
     if args.self_test:
