@@ -5070,6 +5070,307 @@ async function main() {
     assert.equal(editedSub.outputCapability, "", "Clearing #candOutputCapability must persist '' instead of falling back to existing value");
   });
 
+  // --------------------------------------------------------------------------
+  // 40. Phase 3 UI Contracts: Reverse-Circuit Blueprints, CCC Simulator,
+  //     Portfolio Leverage + Dual-Sided Dossier, Graveyard Salvage & Rule 4
+  // --------------------------------------------------------------------------
+  await runTest("40. Phase 3 UI: Reverse-Circuit Blueprints, CCC Simulator, Portfolio Leverage, Salvage & Rule 4", async () => {
+    const materializedCalls = [];
+    const cccSimCalls = [];
+    const recycledCalls = [];
+    const restoredCalls = [];
+    const autopilotPosts = [];
+
+    const sb = createSandbox({
+      fetchHandler: async (url, opts) => {
+        if (url.startsWith("/api/research/queue")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              jobs: [],
+              summary: { queued: 0, leased: 0, running: 0, completed: 0, failed: 0, deadLetter: 0, active: 0, unreadAlerts: 0, highAlerts: 0, byRunner: { gemini_app: 0, antigravity: 0, any: 0 }, todayTotal: 0, todayAntigravity: 0 },
+              autopilotConfig: {
+                enabled: true,
+                defaultTargetRunner: "gemini_app",
+                maxJobsPerDay: 12,
+                maxAntigravityJobsPerDay: 3,
+                maxChainDepth: 2,
+                autoEnqueueCircuitDefects: true,
+                circuitDefectLimit: 4,
+              },
+              unreadAlerts: [],
+              geminiAppBatchPrompt: "",
+            }),
+          };
+        }
+        if (url.startsWith("/api/research/workers")) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, workers: [], agyModels: [], recommendedAgyModel: "" }) };
+        }
+        if (url === "/api/research/autopilot" && (opts?.method === "PUT" || opts?.method === "POST")) {
+          const parsed = JSON.parse(opts.body || "{}");
+          autopilotPosts.push(parsed);
+          return { ok: true, status: 200, json: async () => ({ ok: true, autopilotConfig: parsed }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "resources.js", "idea_detail.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        {
+          id: "opp-ccc-ui",
+          name: "Net-120 Hardware Concept",
+          track: "Connected Hardware & IoT",
+          oppStatus: "validating",
+          reviewStatus: "shortlisted",
+          timeToCash: "15 days",
+          whatItIs: "Industrial pressure monitor.",
+          buyer: "OEM Plants ($1,000/u)",
+          econ: { sellPrice: 1000, landedBom: 400, scrapPct: 0, capex: 4000, targetMonthlyUnits: 10 },
+          killCriteria: [],
+        },
+        {
+          id: "opp-killed-ui",
+          name: "Salvageable CNC Jig",
+          track: "Connected Hardware & IoT",
+          oppStatus: "killed",
+          reviewStatus: "dismissed",
+          killReason: "Pilot failed unit payback.",
+          whatItIs: "CNC fixture monitoring kit.",
+          buyer: "Job shops",
+          econ: { sellPrice: 700, landedBom: 200, capex: 2000, targetMonthlyUnits: 5 },
+          killCriteria: [{ id: "kc-1", criterion: "Payback > 90d", triggered: true }],
+          salvageManifest: {
+            killedIdeaId: "opp-killed-ui",
+            salvagedAssignmentCount: 2,
+            freedCapitalUsd: 1400,
+            recycledUnits: [
+              { unitType: "resource", unitId: "res-bench-ui", name: "CNC Probe Bench", reuseTier: "bench" },
+            ],
+            newReuseMatches: [
+              { blueprintId: "bp-match-1", proposedTitle: "CNC Probe Bench for OEM", preWiredPct: 85 },
+            ],
+          },
+        },
+      ],
+      entities: [
+        {
+          id: "ent-prov-bench",
+          name: "Unused Calibration Lab",
+          role: "Vendor",
+          leadTimeDays: 4,
+          minUnitPrice: 120,
+          capabilities: [{ id: "cap-cal", direction: "provides", name: "CNC Thermal Calibration Fixture", category: "service_capability", resourceDomain: "physical" }],
+        },
+        {
+          id: "ent-buy-bench",
+          name: "MedTech OEM Buyer",
+          role: "Buyer",
+          leadTimeDays: 1,
+          needs: [{ id: "need-cal", direction: "needs", name: "CNC Thermal Calibration Fixture", category: "equipment", resourceDomain: "physical", budgetSignal: 500 }],
+        },
+        {
+          id: "ent-dual-ui",
+          name: "Dual-Sided Integrator",
+          role: "Partner",
+          leadTimeDays: 3,
+          minUnitPrice: 150,
+          capabilities: [{ id: "cap-dual-1", direction: "provides", name: "Sensor Firmware", category: "software_api", resourceDomain: "digital" }],
+          needs: [{ id: "need-dual-1", direction: "needs", name: "Aluminum Enclosures", category: "equipment", resourceDomain: "physical", budgetSignal: 600 }],
+        },
+      ],
+      resources: [
+        { id: "res-bench-ui", name: "CNC Probe Bench", category: "equipment", resourceDomain: "physical", unitCost: 2000, isStandalone: true, tags: ["salvaged_from:opp-killed-ui"] },
+      ],
+      stageAssignments: [
+        { id: "sa-ccc-sup", ideaId: "opp-ccc-ui", stage: "sourcing", assigneeType: "entity", assigneeId: "ent-dual-ui", costEstimate: 400, paymentTermsDays: 0, upfrontDepositPct: 100, status: "active" },
+        { id: "sa-ccc-buy", ideaId: "opp-ccc-ui", stage: "distribution", assigneeType: "entity", assigneeId: "ent-buy-bench", paymentTermsDays: 120, upfrontDepositPct: 0, status: "active" },
+      ],
+      circuitFlows: [
+        { id: "cf-ccc-sup", ideaId: "opp-ccc-ui", fromNodeType: "entity", fromNodeId: "ent-dual-ui", toNodeType: "idea", toNodeId: "opp-ccc-ui", flowType: "material", stage: "sourcing", unitValueUsd: 400, latencyDays: 5, paymentTermsDays: 0, upfrontDepositPct: 100 },
+        { id: "cf-ccc-buy", ideaId: "opp-ccc-ui", fromNodeType: "entity", fromNodeId: "ent-buy-bench", toNodeType: "idea", toNodeId: "opp-ccc-ui", flowType: "revenue", stage: "distribution", unitValueUsd: 1000, latencyDays: 1, paymentTermsDays: 120, upfrontDepositPct: 0, billingCadence: "monthly" },
+      ],
+      ctxExtras: {
+        materializeReverseCircuit: async (bpId, opts) => {
+          materializedCalls.push({ bpId, opts });
+          return { ok: true, ideaId: "opp-mat-ui", blueprintId: bpId };
+        },
+        simulateIdeaCashCycle: async (ideaId, overrides) => {
+          cccSimCalls.push({ ideaId, overrides });
+          return sb.VentureEngine.simulateCashConversionCycle(
+            ctx.state.candidates[0],
+            { ...ctx.state, selfGraph: ctx.selfGraph, meta },
+            overrides,
+            meta
+          );
+        },
+        onRecycleOpportunity: async (oppId) => {
+          recycledCalls.push(oppId);
+          return { ok: true, salvageManifest: ctx.state.candidates[1].salvageManifest };
+        },
+        onRestoreOpportunity: async (oppId) => {
+          restoredCalls.push(oppId);
+          return { ok: true };
+        },
+      },
+    });
+
+    // Attach portfolioLeverageSummary on resourceGraph
+    ctx.resourceGraph = sb.VentureResources.buildClientFallbackGraph(ctx);
+    ctx.resourceGraph.portfolioLeverageSummary = {
+      agencyCount: 1,
+      dualSidedCount: 1,
+      moqPoolCount: 1,
+      highConcentrationCount: 1,
+      agencies: [
+        {
+          entityId: "ent-dual-ui",
+          name: "Dual-Sided Integrator",
+          role: "Partner",
+          roleGroup: "enabling",
+          activeIdeaCount: 2,
+          totalStageSlots: 3,
+          projectedAnnualSpendUsd: 48000,
+          portfolioConcentrationPct: 100.0,
+          moqPoolingEligible: true,
+          negotiationPlaybook: "Bundle MOQ across 2 ideas for tiered rebates.",
+        },
+      ],
+      dualSidedEntities: [
+        {
+          entityId: "ent-dual-ui",
+          name: "Dual-Sided Integrator",
+          role: "Partner",
+          supplyRoles: ["Partner (provides)"],
+          demandRoles: ["Partner (needs)"],
+          warmBridgeRecommendation: "Pair Sensor Firmware supply with Aluminum Enclosures demand.",
+        },
+      ],
+    };
+
+    // 1) P1 & P3 in #/resources Radar + Dual-Sided Dossier
+    sb.VentureResources.renderResources(ctx, { hubTab: "radar", selectedUnitKey: "entity:ent-dual-ui" });
+    const resHost = sb.document.getElementById("resourcesRoot");
+    const revPanel = resHost.querySelector("#resReverseCircuitsPanel");
+    assert.ok(revPanel, "#resReverseCircuitsPanel must render in Resources Radar");
+    const matBtn = revPanel.querySelector("[data-materialize-bp]");
+    assert.ok(matBtn, "Blueprint card must expose [data-materialize-bp]");
+    matBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(materializedCalls.length, 1);
+    assert.equal(materializedCalls[0].opts.enqueueMissingHopsResearch, false);
+
+    const closeHopsBtn = revPanel.querySelector("[data-close-hops-bp]");
+    assert.ok(closeHopsBtn, "Blueprint card must expose [data-close-hops-bp]");
+    if (!closeHopsBtn.disabled) {
+      closeHopsBtn.click();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(materializedCalls.length, 2);
+      assert.equal(materializedCalls[1].opts.enqueueMissingHopsResearch, true);
+    }
+
+    const levStrip = resHost.querySelector("#resPortfolioLeverageStrip");
+    assert.ok(levStrip, "#resPortfolioLeverageStrip must render in Resources Radar");
+    assert.match(levStrip.textContent, /\$48,000\/yr/, "Portfolio Leverage strip must show projectedAnnualSpendUsd");
+    assert.match(levStrip.textContent, /100% concentration/, "Portfolio Leverage strip must show concentration %");
+    assert.match(levStrip.textContent, /MOQ Pooling/, "Portfolio Leverage strip must show MOQ Pooling badge");
+    assert.match(levStrip.textContent, /Dual-Sided Bridge/, "Portfolio Leverage strip must show Dual-Sided Bridge");
+
+    const dossierPanel = resHost.querySelector("#resDrilldownPanel");
+    assert.ok(dossierPanel, "Standalone Unit Dossier must render for entity:ent-dual-ui");
+    assert.match(dossierPanel.textContent, /Dual-Sided Bridge/, "Dossier must render Dual-Sided Bridge badge");
+    assert.match(dossierPanel.textContent, /Bundle MOQ across 2 ideas/, "Dossier must render portfolio leverage playbook");
+
+    // 2) P1 in #/patterns (#patternsHeading Reverse-Synthesize drawer) + P2 Focus CCC toggle
+    sb.VentureKnowledgeUI.setFocusIdea("opp-ccc-ui");
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patHost = sb.document.getElementById("patternsViewHost");
+    const focusCccBtn = patHost.querySelector("#kgFocusCccToggleBtn");
+    assert.ok(focusCccBtn, "#kgFocusCccToggleBtn must render in Focus P&L bar");
+    focusCccBtn.click();
+    assert.ok(patHost.querySelector("#kgFocusCccDetail"), "Clicking #kgFocusCccToggleBtn expands #kgFocusCccDetail");
+
+    const synthBtn = patHost.querySelector("#kgReverseSynthBtn");
+    const synthDrawer = patHost.querySelector("#kgReverseSynthDrawer");
+    assert.ok(synthBtn && synthDrawer, "#kgReverseSynthBtn and #kgReverseSynthDrawer must exist in Patterns");
+    assert.equal(synthDrawer.hidden, true, "Reverse-Synthesize drawer starts hidden");
+    synthBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(patHost.querySelector("#kgReverseSynthDrawer").hidden, false, "Clicking #kgReverseSynthBtn opens #kgReverseSynthDrawer");
+    const patMatBtn = patHost.querySelector("#kgReverseSynthDrawer [data-kg-materialize-bp]");
+    assert.ok(patMatBtn, "Patterns Reverse-Synthesize drawer must render [data-kg-materialize-bp]");
+    patMatBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.ok(materializedCalls.length >= 2, "Materialize inside Patterns drawer must invoke ctx.materializeReverseCircuit");
+
+    // 3) P2 CCC What-If Simulator UI inside #/ideas/<id>
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, "opp-ccc-ui");
+    const detRoot = sb.document.getElementById("ideaDetailRoot");
+    const cccPanel = detRoot.querySelector("#detCashCyclePanel");
+    assert.ok(cccPanel, "#detCashCyclePanel must render in Idea Detail");
+    assert.ok(cccPanel.querySelector("svg path"), "CCC panel must render Day 0..90 SVG cash curve");
+    assert.match(cccPanel.textContent, /CASH_STALLED/, "Net-120 vs upfront supplier baseline must display CASH_STALLED");
+
+    cccPanel.querySelector('[data-ccc-preset="deposit50"]').click();
+    cccPanel.querySelector('[data-ccc-preset="net60credit"]').click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sb.document.getElementById("detCccBuyerDeposit").value, "50");
+    assert.equal(sb.document.getElementById("detCccSupplierTerms").value, "60");
+    assert.ok(cccSimCalls.length >= 2, "Toggling CCC presets must invoke ctx.simulateIdeaCashCycle");
+    assert.ok(!/CASH_STALLED/.test(sb.document.getElementById("detCashCycleLive").textContent), "50% deposit + Net-60 supplier must clear CASH_STALLED");
+
+    const depInput = sb.document.getElementById("detCccBuyerDeposit");
+    depInput.value = "60";
+    depInput.dispatchEvent(new MockEvent("input", { bubbles: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.match(sb.document.getElementById("detCashCycleLive").textContent, /Negative Working Capital/, "60% deposit + Net-60 supplier must flip UI badge to Negative Working Capital");
+
+    cccPanel.querySelector('[data-ccc-preset="annualPrepay"]').click();
+    assert.equal(sb.document.getElementById("detCccCadence").value, "annual");
+    sb.document.getElementById("detCccResetBtn").click();
+    assert.match(sb.document.getElementById("detCashCycleLive").textContent, /CASH_STALLED/, "Reset must restore baseline CASH_STALLED");
+
+    // 4) P4 Graveyard Salvage card & actions
+    sb.VentureDecisionUI.renderGraveyardView(ctx, {});
+    const grvRoot = sb.document.getElementById("graveyardRoot");
+    assert.match(grvRoot.textContent, /Salvaged Assets & Bench Reuse/, "Graveyard card must show Salvaged Assets & Bench Reuse badge");
+    assert.match(grvRoot.textContent, /2 salvaged slots/, "Graveyard card must show salvaged assignment count");
+    const recycleBtn = grvRoot.querySelector('[data-recycle-opp="opp-killed-ui"]');
+    const restoreBtn = grvRoot.querySelector('[data-restore-opp="opp-killed-ui"]');
+    assert.ok(recycleBtn && restoreBtn, "Graveyard card must render [data-recycle-opp] and [data-restore-opp]");
+    recycleBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(recycledCalls, ["opp-killed-ui"]);
+    restoreBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(restoredCalls, ["opp-killed-ui"]);
+
+    // 5) P5 Auto-Pilot Rule 4 controls in Queue UI
+    await sb.VentureQueueUI.renderQueueView(ctx, {});
+    const apToggleBtn = sb.document.getElementById("rqAutopilotSettingsBtn");
+    assert.ok(apToggleBtn, "#rqAutopilotSettingsBtn must exist in Queue UI");
+    apToggleBtn.click();
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.document.getElementById("apRuleCircuitDefects")) break;
+    }
+    const rule4Check = sb.document.getElementById("apRuleCircuitDefects");
+    const rule4Limit = sb.document.getElementById("apCircuitDefectLimit");
+    assert.ok(rule4Check && rule4Limit, "Queue Auto-Pilot form must include #apRuleCircuitDefects and #apCircuitDefectLimit");
+    assert.equal(rule4Check.checked, true);
+    assert.equal(rule4Limit.value, "4");
+    rule4Limit.value = "6";
+    sb.document.getElementById("rqAutopilotForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(autopilotPosts.length, 1);
+    assert.equal(autopilotPosts[0].autoEnqueueCircuitDefects, true);
+    assert.equal(autopilotPosts[0].circuitDefectLimit, 6);
+  });
+
   console.log(JSON.stringify({
     ok: true,
     testsPassed: results.length,
