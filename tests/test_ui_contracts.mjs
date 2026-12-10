@@ -536,6 +536,28 @@ class MockElement {
   }
   select() {}
   scrollIntoView() {}
+  reset() {
+    if (this.tagName !== "FORM") return;
+    const walk = (node) => {
+      for (const ch of node.children || []) {
+        const tag = ch.tagName || "";
+        if (tag === "INPUT") {
+          if (ch.type === "checkbox" || ch.type === "radio") {
+            ch.checked = ch.hasAttribute("checked");
+          } else if (ch.type !== "hidden") {
+            ch.value = ch.getAttribute("value") || "";
+          }
+        } else if (tag === "TEXTAREA") {
+          ch.value = "";
+        } else if (tag === "SELECT") {
+          const defOpt = (ch.options || []).find((o) => o.hasAttribute("selected")) || (ch.options || [])[0];
+          ch.value = defOpt ? defOpt.value : "";
+        }
+        walk(ch);
+      }
+    };
+    walk(this);
+  }
   getBoundingClientRect() {
     return { left: 0, top: 0, width: 760, height: 352, right: 760, bottom: 352 };
   }
@@ -657,6 +679,9 @@ function matchesSimpleSelector(el, part) {
         if (m[2] === "$=" && !actual.endsWith(expected)) return false;
       }
       rest = rest.slice(m[0].length);
+    } else if (rest.startsWith(":checked")) {
+      if (!el.checked) return false;
+      rest = rest.slice(":checked".length);
     } else {
       return false;
     }
@@ -4713,7 +4738,336 @@ async function main() {
     const thHost = sb.document.getElementById("thoughtsViewHost");
     const compMore = thHost.querySelector("#thoughtComposerMore");
     assert.ok(compMore, "#thoughtComposerMore must render in Thought Inbox");
-    assert.ok(compMore.querySelector("[data-th-comp-res]") || compMore.textContent.includes("Attach Resource"), "#thoughtComposerMore must expose resource tagging controls");
+    assert.ok(compMore.querySelector("[data-th-composer-res]"), "#thoughtComposerMore must expose [data-th-composer-res] resource tagging chips");
+  });
+
+  // --------------------------------------------------------------------------
+  // 38. Regression: Compound XSS Escaping, light-dark() Token Probe,
+  //     Quick-Thought Escaping & Drawer/Popover Post-Action Sync
+  // --------------------------------------------------------------------------
+  await runTest("38. Regression: compound XSS escaping, light-dark() probe, drawer escaping & post-action sync", async () => {
+    const sb = createSandbox();
+    // Override getComputedStyle to return unresolved light-dark(...) on root and resolved rgb(...) on probe span
+    sb.getComputedStyle = (el) => {
+      if (el && el.tagName === "SPAN") {
+        const col = el.style?.color || "";
+        return {
+          color: col.includes("--") ? "rgb(34, 211, 238)" : "rgb(230, 237, 243)",
+          getPropertyValue: () => "",
+        };
+      }
+      return {
+        color: "",
+        getPropertyValue: (prop) => (prop ? "light-dark(#0f172a, #e6edf3)" : ""),
+      };
+    };
+
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const xssName = 'Pool "><img src=x onerror=alert(1)>';
+    const xssNodeName = 'Vendor "><img src=y onerror=alert(2)>';
+
+    // Verify mountOrUpdate escapes compound labels and resolves light-dark() via probe
+    const stageEl = sb.document.createElement("div");
+    stageEl.id = "kgCanvasStage";
+    sb.document.body.appendChild(stageEl);
+
+    let capturedThemeTokens = null;
+    sb.cytoscape = (cfg) => {
+      capturedThemeTokens = cfg.style;
+      const noopCol = {
+        length: 0,
+        filter: () => noopCol,
+        lock: () => {},
+        unlock: () => {},
+        not: () => noopCol,
+        addClass: () => noopCol,
+        removeClass: () => noopCol,
+        toggleClass: () => noopCol,
+        forEach: () => {},
+        map: () => [],
+      };
+      return {
+        nodes: () => noopCol,
+        edges: () => noopCol,
+        elements: () => noopCol,
+        layout: () => ({ on: () => {}, run: () => {} }),
+        on: () => {},
+        zoom: () => 1,
+        width: () => 800,
+        height: () => 500,
+        style: () => {},
+        fit: () => {},
+        center: () => {},
+        destroyed: () => false,
+        destroy: () => {},
+      };
+    };
+
+    const model = sb.VentureCircuitGraph.buildCanvasModel(
+      {
+        state: {
+          candidates: [{ id: "idea-xss", name: "Safe Idea", oppStatus: "exploring", econ: { sellPrice: 500, capex: 200 } }],
+          entities: [{ id: "ent-xss", name: xssNodeName, role: "Vendor" }],
+          resources: [],
+          equivalenceClasses: [{ id: "eq-xss", name: xssName, domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-xss" }] }],
+          stageAssignments: [{ id: "sa-xss", ideaId: "idea-xss", stage: "build", assigneeType: "entity", assigneeId: "ent-xss", equivalenceClassId: "eq-xss" }],
+          circuitFlows: [],
+        },
+      },
+      {},
+      { mode: "constellation", clusterBy: "equivalence_class" }
+    );
+    sb.VentureCircuitGraph.mountOrUpdate(stageEl, model, {});
+
+    assert.equal(stageEl.querySelectorAll("img").length, 0, "_renderCompoundLayerHtml must escape HTML and inject 0 <img> elements");
+    const compBtn = stageEl.querySelector('.kg-compound-box[data-kg-compound="eq:eq-xss"]');
+    assert.ok(compBtn && compBtn.textContent.includes(xssName), "Escaped compound label must stay as text content without injecting DOM elements");
+    assert.ok(Array.isArray(capturedThemeTokens) && capturedThemeTokens.length > 0, "Cytoscape stylesheet must be built");
+    const styleJson = JSON.stringify(capturedThemeTokens);
+    assert.ok(!styleJson.includes("light-dark("), `Resolved Cytoscape stylesheet must not contain raw light-dark(...): ${styleJson}`);
+    assert.ok(styleJson.includes("rgb(34, 211, 238)"), "Cytoscape stylesheet must use probe-resolved rgb() color");
+
+    delete sb.cytoscape;
+
+    // Remove temporary mountOrUpdate stageEl so #patternsViewHost owns the sole #kgCanvasStage
+    stageEl.remove();
+
+    // Verify knowledge_ui.js quick-thought escaping & post-action sync
+    let reloadCount = 0;
+    let swapShouldFail = false;
+    let wireShouldFail = false;
+    let ctx = null;
+    const callbacks = { onReloadDecisionState: async () => { reloadCount += 1; } };
+    ctx = makeSampleDecisionContext(sb, {
+      entities: [
+        { id: "ent-xss", name: xssNodeName, role: "Vendor", leadTimeDays: 4, minUnitPrice: 40 },
+        { id: "ent-alt", name: "Clean Alt", role: "Vendor", leadTimeDays: 3, minUnitPrice: 20 },
+        { id: "ent-buy", name: "Clean Buyer", role: "Buyer", leadTimeDays: 1 },
+      ],
+      equivalenceClasses: [
+        { id: "eq-clean", name: "Pool", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-xss" }, { memberType: "entity", memberId: "ent-alt" }] },
+      ],
+      stageAssignments: [
+        { id: "sa-x1", ideaId: "opp-soc2-drift", stage: "build", assigneeType: "entity", assigneeId: "ent-xss", equivalenceClassId: "eq-clean", sequenceStep: 1 },
+        { id: "sa-x2", ideaId: "opp-soc2-drift", stage: "distribution", assigneeType: "entity", assigneeId: "ent-buy", sequenceStep: 2 },
+      ],
+      ctxExtras: {
+        deriveIdeaFromNodes: async ({ title }) => {
+          sb.VentureKnowledgeUI.renderPatternsView(ctx, callbacks);
+          return { ok: true, idea: { id: "opp-derived-1", name: title } };
+        },
+        wireCircuitFlow: async () => {
+          if (wireShouldFail) return { ok: false };
+          sb.VentureKnowledgeUI.renderPatternsView(ctx, callbacks);
+          return { ok: true };
+        },
+        previewCircuitSwap: async (saId, newId, newType, scope) => ({
+          ok: true,
+          assignmentId: saId,
+          cascadeScope: scope,
+          newAssignee: { type: newType, id: newId },
+          wouldCreateCycle: false,
+          before: { verdict: "CLOSED_PROFITABLE" },
+          after: { verdict: "CLOSED_PROFITABLE" },
+          deltas: { capexDelta: 0, variableCostDelta: -20, leadTimeDelta: -1 },
+        }),
+        applyCircuitSwap: async () => {
+          if (swapShouldFail) return false;
+          sb.VentureKnowledgeUI.renderPatternsView(ctx, callbacks);
+          return true;
+        },
+      },
+    });
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, callbacks);
+    const patEl = sb.document.getElementById("patternsViewHost");
+    patEl.querySelector('.kg-node[data-kg-key="entity:ent-xss"]').click();
+    patEl.querySelector('#kgFloatingActionBar [data-kg-act="add-thought"]').click();
+    const drawer = patEl.querySelector("#kgNodeDrawer");
+    assert.equal(drawer.querySelectorAll("img").length, 0, "Quick thought form in #kgNodeDrawer must escape node label & resource key labels (0 <img>)");
+    assert.ok(drawer.querySelector("#kgQuickThoughtForm"), "#kgQuickThoughtForm must render");
+
+    // kgDrawerSwapApplyBtn keeps preview on failure and clears lastSwapPreview on success
+    patEl.querySelector('.kg-node[data-kg-key="entity:ent-xss"]').click();
+    drawer.querySelector("#kgDrawerSwapPreviewBtn").click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(Boolean(patEl.querySelector("#kgNodeDrawer #kgDrawerSwapApplyBtn")), true);
+    swapShouldFail = true;
+    patEl.querySelector("#kgNodeDrawer #kgDrawerSwapApplyBtn").click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(Boolean(patEl.querySelector("#kgNodeDrawer #kgDrawerSwapApplyBtn")), true, "Failed swap apply must restore preview");
+    swapShouldFail = false;
+    patEl.querySelector("#kgNodeDrawer #kgDrawerSwapApplyBtn").click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(Boolean(patEl.querySelector("#kgNodeDrawer #kgDrawerSwapApplyBtn")), false, "Successful swap apply must clear lastSwapPreview");
+
+    // kgWireFlowForm restores popover on failure and closes optimistically on success
+    patEl.querySelector('#kgFloatingActionBar [data-kg-act="wire-flow"]').click();
+    assert.equal(patEl.querySelector("#kgWireFlowPopover").hidden, false);
+    wireShouldFail = true;
+    patEl.querySelector("#kgWireFlowPopover #kgWireTargetSelect").value = "idea:opp-soc2-drift";
+    patEl.querySelector("#kgWireFlowPopover #kgWireFlowForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(patEl.querySelector("#kgWireFlowPopover").hidden, false, "Failed wireCircuitFlow must restore #kgWireFlowPopover");
+    wireShouldFail = false;
+    patEl.querySelector("#kgWireFlowPopover #kgWireTargetSelect").value = "idea:opp-soc2-drift";
+    patEl.querySelector("#kgWireFlowPopover #kgWireFlowForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(patEl.querySelector("#kgWireFlowPopover").hidden, true, "Successful wireCircuitFlow must close #kgWireFlowPopover");
+
+    // kgDeriveIdeaForm switches into focus mode for newly derived idea
+    patEl.querySelector('#kgFloatingActionBar [data-kg-act="derive-idea"]').click();
+    const deriveForm = patEl.querySelector("#kgDeriveIdeaForm");
+    assert.ok(deriveForm, "#kgDeriveIdeaForm must open");
+    deriveForm.dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(patEl.querySelector("#kgCanvasStage")?.getAttribute("data-kg-mode"), "focus", "Successful kgDeriveIdeaForm submit must switch to focus mode");
+  });
+
+  // --------------------------------------------------------------------------
+  // 39. Regression: #stageReuseDialog Cycle Filter & Swap Preview,
+  //     #equivalenceClassDialog memberIdeaIds & #candOutputDomain Default/Clear
+  // --------------------------------------------------------------------------
+  await runTest("39. Regression: #stageReuseDialog cycle filter + preview, #equivalenceClassDialog memberIdeaIds & #candOutputDomain", async () => {
+    const postedUrls = [];
+    const postedBodies = [];
+    const mockState = {
+      schemaVersion: 4,
+      profile: { ...(meta.founderConstraints.profileDefaults || {}), hardCap: 25000 },
+      selfGraph: { id: "default", capitalCeiling: 25000, runwayMonths: 9, weeklyHoursAvailable: 20, paybackHorizonDays: 60, riskTolerance: "balanced", verifiableSkills: [], ownedAssets: [], socialAgency: [], interests: [], antiGoals: [] },
+      candidates: [
+        { id: "idea-sub", name: "Sub Idea Leaf", track: "SaaS & Workflow", oppStatus: "exploring", reviewStatus: "inbox", timeToCash: "14–30 days", buyer: "VP Eng", whatItIs: "Leaf capability module", sra: "Validate unit demand", outputCapability: "Leaf Cap", outputDomain: "digital", econ: { sellPrice: 300, landedBom: 20, capex: 300, targetMonthlyUnits: 10 }, killCriteria: [] },
+        { id: "idea-mid", name: "Mid Idea Relay", track: "SaaS & Workflow", oppStatus: "exploring", reviewStatus: "inbox", outputCapability: "Mid Cap", outputDomain: "digital", econ: { sellPrice: 500, landedBom: 30, capex: 400, targetMonthlyUnits: 10 }, killCriteria: [] },
+        { id: "idea-top", name: "Top Idea Consumer", track: "SaaS & Workflow", oppStatus: "validating", reviewStatus: "shortlisted", outputCapability: "", outputDomain: "", econ: { sellPrice: 900, landedBom: 40, capex: 500, targetMonthlyUnits: 10 }, killCriteria: [] },
+      ],
+      entities: [
+        { id: "ent-v1", name: "Vendor One", role: "Vendor", leadTimeDays: 5, minUnitPrice: 60 },
+        { id: "ent-v2", name: "Vendor Two", role: "Vendor", leadTimeDays: 3, minUnitPrice: 30 },
+      ],
+      resources: [],
+      equivalenceClasses: [
+        {
+          id: "eq-bvb",
+          name: "Build-vs-Buy Pool",
+          domainKind: "provider",
+          members: [
+            { memberType: "entity", memberId: "ent-v1" },
+            { memberType: "entity", memberId: "ent-v2" },
+            { memberType: "idea", memberId: "idea-sub" },
+          ],
+          memberIdeaIds: ["idea-sub"],
+        },
+      ],
+      stageAssignments: [
+        { id: "sa-sub-mid", ideaId: "idea-mid", stage: "build", assigneeType: "idea", assigneeId: "idea-sub", sequenceStep: 1 },
+        { id: "sa-mid-top", ideaId: "idea-top", stage: "build", assigneeType: "idea", assigneeId: "idea-mid", sequenceStep: 1 },
+        { id: "sa-v1-sub", ideaId: "idea-sub", stage: "sourcing", assigneeType: "entity", assigneeId: "ent-v1", equivalenceClassId: "eq-bvb", sequenceStep: 1 },
+      ],
+      circuitFlows: [],
+      canvasLayouts: {},
+      evidenceLedger: [],
+      validationBets: [],
+      thoughts: [],
+      ideaLinks: [],
+      buyers: [],
+      experiments: [],
+      ledger: [],
+      ideaNotes: [],
+      beliefUpdates: [],
+      safeguards: [],
+      circuitBreakerQuestions: [],
+      coherenceAudit: [],
+      outreachScripts: [],
+      weeklyRetros: [],
+      focusLog: { knowledgeHrs: 0, validationHrs: 0, entries: [] },
+    };
+
+    const sb = createSandbox({
+      fetchHandler: async (url, opts) => {
+        if (opts?.method === "POST" || opts?.method === "PUT") {
+          postedUrls.push(String(url));
+          postedBodies.push(JSON.parse(opts.body || "{}"));
+        }
+        if (url === "/api/health") return { ok: true, status: 200, json: async () => ({ ok: true, mode: "local-disk" }) };
+        if (url.startsWith("/api/meta")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, meta }) };
+        if (url.startsWith("/api/capabilities")) return { ok: true, status: 200, json: async () => ({ ok: true, capabilities: {} }) };
+        if (url.startsWith("/api/hygiene/report")) return { ok: true, status: 200, json: async () => ({ ok: false, available: false }) };
+        if (url.startsWith("/api/state")) return { ok: true, status: 200, headers: { get: () => '"etag-t39"' }, json: async () => ({ ok: true, exists: true, state: mockState }) };
+        if (url.startsWith("/api/research-cursor")) return { ok: true, status: 200, json: async () => ({ ok: false }) };
+        if (url === "/api/stage-assignments/sa-v1-sub/swap/preview") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              assignmentId: "sa-v1-sub",
+              wouldCreateCycle: true,
+              cycleError: "Circular idea composition rejected: idea-sub -> idea-sub",
+              affectedAssignmentIds: ["sa-v1-sub"],
+              deltas: { variableCostDelta: -30, capexDelta: 0, leadTimeDelta: -2 },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+    runScripts(sb, ["spline.js", "engine.js", "seed_data.js", "atlas.js", "idea_detail.js", "resources.js", "ecosystem.js", "circuit_graph.js", "decision_ui.js", "knowledge_ui.js", "queue_ui.js", "wiki_ui.js", "demo_tour.js", "app.js"]);
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setImmediate(r));
+      if (sb.VentureAppHooks) break;
+    }
+    const hooks = sb.VentureAppHooks();
+    const uiCtx = hooks.buildUiCtx();
+
+    // 1. #stageReuseDialog 'idea' cycle filtering (idea-top cannot supply idea-sub since idea-sub -> idea-mid -> idea-top)
+    uiCtx.openStageReuseModal({ mode: "reuse", unitType: "idea", unitId: "idea-top" });
+    const srTargetOpts = sb.document.getElementById("srTargetIdea").options.map((o) => o.value);
+    assert.ok(!srTargetOpts.includes("idea-sub"), "idea-top must be blocked from supplying ancestor idea-sub");
+    assert.ok(!srTargetOpts.includes("idea-mid"), "idea-top must be blocked from supplying ancestor idea-mid");
+    assert.ok(!srTargetOpts.includes("idea-top"), "idea-top must be blocked from self-supply");
+
+    // Also test swap mode cycle filtering + #srPreviewSwapBtn rendering deltas & cycleError
+    uiCtx.openStageReuseModal({
+      mode: "swap",
+      assignmentId: "sa-v1-sub",
+      equivalenceClassId: "eq-bvb",
+      currentAssigneeId: "ent-v1",
+      targetIdeaId: "idea-sub",
+    });
+    const swapOpts = sb.document.getElementById("srSwapTarget").options.map((o) => o.value);
+    assert.ok(!swapOpts.includes("idea:idea-sub"), "Swap pool dropdown must filter out cycle-forming self idea-sub");
+    assert.ok(swapOpts.includes("entity:ent-v2"), "Swap pool dropdown must keep valid peer entity:ent-v2");
+    sb.document.getElementById("srSwapTarget").value = "entity:ent-v2";
+    sb.document.getElementById("srPreviewSwapBtn").click();
+    await new Promise((r) => setImmediate(r));
+    const prevHtml = sb.document.getElementById("srSwapPreviewHost").textContent;
+    assert.match(prevHtml, /Cycle Blocked/, "Swap preview must render cycleError state");
+    assert.match(prevHtml, /-\$30\/unit/, "Swap preview must render variableCostDelta");
+
+    // 2. #equivalenceClassDialog Build-vs-Buy memberIdeaIds
+    uiCtx.openEquivalenceClassModal(null, { preselectedKeys: ["entity:ent-v1", "idea:idea-sub"] });
+    const eqChecks = sb.document.querySelectorAll('#eqClassMembersChecklist input[name="eqMemberKey"]');
+    assert.ok(eqChecks.some((el) => el.value === "idea:idea-sub" && el.checked), "#equivalenceClassDialog must preselect idea:idea-sub");
+    sb.document.getElementById("eqClassName").value = "Mixed BvB Pool";
+    sb.document.getElementById("equivalenceClassForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    const eqIdx = postedUrls.findIndex((u) => u === "/api/equivalence-classes");
+    assert.ok(eqIdx >= 0, "Submitting #equivalenceClassForm must POST /api/equivalence-classes");
+    assert.deepEqual(postedBodies[eqIdx].memberIdeaIds, ["idea-sub"], "Pool payload must send memberIdeaIds");
+
+    // 3. #candOutputDomain defaults to "" on New Idea & clearing outputCapability persists ""
+    sb.document.getElementById("addCandidateBtn").click();
+    assert.equal(sb.document.getElementById("candOutputDomain").value, "", "#candOutputDomain must default to '' on New Idea modal");
+    sb.location.hash = "#/ideas/idea-sub";
+    sb.document.getElementById("detEditBtn").click();
+    assert.equal(sb.document.getElementById("candOutputCapability").value, "Leaf Cap");
+    sb.document.getElementById("candOutputCapability").value = "";
+    sb.document.getElementById("candidateForm").dispatchEvent(new MockEvent("submit", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    const editedSub = hooks.getState().candidates.find((c) => c.id === "idea-sub");
+    assert.equal(editedSub.outputCapability, "", "Clearing #candOutputCapability must persist '' instead of falling back to existing value");
   });
 
   console.log(JSON.stringify({

@@ -15,7 +15,7 @@ Deep specifications & contracts:
 2. **Dry-Run Before Mutating:**
    - Batch onboarding: `python3 research/ingest_ideas.py <batch.json> --dry-run --actor gemini`
    - Gemini research payloads: test via `POST /api/gemini/preview` before `POST /api/gemini/commit` (supports `schema_version` `1.0`–`1.5`).
-   - Resource/sub-idea swaps: preview via `POST /api/stage-assignments/<id>/simulate-swap` (`simulate_circuit_swap`) before mutating.
+   - Resource/sub-idea swaps: preview via `POST /api/stage-assignments/<id>/swap/preview` (`simulate_circuit_swap`) before mutating.
 3. **Attribution (`actor`):** Pass valid actor identifiers (`founder`, `gemini`, `antigravity`, `local_gemma`) via CLI `--actor`, HTTP `X-Aibo-Actor` header, or MCP tool args.
 4. **Hard Domain Invariants:**
    - Never kill an opportunity (`POST /api/decision/opportunities/<id>/kill`) without a non-empty `kill_reason`.

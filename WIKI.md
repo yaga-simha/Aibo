@@ -132,7 +132,7 @@ Backups are stored in `data/backups/aibo_YYYYMMDD_HHMMSS.db` and an atomic JSON 
 | `domain_service.py` | Domain Logic | 6-entity orchestration, Thought promotion, Cross-Link graph, full-text `search_workspace()`, deterministic `analyze_patterns()`. |
 | `meta_loader.py` | Scoring Engine (Py) | Loads `meta/*.json` and computes unit economics, 3-tier break-even, `CONSERVATIVE_STRESS`, MCDA, constraints, and VoI ranking. |
 | `engine.js` | Scoring Engine (JS) | Browser UMD parity twin of `meta_loader.py` (`maxDiff: 0` enforced by CI/parity tests). |
-| `gemini_bridge.py` | AI Bridge | Context-In prompt compiler (all 7 modes), fenced JSON extractor, v1.0–v1.3 validator, contradiction detector, preview diffing, atomic commit. |
+| `gemini_bridge.py` | AI Bridge | Context-In prompt compiler (all 7 modes), fenced JSON extractor, v1.0–v1.5 validator, contradiction detector, preview diffing, atomic commit. |
 | `gemma_preprocessor.py` | Local Mom-Test | Extracts structured Mom-Test claims (`Opinion`/`Time`/`Cash`) + Bayesian updates via local Ollama Gemma with offline heuristic fallback. |
 | `research_queue.py` | Queue Engine | Dual-lane SQLite queue (`gemini_app` + `antigravity`), lease fencing, backoff/dead-letter, `research_bridge/outbox/` mirror + `QUEUE_INDEX.md`, Auto-Pilot planner, bounded chaining. |
 | `prompt_templates.py` | Templates | Markdown template loader (`prompts/*.md`) with `{{var}}` substitution and frontmatter parsing. |
@@ -204,7 +204,7 @@ flowchart TB
   DS & GB --> META
   RQ <-->|"Mirror prompts & QUEUE_INDEX.md"| BRIDGE
   GAPP <-->|"Reads outbox/, writes inbox/"| BRIDGE
-  AGY <-->|"20 MCP Tools (stdio or /mcp)"| HTTPMCP
+  AGY <-->|"26 MCP Tools (stdio or /mcp)"| HTTPMCP
   HYG & GB <-->|"127.0.0.1:11434"| OLLAMA
 ```
 
@@ -338,15 +338,16 @@ Default priors by existing belief confidence: `Verified = 85%`, `Assumed = 50%`,
 ## 5. Complete User Interface & Visualization Guide
 
 ### 5.1 Navigation, Global Chrome & Human-vs-AI Visual Grammar
-- **6 Primary Views:**
+- **7 Primary Views:**
   1. **Overview (`#/overview`)** — Executive Cockpit pairing the **6D Parallel Axes** (default, with `Axes (6/10)` studio switcher and collapsible `Range` toggle) and integrated KPI strip on the left with the `#1` Next-Best-Action VoI Queue (single-row actions + `Research` / `Reach Out` / `Decide` filters) and High-Severity Research Alert Banner on the right.
   2. **Thoughts (`#/thoughts`)** — Zero-friction 1-line spark capture with a collapsible `+ Add Details, Tags & Link` drawer (persisted open state), single clickable `Promoted → Idea` / `Linked → Idea` pills, tag/status/kind filters, multi-select 1-click **Synthesize with Gemini**, and 1-click **Promote** to Idea (creates an `inspired_by` link automatically).
   3. **Ideas (`#/ideas`) & Idea Detail (`#/ideas/<id>`)** — 2-row Ideas Studio bar (`All`, `Inbox`, `Shortlisted`, `Out of Limits`, `Killed / Dismissed` in the primary strip; track filters `HW/SW Automation`, `Quiet Low-Tech`, `Meta Ideas`, hygiene toggles, and orthogonal tags tucked cleanly in `Filters & Tags`), humanized sort labels (`Best Decision Fit`, `Conservative Monthly Surplus`, `Lowest Capital at Risk`, `Feasibility Score`, `Fastest Time to Cash`, `Highest Evidence Level`), directly clickable Idea card titles, calm Inspector with collapsible `9-Criterion Breakdown, Unit Econ & Correlations`, and a focused **Idea Detail** cockpit (above-the-fold Executive Brief + 3-Tier Unit Economics + 4-Risk strip + 6 persistent progressive `<details class="dossier-drawer">` accordions).
-  4. **Patterns (`#/patterns`)** — Interactive **Non-Overlapping Constellation & Feasibility Graph** with a non-overlapping `.kg-bar-top` toolbar, `Graph Options` popover, and bottom-left collapsible `Legend` chip, plus collapsible drawers below for Sweet-Spot Convergence, Recurring Themes, Shared Leverage, Blind-Spot Patterns, and Cross-Reference Links Ledger.
-  5. **Tasks (`#/tasks`)** — Unified Validation Bets & action tracker (`#taskMatrixTable` fixed-column desktop matrix with segmented `Type` & `State` filters) with track-aware Outreach Workbench (`SaaS Pilot DM`, `Vendor RFQ`, `Partner / 3PL SLA & Pilot Quote` — preserving exact tab titles).
-  6. **Graveyard (`#/graveyard`)** — Killed ideas with Title, Track, mandatory `kill_reason`, `Inspect Tree` / `Restore`, and a collapsible `View Original Thesis & Evidence` drawer per card.
+  4. **Patterns (`#/patterns`)** — Interactive **4-Mode Circuit & Constellation Canvas** (`Circuit Flow`, `Ecosystem Constellation`, `Feasibility Quadrants`, `Single-Idea Circuit Focus`) with Floating Action Pill Bar, `#kgNodeDrawer`, direct edge wiring, and collapsible drawers below for Sweet-Spot Convergence, Recurring Themes, Shared Leverage, Blind-Spot Patterns, Resource & Ecosystem Clustering Studio, and Cross-Reference Links Ledger.
+  5. **Resources (`#/resources`)** — 5-tab Unified Hub (`All Units`, `Participants`, `Physical & Financial Assets`, `Swap Pools`, `Reuse & Correlation Radar`), 6-category clustering studio, SPOF alerts, and standalone Unit Dossiers (`#/resources/<type>/<id>`).
+  6. **Tasks (`#/tasks`)** — Unified Validation Bets & action tracker (`#taskMatrixTable` fixed-column desktop matrix with segmented `Type` & `State` filters) with track-aware Outreach Workbench (`SaaS Pilot DM`, `Vendor RFQ`, `Partner / 3PL SLA & Pilot Quote` — preserving exact tab titles).
+  7. **Graveyard (`#/graveyard`)** — Killed ideas with Title, Track, mandatory `kill_reason`, `Inspect Tree` / `Restore`, and a collapsible `View Original Thesis & Evidence` drawer per card.
 - **Secondary Views & Overlays:**
-  - **Resources (`#/resources`):** Single unified filter bar (`Category`, `Usage`, `Shared >= 2`, `Group by Family`, Search, Sort) and cross-project dependency map.
+  - **Queue (`#/queue`):** Dual-Lane Research Queue & Auto-Pilot launchpad.
   - **Ecosystem (`#/ecosystem`):** `Role` pills, `Outreach` `<select>` (`All Outreach`, `Not Contacted`, `Contacted`, `Verified`), `Idea` select, and humanized `Weighting` presets (`Balanced`, `Cost Priority`, `Prototype Speed`, `Low MOQ Flexibility`, `Strategic Fit`).
   - **Telemetry (`#/telemetry`):** Balanced 12-field Backward Break-Even Simulator + Surplus Curve and Stage-Gate Capital Envelope + Live Cash Ledger above the fold, followed by 3 progressive `<details class="telemetry-drawer">` drawers (*Portfolio Calibration & Assumption Stress-Test*, *Founder Calibrator & Disk Controls*, *Parametric Specs, Coherence Audit, Weekly Retro & Constitution*).
   - **My Limits (`#selfGraphDialog`):** Core quantitative limits, Personal Interests, Anti-Goals, and Ground Realities up front, with `Skills, Owned Assets & Network Leverage` grouped inside a collapsible `<details class="limits-leverage-drawer">`.
@@ -392,9 +393,9 @@ Powered by offline vendored **Cytoscape.js + Dagre** (`circuit_graph.js` + `asse
   3. **`Feasibility Quadrants` (`quadrants`):** Maps ideas onto a 4-quadrant coordinate plane with selectable **X** and **Y** axes (`Personal Edge`, `Market Pull`, `Interest Fit`, `Evidence Confidence`, `Feasibility Score`, `Convergence`).
   4. **`Single-Idea Circuit Focus` (`focus`):** Isolates a single `focusIdeaId` and its full upstream/downstream supply, sub-idea, swap-pool, and buyer circuit.
 - **Floating Action Pill Bar, `#kgNodeDrawer` & Direct Edge Wiring:**
-  - Compact top bar + Floating Action Pill Bar for mode switching, flow-type filtering (`agency | material | data | capital | revenue`), zoom/fit, **Direct Edge Wiring** (click source node → click target node to create `circuit_flows` or `idea_links` with DAG cycle validation), **Derive Idea from Selection** (`POST /api/ideas/derive-from-resources`), and **Reset Layout**.
-  - Dragging any node pins its coordinates into SQLite `canvas_layouts` (`PUT /api/canvas/layouts`).
-  - Clicking any node or edge opens `#kgNodeDrawer` showing live circuit continuity metrics, SPOF fuses, high-resistance hops, before/after swap simulation (`POST /api/stage-assignments/<id>/simulate-swap`), and quick jump to Idea Dossier / Unit Dossier.
+  - Compact top bar + Floating Action Pill Bar for mode switching, flow-type filtering (`agency | material | data | capital | revenue`), zoom/fit, **Direct Edge Wiring** (click source node → click target node to create `circuit_flows` or `idea_links` with DAG cycle validation), **Derive Idea from Selection** (`POST /api/ideas/derive-from-nodes`), and **Reset Layout**.
+  - Dragging any node pins its coordinates into SQLite `canvas_layouts` (`PUT /api/canvas-layout`).
+  - Clicking any node or edge opens `#kgNodeDrawer` showing live circuit continuity metrics, SPOF fuses, high-resistance hops, before/after swap simulation (`POST /api/stage-assignments/<id>/swap/preview`), and quick jump to Idea Dossier / Unit Dossier.
 
 | Constellation Graph (Dark Mode) | Constellation Graph (Light Mode) |
 | :---: | :---: |
@@ -443,7 +444,7 @@ All prompts are editable Markdown templates in `prompts/`:
 6. `custom_research.md` — Ad-hoc founder research brief scoped to an optional opportunity.
 7. `autonomous_worker_preamble.md` — Wraps any prompt with `job_id`, `lease_token`, mid-research MCP protocol, and `research_bridge/inbox/` submission rules.
 
-Responses must contain **one fenced ```` ```json ```` block** conforming to `meta/schemas/gemini_research_response.schema.json` (`schema_version`: `"1.0"`–`"1.5"`), supporting `job_id`, `target_opportunity_id`, `belief_id`, `verdict`, `confidence_delta`, `evidence_atoms[]`, `new_opportunities[]`, `suggested_links[]`, `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `sub_idea_usages[]`, `output_contract`, `suggested_validation_bets[]`, `opportunity_updates` (including `recommend_kill` and `triggered_kill_criteria[]`), and `recommended_next_gap`.
+Responses must contain **one fenced ```` ```json ```` block** conforming to `meta/schemas/gemini_research_response.schema.json` (`schema_version`: `"1.0"`–`"1.5"`), supporting `job_id`, `target_opportunity_id`, `belief_id`, `verdict`, `confidence_delta`, `evidence_atoms[]`, `new_opportunities[]`, `suggested_links[]`, `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `idea_as_resource_assignments[]`, `output_capability` / `output_domain` / `output_unit_cost`, `suggested_validation_bets[]`, `opportunity_updates` (including `recommend_kill` and `triggered_kill_criteria[]`), and `recommended_next_gap`.
 
 ### 6.2 Contradiction Detection, Full Auto-Commit & Safety Guardrails
 Every ingestion runs through `gemini_bridge.preview_gemini_ingestion()` before committing:
@@ -581,7 +582,7 @@ Pass optional header `X-Aibo-Actor: founder|gemini|antigravity|local_gemma` (or 
 | `GET /api/gemini/prompt` | Compile Gap / Ask Gemini / Validation Bet prompt (`?opportunityId=...&evidenceId=...&mode=...` + live constraint overrides). |
 | `POST /api/gemini/prompt/thoughts` | Compile Spark-to-Opportunity prompt (`{"thoughtIds": [...], "constraintOverrides": {...}}`). |
 | `POST /api/gemini/prompt/patterns` | Compile Portfolio Pattern prompt (`{"opportunityIds": [...], "constraintOverrides": {...}}`). |
-| `POST /api/gemini/preview` | Parse, validate (v1.0–v1.3), detect contradictions, and return score/entity diff (`400` on schema errors). |
+| `POST /api/gemini/preview` | Parse, validate (v1.0–v1.5), detect contradictions, and return score/circuit/entity diff (`400` on schema/cycle errors). |
 | `POST /api/gemini/commit` | Commit validated Gemini JSON (`rawText`, `applyContradictionFlips`, `createBets`, `actor`). |
 | `POST /api/ingest/research` | Direct structured research JSON ingestion (atomic rollback on error). |
 | `POST /api/gemma/preprocess-ingest` | Local Gemma Mom-Test & Bayesian pre-processor (with offline heuristic fallback). |
@@ -618,12 +619,13 @@ Pass optional header `X-Aibo-Actor: founder|gemini|antigravity|local_gemma` (or 
 | `POST /api/resources`, `PUT/DELETE /api/resources/<id>` | Standalone physical/financial/digital resource CRUD. |
 | `POST /api/resources/reuse` | 1-click Pick Up & Reuse into a target idea & stage. |
 | `GET/POST /api/equivalence-classes`, `PUT/DELETE /api/equivalence-classes/<id>` | Equivalence swap pool CRUD + `POST/DELETE /api/equivalence-classes/<id>/members`. |
-| `GET/POST /api/stage-assignments`, `PUT/DELETE /api/stage-assignments/<id>` | Stage assignment CRUD (`assignee_type`: `entity\|resource\|equivalence_class\|idea`), atomic `POST .../swap`, and zero-mutation `POST .../simulate-swap`. |
+| `GET/POST /api/stage-assignments`, `PUT/DELETE /api/stage-assignments/<id>` | Stage assignment CRUD (`assignee_type`: `entity\|resource\|equivalence_class\|idea`), atomic `POST .../swap`, and zero-mutation `POST .../swap/preview`. |
 | `POST /api/entities/<id>/capabilities`, `PUT/DELETE .../capabilities/<capId>` | Participant `provides` & `needs` capability CRUD. |
 | `GET /api/circuits` · `GET /api/ideas/<id>/circuit` | Portfolio and per-idea circuit continuity verdicts, defects, amortized CapEx, lead time, flows, and composed sub-ideas. |
+| `POST /api/ideas/<id>/sync-circuit-econ` | Sync computed circuit economics (CapEx, variable cost, lead time) into the idea's baseline economics. |
 | `GET/POST /api/circuit-flows` · `DELETE /api/circuit-flows/<id>` | Directed `circuit_flows` CRUD (`agency\|material\|data\|capital\|revenue`) with DAG cycle check. |
-| `POST /api/ideas/derive-from-resources` | Materialize a new `OpportunityNode` composed from selected resources, entities, sub-ideas, and thoughts. |
-| `GET/PUT /api/canvas/layouts` · `DELETE /api/canvas/layouts/<viewKey>` | Persist or reset pinned Cytoscape node positions per canvas view. |
+| `POST /api/ideas/derive-from-nodes` | Materialize a new `OpportunityNode` composed from selected resources, entities, sub-ideas, and thoughts. |
+| `GET /api/canvas-layout` · `PUT /api/canvas-layout` | Persist or reset (`reset: true`) pinned Cytoscape node positions per canvas view. |
 
 ---
 
@@ -780,7 +782,7 @@ Aibo treats **Resources & Participants** as top-level building blocks alongside 
 - **Multi-Stage & Cross-Idea Reuse (`idea_stage_assignments`):** A single participant or asset can repeat across multiple stages of the same idea (e.g., `prototype` → `build`) and be picked up with 1 click (`Pick Up & Reuse`) into other ideas.
 - **Equivalence Swap Pools (`equivalence_classes`, `equivalence_members`):** Group interchangeable providers, procurers, 3PLs, or capital facilities to surface **Single Point of Failure (SPOF)** alerts and execute atomic swaps (`single`, `idea`, or `workspace` cascade).
 - **First-Party in Patterns Constellation (`#/patterns`):** Participants (hexagons) and Assets (rounded squares) render by default in the Constellation alongside Ideas, Thoughts, and Themes, with 5 Resource Clustering modes and a 6-category **Resource & Ecosystem Clustering Studio**.
-- **Gemini Schema `v1.4`–`v1.5` & 26 MCP Tools:** Autonomous research payloads can emit `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `sub_idea_usages[]`, `output_contract`, and extended cross-links; agents can query, upsert, reuse, swap, inspect circuits, wire flows, and derive composed ideas directly via MCP.
+- **Gemini Schema `v1.4`–`v1.5` & 26 MCP Tools:** Autonomous research payloads can emit `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `idea_as_resource_assignments[]`, `output_capability` / `output_domain` / `output_unit_cost`, and extended cross-links; agents can query, upsert, reuse, swap, inspect circuits, wire flows, and derive composed ideas directly via MCP.
 
 ---
 

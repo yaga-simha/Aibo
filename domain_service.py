@@ -2229,25 +2229,65 @@ def build_resource_graph_intelligence(
         dep_ideas: set[str] = set()
         dep_stages = 0
         for mem in ec.get("members") or []:
-            mk = f"{mem['memberType']}:{mem['memberId']}"
+            mtype = str(mem.get("memberType") or "").strip().lower()
+            mid = str(mem.get("memberId") or "").strip()
+            mk = f"{mtype}:{mid}"
             u = unit_by_key.get(mk)
-            if not u:
-                continue
-            for ai in u["associatedIdeas"]:
-                dep_ideas.add(ai["ideaId"])
-            pool_members.append({
-                "unitKey": mk,
-                "memberType": mem["memberType"],
-                "memberId": mem["memberId"],
-                "name": u["name"],
-                "roleOrCategory": u["roleOrCategory"],
-                "weightedScore": u.get("weightedScore", 0),
-                "unitCost": u.get("unitCost", 0),
-                "priceBand": u.get("priceBand", ""),
-                "leadTimeDays": u.get("leadTimeDays", 0),
-                "ideaCount": u["ideaCount"],
-                "fitNote": mem.get("fitNote") or "",
-            })
+            if u:
+                for ai in u["associatedIdeas"]:
+                    dep_ideas.add(ai["ideaId"])
+                pool_members.append({
+                    "unitKey": mk,
+                    "memberType": mtype,
+                    "memberId": mid,
+                    "name": u["name"],
+                    "roleOrCategory": u["roleOrCategory"],
+                    "weightedScore": u.get("weightedScore", 0),
+                    "unitCost": u.get("unitCost", 0),
+                    "priceBand": u.get("priceBand", ""),
+                    "leadTimeDays": u.get("leadTimeDays", 0),
+                    "ideaCount": u["ideaCount"],
+                    "fitNote": mem.get("fitNote") or "",
+                })
+            elif mtype == "idea":
+                cand = cand_by_id.get(mid)
+                if not cand:
+                    continue
+                idea_sas = sa_by_unit.get(mk, [])
+                parent_idea_ids = {str(sa["ideaId"]) for sa in idea_sas if sa.get("ideaId")}
+                dep_ideas.update(parent_idea_ids)
+                opp = opp_by_id.get(mid)
+                raw_ouc = cand.get("outputUnitCost")
+                unit_cost = (
+                    float(raw_ouc)
+                    if raw_ouc is not None
+                    else float((cand.get("econ") or {}).get("landedBom") or 0)
+                )
+                lead_time = (
+                    meta_loader.parse_time_to_cash_days(cand.get("timeToCash"), 0)
+                    if cand.get("timeToCash")
+                    else 0
+                )
+                raw_rank = (opp.get("mcda") or {}).get("expected_value_score") if opp else cand.get("totalScore")
+                rank_score = float(raw_rank or 0)
+                pool_members.append({
+                    "unitKey": mk,
+                    "unitType": "idea",
+                    "id": mid,
+                    "memberType": "idea",
+                    "memberId": mid,
+                    "name": str(cand.get("name") or mid),
+                    "category": "sub_idea",
+                    "domain": str(cand.get("outputDomain") or ""),
+                    "roleOrCategory": str(cand.get("outputCapability") or "Sub-Idea"),
+                    "weightedScore": round(rank_score),
+                    "rankScore": rank_score,
+                    "unitCost": unit_cost,
+                    "priceBand": "",
+                    "leadTimeDays": lead_time,
+                    "ideaCount": len(parent_idea_ids),
+                    "fitNote": mem.get("fitNote") or "",
+                })
         for sa in sa_by_eq.get(cid, []):
             dep_ideas.add(str(sa["ideaId"]))
             dep_stages += 1
@@ -2805,24 +2845,29 @@ def sync_circuit_economics(idea_id: str, actor: str = "founder") -> dict[str, An
     ctx = _build_circuit_context(state=state)
     ev = meta_loader.evaluate_idea_circuit(cand, ctx)
     econ = dict(cand.get("econ") or {})
+    bd = meta_loader.compute_expense_breakdown(cand, profile=state.get("profile"), meta=ctx["meta"])
+    capex_info = bd.get("oneTimeCapex") or {}
+    bom_info = bd.get("recurringPerUnit") or {}
 
     raw_synced_capex = econ.get("lastSyncedCircuitCapex")
     raw_pre_capex = econ.get("lastSyncedPreSyncCapex")
     raw_capex = float(econ.get("capex") or 0)
-    pre_capex = (
-        float(raw_pre_capex)
-        if (raw_synced_capex is not None and raw_pre_capex is not None and raw_capex == float(raw_synced_capex))
-        else raw_capex
-    )
+    if capex_info.get("isItemized") and round(float(ev["circuitCapex"])) == round(float(capex_info.get("itemizedTotal") or 0)):
+        pre_capex: float | int = round(float(capex_info.get("itemizedTotal") or 0))
+    elif raw_synced_capex is not None and raw_pre_capex is not None and raw_capex == float(raw_synced_capex):
+        pre_capex = float(raw_pre_capex)
+    else:
+        pre_capex = raw_capex
 
     raw_synced_bom = econ.get("lastSyncedCircuitDirectBom")
     raw_pre_bom = econ.get("lastSyncedPreSyncBom")
     raw_bom = float(econ.get("landedBom") or 0)
-    pre_bom = (
-        float(raw_pre_bom)
-        if (raw_synced_bom is not None and raw_pre_bom is not None and raw_bom == float(raw_synced_bom))
-        else raw_bom
-    )
+    if bom_info.get("isItemized") and round(float(ev["circuitDirectBom"])) == round(float(bom_info.get("itemizedBomTotal") or 0)):
+        pre_bom: float | int = round(float(bom_info.get("itemizedBomTotal") or 0))
+    elif raw_synced_bom is not None and raw_pre_bom is not None and raw_bom == float(raw_synced_bom):
+        pre_bom = float(raw_pre_bom)
+    else:
+        pre_bom = raw_bom
 
     new_econ = {
         **econ,

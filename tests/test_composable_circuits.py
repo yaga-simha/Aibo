@@ -773,6 +773,149 @@ class ComposableCircuitsTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_08_gate2_regression_snapshot_rollback_on_cycle(self) -> None:
+        """db.init_db() rolls back cyclic SNAPSHOT_PATH cleanly via SAVEPOINT and falls back to seed."""
+        snap = db.get_full_state()
+        snap["candidates"] = [
+            {"id": "snap-a", "name": "Snap A", "oppStatus": "exploring", "econ": {"sellPrice": 500, "capex": 200}},
+            {"id": "snap-b", "name": "Snap B", "oppStatus": "exploring", "econ": {"sellPrice": 500, "capex": 200}},
+        ]
+        snap["stageAssignments"] = [
+            {"id": "sa-snap-1", "ideaId": "snap-a", "stage": "build", "assigneeType": "idea", "assigneeId": "snap-b"},
+            {"id": "sa-snap-2", "ideaId": "snap-b", "stage": "build", "assigneeType": "idea", "assigneeId": "snap-a"},
+        ]
+        db.DB_PATH.unlink(missing_ok=True)
+        db.SNAPSHOT_PATH.write_text(json.dumps(snap), encoding="utf-8")
+
+        db.init_db()
+        restored = db.read_state_readonly()
+        cand_ids = {c["id"] for c in restored.get("candidates", [])}
+        self.assertNotIn("snap-a", cand_ids, "Failed cyclic snapshot must roll back completely via SAVEPOINT")
+        self.assertEqual(cand_ids, set(), "Blank-slate seed fallback must leave 0 candidates")
+
+    def test_09_gate2_regression_swap_mirrors_flows_and_unpooled_cascades(self) -> None:
+        """db.swap_stage_assignment() mirrors circuit_flows endpoints and cascades idea & workspace scopes even without eq_id."""
+        httpd, port = self._start_server()
+        try:
+            self._http_json(port, "POST", "/api/entities", {"id": "e-sw-old", "name": "Old Vendor", "role": "Vendor", "leadTimeDays": 8, "minUnitPrice": 180})
+            self._http_json(port, "POST", "/api/entities", {"id": "e-sw-buy", "name": "Swap Buyer", "role": "Buyer", "leadTimeDays": 1})
+            self._http_json(port, "POST", "/api/ideas", {"id": "sub-sw-int", "name": "Internal Sub", "oppStatus": "exploring", "outputUnitCost": 30, "timeToCash": "2 days", "econ": {"sellPrice": 300, "landedBom": 15, "capex": 400}})
+            self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "sub-sw-int", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "e-sw-old"})
+            self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "sub-sw-int", "stage": "distribution", "assigneeType": "entity", "assigneeId": "e-sw-buy"})
+
+            self._http_json(port, "POST", "/api/ideas", {"id": "p-sw-1", "name": "Parent Swap 1", "oppStatus": "exploring", "econ": {"sellPrice": 800, "landedBom": 50, "scrapPct": 0, "capex": 300}})
+            self._http_json(port, "POST", "/api/ideas", {"id": "p-sw-2", "name": "Parent Swap 2", "oppStatus": "exploring", "econ": {"sellPrice": 900, "landedBom": 50, "scrapPct": 0, "capex": 300}})
+
+            # Two unpooled slots (equivalenceClassId == "") on p-sw-1 + one on p-sw-2
+            _, sa1 = self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "p-sw-1", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "e-sw-old", "sequenceStep": 1})
+            _, sa2 = self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "p-sw-1", "stage": "build", "assigneeType": "entity", "assigneeId": "e-sw-old", "sequenceStep": 2})
+            self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "p-sw-1", "stage": "distribution", "assigneeType": "entity", "assigneeId": "e-sw-buy", "sequenceStep": 3})
+            _, sa_p2 = self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "p-sw-2", "stage": "build", "assigneeType": "entity", "assigneeId": "e-sw-old", "sequenceStep": 1})
+            self._http_json(port, "POST", "/api/stage-assignments", {"ideaId": "p-sw-2", "stage": "distribution", "assigneeType": "entity", "assigneeId": "e-sw-buy", "sequenceStep": 2})
+
+            # Explicit circuit flows from e-sw-old on p-sw-1
+            self._http_json(port, "POST", "/api/circuit-flows", {"id": "cf-sw-1", "ideaId": "p-sw-1", "fromNodeType": "entity", "fromNodeId": "e-sw-old", "toNodeType": "idea", "toNodeId": "p-sw-1", "flowType": "material", "stage": "sourcing", "unitValueUsd": 180, "latencyDays": 8})
+            self._http_json(port, "POST", "/api/circuit-flows", {"id": "cf-sw-rev", "ideaId": "p-sw-1", "fromNodeType": "entity", "fromNodeId": "e-sw-buy", "toNodeType": "idea", "toNodeId": "p-sw-1", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 800, "latencyDays": 1})
+
+            # 1) Preview entity -> sub-idea with idea scope (unpooled!)
+            sa1_id = sa1["assignment"]["id"]
+            sa2_id = sa2["assignment"]["id"]
+            st, prev = self._http_json(port, "POST", f"/api/stage-assignments/{sa1_id}/swap/preview", {"newAssigneeId": "sub-sw-int", "newAssigneeType": "idea", "cascadeScope": "idea"})
+            self.assertEqual(st, 200)
+            self.assertEqual(set(prev["affectedAssignmentIds"]), {sa1_id, sa2_id})
+
+            # 2) Apply idea scope without eq_id -> must swap BOTH sa1 & sa2 AND mirror cf-sw-1 to idea:sub-sw-int -> idea:p-sw-1
+            st, applied = self._http_json(port, "POST", f"/api/stage-assignments/{sa1_id}/swap", {"newAssigneeId": "sub-sw-int", "newAssigneeType": "idea", "cascadeScope": "idea"})
+            self.assertEqual(st, 200)
+            self.assertEqual(set(applied["swappedIds"]), {sa1_id, sa2_id})
+            flows_p1 = db.list_circuit_flows(idea_id="p-sw-1")
+            cf1 = next(f for f in flows_p1 if f["id"] == "cf-sw-1")
+            self.assertEqual(cf1["fromNodeType"], "idea")
+            self.assertEqual(cf1["fromNodeId"], "sub-sw-int")
+            st, live_p1 = self._http_json(port, "GET", "/api/ideas/p-sw-1/circuit")
+            self.assertEqual(st, 200)
+            self.assertEqual(live_p1["evaluation"]["circuitDirectBom"], prev["after"]["circuitDirectBom"])
+            self.assertEqual(live_p1["evaluation"]["circuitCapex"], prev["after"]["circuitCapex"])
+
+            # 3) Workspace scope without eq_id on e-sw-old (now still in sub-sw-int & p-sw-2)
+            self._http_json(port, "POST", "/api/entities", {"id": "e-sw-new", "name": "New Vendor", "role": "Vendor", "leadTimeDays": 3, "minUnitPrice": 50})
+            sa_p2_id = sa_p2["assignment"]["id"]
+            st, ws_applied = self._http_json(port, "POST", f"/api/stage-assignments/{sa_p2_id}/swap", {"newAssigneeId": "e-sw-new", "newAssigneeType": "entity", "cascadeScope": "workspace"})
+            self.assertEqual(st, 200)
+            self.assertEqual(set(ws_applied["affectedIdeaIds"]), {"sub-sw-int", "p-sw-2"})
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_10_gate2_regression_bvb_pool_idea_members_no_false_spof(self) -> None:
+        """build_resource_graph_intelligence includes memberType=='idea' in swap pools without false isSpof alerts."""
+        db.upsert_entity({"id": "ent-bvb-sup", "name": "BvB External Vendor", "role": "Vendor", "leadTimeDays": 5})
+        db.upsert_idea({"id": "idea-bvb-sub", "name": "BvB Internal Sub-Idea", "oppStatus": "exploring", "outputCapability": "Internal Feed", "outputDomain": "digital", "outputUnitCost": 22, "timeToCash": "3 days", "econ": {"sellPrice": 300, "capex": 200}})
+        db.upsert_idea({"id": "idea-bvb-parent", "name": "BvB Parent", "oppStatus": "exploring", "econ": {"sellPrice": 700, "capex": 300}})
+        db.upsert_equivalence_class({
+            "id": "eq-bvb-mix",
+            "name": "Mixed Build-vs-Buy Pool",
+            "domainKind": "provider",
+            "members": [{"memberType": "entity", "memberId": "ent-bvb-sup"}],
+            "memberIdeaIds": ["idea-bvb-sub"],
+        })
+        db.upsert_stage_assignment({
+            "ideaId": "idea-bvb-parent",
+            "stage": "build",
+            "assigneeType": "entity",
+            "assigneeId": "ent-bvb-sup",
+            "equivalenceClassId": "eq-bvb-mix",
+        })
+
+        rg = domain_service.get_resource_graph()
+        pools = {p["id"]: p for p in rg["correlations"]["equivalenceSwapPools"]}
+        self.assertIn("eq-bvb-mix", pools)
+        pool = pools["eq-bvb-mix"]
+        self.assertEqual(pool["memberCount"], 2)
+        self.assertFalse(pool["isSpof"], "1 entity + 1 sub-idea Build-vs.-Buy pool must NOT flag isSpof")
+        self.assertTrue(any(m["memberType"] == "idea" and m["memberId"] == "idea-bvb-sub" for m in pool["members"]))
+        spof_ids = {s["id"] for s in rg["spofAlerts"]}
+        self.assertNotIn("eq-bvb-mix", spof_ids, "Mixed Build-vs.-Buy pool must NOT emit resource_spof alert")
+
+    def test_11_gate2_regression_sync_clears_itemized_divergence(self) -> None:
+        """sync_circuit_economics clears COHERENCE_RESOURCE_ECON_DELTA when an itemized idea is manually edited then re-synced."""
+        idea_id = "idea-item-resync"
+        db.upsert_idea({
+            "id": idea_id,
+            "name": "Itemized Resync Idea",
+            "oppStatus": "exploring",
+            "econ": {"sellPrice": 800, "landedBom": 999, "scrapPct": 0, "capex": 9999, "targetMonthlyUnits": 10},
+            "resources": {
+                "capexItems": [{"name": "Bench Rig", "category": "equipment", "qty": 1, "unitCost": 500, "lineTotal": 500}],
+                "bomItems": [{"name": "Core Module", "category": "component", "qty": 1, "unitCost": 45, "lineTotal": 45}],
+                "workingCapitalItems": [],
+            },
+        })
+        db.upsert_entity({"id": "e-resync-sup", "name": "Resync Vendor", "role": "Vendor"})
+        db.upsert_entity({"id": "e-resync-buy", "name": "Resync Buyer", "role": "Buyer"})
+        db.upsert_stage_assignment({"ideaId": idea_id, "stage": "sourcing", "assigneeType": "entity", "assigneeId": "e-resync-sup"})
+        db.upsert_stage_assignment({"ideaId": idea_id, "stage": "distribution", "assigneeType": "entity", "assigneeId": "e-resync-buy"})
+
+        synced = domain_service.sync_circuit_economics(idea_id, actor="founder")
+        self.assertEqual(synced["econ"]["capex"], 500)
+        self.assertEqual(synced["econ"]["landedBom"], 45)
+        self.assertEqual(synced["econ"]["lastSyncedPreSyncCapex"], 500)
+        self.assertEqual(synced["econ"]["lastSyncedPreSyncBom"], 45)
+        cand = next(c for c in db.read_state_readonly()["candidates"] if c["id"] == idea_id)
+        coh = meta_loader.audit_score_coherence(cand)
+        self.assertFalse(any(w["code"] == "COHERENCE_RESOURCE_ECON_DELTA" for w in coh))
+
+    def test_12_gate2_regression_missing_idea_notes_404(self) -> None:
+        """POST /api/ideas/<nonexistent>/notes returns 404 (not 500)."""
+        httpd, port = self._start_server()
+        try:
+            st, body = self._http_json(port, "POST", "/api/ideas/nonexistent-idea-xyz/notes", {"body": "Orphan note", "category": "FIELD_NOTE"})
+            self.assertEqual(st, 404)
+            self.assertFalse(body.get("ok", True))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3424,13 +3424,15 @@ Regards,
             previewHost.innerHTML = `<span class="mono-dim">Unable to preview swap right now.</span>`;
             return;
           }
-          const deltaVar = Number(preview.deltaVariableCost || 0);
-          const deltaCapex = Number(preview.deltaCapex || 0);
-          const deltaLead = Number(preview.deltaLeadTimeDays || 0);
+          const d = preview.deltas || {};
+          const deltaVar = Number(d.variableCostDelta || 0);
+          const deltaCapex = Number(d.capexDelta || 0);
+          const deltaLead = Number(d.leadTimeDelta || 0);
+          const affectedCount = Array.isArray(preview.affectedAssignmentIds) ? preview.affectedAssignmentIds.length : 1;
           previewHost.innerHTML = `
             <div class="callout-card" style="padding:10px 12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong>Swap Impact Preview (${Number(preview.affectedCount || 1)} assignment${Number(preview.affectedCount || 1) > 1 ? "s" : ""})</strong>
+                <strong>Swap Impact Preview (${affectedCount} assignment${affectedCount === 1 ? "" : "s"})</strong>
                 <span class="mono-tag ${preview.wouldCreateCycle ? "tag-red" : "tag-green"}">${preview.wouldCreateCycle ? "Cycle Blocked" : "Circuit Valid"}</span>
               </div>
               <div class="mono-dim" style="margin-top:6px;">
@@ -3438,7 +3440,7 @@ Regards,
                 Capex Delta: ${deltaCapex >= 0 ? "+" : ""}${formatCurrency(deltaCapex)} ·
                 Lead Delta: ${deltaLead >= 0 ? "+" : ""}${deltaLead.toFixed(1)}d
               </div>
-              ${preview.wouldCreateCycle ? `<div class="mono-dim" style="margin-top:4px;color:var(--crimson);">Cycle detected: ${(preview.cyclePath || []).join(" -> ")}</div>` : ""}
+              ${preview.wouldCreateCycle ? `<div class="mono-dim" style="margin-top:4px;color:var(--crimson);">${escapeHtml(preview.cycleError || "Cycle rejected")}</div>` : ""}
             </div>
           `;
         };
@@ -3789,7 +3791,7 @@ Regards,
     const updated = {
       ...existing,
       outputCapability: String(decl.outputCapability || "").trim(),
-      outputDomain: String(decl.outputDomain || "software").trim() || "software",
+      outputDomain: String(decl.outputDomain || "").trim(),
       outputUnitCost: Number.isFinite(outputUnitCost) ? outputUnitCost : null
     };
     if (storageMode !== "local-disk") {
@@ -5567,7 +5569,7 @@ Regards,
     const outDomEl = document.getElementById("candOutputDomain");
     const outCostEl = document.getElementById("candOutputUnitCost");
     if (outCapEl) outCapEl.value = existing?.outputCapability || "";
-    if (outDomEl) outDomEl.value = existing?.outputDomain || "software";
+    if (outDomEl) outDomEl.value = existing?.outputDomain || "";
     if (outCostEl) outCostEl.value = (existing?.outputUnitCost !== null && existing?.outputUnitCost !== undefined) ? String(existing.outputUnitCost) : "";
 
     document.getElementById("flagColdFactory").checked = Boolean(existing?.flags?.requiresColdFactory);
@@ -6008,8 +6010,14 @@ Regards,
         blackbox: document.getElementById("candBlackbox").value.trim(),
         moat: document.getElementById("candMoat").value.trim(),
         riskCatch: document.getElementById("candRisk").value.trim(),
-        outputCapability: document.getElementById("candOutputCapability")?.value.trim() || existing?.outputCapability || "",
-        outputDomain: document.getElementById("candOutputDomain")?.value || existing?.outputDomain || "software",
+        outputCapability: (() => {
+          const candOutputCapEl = document.getElementById("candOutputCapability");
+          return candOutputCapEl ? candOutputCapEl.value.trim() : (existing?.outputCapability || "");
+        })(),
+        outputDomain: (() => {
+          const candOutputDomEl = document.getElementById("candOutputDomain");
+          return candOutputDomEl ? candOutputDomEl.value.trim() : (existing?.outputDomain || "");
+        })(),
         outputUnitCost: (() => {
           const raw = document.getElementById("candOutputUnitCost")?.value;
           if (raw === "" || raw === undefined || raw === null) return null;

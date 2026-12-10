@@ -71,7 +71,7 @@ Deterministic cross-portfolio synthesis + offline **Cytoscape.js + Dagre** inter
    - **Ecosystem Constellation (`constellation`):** CoSE spring layout with collapsible compound cluster containers (`equivalence_class`, `resource_role`, `idea_stage`, `capability_need`, `reuse_tier`, `connectedness`, `theme`, `thought`, `track`, `feasibility`).
    - **Feasibility Quadrants (`quadrants`):** 2D deterministic scatter plotting customizable `X`/`Y` metrics (`personal_edge`, `market_pull`, `interest_fit`, `confidence`, `feasibility`, `convergence`).
    - **Single-Idea Circuit Focus (`focus`):** Isolated upstream/downstream circuit subgraph for a single idea, including composed sub-ideas and swap pools.
-2. **Canvas Interactions:** Floating Action Pill Bar, `#kgNodeDrawer` inspection & swap-simulation drawer, direct click-to-wire edge creation (`circuit_flows` & `idea_links`), drag-to-pin coordinates (`canvas_layouts`), and multi-select **Derive Idea from Selection** (`POST /api/ideas/derive-from-resources`).
+2. **Canvas Interactions:** Floating Action Pill Bar, `#kgNodeDrawer` inspection & swap-simulation drawer, direct click-to-wire edge creation (`circuit_flows` & `idea_links`), drag-to-pin coordinates (`canvas_layouts`), and multi-select **Derive Idea from Selection** (`POST /api/ideas/derive-from-nodes`).
 3. **Portfolio Intelligence Panels:** Sweet-Spot Convergence (`Interest × Edge × Pull`), Recurring Themes & Buyer Patterns, Shared Leverage, and Blind-Spot Patterns & Graveyard Guardrails.
 
 ### 3.3 Bidirectional Gemini Research Loop (3 Modes · Schema v1.0–v1.5)
@@ -79,7 +79,7 @@ Strict Context-In / Schema-Out contract (`gemini_bridge.py`, [GEMINI_GEM_PROMPT.
 - **Mode A — Spark-to-Opportunity Synthesis (`POST /api/gemini/prompt/thoughts`):** Compiles selected raw Thoughts + Self-Graph (Ground Realities, Interests, Anti-Goals, Leverage) into a prompt asking Gemini to synthesize concrete `new_opportunities[]`, initial `evidence_atoms[]`, and `suggested_links[]`.
 - **Mode B — Gap-Driven Opportunity Research (`GET /api/gemini/prompt`):** Targets an Opportunity's highest-risk `Unknown`/`Assumed`/`Contradicted` facts + existing links + circuit gaps and asks Gemini for disconfirming primary evidence first.
 - **Mode C — Cross-Idea Pattern & Strategy Synthesis (`POST /api/gemini/prompt/patterns`):** Sends active Ideas, Cross-Links, Circuit Verdicts, Graveyard lessons, and Self-Graph to Gemini to discover combinable wedges, shared distribution plays, and missing `suggested_links[]` / `circuit_flows[]`.
-- **Preview, Contradiction Detection & Commit (`/api/gemini/preview` & `/api/gemini/commit`):** Extracts fenced ```` ```json ```` blocks, validates against JSON Schema `1.0`–`1.5` (including `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `sub_idea_usages[]`, and `output_contract`), flags conflicts against existing `Verified`/`Assumed` claims, enforces DAG acyclicity, previews score/circuit deltas, and commits atomically. Also exposed across **26 MCP tools** (`scripts/aibo_mcp.py`, adding `aibo_get_idea_circuit`, `aibo_wire_circuit_flow`, and `aibo_derive_idea_from_resources`).
+- **Preview, Contradiction Detection & Commit (`/api/gemini/preview` & `/api/gemini/commit`):** Extracts fenced ```` ```json ```` blocks, validates against JSON Schema `1.0`–`1.5` (including `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `idea_as_resource_assignments[]`, and `output_capability` / `output_domain` / `output_unit_cost`), flags conflicts against existing `Verified`/`Assumed` claims, enforces DAG acyclicity, previews score/circuit deltas, and commits atomically. Also exposed across **26 MCP tools** (`scripts/aibo_mcp.py`, adding `aibo_get_idea_circuit`, `aibo_wire_circuit_flow`, and `aibo_derive_idea_from_resources`).
 
 ### 3.4 Offline Local Gemma Correlation (16GB MacBook Pro Ready)
 Via local Ollama (`scripts/local_hygiene.py`):
@@ -88,7 +88,7 @@ Via local Ollama (`scripts/local_hygiene.py`):
 - Discovers semantic Buyer-Problem Wedges, synergy pairs (syncable directly into `idea_links`), near-duplicates, and shared resource families completely offline.
 
 ### 3.5 Sleek UX & Navigation Ergonomics
-- **Single-Row Header (`<= 1280px`):** Compact logo + sync indicator, **6 primary workflow tabs** (`Overview`, `Thoughts`, `Ideas`, `Patterns`, `Tasks`, `Graveyard`), and 5 sleek actions (`⌘K`, `+ Ingest`, `▶ Demo`, `?`, `⋯` containing secondary views `Resources`, `Ecosystem`, `Telemetry` plus theme/sync/backup).
+- **Single-Row Header (`<= 1280px`):** Compact logo + sync indicator, **7 primary workflow tabs** (`Overview`, `Thoughts`, `Ideas`, `Patterns`, `Resources`, `Tasks`, `Graveyard`), and top-bar actions (`⌘K`, `Queue`, `+ Ingest`, theme toggle, `?`, `⋯` containing Tour/Wiki plus `Queue`, `Resources`, `Ecosystem`, `Telemetry` and theme/sync/backup).
 - **6D Parallel Axes Default:** Default primary visualization across both `#/overview` and `#/ideas` (with `2D Cluster` preserved as an optional unselected view).
 - **Above-the-Fold Decision Workspace:** Overview places live Self-Graph limit sliders (`Budget`, `Hours`, `Payback`, `Risk`), 6D Parallel Axes, and `#1` Next-Best Action immediately at the top.
 

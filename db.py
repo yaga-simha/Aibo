@@ -2298,7 +2298,14 @@ def init_db() -> None:
                     try:
                         snap = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
                         if isinstance(snap, dict) and snap.get("candidates"):
-                            _restore_from_snapshot(conn, snap, meta=meta)
+                            conn.execute("SAVEPOINT restore_snap")
+                            try:
+                                _restore_from_snapshot(conn, snap, meta=meta)
+                            except Exception:
+                                conn.execute("ROLLBACK TO SAVEPOINT restore_snap")
+                                conn.execute("RELEASE SAVEPOINT restore_snap")
+                                raise
+                            conn.execute("RELEASE SAVEPOINT restore_snap")
                             restored = True
                     except Exception:
                         restored = False
@@ -6414,28 +6421,16 @@ def swap_stage_assignment(
 
                 if scope == "single":
                     target_rows = [row]
-                elif scope == "idea" and eq_id:
+                elif scope == "idea":
                     target_rows = conn.execute(
-                        "SELECT * FROM idea_stage_assignments WHERE idea_id = ? AND equivalence_class_id = ? AND assignee_id = ? AND assignee_type = ?",
-                        (idea_id, eq_id, old_id, old_type),
-                    ).fetchall()
-                elif scope == "workspace" and eq_id:
-                    target_rows = conn.execute(
-                        "SELECT * FROM idea_stage_assignments WHERE equivalence_class_id = ? AND assignee_id = ? AND assignee_type = ?",
-                        (eq_id, old_id, old_type),
-                    ).fetchall()
+                        "SELECT * FROM idea_stage_assignments WHERE idea_id = ? AND assignee_id = ? AND assignee_type = ?",
+                        (idea_id, old_id, old_type),
+                    ).fetchall() or [row]
                 else:
-                    target_rows = [row]
-
-                if clean_new_type == "idea":
-                    target_ids = {str(tr["id"]) for tr in target_rows}
-                    cand_edges: list[tuple[str, str]] = []
-                    for tr in target_rows:
-                        t_idea = str(tr["idea_id"])
-                        if clean_new_id == t_idea:
-                            raise ValueError(f"Circular idea composition rejected: {clean_new_id} -> {clean_new_id}")
-                        cand_edges.append((clean_new_id, t_idea))
-                    detect_idea_dag_cycle(conn, candidate_edges=cand_edges, ignore_assignment_ids=target_ids)
+                    target_rows = conn.execute(
+                        "SELECT * FROM idea_stage_assignments WHERE assignee_id = ? AND assignee_type = ?",
+                        (old_id, old_type),
+                    ).fetchall() or [row]
 
                 swapped_ids: list[str] = []
                 affected_idea_ids: set[str] = set()
@@ -6462,6 +6457,32 @@ def swap_stage_assignment(
                                 rel = "supplier"
                             _upsert_link_row(conn, t_idea, clean_new_id, rel, sequence_step=int(tr["sequence_step"] or 1), role_note=str(tr["role_in_stage"] or ""), overwrite=False)
 
+                if affected_idea_ids:
+                    aff_list = sorted(affected_idea_ids)
+                    placeholders = ",".join("?" for _ in aff_list)
+                    conn.execute(
+                        f"""UPDATE circuit_flows
+                            SET from_node_type = ?, from_node_id = ?, updated_at = ?
+                            WHERE idea_id IN ({placeholders})
+                              AND from_node_type = ? AND from_node_id = ?""",
+                        (clean_new_type, clean_new_id, now, *aff_list, old_type, old_id),
+                    )
+                    conn.execute(
+                        f"""UPDATE circuit_flows
+                            SET to_node_type = ?, to_node_id = ?, updated_at = ?
+                            WHERE idea_id IN ({placeholders})
+                              AND to_node_type = ? AND to_node_id = ?""",
+                        (clean_new_type, clean_new_id, now, *aff_list, old_type, old_id),
+                    )
+                    conn.execute(
+                        f"""DELETE FROM circuit_flows
+                            WHERE idea_id IN ({placeholders})
+                              AND from_node_type = to_node_type
+                              AND from_node_id = to_node_id""",
+                        tuple(aff_list),
+                    )
+
+                detect_idea_dag_cycle(conn)
                 conn.commit()
                 export_snapshot(conn)
                 updated_rows = [

@@ -1222,11 +1222,15 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
 
         if path.startswith("/api/ideas/") and path.endswith("/notes"):
             idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/notes")]).strip("/")
-            note = db.add_note(
-                idea_id=idea_id,
-                body=str(body.get("body") or ""),
-                category=str(body.get("category") or "FIELD_NOTE"),
-            )
+            try:
+                note = db.add_note(
+                    idea_id=idea_id,
+                    body=str(body.get("body") or ""),
+                    category=str(body.get("category") or "FIELD_NOTE"),
+                )
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return True
             db.record_agent_run(
                 actor=actor,
                 action="add_note",
@@ -1874,6 +1878,8 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
             ):
                 return
             self._send_json({"ok": False, "error": f"Unknown POST endpoint: {path}"}, status=404)
+        except KeyError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=404)
         except ValueError as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
@@ -2139,6 +2145,10 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             self._send_json({"ok": False, "error": f"Unknown DELETE endpoint: {path}"}, status=404)
+        except KeyError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=500)
 

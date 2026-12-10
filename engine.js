@@ -1975,13 +1975,13 @@
     const buyers =
       buyersArg !== undefined
         ? buyersArg
-        : state._buyersByCand instanceof Map && cid
+        : state._buyersByCand && typeof state._buyersByCand.get === "function" && cid
           ? state._buyersByCand.get(cid) || []
           : state.buyers;
     const experiments =
       experimentsArg !== undefined
         ? experimentsArg
-        : state._expsByCand instanceof Map && cid
+        : state._expsByCand && typeof state._expsByCand.get === "function" && cid
           ? state._expsByCand.get(cid) || []
           : state.experiments;
 
@@ -2948,8 +2948,14 @@
     const mcdaById = new Map();
     const cById = new Map();
 
-    const preMcda = opts && opts.mcdaById instanceof Map ? opts.mcdaById : null;
-    const preConstraints = opts && opts.constraintsById instanceof Map ? opts.constraintsById : null;
+    const preMcda =
+      opts && opts.mcdaById && typeof opts.mcdaById.has === "function" && typeof opts.mcdaById.get === "function"
+        ? opts.mcdaById
+        : null;
+    const preConstraints =
+      opts && opts.constraintsById && typeof opts.constraintsById.has === "function" && typeof opts.constraintsById.get === "function"
+        ? opts.constraintsById
+        : null;
     const indexed = preMcda ? null : _indexByOpportunity(evidenceAtoms, bets);
 
     for (const o of opportunities || []) {
@@ -3083,7 +3089,7 @@
 
   function _mapLookup(mapOrObj, key) {
     if (!mapOrObj || !key) return undefined;
-    if (mapOrObj instanceof Map) return mapOrObj.get(key);
+    if (typeof mapOrObj.get === "function") return mapOrObj.get(key);
     if (typeof mapOrObj === "object") return mapOrObj[key];
     return undefined;
   }

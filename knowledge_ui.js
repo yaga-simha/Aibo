@@ -1339,9 +1339,9 @@
       quickFormHtml = `
         <form id="kgQuickThoughtForm" class="kg-node-drawer-section">
           <h4>Capture Linked Thought</h4>
-          <input type="text" id="kgQuickThoughtTitle" required minlength="3" placeholder="Thought / spark about ${ctx.escapeHtml ? ctx.escapeHtml(node.label) : node.label}…" />
+          <input type="text" id="kgQuickThoughtTitle" required minlength="3" placeholder="Thought / spark about ${_esc(ctx, node.label)}…" />
           <textarea id="kgQuickThoughtBody" rows="2" placeholder="Optional details, vendor quote, or observation…"></textarea>
-          <div class="mono-dim micro-meta">Attached: ${preLinkedRes.map((k) => _resolveResourceKeyLabel(ctx, k)).join(", ") || "None"}</div>
+          <div class="mono-dim micro-meta">Attached: ${preLinkedRes.map((k) => _esc(ctx, _resolveResourceKeyLabel(ctx, k))).join(", ") || "None"}</div>
           <div class="head-actions">
             <button type="submit" class="btn btn-xs btn-primary mono">Save Thought</button>
             <button type="button" class="btn btn-xs btn-ghost mono" data-kg-cancel-quick="1">Cancel</button>
@@ -2238,6 +2238,9 @@
               patternUiState.layoutMode = "focus";
               patternUiState.focusIdeaId = out.idea.id;
             }
+            const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+            const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+            renderPatternsView(freshCtx, freshCbs);
           }
         }
       });
@@ -2295,14 +2298,18 @@
       document.getElementById("kgDrawerSwapApplyBtn")?.addEventListener("click", async () => {
         const prev = patternUiState.lastSwapPreview;
         if (!prev || prev.wouldCreateCycle || typeof ctx.applyCircuitSwap !== "function") return;
-        await ctx.applyCircuitSwap(
+        patternUiState.lastSwapPreview = null;
+        const out = await ctx.applyCircuitSwap(
           prev.assignmentId,
           prev.newAssignee?.id,
           prev.newAssignee?.type || "entity",
           prev.cascadeScope || "single",
           "Swapped from Circuit Canvas drawer"
         );
-        patternUiState.lastSwapPreview = null;
+        if (!out) {
+          patternUiState.lastSwapPreview = prev;
+          refreshCanvasOverlays();
+        }
       });
 
       document.getElementById("kgDrawerWireFlowBtn")?.addEventListener("click", () => {
@@ -2363,6 +2370,16 @@
           return;
         }
         if (typeof ctx.wireCircuitFlow === "function") {
+          const prevPopover = {
+            wirePopoverOpen: patternUiState.wirePopoverOpen,
+            editingFlowId: patternUiState.editingFlowId,
+            wiringSourceKey: patternUiState.wiringSourceKey,
+            wiringTargetKey: patternUiState.wiringTargetKey
+          };
+          patternUiState.wirePopoverOpen = false;
+          patternUiState.editingFlowId = "";
+          patternUiState.wiringSourceKey = null;
+          patternUiState.wiringTargetKey = null;
           const out = await ctx.wireCircuitFlow({
             ...(flowId ? { id: flowId } : {}),
             ideaId,
@@ -2376,10 +2393,11 @@
             unitValueUsd,
             latencyDays
           });
-          if (out && out.ok !== false) {
-            patternUiState.wirePopoverOpen = false;
-            patternUiState.editingFlowId = "";
-            patternUiState.wiringTargetKey = null;
+          if (out && out.ok === false) {
+            patternUiState.wirePopoverOpen = prevPopover.wirePopoverOpen;
+            patternUiState.editingFlowId = prevPopover.editingFlowId;
+            patternUiState.wiringSourceKey = prevPopover.wiringSourceKey;
+            patternUiState.wiringTargetKey = prevPopover.wiringTargetKey;
             refreshCanvasOverlays();
           }
         }
@@ -2794,7 +2812,7 @@
     ];
 
     const quickCommands = [
-      { type: "cmd", id: "cmd-wiki", title: "Open In-App Documentation Wiki", snippet: "Browse the complete 12-chapter Reference Manual, API, 20 MCP tools & playbooks.", badge: "Wiki", run: () => root.VentureAppHooks?.().switchTab("wiki") },
+      { type: "cmd", id: "cmd-wiki", title: "Open In-App Documentation Wiki", snippet: "Browse the complete 14-chapter Reference Manual, Composable Circuits, REST API, 26 MCP tools & playbooks.", badge: "Wiki", run: () => root.VentureAppHooks?.().switchTab("wiki") },
       { type: "cmd", id: "cmd-queue", title: "Open Research Queue & Auto-Pilot", snippet: "Manage Gemini App outbox jobs, Antigravity MCP lane, alerts & Auto-Pilot.", badge: "Queue", run: () => root.VentureAppHooks?.().switchTab("queue") },
       { type: "cmd", id: "cmd-gemini-batch", title: "Copy Gemini Mac App Batch Prompt", snippet: "Copy instructions for Gemini Mac App to process outbox/pending/ into inbox/.", badge: "Gemini App", run: async () => {
         try {

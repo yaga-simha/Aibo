@@ -1220,37 +1220,109 @@
     };
   }
 
-  function _readThemeTokens() {
-    if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
-    const cs = getComputedStyle(document.documentElement);
-    const get = (name) => String(cs.getPropertyValue(name) || "").trim();
-    return {
-      ink: get("--ink"),
-      muted: get("--muted"),
-      surface: get("--surface"),
-      elevated: get("--elevated"),
-      border: get("--border-strong"),
-      cyan: get("--cyan"),
-      emerald: get("--emerald"),
-      amber: get("--amber"),
-      crimson: get("--crimson"),
-      violet: get("--violet"),
-      nodeBg: get("--kg-node-bg") || get("--elevated"),
-      nodeBorder: get("--kg-node-border") || get("--border-strong"),
-      labelBg: get("--kg-label-bg") || get("--surface"),
-      compoundBg: get("--kg-compound-bg") || get("--cyan-soft"),
-      compoundBorder: get("--kg-compound-border") || get("--cyan-border"),
-      verdictClosedProfitable: get("--verdict-closed-profitable") || get("--emerald"),
-      verdictClosedFragile: get("--verdict-closed-fragile") || get("--amber"),
-      verdictCashStalled: get("--verdict-cash-stalled") || get("--crimson"),
-      verdictOpenSupply: get("--verdict-open-supply") || get("--crimson"),
-      verdictOpenDemand: get("--verdict-open-demand") || get("--amber"),
-      flowAgency: get("--flow-agency") || get("--violet"),
-      flowMaterial: get("--flow-material") || get("--cyan"),
-      flowData: get("--flow-data") || get("--cyan"),
-      flowCapital: get("--flow-capital") || get("--amber"),
-      flowRevenue: get("--flow-revenue") || get("--emerald")
+  function _readThemeTokens(rootEl) {
+    const doc = (rootEl && rootEl.ownerDocument) || (typeof document !== "undefined" ? document : null);
+    const getCS = typeof getComputedStyle === "function"
+      ? getComputedStyle
+      : (root && typeof root.getComputedStyle === "function" ? root.getComputedStyle.bind(root) : null);
+    if (!doc || !getCS) return {};
+    const targetEl = rootEl || doc.documentElement;
+    if (!targetEl) return {};
+    const cs = getCS(targetEl);
+    const mountParent = (rootEl && rootEl !== doc.documentElement && typeof rootEl.appendChild === "function")
+      ? rootEl
+      : (doc.body || doc.documentElement || null);
+    const mountCs = (mountParent && mountParent !== targetEl) ? getCS(mountParent) : cs;
+
+    let probe = null;
+    if (mountParent && typeof doc.createElement === "function" && typeof mountParent.appendChild === "function") {
+      try {
+        const el = doc.createElement("span");
+        if (el && el.style) {
+          el.style.position = "absolute";
+          el.style.visibility = "hidden";
+          el.style.pointerEvents = "none";
+          mountParent.appendChild(el);
+          probe = el;
+        }
+      } catch (_err) {
+        probe = null;
+      }
+    }
+
+    const get = (name) => {
+      const hasGetProp = Boolean(
+        (cs && typeof cs.getPropertyValue === "function") ||
+        (mountCs && typeof mountCs.getPropertyValue === "function")
+      );
+      const rawRoot = cs && typeof cs.getPropertyValue === "function" ? String(cs.getPropertyValue(name) || "").trim() : "";
+      const rawMount = !rawRoot && mountCs && typeof mountCs.getPropertyValue === "function"
+        ? String(mountCs.getPropertyValue(name) || "").trim()
+        : "";
+      const raw = rawRoot || rawMount;
+      if (hasGetProp && !raw) return "";
+
+      if (probe) {
+        try {
+          probe.style.color = "";
+          probe.style.color = `var(${name})`;
+          const resolved = String(getCS(probe)?.color || "").trim();
+          if (resolved && !/^light-dark\s*\(/i.test(resolved) && !/^var\s*\(/i.test(resolved)) {
+            return resolved;
+          }
+        } catch (_err) {
+          // fall back to computed property value below
+        }
+      }
+      return raw;
     };
+
+    try {
+      return {
+        ink: get("--ink"),
+        muted: get("--muted"),
+        surface: get("--surface"),
+        elevated: get("--elevated"),
+        border: get("--border-strong"),
+        cyan: get("--cyan"),
+        emerald: get("--emerald"),
+        amber: get("--amber"),
+        crimson: get("--crimson"),
+        violet: get("--violet"),
+        nodeBg: get("--kg-node-bg") || get("--elevated"),
+        nodeBorder: get("--kg-node-border") || get("--border-strong"),
+        labelBg: get("--kg-label-bg") || get("--surface"),
+        compoundBg: get("--kg-compound-bg") || get("--cyan-soft"),
+        compoundBorder: get("--kg-compound-border") || get("--cyan-border"),
+        verdictClosedProfitable: get("--verdict-closed-profitable") || get("--emerald"),
+        verdictClosedFragile: get("--verdict-closed-fragile") || get("--amber"),
+        verdictCashStalled: get("--verdict-cash-stalled") || get("--crimson"),
+        verdictOpenSupply: get("--verdict-open-supply") || get("--crimson"),
+        verdictOpenDemand: get("--verdict-open-demand") || get("--amber"),
+        flowAgency: get("--flow-agency") || get("--violet"),
+        flowMaterial: get("--flow-material") || get("--cyan"),
+        flowData: get("--flow-data") || get("--cyan"),
+        flowCapital: get("--flow-capital") || get("--amber"),
+        flowRevenue: get("--flow-revenue") || get("--emerald")
+      };
+    } finally {
+      if (probe) {
+        try {
+          if (typeof probe.remove === "function") probe.remove();
+          else if (mountParent && typeof mountParent.removeChild === "function") mountParent.removeChild(probe);
+        } catch (_err) {
+          // ignore cleanup failures on minimal DOM mocks
+        }
+      }
+    }
+  }
+
+  function _syncZoomClasses(cy) {
+    if (!cy || cy.destroyed?.()) return 1;
+    const z = cy.zoom();
+    cy.nodes().toggleClass("is-zoomed-out", z < 0.72);
+    cy.edges().toggleClass("is-zoomed-in", z >= 1.25);
+    return z;
   }
 
   function _buildCytoscapeStylesheet(tok) {
@@ -1482,7 +1554,7 @@
     return `
       <div class="kg-compound-layer" aria-label="Compound cluster containers">
         ${compounds.map((c) => `
-          <button type="button" class="kg-compound-box" data-kg-compound="${_esc(c.key)}" data-kg-collapsed="${c.collapsed ? "true" : "false"}" title="Toggle collapse/expand ${c.label}">
+          <button type="button" class="kg-compound-box" data-kg-compound="${_esc(c.key)}" data-kg-collapsed="${c.collapsed ? "true" : "false"}" title="Toggle collapse/expand ${_esc(c.label)}">
             <span>${c.collapsed ? "+" : "−"}</span>
             <strong>${_esc(c.label)}</strong>
             <span class="mono-dim">(${c.count})</span>
@@ -1765,11 +1837,22 @@
       cy = cyFn({
         container: cyHost,
         elements,
-        style: _buildCytoscapeStylesheet(_readThemeTokens()),
+        style: _buildCytoscapeStylesheet(_readThemeTokens(doc.documentElement)),
         layout: { name: "preset" },
         minZoom: 0.35,
         maxZoom: 3.2,
         wheelSensitivity: 0.25
+      });
+
+      const requestedInitialZoom = Number(cb.initialZoom);
+      let pendingInitialZoom = Number.isFinite(requestedInitialZoom) && requestedInitialZoom !== 1
+        ? requestedInitialZoom
+        : null;
+
+      cy.on("zoom", () => {
+        const z = _syncZoomClasses(cy);
+        zoomLevel = z;
+        if (typeof cb.onZoomChange === "function") cb.onZoomChange(z);
       });
 
       // Lock pinned nodes during dagre/cose run, then unlock so user can drag interactively
@@ -1783,11 +1866,15 @@
       const layout = cy.layout(layoutOpts);
       layout.on("layoutstop", () => {
         if (pinnedNodes.length > 0) pinnedNodes.unlock();
-        if (Number.isFinite(zoomLevel) && zoomLevel !== 1) {
-          cy.zoom(zoomLevel);
+        if (pendingInitialZoom !== null) {
+          const targetZoom = pendingInitialZoom;
+          pendingInitialZoom = null;
+          cy.zoom(targetZoom);
         }
+        zoomLevel = _syncZoomClasses(cy);
       });
       layout.run();
+      zoomLevel = _syncZoomClasses(cy);
 
       cy.on("mouseover", "node", (ev) => {
         const cn = ev.target;
@@ -1830,14 +1917,6 @@
         }
       });
 
-      cy.on("zoom", () => {
-        const z = cy.zoom();
-        zoomLevel = z;
-        cy.nodes().toggleClass("is-zoomed-out", z < 0.72);
-        cy.edges().toggleClass("is-zoomed-in", z >= 1.25);
-        if (typeof cb.onZoomChange === "function") cb.onZoomChange(z);
-      });
-
       cy.on("dragfree", "node", (ev) => {
         const cn = ev.target;
         if (cn.data("isCompound") || typeof cb.onLayoutChange !== "function") return;
@@ -1854,7 +1933,7 @@
       if (typeof MutationObserver === "function" && doc.documentElement) {
         themeObserver = new MutationObserver(() => {
           if (cy && !cy.destroyed?.()) {
-            cy.style(_buildCytoscapeStylesheet(_readThemeTokens()));
+            cy.style(_buildCytoscapeStylesheet(_readThemeTokens(doc.documentElement)));
           }
         });
         themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
@@ -1885,6 +1964,7 @@
           cy.fit(undefined, 36);
           cy.zoom(1);
           cy.center();
+          _syncZoomClasses(cy);
         }
         if (typeof cb.onZoomChange === "function") cb.onZoomChange(1);
         return 1;
@@ -1892,7 +1972,7 @@
       fit() {
         if (cy && !cy.destroyed?.()) {
           cy.fit(undefined, 36);
-          zoomLevel = cy.zoom();
+          zoomLevel = _syncZoomClasses(cy);
         }
         if (typeof cb.onZoomChange === "function") cb.onZoomChange(zoomLevel);
         return zoomLevel;

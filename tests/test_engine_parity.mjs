@@ -756,8 +756,10 @@ sas = [
     {"id": "sa-l2-1", "ideaId": "idea-l2", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l3", "sequenceStep": 1},
     {"id": "sa-l2-2", "ideaId": "idea-l2", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 2},
     {"id": "sa-l1-1", "ideaId": "idea-l1-top", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "equivalenceClassId": "eq-dual", "sequenceStep": 1},
-    {"id": "sa-l1-2", "ideaId": "idea-l1-top", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l2", "sequenceStep": 2},
-    {"id": "sa-l1-3", "ideaId": "idea-l1-top", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 3},
+    {"id": "sa-l1-1b", "ideaId": "idea-l1-top", "stage": "pilot", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 2},
+    {"id": "sa-l1-2", "ideaId": "idea-l1-top", "stage": "build", "assigneeType": "idea", "assigneeId": "idea-l2", "sequenceStep": 3},
+    {"id": "sa-l1-3", "ideaId": "idea-l1-top", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 4},
+    {"id": "sa-inf-mix-1", "ideaId": "idea-l4-a", "stage": "sourcing", "assigneeType": "resource", "assigneeId": "res-cloud-api", "sequenceStep": 0},
     {"id": "sa-os-1", "ideaId": "idea-open-supply", "stage": "distribution", "assigneeType": "entity", "assigneeId": "ent-buyer", "sequenceStep": 1},
     {"id": "sa-od-1", "ideaId": "idea-open-demand", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-fast", "sequenceStep": 1},
     {"id": "sa-od-2", "ideaId": "idea-open-demand", "stage": "finance", "assigneeType": "entity", "assigneeId": "ent-fin", "sequenceStep": 2},
@@ -801,11 +803,20 @@ inferred_od = meta_loader.infer_sequential_fallback_flows(
     {c["id"]: c for c in cands},
     meta=meta,
 )
+inferred_l4a = meta_loader.infer_sequential_fallback_flows(
+    "idea-l4-a",
+    sas,
+    {e["id"]: e for e in entities},
+    {r["id"]: r for r in resources},
+    {c["id"]: c for c in cands},
+    meta=meta,
+)
 all_evals = meta_loader.evaluate_all_circuits(ctx)
 synced_bd = meta_loader.compute_expense_breakdown(cands[-1], profile=profile, meta=meta)
 synced_coh = meta_loader.audit_score_coherence(cands[-1], profile=profile, meta=meta)
 
 swap_single = meta_loader.simulate_circuit_swap("sa-l1-1", "ent-sup-alt", "entity", "single", ctx)
+swap_idea = meta_loader.simulate_circuit_swap("sa-l1-1", "ent-sup-alt", "entity", "idea", ctx)
 swap_ws = meta_loader.simulate_circuit_swap("sa-l1-1", "ent-sup-alt", "entity", "workspace", ctx)
 swap_bvb = meta_loader.simulate_circuit_swap("sa-fr-1", "idea-l5-base", "idea", "single", ctx)
 swap_cycle = meta_loader.simulate_circuit_swap("sa-l5-1", "idea-l1-top", "idea", "single", ctx)
@@ -861,10 +872,12 @@ print(json.dumps({
     "cycleChecks": cycle_checks,
     "ctx": ctx,
     "inferredOd": inferred_od,
+    "inferredL4a": inferred_l4a,
     "allEvals": all_evals,
     "syncedBd": synced_bd,
     "syncedCoh": synced_coh,
     "swapSingle": swap_single,
+    "swapIdea": swap_idea,
     "swapWs": swap_ws,
     "swapBvb": swap_bvb,
     "swapCycle": swap_cycle,
@@ -882,11 +895,22 @@ print(json.dumps({
   assert.equal(cp.cycleChecks.back_2node, true, "3-node cycle must be rejected");
   assert.deepEqual(fromVm(Engine.findIdeaCyclePath(cp.dagEdges, ["idea-3", "idea-1"])), cp.cycleChecks.back_path);
 
-  const jsEntMap = Object.fromEntries(cp.ctx.entities.map((e) => [e.id, e]));
-  const jsResMap = Object.fromEntries(cp.ctx.resources.map((r) => [r.id, r]));
-  const jsCandMap = Object.fromEntries(cp.ctx.candidates.map((c) => [c.id, c]));
-  const jsInfOd = fromVm(Engine.inferSequentialFallbackFlows("idea-open-demand", cp.ctx.stageAssignments, jsEntMap, jsResMap, jsCandMap));
-  assert.deepEqual(jsInfOd, cp.inferredOd, "inferSequentialFallbackFlows parity");
+  const jsEntMapObj = Object.fromEntries(cp.ctx.entities.map((e) => [e.id, e]));
+  const jsResMapObj = Object.fromEntries(cp.ctx.resources.map((r) => [r.id, r]));
+  const jsCandMapObj = Object.fromEntries(cp.ctx.candidates.map((c) => [c.id, c]));
+  const jsInfOd = fromVm(Engine.inferSequentialFallbackFlows("idea-open-demand", cp.ctx.stageAssignments, jsEntMapObj, jsResMapObj, jsCandMapObj));
+  assert.deepEqual(jsInfOd, cp.inferredOd, "inferSequentialFallbackFlows plain-object parity");
+
+  // Cross-realm vm Map instances must resolve identically via _mapLookup (latencyDays, data flow, revenue flow)
+  const jsEntMapCrossRealm = new Map(cp.ctx.entities.map((e) => [e.id, e]));
+  const jsResMapCrossRealm = new Map(cp.ctx.resources.map((r) => [r.id, r]));
+  const jsCandMapCrossRealm = new Map(cp.ctx.candidates.map((c) => [c.id, c]));
+  const jsInfOdCross = fromVm(Engine.inferSequentialFallbackFlows("idea-open-demand", cp.ctx.stageAssignments, jsEntMapCrossRealm, jsResMapCrossRealm, jsCandMapCrossRealm));
+  assert.deepEqual(jsInfOdCross, cp.inferredOd, "inferSequentialFallbackFlows cross-realm Map latencyDays parity");
+  const jsInfL4aCross = fromVm(Engine.inferSequentialFallbackFlows("idea-l4-a", cp.ctx.stageAssignments, jsEntMapCrossRealm, jsResMapCrossRealm, jsCandMapCrossRealm));
+  assert.deepEqual(jsInfL4aCross, cp.inferredL4a, "inferSequentialFallbackFlows cross-realm Map data+revenue flow parity");
+  assert.ok(jsInfL4aCross.some((f) => f.flowType === "data"), "Cross-realm Map must preserve digital resource/idea 'data' flowType");
+  assert.ok(jsInfL4aCross.some((f) => f.flowType === "revenue"), "Cross-realm Map must preserve closing 'revenue' flowType");
 
   const jsAllEvals = fromVm(Engine.evaluateAllCircuits(cp.ctx));
   assert.deepEqual(jsAllEvals, cp.allEvals, "evaluateAllCircuits deep DAG + 5 verdicts + shared CapEx + sync parity (maxDiff: 0)");
@@ -908,6 +932,8 @@ print(json.dumps({
   assert.ok(!jsSyncedCoh.some((w) => w.code === "COHERENCE_RESOURCE_ECON_DELTA"), "Synced idea must have zero COHERENCE_RESOURCE_ECON_DELTA warning");
 
   assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l1-1", "ent-sup-alt", "entity", "single", cp.ctx)), cp.swapSingle, "simulateCircuitSwap single parity");
+  assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l1-1", "ent-sup-alt", "entity", "idea", cp.ctx)), cp.swapIdea, "simulateCircuitSwap idea parity");
+  assert.deepEqual(cp.swapIdea.affectedAssignmentIds, ["sa-l1-1", "sa-l1-1b"], "idea scope must include both ent-sup-fast slots on idea-l1-top");
   assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l1-1", "ent-sup-alt", "entity", "workspace", cp.ctx)), cp.swapWs, "simulateCircuitSwap workspace parity");
   assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-fr-1", "idea-l5-base", "idea", "single", cp.ctx)), cp.swapBvb, "simulateCircuitSwap Build-vs.-Buy parity");
   assert.deepEqual(fromVm(Engine.simulateCircuitSwap("sa-l5-1", "idea-l1-top", "idea", "single", cp.ctx)), cp.swapCycle, "simulateCircuitSwap cycle rejection parity");
