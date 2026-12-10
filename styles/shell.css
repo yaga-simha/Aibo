@@ -303,21 +303,23 @@
 
 @media (max-width: 1280px) {
   .telemetry-bar {
-    padding: 0 10px;
+    padding: 0 8px;
     gap: 4px;
   }
 
   .bar-left {
+    flex: 1 1 auto;
+    min-width: 0;
     gap: 5px;
   }
 
   .codename-home-link {
-    gap: 7px;
-    padding: 3px 6px 3px 3px;
+    gap: 6px;
+    padding: 3px 5px 3px 3px;
   }
 
   #syncPill {
-    max-width: 188px;
+    max-width: 120px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -326,25 +328,26 @@
     gap: 1px;
   }
 
-  .view-tab {
+  .telemetry-bar .view-tab {
+    font-size: var(--text-2xs);
     gap: 3px;
-    padding: 0 5px;
+    padding: 0 4px;
   }
 
   .tab-count {
-    padding: 1px 5px;
+    padding: 1px 4px;
   }
 
   .telemetry-bar .bar-right {
-    gap: 4px;
+    gap: 3px;
   }
 
   .telemetry-bar .btn-sm {
-    padding: 4px 6px;
+    padding: 4px 5px;
   }
 
   #headerSearchBtn {
-    padding: 4px 6px;
+    padding: 4px 5px;
   }
 }
 

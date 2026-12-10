@@ -32,6 +32,21 @@
   const salvageManifestCache = new Map(); // oppId -> { rev, manifest }
   const salvageFetchAttempted = new Map(); // oppId -> rev
   let recyclingOppId = "";
+  let latestGraveyardCtx = null;
+  let latestGraveyardCallbacks = null;
+  let latestGraveyardRev = "__no_rev__";
+
+  function _resolveFreshGraveyardCtx(fallbackCtx, fallbackCallbacks) {
+    const cbFresh = fallbackCallbacks && typeof fallbackCallbacks.getFreshCtx === "function"
+      ? fallbackCallbacks.getFreshCtx()
+      : null;
+    if (cbFresh && typeof cbFresh === "object") return cbFresh;
+    const hookFresh = root.VentureAppHooks && typeof root.VentureAppHooks === "function"
+      ? root.VentureAppHooks()?.buildUiCtx?.()
+      : null;
+    if (hookFresh && typeof hookFresh === "object") return hookFresh;
+    return latestGraveyardCtx || fallbackCtx;
+  }
 
   const OV_AXES_STORAGE_KEY = "aibo_overview_parallel_axes_v1";
   const DEFAULT_OV_AXIS_KEYS = ["market_pull", "personal_edge", "confidence", "capK", "gmPct", "paybackDays"];
@@ -3791,9 +3806,12 @@
   function renderGraveyardView(ctx, callbacks) {
     const host = document.getElementById("graveyardRoot");
     if (!host) return;
+    const rev = ctx?.stateRevision !== undefined && ctx?.stateRevision !== null ? String(ctx.stateRevision) : "__no_rev__";
+    latestGraveyardCtx = ctx;
+    latestGraveyardCallbacks = callbacks;
+    latestGraveyardRev = rev;
     const killed = _evalAllOpportunities(ctx).filter((x) => x.status === "killed");
     const allEv = ctx.state?.evidenceLedger || [];
-    const rev = ctx?.stateRevision !== undefined && ctx?.stateRevision !== null ? String(ctx.stateRevision) : "__no_rev__";
 
     if (!killed.length) {
       host.innerHTML = `
@@ -3928,16 +3946,22 @@
         if (!recycleFn) return;
         recyclingOppId = oppId;
         renderGraveyardView(ctx, callbacks);
+        let recycleOut = null;
         try {
-          const out = await recycleFn(oppId);
-          const norm = _normalizeSalvageManifest(out, oppId);
-          if (norm) {
-            salvageManifestCache.set(oppId, { rev, manifest: norm });
-          }
+          recycleOut = await recycleFn(oppId);
         } finally {
           recyclingOppId = "";
+          const freshCtx = _resolveFreshGraveyardCtx(ctx, latestGraveyardCallbacks || callbacks);
+          const freshCallbacks = latestGraveyardCallbacks || callbacks;
+          const freshRev = freshCtx?.stateRevision !== undefined && freshCtx?.stateRevision !== null
+            ? String(freshCtx.stateRevision)
+            : rev;
+          const norm = _normalizeSalvageManifest(recycleOut, oppId);
+          if (norm) {
+            salvageManifestCache.set(oppId, { rev: freshRev, manifest: norm });
+          }
           if (typeof document !== "undefined" && document.getElementById("graveyardRoot")) {
-            renderGraveyardView(ctx, callbacks);
+            renderGraveyardView(freshCtx, freshCallbacks);
           }
         }
       });
@@ -3965,11 +3989,17 @@
         if (salvageFetchAttempted.get(oppId) === rev) continue;
         salvageFetchAttempted.set(oppId, rev);
         Promise.resolve(fetchManifestFn(oppId)).then((res) => {
+          if (latestGraveyardRev !== rev) return;
+          const freshCtx = _resolveFreshGraveyardCtx(ctx, latestGraveyardCallbacks || callbacks);
+          const freshRev = freshCtx?.stateRevision !== undefined && freshCtx?.stateRevision !== null
+            ? String(freshCtx.stateRevision)
+            : rev;
+          if (freshRev !== rev) return;
           const norm = _normalizeSalvageManifest(res, oppId);
           if (norm) {
-            salvageManifestCache.set(oppId, { rev, manifest: norm });
+            salvageManifestCache.set(oppId, { rev: freshRev, manifest: norm });
             if (typeof document !== "undefined" && document.getElementById("graveyardRoot")) {
-              renderGraveyardView(ctx, callbacks);
+              renderGraveyardView(freshCtx, latestGraveyardCallbacks || callbacks);
             }
           }
         }).catch(() => {});

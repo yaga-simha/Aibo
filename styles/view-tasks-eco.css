@@ -1078,14 +1078,19 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 
 .res-bp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 12px;
+}
+
+.res-bp-grid > * {
+  min-width: 0;
 }
 
 .res-bp-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -1098,6 +1103,21 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+}
+
+.res-bp-head > div {
+  min-width: 0;
+}
+
+.res-bp-card .mono-tag,
+.res-bp-card .tag,
+.res-bp-missing .mono-tag,
+.res-lev-card .mono-tag,
+.res-lev-card .tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  line-height: 1.35;
 }
 
 .res-bp-title {
@@ -1163,20 +1183,26 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 
 .res-lev-columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   gap: 12px;
+}
+
+.res-lev-columns > * {
+  min-width: 0;
 }
 
 .res-lev-col {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .res-lev-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
