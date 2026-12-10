@@ -566,8 +566,78 @@
     },
     {
       "method": "POST",
+      "path": "/api/resources/shock-simulate",
+      "purpose": "Read-only portfolio-wide node shock and recursive DAG blast-radius simulation (offline, cost_spike, or latency_shock) with Swap Pool failover evaluation.",
+      "mutates_db": false,
+      "payload_schema": { "body": { "nodeType": "entity|resource|idea", "nodeId": "string", "shockType": "offline|cost_spike|latency_shock", "magnitude": "optional number", "autoFailover": "optional boolean" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/resources/shock-apply-failover",
+      "purpose": "Atomically apply recommended Equivalence Swap Pool failovers across affected stage slots for a simulated node shock.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "nodeType": "entity|resource|idea", "nodeId": "string", "shockType": "offline|cost_spike|latency_shock", "magnitude": "optional number", "assignmentIds": "optional array" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/portfolio/sequence-plan",
+      "purpose": "Compute deterministic multi-idea capital and founder-bandwidth compounding launch sequence plan from query parameters.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "horizonMonths": "optional integer", "maxConcurrentIdeas": "optional integer", "reinvestSurplus": "optional 0|1|true|false", "includeIdeaIds": "optional comma-separated ids" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/portfolio/sequence-plan",
+      "purpose": "Compute deterministic multi-idea capital and founder-bandwidth compounding launch sequence plan from JSON options.",
+      "mutates_db": false,
+      "payload_schema": { "body": { "horizonMonths": "optional integer", "maxConcurrentIdeas": "optional integer", "reinvestSurplus": "optional boolean", "includeIdeaIds": "optional array" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/stage-assignments/<id>/actuals",
+      "purpose": "Record empirical unit cost, lead days, or quote source note on a stage assignment and return updated circuit calibration variance.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "stage assignment id" }, "body": { "actualUnitCost": "optional number >= 0", "actualLeadDays": "optional number >= 0", "actualSourceNote": "optional string" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/ideas/<id>/variance",
+      "purpose": "Compute modeled-vs.-actual circuit calibration percentage, per-hop cost/lead drift, and linked ledger/belief reconciliation for an idea.",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "idea id" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/circuits/templates",
+      "purpose": "List all declarative USD starter circuit blueprint templates from meta/circuit_templates.json.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "POST",
+      "path": "/api/circuits/from-template",
+      "purpose": "Instantiate a declarative circuit blueprint template into a pre-wired Idea, stage assignments, directed flows, and swap pools (HTTP 201).",
+      "mutates_db": true,
+      "payload_schema": { "body": { "templateId": "string", "customTitle": "optional string", "overrides": "optional object" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/ideas/<id>/circuit/export",
+      "purpose": "Export an idea and its recursive sub-idea circuit subgraph as a portable versioned JSON pack (circuit_pack_1.0).",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "idea id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/circuits/import",
+      "purpose": "Validate (dryRun=true) or atomically import a portable circuit_pack_1.0 JSON pack with DAG cycle checks and deterministic ID conflict remapping.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "pack": "object", "dryRun": "optional boolean", "conflictPolicy": "optional remap|upsert" } }
+    },
+    {
+      "method": "POST",
       "path": "/mcp",
-      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 29 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
+      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 32 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
       "mutates_db": true,
       "payload_schema": { "body": { "jsonrpc": "2.0", "id": "number|string", "method": "initialize|ping|tools/list|tools/call", "params": "object" } }
     }
@@ -612,7 +682,7 @@
     {
       "name": "aibo_mcp",
       "path": "scripts/aibo_mcp.py",
-      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 29 traceable Aibo queue, consultation, resource, circuit, synthesis, cash-cycle, and leverage tools (with SQLite fallback).",
+      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 32 traceable Aibo queue, consultation, resource, circuit, synthesis, cash-cycle, leverage, chaos, sequencer, and calibration tools (with SQLite fallback).",
       "default_safety_mode": "stdio JSON-RPC 2.0 bridge (--self-test is read-only/isolated)",
       "mutates_db": false,
       "flags": ["--base-url URL", "--actor ACTOR", "--self-test"],
@@ -666,6 +736,9 @@
     { "name": "vos_get_agent_runs", "mutates_db": false, "purpose": "Inspect recent append-only cross-agent actions." },
     { "name": "aibo_synthesize_reverse_circuits", "mutates_db": false, "purpose": "Synthesize ranked Pre-Wired Opportunity Blueprints from unused capabilities, bench assets, sub-ideas, buyer needs, and channel agencies." },
     { "name": "aibo_simulate_cash_cycle", "mutates_db": false, "purpose": "Run deterministic 90-day Cash-Conversion Cycle (CCC) and What-If working-capital buffer simulation for an idea." },
-    { "name": "aibo_get_portfolio_leverage_and_salvage", "mutates_db": false, "purpose": "Aggregate cross-idea agency spend, concentration %, MOQ pooling, dual-sided entities, and optional Graveyard salvage manifest." }
+    { "name": "aibo_get_portfolio_leverage_and_salvage", "mutates_db": false, "purpose": "Aggregate cross-idea agency spend, concentration %, MOQ pooling, dual-sided entities, and optional Graveyard salvage manifest." },
+    { "name": "aibo_simulate_node_shock", "mutates_db": false, "purpose": "Simulate portfolio-wide node shock (offline, cost_spike, latency_shock) with recursive DAG blast radius and Swap Pool failover mitigation." },
+    { "name": "aibo_plan_portfolio_sequence", "mutates_db": false, "purpose": "Compute deterministic multi-idea capital & founder-bandwidth compounding launch sequence plan." },
+    { "name": "aibo_log_circuit_actuals_and_variance", "mutates_db": true, "purpose": "Log empirical stage assignment actuals and return updated circuit variance, or read variance without mutating." }
   ]
 }

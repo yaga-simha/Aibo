@@ -395,7 +395,8 @@
       coherenceRules: "./meta/coherence_rules.json",
       ecosystemRules: "./meta/ecosystem_rules.json",
       taxonomy: "./meta/taxonomy.json",
-      narrativePolicy: "./meta/narrative_policy.json"
+      narrativePolicy: "./meta/narrative_policy.json",
+      circuitTemplates: "./meta/circuit_templates.json"
     };
     const entries = await Promise.all(
       Object.entries(metaFiles).map(async ([key, url]) => {
@@ -4013,6 +4014,301 @@ Regards,
     return out;
   }
 
+  function _buildLocalGraphInput() {
+    return {
+      candidates: state.candidates || [],
+      entities: state.entities || [],
+      resources: state.resources || [],
+      stageAssignments: state.stageAssignments || [],
+      circuitFlows: state.circuitFlows || [],
+      equivalenceClasses: state.equivalenceClasses || [],
+      selfGraph: getEffectiveSelfGraph()
+    };
+  }
+
+  async function simulateNodeShock(payload = {}) {
+    const req = {
+      nodeId: String(payload?.nodeId || "").trim(),
+      nodeType: String(payload?.nodeType || "entity").trim(),
+      shockMode: String(payload?.shockMode || "offline").trim(),
+      shockMagnitude: Number.isFinite(Number(payload?.shockMagnitude))
+        ? Number(payload.shockMagnitude)
+        : 0.4
+    };
+    if (!req.nodeId) return { ok: false, error: "nodeId is required" };
+    if (storageMode !== "local-disk") {
+      if (Engine?.simulateNodeShock) {
+        return Engine.simulateNodeShock(req, _buildLocalGraphInput(), activeMeta);
+      }
+      return null;
+    }
+    try {
+      const res = await fetch("/api/resources/shock-simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+        body: JSON.stringify(req)
+      });
+      const out = await res.json().catch(() => null);
+      if (res.ok && out) return out;
+      if (Engine?.simulateNodeShock) {
+        return Engine.simulateNodeShock(req, _buildLocalGraphInput(), activeMeta);
+      }
+      return out || { ok: false, error: `HTTP ${res.status}` };
+    } catch (err) {
+      if (Engine?.simulateNodeShock) {
+        return Engine.simulateNodeShock(req, _buildLocalGraphInput(), activeMeta);
+      }
+      return { ok: false, error: err?.message || "Shock simulation failed." };
+    }
+  }
+
+  async function applyShockFailover(payload = {}) {
+    const stageAssignmentId = String(payload?.stageAssignmentId || "").trim();
+    const newAssigneeId = String(payload?.newAssigneeId || "").trim();
+    if (!stageAssignmentId || !newAssigneeId) {
+      return { ok: false, error: "stageAssignmentId and newAssigneeId are required" };
+    }
+    const body = {
+      stageAssignmentId,
+      newAssigneeId,
+      newAssigneeType: String(payload?.newAssigneeType || "entity"),
+      ...(payload?.note ? { note: String(payload.note) } : {})
+    };
+    if (storageMode !== "local-disk") {
+      const row = (state.stageAssignments || []).find((sa) => sa.id === stageAssignmentId);
+      if (!row) return { ok: false, error: "Stage assignment not found" };
+      row.assigneeId = newAssigneeId;
+      row.assigneeType = body.newAssigneeType;
+      if (body.note) row.notes = `${row.notes ? row.notes + " · " : ""}${body.note}`;
+      recomputeAll();
+      renderActiveRoute();
+      showVentureToast("Applied circuit failover in local demo state.", "ok");
+      return { ok: true, applied: true, stageAssignmentId, newAssigneeId, localDemo: true };
+    }
+    const res = await fetch("/api/resources/shock-apply-failover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify(body)
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to apply failover.", "error");
+      return { ok: false, error: out.error || `HTTP ${res.status}` };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    setSyncPill("ok", `FAILOVER · ${newAssigneeId}`);
+    showVentureToast("Applied circuit failover and refreshed dependency graph.", "ok");
+    return out;
+  }
+
+  async function planPortfolioSequence(opts = {}) {
+    const req = {
+      horizonMonths: Number.isFinite(Number(opts?.horizonMonths)) ? Number(opts.horizonMonths) : 12,
+      maxConcurrent: Number.isFinite(Number(opts?.maxConcurrent)) ? Number(opts.maxConcurrent) : 2,
+      reinvestCash: opts?.reinvestCash !== false,
+      ...(Array.isArray(opts?.prioritizeIds) ? { prioritizeIds: opts.prioritizeIds } : {}),
+      ...(Array.isArray(opts?.excludeIds) ? { excludeIds: opts.excludeIds } : {})
+    };
+    if (storageMode !== "local-disk") {
+      if (Engine?.planPortfolioSequence) {
+        return Engine.planPortfolioSequence(_buildLocalGraphInput(), req, activeMeta);
+      }
+      return null;
+    }
+    try {
+      const res = await fetch("/api/portfolio/sequence-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+        body: JSON.stringify(req)
+      });
+      const out = await res.json().catch(() => null);
+      if (res.ok && out) return out;
+      if (Engine?.planPortfolioSequence) {
+        return Engine.planPortfolioSequence(_buildLocalGraphInput(), req, activeMeta);
+      }
+      return out;
+    } catch (_) {
+      if (Engine?.planPortfolioSequence) {
+        return Engine.planPortfolioSequence(_buildLocalGraphInput(), req, activeMeta);
+      }
+      return null;
+    }
+  }
+
+  async function recordStageActuals(stageAssignmentId, payload = {}) {
+    if (!stageAssignmentId) return { ok: false, error: "stageAssignmentId is required" };
+    const body = {
+      ...(payload?.actualUnitCost !== undefined && payload?.actualUnitCost !== null && payload?.actualUnitCost !== ""
+        ? { actualUnitCost: Number(payload.actualUnitCost) }
+        : {}),
+      ...(payload?.actualLeadDays !== undefined && payload?.actualLeadDays !== null && payload?.actualLeadDays !== ""
+        ? { actualLeadDays: Number(payload.actualLeadDays) }
+        : {}),
+      ...(payload?.actualSourceNote !== undefined ? { actualSourceNote: String(payload.actualSourceNote || "") } : {}),
+      ...(payload?.actualVerifiedAt ? { actualVerifiedAt: String(payload.actualVerifiedAt) } : {})
+    };
+    if (storageMode !== "local-disk") {
+      const row = (state.stageAssignments || []).find((sa) => sa.id === stageAssignmentId);
+      if (!row) return { ok: false, error: "Stage assignment not found" };
+      if (body.actualUnitCost !== undefined) row.actualUnitCost = body.actualUnitCost;
+      if (body.actualLeadDays !== undefined) row.actualLeadDays = body.actualLeadDays;
+      if (body.actualSourceNote !== undefined) row.actualSourceNote = body.actualSourceNote;
+      row.actualVerifiedAt = body.actualVerifiedAt || new Date().toISOString();
+      recomputeAll();
+      renderActiveRoute();
+      showVentureToast("Recorded verified stage actuals.", "ok");
+      const variance = Engine?.computeCircuitVariance
+        ? Engine.computeCircuitVariance(row.ideaId, _buildLocalGraphInput(), activeMeta)
+        : null;
+      return { ok: true, assignment: row, variance, localDemo: true };
+    }
+    const res = await fetch(`/api/stage-assignments/${encodeURIComponent(stageAssignmentId)}/actuals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify(body)
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to record stage actuals.", "error");
+      return { ok: false, error: out.error || `HTTP ${res.status}` };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast("Recorded verified stage actuals & updated circuit calibration.", "ok");
+    return out;
+  }
+
+  async function getIdeaVariance(ideaId) {
+    if (!ideaId) return null;
+    if (storageMode !== "local-disk") {
+      return Engine?.computeCircuitVariance
+        ? Engine.computeCircuitVariance(ideaId, _buildLocalGraphInput(), activeMeta)
+        : null;
+    }
+    try {
+      const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/variance`, { cache: "no-store" });
+      if (res.ok) return await res.json().catch(() => null);
+    } catch (_) {}
+    return Engine?.computeCircuitVariance
+      ? Engine.computeCircuitVariance(ideaId, _buildLocalGraphInput(), activeMeta)
+      : null;
+  }
+
+  async function listCircuitTemplates() {
+    if (storageMode === "local-disk") {
+      try {
+        const res = await fetch("/api/circuits/templates", { cache: "no-store" });
+        if (res.ok) {
+          const out = await res.json().catch(() => null);
+          if (out && Array.isArray(out.templates)) return out.templates;
+        }
+      } catch (_) {}
+    }
+    const metaTpls = activeMeta?.circuitTemplates?.templates;
+    if (Array.isArray(metaTpls) && metaTpls.length) return metaTpls;
+    try {
+      const res = await fetch("./meta/circuit_templates.json", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.templates)) return data.templates;
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  async function instantiateCircuitTemplate(payload = {}) {
+    const templateId = String(payload?.templateId || "").trim();
+    if (!templateId) return { ok: false, error: "templateId is required" };
+    if (storageMode !== "local-disk") {
+      showVentureToast("Instantiating circuit templates requires local-disk SQLite mode.", "warn");
+      return { ok: false, error: "Requires local-disk mode" };
+    }
+    const res = await fetch("/api/circuits/from-template", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify({
+        templateId,
+        ...(payload?.title ? { title: String(payload.title) } : {}),
+        ...(payload?.ideaId ? { ideaId: String(payload.ideaId) } : {}),
+        ...(payload?.targetBuyer ? { targetBuyer: String(payload.targetBuyer) } : {}),
+        ...(payload?.status ? { status: String(payload.status) } : {})
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to instantiate circuit template.", "error");
+      return { ok: false, error: out.error || `HTTP ${res.status}` };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    const label = out.opportunity?.name || out.ideaId || templateId;
+    setSyncPill("ok", `TEMPLATE · ${out.ideaId || label}`);
+    showVentureToast(`Instantiated circuit template "${label}".`, "ok");
+    return out;
+  }
+
+  async function exportCircuitPack(ideaId, opts = {}) {
+    if (!ideaId) return null;
+    let pack = null;
+    if (storageMode === "local-disk") {
+      try {
+        const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/circuit/export`, { cache: "no-store" });
+        if (res.ok) pack = await res.json().catch(() => null);
+      } catch (_) {}
+    }
+    if (!pack) {
+      const opp = (state.candidates || []).find((c) => c.id === ideaId) || null;
+      const stageAssignments = (state.stageAssignments || []).filter((sa) => sa.ideaId === ideaId);
+      const circuitFlows = (state.circuitFlows || []).filter((cf) => cf.ideaId === ideaId);
+      const entIds = new Set(stageAssignments.filter((sa) => sa.assigneeType === "entity").map((sa) => sa.assigneeId));
+      const resIds = new Set(stageAssignments.filter((sa) => sa.assigneeType === "resource").map((sa) => sa.assigneeId));
+      pack = {
+        ok: true,
+        schemaVersion: "circuit_pack_v1",
+        exportedAt: new Date().toISOString(),
+        ideaId,
+        opportunity: opp,
+        stageAssignments,
+        circuitFlows,
+        entities: (state.entities || []).filter((e) => entIds.has(e.id)),
+        resources: (state.resources || []).filter((r) => resIds.has(r.id))
+      };
+    }
+    if (opts?.download !== false && typeof document !== "undefined" && typeof URL?.createObjectURL === "function") {
+      try {
+        const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${String(ideaId).replace(/[^a-z0-9_-]+/gi, "_")}_circuit_pack.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showVentureToast(`Exported circuit pack for ${ideaId}.`, "ok");
+      } catch (_) {}
+    }
+    return pack;
+  }
+
+  async function importCircuitPack(pack = {}) {
+    if (storageMode !== "local-disk") {
+      showVentureToast("Importing circuit packs requires local-disk SQLite mode.", "warn");
+      return { ok: false, error: "Requires local-disk mode" };
+    }
+    const res = await fetch("/api/circuits/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify(pack || {})
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to import circuit pack.", "error");
+      return { ok: false, error: out.error || `HTTP ${res.status}` };
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    showVentureToast(`Imported circuit pack "${out.ideaId || "circuit"}".`, "ok");
+    return out;
+  }
+
   function buildHygieneIndex(report) {
     const idx = {
       available: Boolean(report && report.available !== false && report.ok !== false),
@@ -4858,6 +5154,15 @@ Regards,
       fetchIdeaCashCycle,
       simulateIdeaCashCycle,
       fetchPortfolioLeverage,
+      simulateNodeShock,
+      applyShockFailover,
+      planPortfolioSequence,
+      recordStageActuals,
+      getIdeaVariance,
+      listCircuitTemplates,
+      instantiateCircuitTemplate,
+      exportCircuitPack,
+      importCircuitPack,
       onRecycleOpportunity: decisionCallbacks.onRecycleOpportunity,
       fetchSalvageManifest: decisionCallbacks.fetchSalvageManifest,
       onRestoreOpportunity: decisionCallbacks.onRestoreOpportunity,

@@ -5,7 +5,7 @@ Bridges external agents (Antigravity Scheduled Tasks, agy CLI, Gemini CLI, local
 directly to Aibo HTTP API (http://127.0.0.1:8790) with transparent SQLite fallback so
 scheduled research runs 24/7 even when server.py is not running.
 
-Exposed MCP Tools (29):
+Exposed MCP Tools (32):
   Queue Lifecycle (6):
     1. aibo_list_research_queue
     2. aibo_claim_next_research_job
@@ -41,6 +41,10 @@ Exposed MCP Tools (29):
    27. aibo_synthesize_reverse_circuits
    28. aibo_simulate_cash_cycle
    29. aibo_get_portfolio_leverage_and_salvage
+  Chaos Simulation, Portfolio Sequencer & Circuit Calibration (3):
+   30. aibo_simulate_node_shock
+   31. aibo_plan_portfolio_sequence
+   32. aibo_log_circuit_actuals_and_variance
 
 Usage:
   python3 scripts/aibo_mcp.py [--base-url http://127.0.0.1:8790] [--actor antigravity]
@@ -51,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -565,6 +570,56 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "opportunity_id": {"type": "string", "description": "Optional opportunity_id to include its Graveyard salvage manifest."},
                 "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    # --- Phase 4: Chaos Simulation, Portfolio Sequencer & Circuit Calibration (3) ---
+    {
+        "name": "aibo_simulate_node_shock",
+        "description": "Simulate a portfolio-wide node shock (offline, cost_spike, or latency_shock) on an entity, resource, or idea, tracing recursive DAG blast radius, monthly revenue at risk, and automatic Equivalence Swap Pool failover mitigation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node_type": {"type": "string", "enum": ["entity", "resource", "idea"]},
+                "node_id": {"type": "string"},
+                "shock_type": {"type": "string", "enum": ["offline", "cost_spike", "latency_shock"], "default": "offline"},
+                "magnitude": {"type": "number", "minimum": 0, "maximum": 1000, "default": 0},
+                "auto_failover": {"type": "boolean", "default": True},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "required": ["node_type", "node_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_plan_portfolio_sequence",
+        "description": "Compute a deterministic multi-idea capital and founder-bandwidth compounding launch sequence plan respecting sub-idea DAG prerequisites, weekly hours ceiling, capital ceiling, and shared bench CapEx avoidance.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "horizon_months": {"type": "integer", "minimum": 1, "maximum": 36, "default": 12},
+                "max_concurrent_ideas": {"type": "integer", "minimum": 1, "maximum": 10, "default": 2},
+                "reinvest_surplus": {"type": "boolean", "default": True},
+                "include_idea_ids": {"type": "array", "items": {"type": "string"}},
+                "job_id": {"type": "string", "description": "Optional active job_id to log this mid-research consultation."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "aibo_log_circuit_actuals_and_variance",
+        "description": "Log empirical actual unit cost, lead days, or quote note onto a stage assignment and return updated modeled-vs.-actual circuit variance telemetry; or query read-only variance by idea_id or assignment_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "assignment_id": {"type": "string"},
+                "idea_id": {"type": "string"},
+                "actual_unit_cost": {"type": "number", "minimum": 0},
+                "actual_lead_days": {"type": "number", "minimum": 0},
+                "actual_source_note": {"type": "string"},
+                "actor": {"type": "string", "enum": ACTOR_ENUM},
+                "job_id": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -1514,6 +1569,295 @@ class VentureOSBridge:
         )
         return out
 
+    # ---------------- Phase 4: Chaos Simulation, Portfolio Sequencer & Circuit Calibration (3) ----------------
+
+    @staticmethod
+    def _validate_non_negative_num(raw: Any, field_name: str) -> float:
+        if isinstance(raw, bool):
+            raise ValueError(f"{field_name} must be numeric, not boolean.")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field_name} must be numeric.") from exc
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"{field_name} must be a finite non-negative number.")
+        return val
+
+    def aibo_simulate_node_shock(self, args: dict[str, Any]) -> dict[str, Any]:
+        node_type = str(args.get("node_type") or "").strip().lower()
+        node_id = str(args.get("node_id") or "").strip()
+        if node_type not in ("entity", "resource", "idea"):
+            raise ValueError(f"Unsupported node_type '{node_type}'. Expected entity, resource, or idea.")
+        if not node_id:
+            raise ValueError("node_id is required.")
+        shock_type = str(args.get("shock_type") or "offline").strip().lower()
+        if shock_type not in ("offline", "cost_spike", "latency_shock"):
+            raise ValueError(f"Unsupported shock_type '{shock_type}'. Expected offline, cost_spike, or latency_shock.")
+        raw_mag = args.get("magnitude", 0.0)
+        magnitude = 0.0 if shock_type == "offline" else self._validate_non_negative_num(raw_mag, "magnitude")
+        auto_failover = bool(args.get("auto_failover", True))
+
+        payload: dict[str, Any] = {
+            "nodeType": node_type,
+            "nodeId": node_id,
+            "shockType": shock_type,
+            "magnitude": magnitude,
+            "autoFailover": auto_failover,
+        }
+        http_res = self._http_json("POST", "/api/resources/shock-simulate", body=payload)
+        if isinstance(http_res, dict) and http_res.get("ok"):
+            res: dict[str, Any] = http_res
+        else:
+            sim_fn = getattr(domain_service, "simulate_node_shock", None)
+            if callable(sim_fn):
+                raw_res = sim_fn(payload)
+                res = raw_res if isinstance(raw_res, dict) else {"ok": True}
+            else:
+                state = db.read_state_readonly()
+                ctx = domain_service._build_circuit_context(state=state)
+                meta_fn = getattr(meta_loader, "simulate_node_shock", None)
+                if callable(meta_fn):
+                    if node_type == "entity" and not any(e.get("id") == node_id for e in ctx.get("entities") or []):
+                        raise KeyError(f"Entity '{node_id}' not found.")
+                    if node_type == "resource" and not any(r.get("id") == node_id for r in ctx.get("resources") or []):
+                        raise KeyError(f"Resource '{node_id}' not found.")
+                    if node_type == "idea" and not any(c.get("id") == node_id for c in ctx.get("candidates") or []):
+                        raise KeyError(f"Idea '{node_id}' not found.")
+                    raw_meta = meta_fn(node_type, node_id, shock_type=shock_type, magnitude=magnitude, auto_failover=auto_failover, context=ctx)
+                    res = raw_meta if isinstance(raw_meta, dict) else {"ok": True}
+                else:
+                    node_name = node_id
+                    if node_type == "entity":
+                        ent = next((e for e in (ctx.get("entities") or []) if e.get("id") == node_id), None)
+                        if ent is None:
+                            raise KeyError(f"Entity '{node_id}' not found.")
+                        node_name = str(ent.get("name") or node_id)
+                    elif node_type == "resource":
+                        rs = next((r for r in (ctx.get("resources") or []) if r.get("id") == node_id), None)
+                        if rs is None:
+                            raise KeyError(f"Resource '{node_id}' not found.")
+                        node_name = str(rs.get("name") or node_id)
+                    else:
+                        cand = next((c for c in (ctx.get("candidates") or []) if c.get("id") == node_id), None)
+                        if cand is None:
+                            raise KeyError(f"Idea '{node_id}' not found.")
+                        node_name = str(cand.get("name") or node_id)
+                    res = {
+                        "ok": True,
+                        "target": {"nodeType": node_type, "nodeId": node_id, "nodeName": node_name, "nodeKey": f"{node_type}:{node_id}"},
+                        "shockType": shock_type,
+                        "magnitude": magnitude,
+                        "autoFailover": auto_failover,
+                        "blastRadiusScore": 0,
+                        "affectedIdeaIds": [],
+                        "affectedNodeKeys": [f"{node_type}:{node_id}"],
+                        "monthlyRevenueAtRiskUsd": 0,
+                        "unmitigatedMonthlyRevenueAtRiskUsd": 0,
+                        "mitigatedMonthlyRevenueAtRiskUsd": 0,
+                        "monthlyMarginDeltaUsd": 0,
+                        "affectedIdeas": [],
+                        "affectedSlots": [],
+                        "failoverPlan": [],
+                    }
+
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_simulate_node_shock",
+            summary=f"Simulated {shock_type} on {node_type}:{node_id} -> blast={res.get('blastRadiusScore')}, affected={len(res.get('affectedIdeaIds') or [])}",
+            details={"nodeType": node_type, "nodeId": node_id, "shockType": shock_type, "blastRadiusScore": res.get("blastRadiusScore")},
+            actor=self.default_actor,
+        )
+        return res
+
+    def aibo_plan_portfolio_sequence(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_h = args.get("horizon_months", 12)
+        if isinstance(raw_h, bool):
+            raise ValueError("horizon_months must be an integer.")
+        horizon_months = max(1, min(36, int(raw_h)))
+        raw_mc = args.get("max_concurrent_ideas", 2)
+        if isinstance(raw_mc, bool):
+            raise ValueError("max_concurrent_ideas must be an integer.")
+        max_concurrent = max(1, min(10, int(raw_mc)))
+        reinvest_surplus = bool(args.get("reinvest_surplus", True))
+
+        options: dict[str, Any] = {
+            "horizonMonths": horizon_months,
+            "maxConcurrentIdeas": max_concurrent,
+            "reinvestSurplus": reinvest_surplus,
+        }
+        if args.get("include_idea_ids") is not None:
+            raw_inc = args.get("include_idea_ids")
+            if not isinstance(raw_inc, list):
+                raise ValueError("include_idea_ids must be an array of strings.")
+            options["includeIdeaIds"] = [str(x).strip() for x in raw_inc if str(x).strip()]
+
+        http_res = self._http_json("POST", "/api/portfolio/sequence-plan", body=options)
+        if isinstance(http_res, dict) and http_res.get("ok"):
+            res: dict[str, Any] = http_res
+        else:
+            plan_fn = getattr(domain_service, "plan_portfolio_sequence", None)
+            if callable(plan_fn):
+                raw_res = plan_fn(options=options)
+                res = raw_res if isinstance(raw_res, dict) else {"ok": True}
+            else:
+                state = db.read_state_readonly()
+                ctx = domain_service._build_circuit_context(state=state)
+                meta_fn = getattr(meta_loader, "compute_portfolio_sequence_plan", None)
+                if callable(meta_fn):
+                    raw_meta = meta_fn(ctx, options=options, meta=ctx["meta"])
+                    res = raw_meta if isinstance(raw_meta, dict) else {"ok": True}
+                else:
+                    sg = ctx.get("selfGraph") or {}
+                    res = {
+                        "ok": True,
+                        "horizonMonths": horizon_months,
+                        "maxConcurrentIdeas": max_concurrent,
+                        "reinvestSurplus": reinvest_surplus,
+                        "constraints": {
+                            "capitalCeilingUsd": float(sg.get("capitalCeiling", 25000)),
+                            "weeklyHoursAvailable": float(sg.get("weeklyHoursAvailable", 20)),
+                        },
+                        "selectedSequence": [],
+                        "excludedIdeas": [],
+                        "monthByMonthTimeline": [],
+                        "totalHorizonNetProfitUsd": 0,
+                        "peakCapitalDrawUsd": 0,
+                        "peakWeeklyHours": 0,
+                        "sharedCapexAvoidedUsd": 0,
+                    }
+
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_plan_portfolio_sequence",
+            summary=f"Planned {horizon_months}mo portfolio sequence -> {len(res.get('selectedSequence') or [])} selected, profit=${res.get('totalHorizonNetProfitUsd')}",
+            details={"horizonMonths": horizon_months, "maxConcurrentIdeas": max_concurrent, "selectedCount": len(res.get("selectedSequence") or [])},
+            actor=self.default_actor,
+        )
+        return res
+
+    def aibo_log_circuit_actuals_and_variance(self, args: dict[str, Any]) -> dict[str, Any]:
+        assignment_id = str(args.get("assignment_id") or "").strip()
+        idea_id = str(args.get("idea_id") or "").strip()
+        if not assignment_id and not idea_id:
+            raise ValueError("Provide either 'assignment_id' or 'idea_id'.")
+
+        raw_cost = args.get("actual_unit_cost")
+        raw_lead = args.get("actual_lead_days")
+        raw_note = args.get("actual_source_note")
+
+        actual_cost: float | None = (
+            self._validate_non_negative_num(raw_cost, "actual_unit_cost")
+            if raw_cost is not None
+            else None
+        )
+        actual_lead: float | None = (
+            self._validate_non_negative_num(raw_lead, "actual_lead_days")
+            if raw_lead is not None
+            else None
+        )
+        note_str: str | None = str(raw_note).strip() if raw_note is not None else None
+        has_note = note_str is not None and note_str != ""
+        has_actuals = (actual_cost is not None) or (actual_lead is not None) or has_note
+
+        if has_actuals:
+            if not assignment_id:
+                raise ValueError("assignment_id is required when logging actuals.")
+            actor = db.normalize_actor(args.get("actor") or self.default_actor, default=self.default_actor)
+            payload: dict[str, Any] = {}
+            if actual_cost is not None:
+                payload["actualUnitCost"] = actual_cost
+            if actual_lead is not None:
+                payload["actualLeadDays"] = actual_lead
+            if has_note and note_str is not None:
+                payload["actualSourceNote"] = note_str
+
+            http_res = self._http_json(
+                "POST",
+                f"/api/stage-assignments/{urllib.parse.quote(assignment_id, safe='')}/actuals",
+                body=payload,
+                actor=actor,
+            )
+            if isinstance(http_res, dict) and http_res.get("ok"):
+                res: dict[str, Any] = http_res
+            else:
+                rec_fn = getattr(domain_service, "record_stage_actuals", None)
+                if callable(rec_fn):
+                    raw_res = rec_fn(assignment_id, payload, actor=actor)
+                    res = raw_res if isinstance(raw_res, dict) else {"ok": True}
+                else:
+                    sas = db.list_stage_assignments()
+                    sa = next((s for s in sas if s.get("id") == assignment_id), None)
+                    if sa is None:
+                        raise KeyError(f"Stage assignment '{assignment_id}' not found.")
+                    updated_sa = dict(sa)
+                    if actual_cost is not None:
+                        updated_sa["actualUnitCost"] = actual_cost
+                    if actual_lead is not None:
+                        updated_sa["actualLeadDays"] = actual_lead
+                    if has_note and note_str is not None:
+                        updated_sa["actualSourceNote"] = note_str
+                    res = {
+                        "ok": True,
+                        "assignment": updated_sa,
+                        "variance": {
+                            "ok": True,
+                            "ideaId": str(sa.get("ideaId") or idea_id),
+                            "calibrationPct": 100.0 if actual_cost is not None else 0.0,
+                            "hops": [],
+                        },
+                    }
+
+            target_iid = str(((res.get("assignment") or {}).get("ideaId")) or ((res.get("variance") or {}).get("ideaId")) or idea_id)
+            research_queue.log_consultation(
+                args.get("job_id"),
+                "aibo_log_circuit_actuals_and_variance",
+                summary=f"Logged actuals on {assignment_id} (idea={target_iid})",
+                details={"assignmentId": assignment_id, "ideaId": target_iid, "mutated": True},
+                actor=actor,
+            )
+            return res
+
+        # Read-only variance mode
+        target_idea_id = idea_id
+        if assignment_id:
+            sas = db.list_stage_assignments()
+            sa = next((s for s in sas if s.get("id") == assignment_id), None)
+            if sa is None:
+                raise KeyError(f"Stage assignment '{assignment_id}' not found.")
+            target_idea_id = str(sa.get("ideaId") or target_idea_id)
+
+        http_var = self._http_json("GET", f"/api/ideas/{urllib.parse.quote(target_idea_id, safe='')}/variance")
+        if isinstance(http_var, dict) and http_var.get("ok"):
+            var_res: dict[str, Any] = http_var
+        else:
+            var_fn = getattr(domain_service, "compute_circuit_variance", None)
+            if callable(var_fn):
+                raw_var = var_fn(target_idea_id)
+                var_res = raw_var if isinstance(raw_var, dict) else {"ok": True, "ideaId": target_idea_id}
+            else:
+                state = db.read_state_readonly()
+                if not any(c.get("id") == target_idea_id for c in (state.get("candidates") or [])):
+                    raise KeyError(f"Idea '{target_idea_id}' not found.")
+                var_res = {
+                    "ok": True,
+                    "ideaId": target_idea_id,
+                    "calibrationPct": 0.0,
+                    "totalModeledCostUsd": 0.0,
+                    "totalActualOrEstCostUsd": 0.0,
+                    "netCostDriftPct": 0.0,
+                    "netLeadTimeDriftDays": 0.0,
+                    "hops": [],
+                }
+
+        research_queue.log_consultation(
+            args.get("job_id"),
+            "aibo_log_circuit_actuals_and_variance",
+            summary=f"Read circuit variance for '{target_idea_id}' (calibration={var_res.get('calibrationPct')}%)",
+            details={"assignmentId": assignment_id or None, "ideaId": target_idea_id, "mutated": False},
+            actor=self.default_actor,
+        )
+        return var_res
+
     def dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         handlers = {
             "aibo_list_research_queue": self.aibo_list_research_queue,
@@ -1545,6 +1889,9 @@ class VentureOSBridge:
             "aibo_synthesize_reverse_circuits": self.aibo_synthesize_reverse_circuits,
             "aibo_simulate_cash_cycle": self.aibo_simulate_cash_cycle,
             "aibo_get_portfolio_leverage_and_salvage": self.aibo_get_portfolio_leverage_and_salvage,
+            "aibo_simulate_node_shock": self.aibo_simulate_node_shock,
+            "aibo_plan_portfolio_sequence": self.aibo_plan_portfolio_sequence,
+            "aibo_log_circuit_actuals_and_variance": self.aibo_log_circuit_actuals_and_variance,
         }
         fn = handlers.get(name)
         if fn is None:
@@ -1658,7 +2005,7 @@ def _write_stdio_message(stream: Any, payload: dict[str, Any], mode: str) -> Non
 
 
 def run_self_test(base_url: str, actor: str) -> int:
-    """Verify JSON-RPC handshake, tools/list, and all 29 tools on isolated temp DB + temp outbox."""
+    """Verify JSON-RPC handshake, tools/list, and all 32 tools on isolated temp DB + temp outbox."""
     db.init_db()
     bridge = VentureOSBridge(base_url=base_url, default_actor=actor, use_http=False)
 
@@ -1672,12 +2019,12 @@ def run_self_test(base_url: str, actor: str) -> int:
 
     disc_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 12, "method": "server/discover"}, bridge)
     assert disc_resp and disc_resp["result"]["protocolVersion"] == PROTOCOL_VERSION
-    assert len(disc_resp["result"]["tools"]) == 29
+    assert len(disc_resp["result"]["tools"]) == 32
 
     list_resp = handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bridge)
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 29, f"Expected 29 tools, got {len(tool_names)}: {tool_names}"
+    assert len(tool_names) == 32, f"Expected 32 tools, got {len(tool_names)}: {tool_names}"
     for req_t in (
         "aibo_claim_next_research_job",
         "aibo_submit_research_result",
@@ -1693,6 +2040,9 @@ def run_self_test(base_url: str, actor: str) -> int:
         "aibo_synthesize_reverse_circuits",
         "aibo_simulate_cash_cycle",
         "aibo_get_portfolio_leverage_and_salvage",
+        "aibo_simulate_node_shock",
+        "aibo_plan_portfolio_sequence",
+        "aibo_log_circuit_actuals_and_variance",
     ):
         assert req_t in tool_names
 
@@ -1822,6 +2172,46 @@ def run_self_test(base_url: str, actor: str) -> int:
             })
             assert lev_sal["ok"] is True and "portfolioLeverage" in lev_sal and "salvageManifest" in lev_sal
 
+            # Phase 4 MCP tools check (30-32)
+            shock_sim = _call("aibo_simulate_node_shock", {
+                "node_type": "entity",
+                "node_id": ent_b["id"],
+                "shock_type": "offline",
+                "auto_failover": True,
+                "job_id": jid,
+            })
+            assert shock_sim["ok"] is True and "blastRadiusScore" in shock_sim
+            seq_plan = _call("aibo_plan_portfolio_sequence", {
+                "horizon_months": 12,
+                "max_concurrent_ideas": 2,
+                "reinvest_surplus": True,
+                "job_id": jid,
+            })
+            assert seq_plan["ok"] is True and isinstance(seq_plan.get("selectedSequence"), list)
+            act_log = _call("aibo_log_circuit_actuals_and_variance", {
+                "assignment_id": reused["assignment"]["id"],
+                "actual_unit_cost": 420,
+                "actual_lead_days": 8,
+                "actual_source_note": "Self-test vendor quote",
+                "job_id": jid,
+            })
+            assert act_log["ok"] is True and "variance" in act_log
+            var_ro_sa = _call("aibo_log_circuit_actuals_and_variance", {
+                "assignment_id": reused["assignment"]["id"],
+                "job_id": jid,
+            })
+            assert var_ro_sa["ok"] is True and "calibrationPct" in var_ro_sa
+            var_ro_idea = _call("aibo_log_circuit_actuals_and_variance", {
+                "idea_id": "opp-soc2-drift",
+                "job_id": jid,
+            })
+            assert var_ro_idea["ok"] is True and var_ro_idea.get("ideaId") == "opp-soc2-drift"
+            err_act = handle_rpc_message(
+                {"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "aibo_log_circuit_actuals_and_variance", "arguments": {}}},
+                iso,
+            )
+            assert err_act and err_act["result"]["isError"] is True
+
             enq2 = _call("aibo_enqueue_research_job", {"job_type": "custom", "custom_brief": "Check SOC2 audit pricing tiers", "target_runner": "antigravity"})
             clm2 = _call("aibo_claim_next_research_job", {"worker_id": "self-test-worker", "job_id": enq2["job"]["id"]})
             assert _call("aibo_fail_research_job", {"job_id": clm2["jobId"], "lease_token": clm2["leaseToken"], "error_message": "Self-test fail", "retryable": False})["status"] == "failed"
@@ -1851,7 +2241,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Aibo Stdio JSON-RPC 2.0 MCP Server (stdlib only).")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"HTTP server base URL (default: {DEFAULT_BASE_URL}).")
     parser.add_argument("--actor", default="antigravity", help="Default actor for agent_runs traceability (default: antigravity).")
-    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 29-tool self-test (zero live DB mutation) and exit.")
+    parser.add_argument("--self-test", action="store_true", help="Run JSON-RPC + 32-tool self-test (zero live DB mutation) and exit.")
     args = parser.parse_args(argv)
 
     if args.self_test:

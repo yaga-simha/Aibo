@@ -29,7 +29,9 @@
     materializingBpId: "",
     portfolioLeverageOverride: null, // { rev: any, data: Record<string, any> } | null
     portfolioLeverageFetchedRev: null,
-    fetchingPortfolioLeverage: false
+    fetchingPortfolioLeverage: false,
+    blastResultByUnitKey: null, // { unitKey: string, rev: string, sim: Record<string, any> } | null
+    blastLoading: false
   };
 
   let latestCtx = null;
@@ -1534,6 +1536,113 @@
     `;
   }
 
+  function _fallbackSimulateShock(unitType, unitId, ctx, graph) {
+    const state = ctx?.state || {};
+    const cands = Array.isArray(state.candidates) ? state.candidates : [];
+    const entities = Array.isArray(state.entities) ? state.entities : (graph?.entities || []);
+    const resources = Array.isArray(state.resources) ? state.resources : (graph?.resources || []);
+    const eqClasses = Array.isArray(state.equivalenceClasses) ? state.equivalenceClasses : (graph?.equivalenceClasses || []);
+    const stageAssignments = Array.isArray(state.stageAssignments) ? state.stageAssignments : (graph?.stageAssignments || []);
+    const circuitFlows = Array.isArray(state.circuitFlows) ? state.circuitFlows : [];
+    const candMap = new Map(cands.map((c) => [c.id, c]));
+    const eqMap = new Map(eqClasses.map((ec) => [ec.id, ec]));
+    const entMap = new Map(entities.map((e) => [e.id, e]));
+    const resMap = new Map(resources.map((r) => [r.id, r]));
+    const unitObj = unitType === "entity" ? entMap.get(unitId) : (unitType === "resource" ? resMap.get(unitId) : candMap.get(unitId));
+    const directIds = new Set();
+    const affectedSlots = [];
+    const failoverPlan = [];
+    if (unitType === "idea" && candMap.has(unitId)) directIds.add(unitId);
+    for (const sa of stageAssignments) {
+      if (!sa || sa.status === "salvaged" || sa.status === "replaced") continue;
+      if (sa.assigneeType === unitType && sa.assigneeId === unitId) {
+        directIds.add(sa.ideaId);
+        const ec = sa.equivalenceClassId ? eqMap.get(sa.equivalenceClassId) : null;
+        const backup = (ec?.members || []).find((m) => `${m.memberType}:${m.memberId}` !== `${unitType}:${unitId}`);
+        const bEnt = backup?.memberType === "entity" ? entMap.get(backup.memberId) : null;
+        const bRes = backup?.memberType === "resource" ? resMap.get(backup.memberId) : null;
+        const bIdea = backup?.memberType === "idea" ? candMap.get(backup.memberId) : null;
+        const backupName = bEnt?.name || bRes?.name || bIdea?.name || backup?.memberId || "";
+        const slot = {
+          assignmentId: sa.id,
+          ideaId: sa.ideaId,
+          stage: sa.stage || "build",
+          poolId: sa.equivalenceClassId || "",
+          beforeVerdict: "ACTIVE",
+          afterVerdict: backup ? "MITIGATED" : "OPEN_NO_SUPPLY",
+          failoverAvailable: Boolean(backup),
+          recommendedBackupType: backup?.memberType || "",
+          recommendedBackupId: backup?.memberId || "",
+          recommendedBackupName: backupName,
+          failoverCostDeltaUsd: 0,
+          failoverLeadDaysDelta: 0
+        };
+        affectedSlots.push(slot);
+        if (backup) {
+          failoverPlan.push({
+            assignmentId: sa.id,
+            ideaId: sa.ideaId,
+            stage: sa.stage || "build",
+            poolId: sa.equivalenceClassId || "",
+            oldAssigneeType: unitType,
+            oldAssigneeId: unitId,
+            newAssigneeType: backup.memberType,
+            newAssigneeId: backup.memberId,
+            newAssigneeName: backupName,
+            failoverCostDeltaUsd: 0,
+            failoverLeadDaysDelta: 0
+          });
+        }
+      }
+    }
+    for (const cf of circuitFlows) {
+      if ((cf.fromNodeType === unitType && cf.fromNodeId === unitId) || (cf.toNodeType === unitType && cf.toNodeId === unitId)) {
+        if (cf.ideaId) directIds.add(cf.ideaId);
+      }
+    }
+    const activeCands = cands.filter((c) => String(c.oppStatus || "").toLowerCase() !== "killed" && c.reviewStatus !== "dismissed");
+    const affectedIdeas = [];
+    let unmitRev = 0;
+    let mitRev = 0;
+    for (const iid of Array.from(directIds).sort()) {
+      const c = candMap.get(iid);
+      if (!c || String(c.oppStatus || "").toLowerCase() === "killed") continue;
+      const rev = Math.max(0, Number(c.econ?.sellPrice || 0) * Number(c.econ?.targetMonthlyUnits || 0));
+      const hasBackup = affectedSlots.some((s) => s.ideaId === iid && s.failoverAvailable);
+      unmitRev += rev;
+      if (!hasBackup) mitRev += rev;
+      affectedIdeas.push({
+        ideaId: iid,
+        ideaTitle: c.name || iid,
+        isDirectHit: true,
+        hopDepth: 0,
+        beforeVerdict: "ACTIVE",
+        afterVerdict: hasBackup ? "MITIGATED" : "OPEN_NO_SUPPLY",
+        mitigationStatus: hasBackup ? "mitigated" : "tripped",
+        unmitigatedRevenueAtRiskUsd: Math.round(rev),
+        mitigatedRevenueAtRiskUsd: hasBackup ? 0 : Math.round(rev)
+      });
+    }
+    const score = activeCands.length ? Math.min(100, Math.round((affectedIdeas.length / activeCands.length) * 55 + (mitRev > 0 ? 35 : 0))) : 0;
+    return {
+      ok: true,
+      target: { nodeType: unitType, nodeId: unitId, nodeName: unitObj?.name || unitId, nodeKey: `${unitType}:${unitId}` },
+      shockType: "offline",
+      magnitude: 0,
+      autoFailover: true,
+      blastRadiusScore: score,
+      affectedIdeaIds: affectedIdeas.map((a) => a.ideaId),
+      affectedNodeKeys: [`${unitType}:${unitId}`, ...affectedIdeas.map((a) => `idea:${a.ideaId}`)],
+      monthlyRevenueAtRiskUsd: Math.round(mitRev),
+      unmitigatedMonthlyRevenueAtRiskUsd: Math.round(unmitRev),
+      mitigatedMonthlyRevenueAtRiskUsd: Math.round(mitRev),
+      monthlyMarginDeltaUsd: 0,
+      affectedIdeas,
+      affectedSlots,
+      failoverPlan
+    };
+  }
+
   function renderUnitDossier(ctx, graph) {
     if (!localState.selectedUnitKey) return "";
     const unit = (graph.units || []).find((u) => u.unitKey === localState.selectedUnitKey);
@@ -1564,6 +1673,13 @@
       ? (levSummary?.dualSidedEntities || []).find((d) => d.entityId === unit.id) || null
       : null);
 
+    const revNow = _revKey(ctx);
+    const activeBlast = localState.blastResultByUnitKey &&
+      localState.blastResultByUnitKey.unitKey === unit.unitKey &&
+      localState.blastResultByUnitKey.rev === revNow
+      ? localState.blastResultByUnitKey.sim
+      : null;
+
     return `
       <aside class="panel res-dossier-panel" id="resDrilldownPanel" aria-label="Standalone Resource Unit Dossier">
         <div class="res-dossier-head">
@@ -1575,14 +1691,45 @@
               <span class="tag ${depBadgeTone(unit.ideaCount)} mono">${unit.ideaCount} idea(s) · ${unit.totalStageUsages} stage slot(s)</span>
               ${unit.multiStageIdeaCount > 0 ? `<span class="tag tag-violet mono">Multi-Stage Repeat</span>` : ""}
               ${dualSidedBridge ? `<span class="mono-tag res-dual-sided-pill">${_ico("swap", 11)} Dual-Sided Bridge</span>` : ""}
-              ${salvagedFromIds.map((sid) => `<a href="#/idea/${encodeURIComponent(sid)}" class="mono-tag res-salvage-pill" title="Salvaged provenance">${_ico("recycle", 11)} Salvaged from ${_esc(ctx, candNameMap.get(sid) || sid)}</a>`).join("")}
+              ${salvagedFromIds.map((sid) => `<a href="#/ideas/${encodeURIComponent(sid)}" class="mono-tag res-salvage-pill" title="Salvaged provenance">${_ico("recycle", 11)} Salvaged from ${_esc(ctx, candNameMap.get(sid) || sid)}</a>`).join("")}
             </div>
           </div>
           <div class="row-actions">
+            <button type="button" class="btn btn-xs btn-ghost mono" id="resUnitBlastRadiusBtn" data-res-blast-unit="${_esc(ctx, unit.unitKey)}" ${localState.blastLoading ? "disabled" : ""}>${_ico("bolt", 12)} ${localState.blastLoading ? "Testing…" : "Blast Radius &amp; Failover Test"}</button>
             <button type="button" class="btn btn-xs btn-primary mono" data-res-reuse="${_esc(ctx, unit.unitKey)}">Pick Up &amp; Reuse</button>
             <button type="button" class="btn btn-xs btn-ghost mono" data-res-edit-unit="${_esc(ctx, unit.unitKey)}">Edit</button>
             <button type="button" class="btn btn-xs btn-ghost mono" id="resCloseDrilldownBtn" aria-label="Close dossier">Close</button>
           </div>
+        </div>
+
+        <div id="resUnitBlastResult" class="res-blast-result" ${activeBlast ? "" : "hidden"}>
+          ${activeBlast ? `
+            <div class="res-blast-card">
+              <div class="res-blast-head">
+                <strong class="mono">${_ico("bolt", 13)} Offline Blast Radius &amp; Failover Test</strong>
+                <div class="res-pill-wrap">
+                  <span class="mono-tag ${Number(activeBlast.blastRadiusScore || 0) >= 50 ? "tag-crimson" : Number(activeBlast.blastRadiusScore || 0) > 0 ? "tag-amber" : "tag-emerald"}">Blast Score ${Number(activeBlast.blastRadiusScore || 0)}/100</span>
+                  <span class="mono-tag tag-cyan">${(activeBlast.affectedIdeaIds || []).length} Affected Idea(s)</span>
+                  <span class="mono-tag ${Number(activeBlast.monthlyRevenueAtRiskUsd || 0) > 0 ? "tag-crimson" : "tag-emerald"}">Rev at Risk ${_esc(ctx, _fmtCurr(ctx, activeBlast.monthlyRevenueAtRiskUsd || 0))}/mo</span>
+                  <span class="mono-tag ${(activeBlast.failoverPlan || []).length > 0 ? "tag-emerald" : "tag-amber"}">${(activeBlast.failoverPlan || []).length} Backup Swap(s) Ready</span>
+                  <button type="button" class="btn btn-xs btn-ghost mono" id="resClearBlastBtn">Clear</button>
+                </div>
+              </div>
+              ${(activeBlast.affectedIdeas || []).length ? `
+                <div class="res-blast-rows">
+                  ${activeBlast.affectedIdeas.map((ai) => `
+                    <div class="res-blast-row">
+                      <span><strong>${_esc(ctx, ai.ideaTitle || ai.ideaId)}</strong> <span class="mono-dim">${_esc(ctx, ai.beforeVerdict)} &rarr; ${_esc(ctx, ai.afterVerdict)}</span></span>
+                      <span class="mono-tag ${ai.mitigationStatus === "tripped" ? "tag-crimson" : "tag-amber"}">${_esc(ctx, ai.mitigationStatus || "mitigated")}</span>
+                    </div>
+                  `).join("")}
+                </div>
+              ` : `<div class="mono-dim">0 active ideas exposed to this unit offline.</div>`}
+              ${(activeBlast.failoverPlan || []).length ? `
+                <div class="mono-dim res-blast-meta">Available Failover(s): ${activeBlast.failoverPlan.map((fp) => `${_esc(ctx, fp.stage)} -> ${_esc(ctx, fp.newAssigneeName || fp.newAssigneeId)}`).join(" · ")}</div>
+              ` : ""}
+            </div>
+          ` : ""}
         </div>
 
         ${unit.summary ? `<p class="res-dossier-summary">${_esc(ctx, unit.summary)}</p>` : ""}
@@ -1955,7 +2102,56 @@
 
     document.getElementById("resCloseDrilldownBtn")?.addEventListener("click", () => {
       localState.selectedUnitKey = null;
+      localState.blastResultByUnitKey = null;
       renderResources(latestCtx);
+    });
+
+    document.getElementById("resUnitBlastRadiusBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("resUnitBlastRadiusBtn");
+      const uk = btn?.dataset?.resBlastUnit || localState.selectedUnitKey || "";
+      const sep = uk.indexOf(":");
+      if (sep <= 0) return;
+      const unitType = uk.slice(0, sep);
+      const unitId = uk.slice(sep + 1);
+      localState.blastLoading = true;
+      renderResources(latestCtx || ctx);
+      try {
+        let sim = null;
+        const anyCtx = /** @type {any} */ (latestCtx || ctx);
+        const eng = getEngine();
+        if (anyCtx && typeof anyCtx.simulateNodeShock === "function") {
+          sim = await anyCtx.simulateNodeShock(unitType, unitId, "offline", 0, true);
+        } else if (eng && typeof /** @type {any} */ (eng).simulateNodeShock === "function") {
+          const st = (latestCtx || ctx)?.state || {};
+          sim = /** @type {any} */ (eng).simulateNodeShock(unitType, unitId, "offline", 0, true, {
+            candidates: st.candidates || [],
+            entities: st.entities || graph?.entities || [],
+            resources: st.resources || graph?.resources || [],
+            equivalenceClasses: st.equivalenceClasses || graph?.equivalenceClasses || [],
+            stageAssignments: st.stageAssignments || graph?.stageAssignments || [],
+            circuitFlows: st.circuitFlows || [],
+            selfGraph: st.selfGraph || {},
+            profile: st.profile || {},
+            meta: (latestCtx || ctx)?.meta || {}
+          });
+        }
+        if (!sim || typeof sim !== "object") {
+          sim = _fallbackSimulateShock(unitType, unitId, latestCtx || ctx, graph);
+        }
+        localState.blastResultByUnitKey = { unitKey: uk, rev: _revKey(latestCtx || ctx), sim };
+      } catch (_) {
+        localState.blastResultByUnitKey = { unitKey: uk, rev: _revKey(latestCtx || ctx), sim: _fallbackSimulateShock(unitType, unitId, latestCtx || ctx, graph) };
+      } finally {
+        localState.blastLoading = false;
+        if (typeof document !== "undefined" && document.getElementById("resourcesRoot")) {
+          renderResources(latestCtx || ctx);
+        }
+      }
+    });
+
+    document.getElementById("resClearBlastBtn")?.addEventListener("click", () => {
+      localState.blastResultByUnitKey = null;
+      renderResources(latestCtx || ctx);
     });
 
     document.getElementById("resShowMoreBtn")?.addEventListener("click", () => {

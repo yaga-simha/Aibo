@@ -853,6 +853,7 @@ def run_entity_and_capability_correlation(
     reuse_threshold: float = 0.72,
     batch_size: int = 32,
     unload_embed_after: bool = False,
+    out_vectors: dict[str, dict[str, list[float]]] | None = None,
 ) -> dict[str, Any]:
     """Embed participants (capabilities/needs) + ideas to discover semantic equivalence candidates & reuse matches."""
     if not entities:
@@ -883,6 +884,12 @@ def run_entity_and_capability_correlation(
         batch_size=batch_size,
         keep_alive="0" if (unload_embed_after and not ideas) else None,
     )
+    if out_vectors is not None:
+        out_vectors["entity_vectors"] = {
+            str(entities[idx].get("id") or ""): ent_vecs[idx]
+            for idx in range(len(entities))
+            if entities[idx].get("id")
+        }
 
     eq_candidates: list[dict[str, Any]] = []
     n_e = len(entities)
@@ -913,6 +920,12 @@ def run_entity_and_capability_correlation(
             batch_size=batch_size,
             keep_alive="0" if unload_embed_after else None,
         )
+        if out_vectors is not None:
+            out_vectors["idea_vectors"] = {
+                str(ideas[idx].get("id") or ""): idea_vecs[idx]
+                for idx in range(len(ideas))
+                if ideas[idx].get("id")
+            }
         for i, ent in enumerate(entities):
             linked = {str(x) for x in (ent.get("linkedIdeaIds") or [])}
             for j, cand in enumerate(ideas):
@@ -936,6 +949,265 @@ def run_entity_and_capability_correlation(
         "processedEntities": n_e,
         "equivalenceCandidates": eq_candidates[:30],
         "capabilityReuseSuggestions": reuse_suggestions[:30],
+    }
+
+
+def _extract_pool_members_pairs(eq: dict[str, Any]) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for m in eq.get("members") or []:
+        if not isinstance(m, dict):
+            continue
+        mtype = str(m.get("memberType") or m.get("member_type") or "entity").strip().lower()
+        mid = str(m.get("memberId") or m.get("member_id") or "").strip()
+        if mid and (mtype, mid) not in seen:
+            seen.add((mtype, mid))
+            pairs.append((mtype, mid))
+    for key, mtype in (
+        ("memberEntityIds", "entity"),
+        ("memberResourceIds", "resource"),
+        ("memberIdeaIds", "idea"),
+    ):
+        for raw_id in eq.get(key) or []:
+            mid = str(raw_id or "").strip()
+            if mid and (mtype, mid) not in seen:
+                seen.add((mtype, mid))
+                pairs.append((mtype, mid))
+    return pairs
+
+
+def run_circuit_hygiene_audit(
+    state: dict[str, Any],
+    meta: dict[str, Any] | None = None,
+    *,
+    entity_vectors: dict[str, list[float]] | None = None,
+    idea_vectors: dict[str, list[float]] | None = None,
+) -> dict[str, Any]:
+    """
+    RAM-safe circuit hygiene audit operating strictly on in-memory state + meta.
+    Reuses entity_vectors / idea_vectors when supplied by run_correlation_pipeline()
+    without spawning extra Ollama loads, and falls back deterministically to Jaccard
+    token overlap via meta_loader._tokenize_circuit_text when vectors are omitted.
+    """
+    st = state if isinstance(state, dict) else {}
+    m = meta if isinstance(meta, dict) else meta_loader.load_meta_bundle()
+
+    candidates = [c for c in (st.get("candidates") or []) if isinstance(c, dict) and c.get("id")]
+    entities = [e for e in (st.get("entities") or []) if isinstance(e, dict) and e.get("id")]
+    resources = [r for r in (st.get("resources") or []) if isinstance(r, dict) and r.get("id")]
+    eqs = [eq for eq in (st.get("equivalenceClasses") or []) if isinstance(eq, dict) and eq.get("id")]
+    sas = [sa for sa in (st.get("stageAssignments") or []) if isinstance(sa, dict) and sa.get("id")]
+    flows = [f for f in (st.get("circuitFlows") or []) if isinstance(f, dict)]
+
+    active_ideas = [c for c in candidates if meta_loader._cand_opp_status(c) != "killed"]
+    active_idea_ids = {str(c["id"]) for c in active_ideas}
+    cand_by_id = {str(c["id"]): c for c in active_ideas}
+    entities_by_id = {str(e["id"]): e for e in entities}
+    resources_by_id = {str(r["id"]): r for r in resources}
+    eq_by_id = {str(eq["id"]): eq for eq in eqs}
+
+    spof_pool_ids: set[str] = set()
+    spof_pools_by_entity: dict[str, set[str]] = {}
+    for eq_id, eq in eq_by_id.items():
+        members = _extract_pool_members_pairs(eq)
+        if len(members) <= 1:
+            spof_pool_ids.add(eq_id)
+            for mtype, mid in members:
+                if mtype == "entity":
+                    spof_pools_by_entity.setdefault(mid, set()).add(eq_id)
+
+    active_sas = [
+        sa for sa in sas
+        if str(sa.get("ideaId") or "") in active_idea_ids
+        and str(sa.get("status") or "active").strip().lower() not in ("salvaged", "replaced")
+    ]
+
+    # 1. Vendor Concentration Risks (>= 2 active ideas OR >= 3 stage slots)
+    ent_ideas: dict[str, set[str]] = {}
+    ent_slots: dict[str, int] = {}
+    ent_spof_pools: dict[str, set[str]] = {}
+    for sa in active_sas:
+        atype = str(sa.get("assigneeType") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or "").strip()
+        iid = str(sa.get("ideaId") or "").strip()
+        if atype != "entity" or not aid:
+            continue
+        ent_ideas.setdefault(aid, set()).add(iid)
+        ent_slots[aid] = ent_slots.get(aid, 0) + 1
+        eq_id = str(sa.get("equivalenceClassId") or "").strip()
+        if eq_id and eq_id in spof_pool_ids:
+            ent_spof_pools.setdefault(aid, set()).add(eq_id)
+
+    vendor_risks: list[dict[str, Any]] = []
+    for eid, idea_set in ent_ideas.items():
+        slot_cnt = ent_slots.get(eid, 0)
+        if len(idea_set) >= 2 or slot_cnt >= 3:
+            spofs = sorted(ent_spof_pools.get(eid, set()) | spof_pools_by_entity.get(eid, set()))
+            active_cnt = len(idea_set)
+            severity = "high" if (spofs or active_cnt >= 3) else "medium"
+            ent = entities_by_id.get(eid) or {}
+            vendor_risks.append({
+                "entityId": eid,
+                "entityName": str(ent.get("name") or eid),
+                "activeIdeaCount": active_cnt,
+                "slotCount": slot_cnt,
+                "activeIdeaIds": sorted(idea_set),
+                "spofPoolIds": spofs,
+                "severity": severity,
+            })
+    vendor_risks.sort(key=lambda r: (0 if r["severity"] == "high" else 1, -r["activeIdeaCount"], -r["slotCount"], r["entityId"]))
+
+    # 2. Uncalibrated High-Cost Hops (costEstimate >= 250 and actualUnitCost is None)
+    uncalibrated_hops: list[dict[str, Any]] = []
+    for sa in active_sas:
+        raw_cost = sa.get("costEstimate")
+        try:
+            cost_val = float(raw_cost if raw_cost is not None else 0.0)
+        except (TypeError, ValueError):
+            cost_val = 0.0
+        actual_cost = sa.get("actualUnitCost") if "actualUnitCost" in sa else sa.get("actual_unit_cost")
+        if cost_val >= 250.0 and actual_cost is None:
+            iid = str(sa.get("ideaId") or "")
+            atype = str(sa.get("assigneeType") or "entity").strip().lower()
+            aid = str(sa.get("assigneeId") or "").strip()
+            if atype == "entity":
+                aname = str((entities_by_id.get(aid) or {}).get("name") or aid)
+            elif atype == "resource":
+                aname = str((resources_by_id.get(aid) or {}).get("name") or aid)
+            elif atype == "idea":
+                aname = str((cand_by_id.get(aid) or {}).get("name") or aid)
+            elif atype == "equivalence_class":
+                aname = str((eq_by_id.get(aid) or {}).get("name") or aid)
+            else:
+                aname = aid
+            uncalibrated_hops.append({
+                "assignmentId": str(sa.get("id") or ""),
+                "ideaId": iid,
+                "ideaTitle": str((cand_by_id.get(iid) or {}).get("name") or iid),
+                "stage": str(sa.get("stage") or ""),
+                "assigneeType": atype,
+                "assigneeId": aid,
+                "assigneeName": aname,
+                "roleInStage": str(sa.get("roleInStage") or ""),
+                "costEstimate": round(cost_val, 2),
+            })
+    uncalibrated_hops.sort(key=lambda h: (-h["costEstimate"], h["assignmentId"]))
+
+    # 3. Unclosed Circuits (OPEN_NO_SUPPLY, OPEN_NO_DEMAND, CASH_STALLED)
+    circ_ctx: dict[str, Any] = {
+        "meta": m,
+        "candidates": candidates,
+        "entities": entities,
+        "resources": resources,
+        "equivalenceClasses": eqs,
+        "stageAssignments": sas,
+        "circuitFlows": flows,
+        "selfGraph": st.get("selfGraph"),
+        "profile": st.get("profile"),
+    }
+    shared_ctx = meta_loader._prepare_circuit_shared_context(circ_ctx)
+    unclosed_circuits: list[dict[str, Any]] = []
+    for cand in sorted(active_ideas, key=lambda c: str(c.get("id") or "")):
+        iid = str(cand["id"])
+        ev = meta_loader.evaluate_idea_circuit(cand, circ_ctx, _shared=shared_ctx)
+        verdict = str(ev.get("verdict") or "")
+        if verdict in ("OPEN_NO_SUPPLY", "OPEN_NO_DEMAND", "CASH_STALLED"):
+            defects = ev.get("circuitDefects") or {}
+            missing_codes = [
+                str(mh.get("code") or "")
+                for mh in (defects.get("missingHops") or [])
+                if isinstance(mh, dict) and mh.get("code")
+            ]
+            unclosed_circuits.append({
+                "ideaId": iid,
+                "ideaTitle": str(cand.get("name") or iid),
+                "verdict": verdict,
+                "missingHops": missing_codes,
+            })
+
+    # 4. Semantic Build-vs.-Buy Swaps
+    output_ideas: list[tuple[str, str, str]] = [
+        (str(c["id"]), str(c.get("name") or c["id"]), str(c.get("outputCapability") or "").strip())
+        for c in active_ideas
+        if str(c.get("outputCapability") or "").strip()
+    ]
+    out_tokens_by_id: dict[str, set[str]] = {
+        oid: set(meta_loader._tokenize_circuit_text(ocap))
+        for oid, _, ocap in output_ideas
+    }
+    build_vs_buy_swaps: list[dict[str, Any]] = []
+    seen_swap_pairs: set[tuple[str, str]] = set()
+    ent_vecs = entity_vectors if isinstance(entity_vectors, dict) else {}
+    id_vecs = idea_vectors if isinstance(idea_vectors, dict) else {}
+
+    for sa in active_sas:
+        if str(sa.get("assigneeType") or "entity").strip().lower() != "entity":
+            continue
+        aid = str(sa.get("assigneeId") or "").strip()
+        target_iid = str(sa.get("ideaId") or "").strip()
+        sa_id = str(sa.get("id") or "")
+        if not aid or not target_iid:
+            continue
+        ent = entities_by_id.get(aid) or {}
+        role_toks = set(meta_loader._tokenize_circuit_text(str(sa.get("roleInStage") or "")))
+        prod_toks = set(meta_loader._tokenize_circuit_text(str(ent.get("productOrReq") or "")))
+        cap_toks_list = [
+            set(meta_loader._tokenize_circuit_text(str(cp.get("name") or "")))
+            for cp in (ent.get("capabilities") or [])
+            if isinstance(cp, dict) and str(cp.get("name") or "").strip()
+        ]
+        combined_toks = role_toks | prod_toks
+        candidate_sets = [s for s in (role_toks, prod_toks, combined_toks, *cap_toks_list) if s]
+
+        for out_iid, out_title, out_cap in output_ideas:
+            if out_iid == target_iid or (sa_id, out_iid) in seen_swap_pairs:
+                continue
+            sim_score: float | None = None
+            method = ""
+            if aid in ent_vecs and out_iid in id_vecs and ent_vecs[aid] and id_vecs[out_iid]:
+                cos = dot(normalize_vec(list(ent_vecs[aid])), normalize_vec(list(id_vecs[out_iid])))
+                if cos >= 0.72:
+                    sim_score = round(float(cos), 4)
+                    method = "embedding_cosine"
+            else:
+                out_toks = out_tokens_by_id.get(out_iid) or set()
+                if out_toks and candidate_sets:
+                    best_j = max(len(st & out_toks) / len(st | out_toks) for st in candidate_sets)
+                    if best_j >= 0.35:
+                        sim_score = round(float(best_j), 4)
+                        method = "jaccard_token_overlap"
+            if sim_score is not None:
+                seen_swap_pairs.add((sa_id, out_iid))
+                build_vs_buy_swaps.append({
+                    "assignmentId": sa_id,
+                    "targetIdeaId": target_iid,
+                    "targetIdeaTitle": str((cand_by_id.get(target_iid) or {}).get("name") or target_iid),
+                    "stage": str(sa.get("stage") or ""),
+                    "currentEntityId": aid,
+                    "currentEntityName": str(ent.get("name") or aid),
+                    "subIdeaId": out_iid,
+                    "subIdeaTitle": out_title,
+                    "outputCapability": out_cap,
+                    "similarity": sim_score,
+                    "method": method,
+                })
+
+    build_vs_buy_swaps.sort(key=lambda x: (-x["similarity"], x["assignmentId"], x["subIdeaId"]))
+    build_vs_buy_swaps = build_vs_buy_swaps[:30]
+
+    return {
+        "ok": True,
+        "activeIdeaCount": len(active_ideas),
+        "vendorConcentrationRisks": vendor_risks,
+        "uncalibratedHighCostHops": uncalibrated_hops,
+        "unclosedCircuits": unclosed_circuits,
+        "semanticBuildVsBuySwaps": build_vs_buy_swaps,
+        "summary": {
+            "vendorConcentrationCount": len(vendor_risks),
+            "uncalibratedHighCostCount": len(uncalibrated_hops),
+            "unclosedCircuitCount": len(unclosed_circuits),
+            "buildVsBuySwapCount": len(build_vs_buy_swaps),
+        },
     }
 
 
@@ -1485,6 +1757,7 @@ def run_correlation_pipeline(
     res_ms = round((time.monotonic() - t2) * 1000, 1)
 
     t2b = time.monotonic()
+    vec_cache: dict[str, dict[str, list[float]]] = {}
     entity_corr = run_entity_and_capability_correlation(
         entities=state.get("entities") or [],
         ideas=ideas,
@@ -1494,6 +1767,7 @@ def run_correlation_pipeline(
         reuse_threshold=corr_threshold,
         batch_size=eff_embed_batch,
         unload_embed_after=unload_embed,
+        out_vectors=vec_cache,
     )
     ent_corr_ms = round((time.monotonic() - t2b) * 1000, 1)
 
@@ -1532,6 +1806,15 @@ def run_correlation_pipeline(
         suspect_ids=suspect_id_set,
     )
 
+    t5 = time.monotonic()
+    circuit_audit = run_circuit_hygiene_audit(
+        state,
+        meta,
+        entity_vectors=vec_cache.get("entity_vectors"),
+        idea_vectors=vec_cache.get("idea_vectors"),
+    )
+    circuit_audit_ms = round((time.monotonic() - t5) * 1000, 1)
+
     norm_actor = db.normalize_actor(actor, default="local_gemma")
     report: dict[str, Any] = {
         "ok": True,
@@ -1564,6 +1847,7 @@ def run_correlation_pipeline(
             "entityCorrelation": ent_corr_ms,
             "leakPrescreen": leak_ms,
             "antiGoalAudit": anti_goal_ms,
+            "circuitAudit": circuit_audit_ms,
             "total": round((time.monotonic() - t_start) * 1000, 1),
         },
         "wedgeDiscovery": wedge_res,
@@ -1572,6 +1856,7 @@ def run_correlation_pipeline(
         "entityCorrelations": entity_corr,
         "leakPrescreen": leak_res,
         "antiGoalAudit": anti_goal_res,
+        "circuitAudit": circuit_audit,
         "knockoutSuspects": leak_res["suspects"],
         "correlatedPairs": wedge_res["correlatedPairs"],
         "nearDuplicates": wedge_res["nearDuplicates"],

@@ -59,12 +59,29 @@
       leverage: false,
       blindSpots: false,
       resourceClusters: true,
+      sequencePlanner: false,
       linksLedger: false
     },
+    shockOverlay: null,
+    shockLoading: false,
+    drawerActualsOpen: false,
+    seqHorizon: 12,
+    seqMaxConcurrent: 2,
+    seqReinvest: true,
+    seqPlanCache: null,
+    circuitTemplatesCache: null,
     zoom: 1,
     panX: 0,
     panY: 0
   };
+
+  const STARTER_CIRCUIT_TEMPLATES = [
+    { id: "micro_saas_zero_egress", title: "B2B Micro-SaaS Zero-Egress" },
+    { id: "hardware_3pl_subscription", title: "Hardware-as-a-Service + 3PL Fulfillment" },
+    { id: "concierge_to_software_swap", title: "Concierge Agency -> Internal Software Swap" },
+    { id: "agency_arbitrage_channel", title: "Partner Referral & Service Arbitrage" },
+    { id: "platform_enabler_vertical", title: "Reusable Enabler Sub-Idea -> Vertical Stack" }
+  ];
 
   const CANONICAL_STAGES = [
     { key: "discovery", label: "Discovery & Validation" },
@@ -1125,6 +1142,7 @@
       compounds: [],
       quadrantBounds: { xAxis: uiState.xAxis || "personal_edge", yAxis: uiState.yAxis || "market_pull" },
       circuitVerdictByIdea: pat?.circuitEvaluations || {},
+      shockOverlay: uiState.shockOverlay || null,
       metrics: { nodeCount: nodes.length, edgeCount: edges.length, compoundCount: 0, closedCount: 0, fragileCount: 0, stalledCount: 0, openCount: 0, pinnedCount: 0, explicitFlowCount: explicitFlows.length }
     };
   }
@@ -1152,9 +1170,20 @@
     }
     const mirrorHost = stageEl.querySelector(".kg-semantic-mirror");
     if (mirrorHost) {
-      mirrorHost.innerHTML = (model.nodes || []).map((n) => `
-        <div class="kg-node" data-kg-key="${_esc(null, n.nodeKey)}" data-kg-type="${_esc(null, n.type)}" data-kg-id="${_esc(null, n.id)}" data-kg-x="${Number(n.x || 0).toFixed(1)}" data-kg-y="${Number(n.y || 0).toFixed(1)}" data-kg-label="${_esc(null, n.label)}">${_esc(null, n.shortLabel)}</div>
-      `).join("");
+      const shock = model.shockOverlay || null;
+      const shockIdeas = new Map((shock?.affectedIdeas || []).map((a) => [a.ideaId, a.mitigationStatus]));
+      const shockTargetKey = shock?.target?.nodeKey || "";
+      mirrorHost.innerHTML = (model.nodes || []).map((n) => {
+        let st = "";
+        if (shock) {
+          if (n.type === "idea" && shockIdeas.has(n.id)) {
+            st = shockIdeas.get(n.id) === "tripped" ? "tripped" : "mitigated";
+          } else if (n.nodeKey === shockTargetKey || (shock.affectedNodeKeys || []).includes(n.nodeKey)) {
+            st = (shock.affectedIdeas || []).some((a) => a.mitigationStatus === "tripped") ? "tripped" : "mitigated";
+          }
+        }
+        return `<div class="kg-node${st ? ` is-shock-${st}` : ""}"${st ? ` data-kg-shock="${st}"` : ""} data-kg-key="${_esc(null, n.nodeKey)}" data-kg-type="${_esc(null, n.type)}" data-kg-id="${_esc(null, n.id)}" data-kg-x="${Number(n.x || 0).toFixed(1)}" data-kg-y="${Number(n.y || 0).toFixed(1)}" data-kg-label="${_esc(null, n.label)}">${_esc(null, n.shortLabel)}</div>`;
+      }).join("");
     }
     return { setZoom: () => 1, zoomIn: () => 1, zoomOut: () => 1, resetZoom: () => 1, searchHighlight: () => {} };
   }
@@ -1340,6 +1369,439 @@
     `;
   }
 
+  function _computeDrawerVarianceFallback(ideaId, ctx) {
+    const state = ctx?.state || {};
+    const entitiesById = new Map((state.entities || []).map((e) => [e.id, e]));
+    const sas = (state.stageAssignments || []).filter((sa) => sa && sa.ideaId === ideaId);
+    const hops = sas.map((sa) => {
+      const modCost = Math.max(0, Number(sa.costEstimate || 0));
+      const ent = sa.assigneeType === "entity" ? entitiesById.get(sa.assigneeId) : null;
+      const modLead = ent ? Math.max(0, Number(ent.leadTimeDays || 0)) : 0;
+      const actCost = sa.actualUnitCost != null && String(sa.actualUnitCost).trim() !== "" ? Number(sa.actualUnitCost) : null;
+      const actLead = sa.actualLeadDays != null && String(sa.actualLeadDays).trim() !== "" ? Number(sa.actualLeadDays) : null;
+      const hasActualCost = actCost !== null && Number.isFinite(actCost);
+      const hasActualLead = actLead !== null && Number.isFinite(actLead);
+      return {
+        assignmentId: sa.id,
+        modeledCostUsd: modCost,
+        effectiveCostUsd: hasActualCost ? actCost : modCost,
+        hasActualCost,
+        hasActualLead,
+        leadTimeVarianceDays: hasActualLead ? Math.round((actLead - modLead) * 10) / 10 : 0
+      };
+    });
+    const totMod = hops.reduce((s, h) => s + h.modeledCostUsd, 0);
+    const totAct = hops.reduce((s, h) => s + h.effectiveCostUsd, 0);
+    const calMod = hops.filter((h) => h.hasActualCost).reduce((s, h) => s + h.modeledCostUsd, 0);
+    const calCnt = hops.filter((h) => h.hasActualCost || h.hasActualLead).length;
+    const calibrationPct = totMod > 0 ? Math.round((calMod / totMod) * 1000) / 10 : (hops.length ? Math.round((calCnt / hops.length) * 1000) / 10 : 0);
+    const netCostDriftPct = totMod > 0 ? Math.round(((totAct - totMod) / totMod) * 1000) / 10 : (totAct > 0 ? 100 : 0);
+    return { ok: true, ideaId, calibrationPct, netCostDriftPct, hops };
+  }
+
+  function _fallbackSimulateShock(nodeType, nodeId, shockType, magnitude, ctx) {
+    const state = ctx?.state || {};
+    const cands = state.candidates || [];
+    const entities = state.entities || [];
+    const resources = state.resources || [];
+    const eqClasses = state.equivalenceClasses || [];
+    const stageAssignments = state.stageAssignments || [];
+    const circuitFlows = state.circuitFlows || [];
+    const candMap = new Map(cands.map((c) => [c.id, c]));
+    const eqMap = new Map(eqClasses.map((ec) => [ec.id, ec]));
+    const entMap = new Map(entities.map((e) => [e.id, e]));
+    const resMap = new Map(resources.map((r) => [r.id, r]));
+    const nodeObj = nodeType === "entity" ? entMap.get(nodeId) : (nodeType === "resource" ? resMap.get(nodeId) : candMap.get(nodeId));
+
+    const directIds = new Set();
+    const affectedSlots = [];
+    const failoverPlan = [];
+    if (nodeType === "idea" && candMap.has(nodeId)) directIds.add(nodeId);
+    for (const sa of stageAssignments) {
+      if (!sa || sa.status === "salvaged" || sa.status === "replaced") continue;
+      if (sa.assigneeType === nodeType && sa.assigneeId === nodeId) {
+        directIds.add(sa.ideaId);
+        const ec = sa.equivalenceClassId ? eqMap.get(sa.equivalenceClassId) : null;
+        const backup = (ec?.members || []).find((m) => `${m.memberType}:${m.memberId}` !== `${nodeType}:${nodeId}`);
+        const backupName = backup
+          ? (backup.memberType === "entity" ? entMap.get(backup.memberId)?.name : backup.memberType === "resource" ? resMap.get(backup.memberId)?.name : candMap.get(backup.memberId)?.name) || backup.memberId
+          : "";
+        affectedSlots.push({
+          assignmentId: sa.id,
+          ideaId: sa.ideaId,
+          stage: sa.stage || "build",
+          poolId: sa.equivalenceClassId || "",
+          beforeVerdict: "ACTIVE",
+          afterVerdict: backup ? "MITIGATED" : "OPEN_NO_SUPPLY",
+          failoverAvailable: Boolean(backup),
+          recommendedBackupType: backup?.memberType || "",
+          recommendedBackupId: backup?.memberId || "",
+          recommendedBackupName: backupName
+        });
+        if (backup) {
+          failoverPlan.push({
+            assignmentId: sa.id,
+            ideaId: sa.ideaId,
+            stage: sa.stage || "build",
+            poolId: sa.equivalenceClassId || "",
+            oldAssigneeType: nodeType,
+            oldAssigneeId: nodeId,
+            newAssigneeType: backup.memberType,
+            newAssigneeId: backup.memberId,
+            newAssigneeName: backupName
+          });
+        }
+      }
+    }
+    for (const cf of circuitFlows) {
+      if ((cf.fromNodeType === nodeType && cf.fromNodeId === nodeId) || (cf.toNodeType === nodeType && cf.toNodeId === nodeId)) {
+        if (cf.ideaId) directIds.add(cf.ideaId);
+      }
+    }
+    const queue = [...directIds];
+    const seenIdeas = new Set(queue);
+    while (queue.length) {
+      const subId = queue.shift();
+      for (const sa of stageAssignments) {
+        if (sa?.assigneeType === "idea" && sa.assigneeId === subId && !seenIdeas.has(sa.ideaId)) {
+          seenIdeas.add(sa.ideaId);
+          queue.push(sa.ideaId);
+        }
+      }
+    }
+    const activeCands = cands.filter((c) => !_isKilledOpp(c));
+    const affectedIdeas = [];
+    let unmitRev = 0;
+    let mitRev = 0;
+    for (const iid of Array.from(seenIdeas).sort()) {
+      const c = candMap.get(iid);
+      if (!c || _isKilledOpp(c)) continue;
+      const rev = Math.max(0, Number(c.econ?.sellPrice || 0) * Number(c.econ?.targetMonthlyUnits || 0));
+      const hasBackup = affectedSlots.some((s) => s.ideaId === iid && s.failoverAvailable);
+      unmitRev += rev;
+      if (!hasBackup && shockType === "offline") mitRev += rev;
+      affectedIdeas.push({
+        ideaId: iid,
+        ideaTitle: c.name || iid,
+        isDirectHit: directIds.has(iid),
+        hopDepth: directIds.has(iid) ? 0 : 1,
+        beforeVerdict: "ACTIVE",
+        afterVerdict: (shockType === "offline" && !hasBackup) ? "OPEN_NO_SUPPLY" : "MITIGATED",
+        mitigationStatus: (shockType === "offline" && !hasBackup) ? "tripped" : (hasBackup ? "mitigated" : "degraded"),
+        unmitigatedRevenueAtRiskUsd: Math.round(rev),
+        mitigatedRevenueAtRiskUsd: (shockType === "offline" && !hasBackup) ? Math.round(rev) : 0
+      });
+    }
+    const score = activeCands.length ? Math.min(100, Math.round((affectedIdeas.length / activeCands.length) * 55 + (mitRev > 0 ? 35 : 0))) : 0;
+    return {
+      ok: true,
+      target: { nodeType, nodeId, nodeName: nodeObj?.name || nodeId, nodeKey: `${nodeType}:${nodeId}` },
+      shockType,
+      magnitude,
+      autoFailover: true,
+      blastRadiusScore: score,
+      affectedIdeaIds: affectedIdeas.map((a) => a.ideaId),
+      affectedNodeKeys: [`${nodeType}:${nodeId}`, ...affectedIdeas.map((a) => `idea:${a.ideaId}`)],
+      monthlyRevenueAtRiskUsd: Math.round(mitRev),
+      unmitigatedMonthlyRevenueAtRiskUsd: Math.round(unmitRev),
+      mitigatedMonthlyRevenueAtRiskUsd: Math.round(mitRev),
+      affectedIdeas,
+      affectedSlots,
+      failoverPlan
+    };
+  }
+
+  function _computeClientSequencePlanFallback(ctx, options = {}) {
+    const state = ctx?.state || {};
+    const Engine = root.VentureEngine;
+    const sg = (typeof ctx?.getEffectiveSelfGraph === "function" ? ctx.getEffectiveSelfGraph() : null) || state.selfGraph || {};
+    if (Engine && typeof Engine.computePortfolioSequencePlan === "function") {
+      return Engine.computePortfolioSequencePlan(
+        {
+          candidates: state.candidates || [],
+          entities: state.entities || [],
+          resources: state.resources || [],
+          equivalenceClasses: state.equivalenceClasses || [],
+          stageAssignments: state.stageAssignments || [],
+          circuitFlows: state.circuitFlows || [],
+          evidenceLedger: state.evidenceLedger || [],
+          validationBets: state.validationBets || [],
+          buyers: state.buyers || [],
+          experiments: state.experiments || [],
+          profile: state.profile || {},
+          selfGraph: sg,
+          meta: ctx?.meta || {}
+        },
+        options,
+        ctx?.meta || {}
+      );
+    }
+
+    const horizonMonths = Math.max(1, Math.min(36, Math.round(Number(options.horizonMonths ?? 12) || 12)));
+    const maxConcurrent = Math.max(1, Math.min(10, Math.round(Number(options.maxConcurrentIdeas ?? 2) || 2)));
+    const reinvestSurplus = options.reinvestSurplus !== false;
+    const capCeil = Math.max(0, Number(sg.capitalCeiling ?? 25000));
+    const hrsAvail = Math.max(1, Number(sg.weeklyHoursAvailable ?? 20));
+    const active = (state.candidates || []).filter((c) => !_isKilledOpp(c));
+    const selectedSequence = [];
+    const excludedIdeas = [];
+    let availCash = capCeil;
+    let usedHours = 0;
+    let waveIdx = 1;
+    let sharedCapexAvoidedUsd = 0;
+    const seenRes = new Set();
+
+    for (const c of active) {
+      const ev = ctx?.decisionState?.circuitEvaluations?.[c.id] || null;
+      const verdict = ev?.verdict || "";
+      if (verdict === "OPEN_NO_SUPPLY" || verdict === "OPEN_NO_DEMAND") {
+        excludedIdeas.push({ ideaId: c.id, ideaTitle: c.name || c.id, reason: "unclosed_circuit", detail: `Circuit verdict is ${verdict}.` });
+        continue;
+      }
+      const hrs = Math.max(0, Number(c.requiredWeeklyHours || c.weeklyHours || 10));
+      const rawCapex = Math.max(0, Number(ev?.circuitCapex ?? c.econ?.capex ?? 0));
+      const amortizedSavings = Number(ev?.amortizedCapexSavings || 0);
+      const itemKeys = ((c.resources?.capexItems || []).map((it) => String(it.name || "").toLowerCase())).filter(Boolean);
+      let avoided = 0;
+      for (const k of itemKeys) {
+        if (seenRes.has(k)) avoided += Math.round(rawCapex * 0.25);
+        else seenRes.add(k);
+      }
+      if (amortizedSavings > 0 && seenRes.size > 1) avoided = Math.max(avoided, amortizedSavings);
+      const effCapex = Math.max(0, rawCapex - avoided);
+      const margin = ev ? Number(ev.impliedContributionMargin || 0) : Math.max(0, Number(c.econ?.sellPrice || 0) - Number(c.econ?.landedBom || 0));
+      const units = Math.max(0, Number(c.econ?.targetMonthlyUnits || 0));
+      const monthlyNet = Math.round(margin * units);
+
+      if (usedHours + hrs > hrsAvail) {
+        excludedIdeas.push({ ideaId: c.id, ideaTitle: c.name || c.id, reason: "hours_cap", detail: `${hrs}h/wk exceeds remaining bandwidth.` });
+        continue;
+      }
+      const startMonth = selectedSequence.length < maxConcurrent ? 1 : Math.min(horizonMonths, 1 + Math.floor(selectedSequence.length / maxConcurrent) * 2);
+      if (effCapex > availCash && (!reinvestSurplus || startMonth === 1)) {
+        excludedIdeas.push({ ideaId: c.id, ideaTitle: c.name || c.id, reason: "capital_cap", detail: `CapEx $${effCapex} exceeds available capital $${Math.round(availCash)}.` });
+        continue;
+      }
+      availCash = Math.max(0, availCash - effCapex + (reinvestSurplus ? monthlyNet : 0));
+      usedHours += hrs;
+      sharedCapexAvoidedUsd += avoided;
+      const rampMonths = Math.max(0, Math.min(horizonMonths - 1, Math.floor(Number(ev?.circuitLeadTimeDays ?? c.paybackDays ?? 30) / 30)));
+      selectedSequence.push({
+        waveIndex: startMonth === 1 ? 1 : Math.max(2, waveIdx++),
+        startMonth,
+        liveMonth: Math.min(horizonMonths, startMonth + rampMonths),
+        ideaId: c.id,
+        ideaTitle: c.name || c.id,
+        effectiveCapexUsd: effCapex,
+        amortizedSavingsUsd: avoided,
+        weeklyHours: hrs,
+        monthlyNetContributionUsd: monthlyNet,
+        unlocksDownstreamIds: []
+      });
+    }
+
+    const timeline = [];
+    let cumCash = 0;
+    let peakDraw = 0;
+    let peakHours = 0;
+    for (let m = 1; m <= horizonMonths; m += 1) {
+      const launching = selectedSequence.filter((w) => w.startMonth === m);
+      const activeHere = selectedSequence.filter((w) => w.startMonth <= m);
+      const capOut = launching.reduce((s, w) => s + w.effectiveCapexUsd, 0);
+      const opIn = activeHere.filter((w) => m >= w.liveMonth).reduce((s, w) => s + w.monthlyNetContributionUsd, 0);
+      const hrsHere = activeHere.reduce((s, w) => s + w.weeklyHours, 0);
+      const drawAtLaunch = Math.max(0, -(cumCash - capOut));
+      const net = Math.round((opIn - capOut) * 100) / 100;
+      cumCash = Math.round((cumCash + net) * 100) / 100;
+      peakDraw = Math.max(peakDraw, drawAtLaunch, Math.max(0, -cumCash));
+      peakHours = Math.max(peakHours, hrsHere);
+      timeline.push({
+        month: m,
+        activeIdeaIds: activeHere.map((w) => w.ideaId),
+        launchingIdeaIds: launching.map((w) => w.ideaId),
+        hoursUsed: hrsHere,
+        capexOutflowUsd: capOut,
+        operatingInflowUsd: opIn,
+        netCashflowUsd: net,
+        cumulativeCashUsd: cumCash
+      });
+    }
+    return {
+      ok: true,
+      horizonMonths,
+      maxConcurrentIdeas: maxConcurrent,
+      reinvestSurplus,
+      constraints: { capitalCeilingUsd: capCeil, weeklyHoursAvailable: hrsAvail },
+      selectedSequence,
+      excludedIdeas,
+      monthByMonthTimeline: timeline,
+      totalHorizonNetProfitUsd: cumCash,
+      peakCapitalDrawUsd: peakDraw,
+      peakWeeklyHours: peakHours,
+      sharedCapexAvoidedUsd
+    };
+  }
+
+  function _resolveSequencePlan(ctx) {
+    const rev = ctx?.stateRevision ?? "__no_rev__";
+    const opts = {
+      horizonMonths: patternUiState.seqHorizon || 12,
+      maxConcurrentIdeas: patternUiState.seqMaxConcurrent || 2,
+      reinvestSurplus: patternUiState.seqReinvest !== false
+    };
+    const key = `${rev}|${opts.horizonMonths}|${opts.maxConcurrentIdeas}|${opts.reinvestSurplus ? 1 : 0}`;
+    if (patternUiState.seqPlanCache && patternUiState.seqPlanCache.key === key && patternUiState.seqPlanCache.plan) {
+      return patternUiState.seqPlanCache.plan;
+    }
+    return _computeClientSequencePlanFallback(ctx, opts);
+  }
+
+  function _renderSequenceCurveSvg(plan, ctx) {
+    const timeline = Array.isArray(plan?.monthByMonthTimeline) ? plan.monthByMonthTimeline : [];
+    const w = 420;
+    const h = 112;
+    const padL = 12;
+    const padR = 12;
+    const padT = 12;
+    const padB = 22;
+    if (!timeline.length) {
+      return `<svg class="pat-seq-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Cumulative net cash curve"><line class="pat-seq-zero-line" x1="${padL}" y1="${(h / 2).toFixed(1)}" x2="${w - padR}" y2="${(h / 2).toFixed(1)}" stroke-dasharray="4 3" /></svg>`;
+    }
+    const vals = timeline.map((p) => Number(p.cumulativeCashUsd || 0));
+    let minV = Math.min(0, ...vals);
+    let maxV = Math.max(0, ...vals);
+    if (Math.abs(maxV - minV) < 1e-6) {
+      minV = -100;
+      maxV = 100;
+    }
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const span = maxV - minV;
+    const xAt = (idx) => padL + (timeline.length === 1 ? plotW / 2 : (idx / (timeline.length - 1)) * plotW);
+    const yAt = (val) => padT + ((maxV - val) / span) * plotH;
+    const zeroY = yAt(0);
+    const pts = timeline.map((p, idx) => ({ x: xAt(idx), y: yAt(Number(p.cumulativeCashUsd || 0)) }));
+    const Spline = root.VentureSpline || (typeof window !== "undefined" ? window.VentureSpline : null) || (typeof require === "function" ? (() => { try { return require("./spline.js"); } catch (_) { return null; } })() : null);
+    const lineD = (Spline && typeof Spline.monotoneCubicSplineToSvgPath === "function")
+      ? Spline.monotoneCubicSplineToSvgPath(pts, { bounds: { minY: padT, maxY: padT + plotH } })
+      : pts.map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`).join(" ");
+    const areaD = (Spline && typeof Spline.buildAreaPath === "function")
+      ? Spline.buildAreaPath(pts, zeroY)
+      : `${lineD} L ${pts[pts.length - 1].x.toFixed(2)} ${zeroY.toFixed(2)} L ${pts[0].x.toFixed(2)} ${zeroY.toFixed(2)} Z`;
+    const endVal = vals[vals.length - 1] || 0;
+    const toneCls = endVal >= 0 ? "is-surplus" : "is-deficit";
+    const midIdx = Math.floor((timeline.length - 1) / 2);
+    const fmt = (v) => (ctx && typeof ctx.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0)).toLocaleString("en-US")}`);
+    return `
+      <svg class="pat-seq-svg ${toneCls}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Portfolio cumulative net cash curve over ${timeline.length} months">
+        <title>End Cash (M${timeline.length}): ${_esc(ctx, fmt(endVal))}</title>
+        <path class="pat-seq-area ${toneCls}" d="${areaD}" />
+        <line class="pat-seq-zero-line" x1="${padL}" y1="${zeroY.toFixed(2)}" x2="${w - padR}" y2="${zeroY.toFixed(2)}" stroke-dasharray="4 3" />
+        <path class="pat-seq-curve ${toneCls}" d="${lineD}" fill="none" />
+        <circle class="pat-seq-end-dot ${toneCls}" cx="${pts[pts.length - 1].x.toFixed(2)}" cy="${pts[pts.length - 1].y.toFixed(2)}" r="3.4" />
+        <text class="pat-seq-axis-lbl" x="${padL}" y="${h - 5}">M1</text>
+        <text class="pat-seq-axis-lbl" x="${xAt(midIdx).toFixed(1)}" y="${h - 5}" text-anchor="middle">M${timeline[midIdx].month}</text>
+        <text class="pat-seq-axis-lbl" x="${w - padR}" y="${h - 5}" text-anchor="end">M${timeline[timeline.length - 1].month}</text>
+      </svg>
+    `;
+  }
+
+  function _renderSequencePlannerInnerHtml(ctx, plan) {
+    const fmt = (v) => (ctx && typeof ctx.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0)).toLocaleString("en-US")}`);
+    const waves = Array.isArray(plan?.selectedSequence) ? plan.selectedSequence : [];
+    const excluded = Array.isArray(plan?.excludedIdeas) ? plan.excludedIdeas : [];
+    const cons = plan?.constraints || {};
+    const reasonMap = {
+      hours_cap: "Hours Cap",
+      capital_cap: "Capital Cap",
+      unclosed_circuit: "Unclosed Circuit",
+      cycle_blocked: "Cycle Blocked"
+    };
+
+    return `
+      <div class="pat-seq-controls">
+        <label class="kg-ctrl-select"><span>Horizon</span>
+          <select id="patSeqHorizonSelect" aria-label="Sequencer horizon months">
+            <option value="6" ${Number(patternUiState.seqHorizon) === 6 ? "selected" : ""}>6 mo</option>
+            <option value="12" ${Number(patternUiState.seqHorizon) === 12 ? "selected" : ""}>12 mo</option>
+            <option value="18" ${Number(patternUiState.seqHorizon) === 18 ? "selected" : ""}>18 mo</option>
+          </select>
+        </label>
+        <label class="kg-ctrl-select"><span>Max Concurrent</span>
+          <select id="patSeqMaxConcurrentSelect" aria-label="Maximum concurrent launching ideas">
+            <option value="1" ${Number(patternUiState.seqMaxConcurrent) === 1 ? "selected" : ""}>1</option>
+            <option value="2" ${Number(patternUiState.seqMaxConcurrent) === 2 ? "selected" : ""}>2</option>
+            <option value="3" ${Number(patternUiState.seqMaxConcurrent) === 3 ? "selected" : ""}>3</option>
+          </select>
+        </label>
+        <label class="toggle-pill mono">
+          <input type="checkbox" id="patSeqReinvestToggle" ${patternUiState.seqReinvest !== false ? "checked" : ""} />
+          <span>Reinvest Wave 1 Surplus</span>
+        </label>
+      </div>
+
+      <div class="pat-seq-kpis mt-12">
+        <div class="pat-seq-kpi-card">
+          <span class="pat-seq-kpi-k">Horizon Net Profit</span>
+          <strong class="pat-seq-kpi-v mono ${Number(plan?.totalHorizonNetProfitUsd || 0) >= 0 ? "text-emerald" : "text-crimson"}">${_esc(ctx, fmt(plan?.totalHorizonNetProfitUsd || 0))}</strong>
+        </div>
+        <div class="pat-seq-kpi-card">
+          <span class="pat-seq-kpi-k">Peak Capital Draw</span>
+          <strong class="pat-seq-kpi-v mono">${_esc(ctx, fmt(plan?.peakCapitalDrawUsd || 0))} <span class="mono-dim">/ ${_esc(ctx, fmt(cons.capitalCeilingUsd || 0))}</span></strong>
+        </div>
+        <div class="pat-seq-kpi-card">
+          <span class="pat-seq-kpi-k">Peak Bandwidth</span>
+          <strong class="pat-seq-kpi-v mono">${Number(plan?.peakWeeklyHours || 0)}h/wk <span class="mono-dim">/ ${Number(cons.weeklyHoursAvailable || 0)}h</span></strong>
+        </div>
+        <div class="pat-seq-kpi-card">
+          <span class="pat-seq-kpi-k">Avoided Shared CapEx</span>
+          <strong class="pat-seq-kpi-v mono">${_esc(ctx, fmt(plan?.sharedCapexAvoidedUsd || 0))}</strong>
+        </div>
+      </div>
+
+      <div class="pat-seq-body-grid mt-12">
+        <div class="pat-seq-waves">
+          <div class="subhead mono">Launch Waves (${waves.length})</div>
+          ${waves.length ? waves.map((w) => `
+            <div class="pat-seq-wave-row">
+              <div class="pat-seq-wave-head">
+                <span class="mono-tag tag-cyan">Wave ${w.waveIndex} · M${w.startMonth} &rarr; M${w.liveMonth}</span>
+                <strong>${_esc(ctx, w.ideaTitle || w.ideaId)}</strong>
+              </div>
+              <div class="chip-grid mt-4">
+                <span class="mono-tag">CapEx ${_esc(ctx, fmt(w.effectiveCapexUsd || 0))}</span>
+                ${Number(w.amortizedSavingsUsd || 0) > 0 ? `<span class="mono-tag tag-emerald">Saved ${_esc(ctx, fmt(w.amortizedSavingsUsd))}</span>` : ""}
+                <span class="mono-tag">${Number(w.weeklyHours || 0)}h/wk</span>
+                <span class="mono-tag tag-emerald">+${_esc(ctx, fmt(w.monthlyNetContributionUsd || 0))}/mo</span>
+                ${(w.unlocksDownstreamIds || []).length ? `<span class="mono-tag tag-cyan">Unlocks ${w.unlocksDownstreamIds.length} downstream</span>` : ""}
+              </div>
+            </div>
+          `).join("") : `<div class="mono-dim">No eligible closed circuits fit current capital/bandwidth limits.</div>`}
+
+          ${excluded.length ? `
+            <div class="subhead mono mt-12">Excluded Bottlenecks (${excluded.length})</div>
+            <div class="pat-seq-excluded">
+              ${excluded.map((ex) => `
+                <div class="pat-seq-excluded-row">
+                  <span class="mono-tag ${ex.reason === "cycle_blocked" || ex.reason === "unclosed_circuit" ? "tag-crimson" : "tag-amber"}">${_esc(ctx, reasonMap[ex.reason] || ex.reason)}</span>
+                  <strong>${_esc(ctx, ex.ideaTitle || ex.ideaId)}</strong>
+                  ${ex.detail ? `<span class="mono-dim">${_esc(ctx, ex.detail)}</span>` : ""}
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="pat-seq-chart-col">
+          <div class="subhead mono">${Number(plan?.horizonMonths || 12)}-Month Cumulative Net Cash</div>
+          <div class="pat-seq-svg-wrap mt-8">
+            ${_renderSequenceCurveSvg(plan, ctx)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function _renderNodeDrawerHtml(ctx, pat, model) {
     if (!patternUiState.drawerOpen || !patternUiState.activeNodeKey) return "";
     const node = _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey);
@@ -1395,6 +1857,7 @@
     }
 
     let typeSectionHtml = "";
+    const fmtUsd = (v) => (ctx && typeof ctx.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0)).toLocaleString("en-US")}`);
     if (node.type === "idea") {
       const cand = cands.find((c) => c.id === node.id);
       const ev = model?.circuitVerdictByIdea?.[node.id] || pat?.circuitEvaluations?.[node.id] || null;
@@ -1406,11 +1869,22 @@
         ...(defects.highResistanceHops || []).map((hr) => (typeof hr === "string" ? hr : (hr.message || hr.reason || hr.code)))
       ].filter(Boolean);
 
+      const ideaSAs = stageAssignments.filter((sa) => sa && sa.ideaId === node.id);
+      const variance = (root.VentureIdeaDetail && typeof root.VentureIdeaDetail.computeClientCircuitVariance === "function")
+        ? root.VentureIdeaDetail.computeClientCircuitVariance(node.id, ctx)
+        : _computeDrawerVarianceFallback(node.id, ctx);
+      const calPct = Number(variance?.calibrationPct || 0);
+      const netDrift = Number(variance?.netCostDriftPct || 0);
+      const driftSign = netDrift > 0 ? "+" : "";
+      const calTone = netDrift > 10 ? "tag-crimson" : (calPct > 0 ? "tag-emerald" : "tag-amber");
+      const calibratedCount = (variance?.hops || []).filter((h) => h.hasActualCost || h.hasActualLead).length;
+
       typeSectionHtml = `
         <div class="kg-node-drawer-section">
           <h4>Circuit Continuity &amp; Economics</h4>
           <div class="chip-grid">
             <span class="kg-verdict-pill ${vMeta.cssClass}">${_esc(ctx, vMeta.label)}</span>
+            <span class="mono-tag ${calTone}" id="kgDrawerCalibrationPill">Calibration ${calPct}% · Drift ${driftSign}${netDrift}%</span>
             ${cand?.track ? `<span class="mono-tag tag-cyan">${_esc(ctx, cand.track)}</span>` : ""}
           </div>
           ${allDefectMsgs.length
@@ -1418,18 +1892,34 @@
             : `<div class="mono-dim">0 defects · clean circuit path</div>`}
           ${ev ? `
             <div class="mono-dim">
-              CapEx: <strong>${ctx.formatCurrency ? ctx.formatCurrency(ev.circuitCapex) : `$${ev.circuitCapex}`}</strong> ·
-              Var: <strong>${ctx.formatCurrency ? ctx.formatCurrency(ev.circuitVariableCost) : `$${ev.circuitVariableCost}`}</strong> ·
+              CapEx: <strong>${fmtUsd(ev.circuitCapex)}</strong> ·
+              Var: <strong>${fmtUsd(ev.circuitVariableCost)}</strong> ·
               GM: <strong>${ev.impliedGrossMarginPct}%</strong> ·
               Lead: <strong>${ev.circuitLeadTimeDays}d</strong>
             </div>
           ` : ""}
+          <div class="mono-dim">${calibratedCount}/${(variance?.hops || []).length} stage hop(s) backed by actual quotes</div>
           ${cand?.outputCapability ? `<div class="mono-dim">Emits: <strong>${_esc(ctx, cand.outputCapability)}</strong> (${_esc(ctx, cand.outputDomain || "digital")})</div>` : ""}
           <div class="head-actions">
             <button type="button" class="btn btn-xs btn-primary mono" data-kg-drawer-focus-idea="${_esc(ctx, node.id)}">Open Circuit</button>
             <a class="btn btn-xs btn-ghost mono" href="#/ideas/${encodeURIComponent(node.id)}">Full Dossier</a>
             <button type="button" class="btn btn-xs btn-ghost mono" data-kg-drawer-sync-econ="${_esc(ctx, node.id)}">Sync Costs</button>
+            <button type="button" class="btn btn-xs btn-ghost mono" id="kgDrawerExportCircuitBtn" data-kg-export-idea="${_esc(ctx, node.id)}" title="Export circuit_pack_1.0 JSON">${_ico("download", 11)} Export</button>
+            ${ideaSAs.length ? `<button type="button" class="btn btn-xs btn-ghost mono" id="kgDrawerLogActualsBtn">${patternUiState.drawerActualsOpen ? "Hide Actuals" : "Log Actuals"}</button>` : ""}
           </div>
+          ${ideaSAs.length && patternUiState.drawerActualsOpen ? `
+            <form id="kgDrawerActualsForm" class="det-actuals-form mt-4">
+              <select id="kgDrawerActualsSaSelect" aria-label="Stage assignment">
+                ${ideaSAs.map((sa) => `<option value="${_esc(ctx, sa.id)}">${_esc(ctx, _normStage(sa.stage, "build"))} · ${_esc(ctx, _resolveResourceKeyLabel(ctx, `${sa.assigneeType}:${sa.assigneeId}`))}</option>`).join("")}
+              </select>
+              <div class="kg-wire-popover-grid">
+                <input type="number" id="kgDrawerActualCost" min="0" step="0.01" placeholder="Actual $/u" aria-label="Actual unit cost" />
+                <input type="number" id="kgDrawerActualLead" min="0" step="0.1" placeholder="Lead days" aria-label="Actual lead days" />
+              </div>
+              <input type="text" id="kgDrawerActualNote" placeholder="Vendor RFQ / quote note…" aria-label="Quote source note" />
+              <button type="submit" class="btn btn-xs btn-primary mono">Save Actuals</button>
+            </form>
+          ` : ""}
         </div>
       `;
     } else if (node.type === "thought") {
@@ -1588,6 +2078,43 @@
       })
     ].join("");
 
+    const shockSim = patternUiState.shockOverlay;
+    const canShockNode = node.type === "entity" || node.type === "resource" || node.type === "idea";
+    const shockPanelHtml = canShockNode ? `
+      <div class="kg-node-drawer-section kg-shock-panel" id="kgDrawerShockPanel">
+        <h4>${_ico("bolt", 12)} Simulate Shock (Circuit Chaos Mode)</h4>
+        <div class="kg-shock-triggers">
+          <button type="button" class="btn btn-xs ${shockSim?.target?.nodeKey === node.nodeKey && shockSim?.shockType === "offline" ? "btn-primary" : "btn-ghost"} mono" data-kg-shock="offline" data-kg-shock-mag="0">Offline</button>
+          <button type="button" class="btn btn-xs ${shockSim?.target?.nodeKey === node.nodeKey && shockSim?.shockType === "cost_spike" ? "btn-primary" : "btn-ghost"} mono" data-kg-shock="cost_spike" data-kg-shock-mag="40">+40% Cost</button>
+          <button type="button" class="btn btn-xs ${shockSim?.target?.nodeKey === node.nodeKey && shockSim?.shockType === "latency_shock" ? "btn-primary" : "btn-ghost"} mono" data-kg-shock="latency_shock" data-kg-shock-mag="30">+30d Delay</button>
+        </div>
+        ${shockSim ? `
+          <div class="kg-shock-summary">
+            <div class="chip-grid">
+              <span class="mono-tag ${Number(shockSim.blastRadiusScore || 0) >= 50 ? "tag-crimson" : Number(shockSim.blastRadiusScore || 0) > 0 ? "tag-amber" : "tag-emerald"}">Blast ${Number(shockSim.blastRadiusScore || 0)}/100</span>
+              <span class="mono-tag tag-cyan">${(shockSim.affectedIdeaIds || []).length} Idea(s)</span>
+              <span class="mono-tag ${Number(shockSim.monthlyRevenueAtRiskUsd || 0) > 0 ? "tag-crimson" : "tag-emerald"}">Risk ${fmtUsd(shockSim.monthlyRevenueAtRiskUsd || 0)}/mo</span>
+              <span class="mono-tag ${(shockSim.failoverPlan || []).length > 0 ? "tag-emerald" : "tag-amber"}">${(shockSim.failoverPlan || []).length} Swap(s)</span>
+            </div>
+            ${(shockSim.affectedIdeas || []).length ? `
+              <div class="kg-shock-ideas">
+                ${shockSim.affectedIdeas.slice(0, 6).map((ai) => `
+                  <div class="kg-shock-idea-row">
+                    <span><strong>${_esc(ctx, ai.ideaTitle || ai.ideaId)}</strong> <span class="mono-dim">${_esc(ctx, ai.beforeVerdict)} &rarr; ${_esc(ctx, ai.afterVerdict)}</span></span>
+                    <span class="mono-tag kg-shock-status ${ai.mitigationStatus === "tripped" ? "tag-crimson is-tripped" : "tag-amber is-mitigated"}">${_esc(ctx, ai.mitigationStatus)}</span>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `<div class="mono-dim">0 active ideas impacted.</div>`}
+            <div class="head-actions">
+              <button type="button" class="btn btn-xs btn-primary mono" id="kgShockApplyFailoverBtn" ${(shockSim.failoverPlan || []).length === 0 ? "disabled" : ""}>Apply Failover Swaps</button>
+              <button type="button" class="btn btn-xs btn-ghost mono" id="kgShockClearBtn">Clear Shock Overlay</button>
+            </div>
+          </div>
+        ` : `<div class="mono-dim">Trigger a node failure, cost spike, or lead-time shock to inspect portfolio blast radius &amp; Swap Pool failovers.</div>`}
+      </div>
+    ` : "";
+
     return `
       <div class="kg-node-drawer-head">
         <div>
@@ -1599,6 +2126,7 @@
       <div class="kg-node-drawer-body">
         ${quickFormHtml}
         ${typeSectionHtml}
+        ${shockPanelHtml}
         <div class="kg-node-drawer-section">
           <div class="bet-resolve-head">
             <h4>Circuit Flows (${touchingExplicit.length} explicit · ${touchingInferred.length} inferred)</h4>
@@ -1724,7 +2252,8 @@
       showResources: patternUiState.showResources !== false,
       showKilled: patternUiState.showKilled !== false,
       constellationShowAll: Boolean(patternUiState.constellationShowAll),
-      collapsedCompounds: [...patternUiState.collapsedCompounds]
+      collapsedCompounds: [...patternUiState.collapsedCompounds],
+      shockOverlay: patternUiState.shockOverlay || null
     };
 
     const CircuitGraph = root.VentureCircuitGraph || (typeof require === "function" ? (() => { try { return require("./circuit_graph.js"); } catch (_) { return null; } })() : null);
@@ -1783,6 +2312,12 @@
     const wirePopoverHtml = _renderWireFlowPopoverHtml(ctx, model);
     const nodeDrawerHtml = hasDrawer ? _renderNodeDrawerHtml(ctx, patWithLayouts, model) : "";
     const synthBlueprints = patternUiState.reverseSynthOpen ? _getReverseSynthBlueprints(ctx) : [];
+    const sequencePlan = _resolveSequencePlan(ctx);
+    const tplOptions = Array.isArray(patternUiState.circuitTemplatesCache) && patternUiState.circuitTemplatesCache.length
+      ? patternUiState.circuitTemplatesCache
+      : (Array.isArray(ctx?.meta?.circuitTemplates?.templates) && ctx.meta.circuitTemplates.templates.length
+        ? ctx.meta.circuitTemplates.templates
+        : STARTER_CIRCUIT_TEMPLATES);
 
     host.innerHTML = `
       <div class="section-head section-head-compact">
@@ -1791,6 +2326,12 @@
           <p class="panel-sub">Design composable revenue circuits, inspect continuity verdicts, cluster ecosystem resources, and derive new ideas directly on the graph.</p>
         </div>
         <div class="head-actions">
+          <div class="kg-template-picker">
+            <select id="kgFromTemplateSelect" aria-label="Select starter circuit template">
+              ${tplOptions.map((t) => `<option value="${_esc(ctx, t.id)}">${_esc(ctx, t.title || t.id)}</option>`).join("")}
+            </select>
+            <button type="button" class="btn btn-sm btn-primary mono" id="kgFromTemplateBtn">${_ico("plus", 13)} + From Circuit Template</button>
+          </div>
           <button type="button" class="btn btn-sm ${patternUiState.reverseSynthOpen ? "btn-primary" : "btn-ghost"} kg-reverse-synth-trigger" id="kgReverseSynthBtn" aria-expanded="${patternUiState.reverseSynthOpen ? "true" : "false"}">${_ico("sparkles", 13)} Reverse-Synthesize from Bench</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">${_ico("refresh", 13)} Import Gemma Synergies</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patNewLinkBtn">+ Cross-Link</button>
@@ -1948,7 +2489,10 @@
                         : `<span class="mono-tag tag-cyan">Peak ${ctx.formatCurrency ? ctx.formatCurrency(focusCcc.peakWorkingCapitalDrawUsd) : `$${focusCcc.peakWorkingCapitalDrawUsd}`}</span>`)}
                   </button>` : ""}
               </div>
-              <button type="button" class="btn btn-xs btn-primary mono" id="kgFocusSyncEconBtn">${_ico("refresh", 12)} Sync Circuit Costs → Idea Economics</button>
+              <div class="head-actions">
+                <button type="button" class="btn btn-xs btn-ghost mono" id="kgExportCircuitBtn" data-kg-export-idea="${_esc(ctx, focusCand.id)}" title="Export portable circuit_pack_1.0 JSON">${_ico("download", 12)} Export Pack</button>
+                <button type="button" class="btn btn-xs btn-primary mono" id="kgFocusSyncEconBtn">${_ico("refresh", 12)} Sync Circuit Costs → Idea Economics</button>
+              </div>
             </div>
             ${focusCcc && patternUiState.focusCccExpanded ? `
               <div class="kg-focus-ccc-detail" id="kgFocusCccDetail">
@@ -2145,6 +2689,22 @@
         </div>
       </details>`;
       })()}
+
+      <details class="dossier-drawer patterns-drawer mt-16" id="patSequencePlannerDrawer" data-pat-section="sequencePlanner"${patternUiState.openSections.sequencePlanner ? " open" : ""}>
+        <summary class="accordion-head">
+          <div>
+            <strong>${_ico("trending-up", 14)} Portfolio Launch Sequencer</strong>
+            <span class="mono-dim"> · Capital &amp; founder-bandwidth wave planner with surplus compounding</span>
+          </div>
+          <div class="chip-grid">
+            <span class="mono-tag tag-cyan">${(sequencePlan.selectedSequence || []).length} Waved</span>
+            <span class="mono-tag ${Number(sequencePlan.totalHorizonNetProfitUsd || 0) >= 0 ? "tag-emerald" : "tag-crimson"}">Net ${_esc(ctx, ctx?.formatCurrency ? ctx.formatCurrency(sequencePlan.totalHorizonNetProfitUsd || 0) : `$${Math.round(Number(sequencePlan.totalHorizonNetProfitUsd || 0))}`)}</span>
+          </div>
+        </summary>
+        <div class="dossier-drawer-body accordion-body" id="patSequencePlannerBody">
+          ${_renderSequencePlannerInnerHtml(ctx, sequencePlan)}
+        </div>
+      </details>
 
       <details class="accordion-panel patterns-drawer mt-16" data-pat-section="linksLedger"${patternUiState.openSections.linksLedger ? " open" : ""}>
         <summary class="accordion-head">
@@ -2414,6 +2974,108 @@
             await ctx.syncCircuitEcon(iid);
           }
         });
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-export-idea]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const iid = btn.dataset.kgExportIdea;
+          if (iid && typeof ctx.exportCircuitPack === "function") {
+            const pack = await ctx.exportCircuitPack(iid);
+            if (pack && typeof document !== "undefined" && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+              const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `${iid}_circuit_pack.json`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }
+          }
+        });
+      });
+
+      document.getElementById("kgDrawerLogActualsBtn")?.addEventListener("click", () => {
+        patternUiState.drawerActualsOpen = !patternUiState.drawerActualsOpen;
+        refreshCanvasOverlays();
+      });
+
+      document.getElementById("kgDrawerActualsForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const saId = document.getElementById("kgDrawerActualsSaSelect")?.value || "";
+        const rawCost = String(document.getElementById("kgDrawerActualCost")?.value ?? "").trim();
+        const rawLead = String(document.getElementById("kgDrawerActualLead")?.value ?? "").trim();
+        const rawNote = String(document.getElementById("kgDrawerActualNote")?.value ?? "").trim();
+        const payload = {
+          ...(rawCost !== "" ? { actualUnitCost: Math.max(0, Number(rawCost)) } : {}),
+          ...(rawLead !== "" ? { actualLeadDays: Math.max(0, Number(rawLead)) } : {}),
+          ...(rawNote !== "" ? { actualSourceNote: rawNote } : {})
+        };
+        if (!saId || !Object.keys(payload).length) return;
+        if (typeof ctx.recordStageActuals === "function") {
+          await ctx.recordStageActuals(saId, payload);
+        } else {
+          const sa = (state.stageAssignments || []).find((x) => x.id === saId);
+          if (sa) {
+            if (payload.actualUnitCost !== undefined) sa.actualUnitCost = payload.actualUnitCost;
+            if (payload.actualLeadDays !== undefined) sa.actualLeadDays = payload.actualLeadDays;
+            if (payload.actualSourceNote !== undefined) sa.actualSourceNote = payload.actualSourceNote;
+            sa.actualVerifiedAt = new Date().toISOString();
+          }
+        }
+        patternUiState.drawerActualsOpen = false;
+        const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+        const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+        renderPatternsView(freshCtx, freshCbs);
+      });
+
+      drawerEl?.querySelectorAll("[data-kg-shock]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const primaryNode = _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey);
+          if (!primaryNode) return;
+          const shockType = btn.dataset.kgShock || "offline";
+          const mag = Number(btn.dataset.kgShockMag || 0) || 0;
+          let sim = null;
+          if (typeof ctx.simulateNodeShock === "function") {
+            sim = await ctx.simulateNodeShock(primaryNode.type, primaryNode.id, shockType, mag, true);
+          } else if (Engine && typeof Engine.simulateNodeShock === "function") {
+            sim = Engine.simulateNodeShock(primaryNode.type, primaryNode.id, shockType, mag, true, {
+              candidates: state.candidates || [],
+              entities: state.entities || [],
+              resources: state.resources || [],
+              equivalenceClasses: state.equivalenceClasses || [],
+              stageAssignments: state.stageAssignments || [],
+              circuitFlows: state.circuitFlows || [],
+              selfGraph: state.selfGraph || {},
+              profile: state.profile || {},
+              meta: ctx.meta || {}
+            });
+          }
+          if (!sim || typeof sim !== "object") {
+            sim = _fallbackSimulateShock(primaryNode.type, primaryNode.id, shockType, mag, ctx);
+          }
+          patternUiState.shockOverlay = sim;
+          renderPatternsView(ctx, callbacks);
+        });
+      });
+
+      document.getElementById("kgShockApplyFailoverBtn")?.addEventListener("click", async () => {
+        const sim = patternUiState.shockOverlay;
+        if (!sim || !(sim.failoverPlan || []).length) return;
+        const tgt = sim.target || {};
+        if (typeof ctx.applyShockFailover === "function") {
+          await ctx.applyShockFailover(tgt.nodeType, tgt.nodeId, sim.shockType || "offline", Number(sim.magnitude || 0));
+        }
+        patternUiState.shockOverlay = null;
+        const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+        const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+        renderPatternsView(freshCtx, freshCbs);
+      });
+
+      document.getElementById("kgShockClearBtn")?.addEventListener("click", () => {
+        patternUiState.shockOverlay = null;
+        renderPatternsView(ctx, callbacks);
       });
 
       document.getElementById("kgDrawerAttachResourceBtn")?.addEventListener("click", async () => {
@@ -2823,6 +3485,102 @@
         await ctx.syncCircuitEcon(model.focusIdeaId);
       }
     });
+    document.getElementById("kgExportCircuitBtn")?.addEventListener("click", async () => {
+      const iid = model.focusIdeaId;
+      if (iid && typeof ctx.exportCircuitPack === "function") {
+        const pack = await ctx.exportCircuitPack(iid);
+        if (pack && typeof document !== "undefined" && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+          const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${iid}_circuit_pack.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      }
+    });
+
+    const refreshSeqPlanner = async () => {
+      const rev = ctx?.stateRevision ?? "__no_rev__";
+      const opts = {
+        horizonMonths: patternUiState.seqHorizon || 12,
+        maxConcurrentIdeas: patternUiState.seqMaxConcurrent || 2,
+        reinvestSurplus: patternUiState.seqReinvest !== false
+      };
+      const key = `${rev}|${opts.horizonMonths}|${opts.maxConcurrentIdeas}|${opts.reinvestSurplus ? 1 : 0}`;
+      let plan = null;
+      if (typeof ctx.planPortfolioSequence === "function") {
+        try {
+          plan = await ctx.planPortfolioSequence(opts);
+        } catch (_) {
+          plan = null;
+        }
+      }
+      if (!plan || typeof plan !== "object") {
+        plan = _computeClientSequencePlanFallback(ctx, opts);
+      }
+      patternUiState.seqPlanCache = { key, plan };
+      const bodyEl = document.getElementById("patSequencePlannerBody");
+      if (bodyEl) {
+        bodyEl.innerHTML = _renderSequencePlannerInnerHtml(ctx, plan);
+        bindSeqPlannerEvents();
+      } else {
+        renderPatternsView(ctx, callbacks);
+      }
+    };
+
+    const bindSeqPlannerEvents = () => {
+      document.getElementById("patSeqHorizonSelect")?.addEventListener("change", (ev) => {
+        patternUiState.seqHorizon = Number(ev.target.value) || 12;
+        refreshSeqPlanner();
+      });
+      document.getElementById("patSeqMaxConcurrentSelect")?.addEventListener("change", (ev) => {
+        patternUiState.seqMaxConcurrent = Number(ev.target.value) || 2;
+        refreshSeqPlanner();
+      });
+      document.getElementById("patSeqReinvestToggle")?.addEventListener("change", (ev) => {
+        patternUiState.seqReinvest = Boolean(ev.target.checked);
+        refreshSeqPlanner();
+      });
+    };
+    bindSeqPlannerEvents();
+
+    document.getElementById("kgFromTemplateBtn")?.addEventListener("click", async () => {
+      const sel = document.getElementById("kgFromTemplateSelect");
+      const tplId = sel?.value || STARTER_CIRCUIT_TEMPLATES[0].id;
+      if (!tplId) return;
+      if (typeof ctx.instantiateCircuitTemplate === "function") {
+        const out = await ctx.instantiateCircuitTemplate(tplId);
+        const newId = out?.idea?.id || out?.ideaId;
+        if (newId) {
+          patternUiState.layoutMode = "focus";
+          patternUiState.focusIdeaId = newId;
+          const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+          const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+          renderPatternsView(freshCtx, freshCbs);
+        }
+      } else {
+        root.VentureToast?.("Template instantiation requires server wiring.", "warn");
+      }
+    });
+
+    if (patternUiState.circuitTemplatesCache === null && typeof ctx.listCircuitTemplates === "function") {
+      Promise.resolve(ctx.listCircuitTemplates()).then((res) => {
+        const tpls = Array.isArray(res?.templates) ? res.templates : (Array.isArray(res) ? res : null);
+        if (tpls && tpls.length) {
+          patternUiState.circuitTemplatesCache = tpls;
+          const sel = document.getElementById("kgFromTemplateSelect");
+          if (sel) {
+            const prevVal = sel.value;
+            sel.innerHTML = tpls.map((t) => `<option value="${_esc(ctx, t.id)}">${_esc(ctx, t.title || t.id)}</option>`).join("");
+            if (tpls.some((t) => t.id === prevVal)) sel.value = prevVal;
+          }
+        }
+      }).catch(() => {});
+    }
     document.getElementById("kgFocusCccToggleBtn")?.addEventListener("click", () => {
       patternUiState.focusCccExpanded = !patternUiState.focusCccExpanded;
       renderPatternsView(ctx, callbacks);

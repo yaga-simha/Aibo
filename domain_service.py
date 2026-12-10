@@ -3752,6 +3752,10 @@ def _build_circuit_context(
         "equivalenceClasses": st.get("equivalenceClasses") or [],
         "stageAssignments": st.get("stageAssignments") or [],
         "circuitFlows": st.get("circuitFlows") or [],
+        "evidenceLedger": st.get("evidenceLedger") or [],
+        "validationBets": st.get("validationBets") or [],
+        "buyers": st.get("buyers") or [],
+        "experiments": st.get("experiments") or [],
         "profile": st.get("profile"),
         "selfGraph": st.get("selfGraph"),
         "meta": m,
@@ -4798,5 +4802,1415 @@ def materialize_reverse_circuit(payload: dict[str, Any], actor: str = "founder")
         "opportunity": opp_final,
         "circuit": circuit_final,
         "researchJob": research_job,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Chaos Simulator, Portfolio Sequencer, Calibration & Blueprints
+# ---------------------------------------------------------------------------
+
+
+def simulate_node_shock(payload: dict[str, Any]) -> dict[str, Any]:
+    """Read-only simulation of node shock & Swap Pool failover blast radius across the portfolio."""
+    if not isinstance(payload, dict):
+        raise ValueError("Shock simulation payload must be a JSON object.")
+    node_type = str(payload.get("nodeType") or payload.get("node_type") or "").strip().lower()
+    if node_type not in ("entity", "resource", "idea"):
+        raise ValueError(f"Invalid nodeType '{node_type}' (expected entity | resource | idea).")
+    node_id = str(payload.get("nodeId") or payload.get("node_id") or "").strip()
+    if not node_id:
+        raise ValueError("nodeId is required for shock simulation.")
+    shock_type = str(payload.get("shockType") or payload.get("shock_type") or "offline").strip().lower()
+    if shock_type not in ("offline", "cost_spike", "latency_shock"):
+        raise ValueError(f"Invalid shockType '{shock_type}' (expected offline | cost_spike | latency_shock).")
+
+    raw_mag = payload.get("magnitude", 0.0)
+    if raw_mag is None or raw_mag == "":
+        mag_val = 0.0
+    elif isinstance(raw_mag, bool):
+        raise ValueError("magnitude must be a finite number, not bool.")
+    else:
+        try:
+            mag_val = float(raw_mag)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("magnitude must be a finite number.") from exc
+        if not math.isfinite(mag_val):
+            raise ValueError("magnitude must be a finite number.")
+
+    raw_af = payload.get("autoFailover") if "autoFailover" in payload else payload.get("auto_failover", True)
+    auto_failover = bool(raw_af)
+
+    ctx = _build_circuit_context()
+    if node_type == "entity":
+        if not any(str(e.get("id") or "") == node_id for e in ctx["entities"]):
+            raise KeyError(f"Entity '{node_id}' not found.")
+    elif node_type == "resource":
+        if not any(str(r.get("id") or "") == node_id for r in ctx["resources"]):
+            raise KeyError(f"Resource '{node_id}' not found.")
+    elif node_type == "idea":
+        if not any(str(c.get("id") or "") == node_id for c in ctx["candidates"]):
+            raise KeyError(f"Idea '{node_id}' not found.")
+
+    return meta_loader.simulate_node_shock(  # type: ignore[attr-defined]
+        node_type,
+        node_id,
+        shock_type=shock_type,
+        magnitude=mag_val,
+        auto_failover=auto_failover,
+        context=ctx,
+    )
+
+
+def apply_shock_failover(payload: dict[str, Any], actor: str = "founder") -> dict[str, Any]:
+    """Atomically execute recommended Equivalence Swap Pool failovers from a node shock simulation."""
+    if not isinstance(payload, dict):
+        raise ValueError("Failover payload must be a JSON object.")
+    sim = simulate_node_shock({**payload, "autoFailover": True})
+    plan = list(sim.get("failoverPlan") or [])
+
+    raw_filter = payload.get("assignmentIds") if "assignmentIds" in payload else payload.get("assignment_ids")
+    if isinstance(raw_filter, list):
+        allowed_ids = {str(x).strip() for x in raw_filter if str(x).strip()}
+        plan = [item for item in plan if str(item.get("assignmentId") or "") in allowed_ids]
+
+    if not plan:
+        return {
+            "ok": True,
+            "swappedCount": 0,
+            "swaps": [],
+            "swappedIds": [],
+            "affectedIdeaIds": [],
+            "simulation": sim,
+        }
+
+    target = sim.get("target") or {}
+    node_type = str(target.get("nodeType") or "")
+    node_id = str(target.get("nodeId") or "")
+    swaps = [
+        {
+            "assignmentId": str(item["assignmentId"]),
+            "newAssigneeId": str(item["newAssigneeId"]),
+            "newAssigneeType": str(item.get("newAssigneeType") or "entity"),
+        }
+        for item in plan
+        if item.get("assignmentId") and item.get("newAssigneeId")
+    ]
+    batch_res = db.swap_stage_assignments_batch(swaps, note=f"Chaos failover from {node_type}:{node_id}")
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="shock_apply_failover",
+        dry_run=False,
+        affected_count=int(batch_res["swappedCount"]),
+        summary=f"Applied {batch_res['swappedCount']} Swap Pool failover(s) from {node_type}:{node_id}.",
+        details={
+            "target": target,
+            "swappedIds": batch_res["swappedIds"],
+            "affectedIdeaIds": batch_res["affectedIdeaIds"],
+        },
+    )
+    return {
+        "ok": True,
+        "swappedCount": batch_res["swappedCount"],
+        "swaps": batch_res["swaps"],
+        "swappedIds": batch_res["swappedIds"],
+        "affectedIdeaIds": batch_res["affectedIdeaIds"],
+        "assignments": batch_res["assignments"],
+        "simulation": sim,
+    }
+
+
+def plan_portfolio_sequence(options: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read-only deterministic multi-idea capital & founder-bandwidth portfolio sequencer."""
+    if options is not None and not isinstance(options, dict):
+        raise ValueError("Sequence plan options must be a JSON object.")
+    ctx = _build_circuit_context()
+    return meta_loader.compute_portfolio_sequence_plan(  # type: ignore[attr-defined]
+        ctx,
+        options=options,
+        meta=ctx["meta"],
+    )
+
+
+def record_stage_actuals(
+    assignment_id: str,
+    payload: dict[str, Any],
+    actor: str = "founder",
+) -> dict[str, Any]:
+    """Record empirical unit cost, lead time, and source note on a stage assignment and recompute variance."""
+    if not isinstance(payload, dict):
+        raise ValueError("Actuals payload must be a JSON object.")
+    actual_unit_cost = payload["actualUnitCost"] if "actualUnitCost" in payload else payload.get("actual_unit_cost")
+    actual_lead_days = payload["actualLeadDays"] if "actualLeadDays" in payload else payload.get("actual_lead_days")
+    actual_source_note = payload["actualSourceNote"] if "actualSourceNote" in payload else payload.get("actual_source_note")
+    actual_verified_at = payload["actualVerifiedAt"] if "actualVerifiedAt" in payload else payload.get("actual_verified_at")
+
+    updated = db.record_stage_actuals(
+        assignment_id,
+        actual_unit_cost=actual_unit_cost,
+        actual_lead_days=actual_lead_days,
+        actual_source_note=actual_source_note,
+        actual_verified_at=actual_verified_at,
+    )
+    norm_actor = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=norm_actor,
+        action="record_stage_actuals",
+        dry_run=False,
+        affected_count=1,
+        summary=(
+            f"Logged stage actuals on '{updated['id']}' for {updated['ideaId']} "
+            f"(cost={updated['actualUnitCost']}, lead={updated['actualLeadDays']}d)."
+        ),
+        details={
+            "assignmentId": updated["id"],
+            "ideaId": updated["ideaId"],
+            "actualUnitCost": updated["actualUnitCost"],
+            "actualLeadDays": updated["actualLeadDays"],
+            "actualSourceNote": updated["actualSourceNote"],
+        },
+    )
+    variance = compute_circuit_variance(updated["ideaId"])
+    return {
+        "ok": True,
+        "assignment": updated,
+        "variance": variance,
+    }
+
+
+def compute_circuit_variance(idea_id: str) -> dict[str, Any]:
+    """Reconcile stage assignment actuals, ledger spend, and belief signals against modeled circuit estimates."""
+    iid = str(idea_id or "").strip()
+    if not iid:
+        raise ValueError("idea_id is required.")
+    state = db.read_state_readonly()
+    cands = state.get("candidates") or []
+    cand = next((c for c in cands if isinstance(c, dict) and str(c.get("id") or "") == iid), None)
+    if cand is None:
+        raise KeyError(f"Idea '{iid}' not found.")
+
+    entities_by_id = {str(e["id"]): e for e in (state.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    resources_by_id = {str(r["id"]): r for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    eq_by_id = {str(ec["id"]): ec for ec in (state.get("equivalenceClasses") or []) if isinstance(ec, dict) and ec.get("id")}
+    ideas_by_id = {str(c["id"]): c for c in cands if isinstance(c, dict) and c.get("id")}
+
+    sas = [
+        sa for sa in (state.get("stageAssignments") or [])
+        if isinstance(sa, dict) and str(sa.get("ideaId") or "") == iid
+    ]
+    sas.sort(key=lambda s: (int(s.get("sequenceStep") or 1), str(s.get("stage") or ""), str(s.get("id") or "")))
+
+    hops: list[dict[str, Any]] = []
+    for sa in sas:
+        atype = str(sa.get("assigneeType") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or "").strip()
+        if atype == "entity":
+            assignee_name = str((entities_by_id.get(aid) or {}).get("name") or aid)
+        elif atype == "resource":
+            assignee_name = str((resources_by_id.get(aid) or {}).get("name") or aid)
+        elif atype == "equivalence_class":
+            assignee_name = str((eq_by_id.get(aid) or {}).get("name") or aid)
+        elif atype == "idea":
+            assignee_name = str((ideas_by_id.get(aid) or {}).get("name") or aid)
+        else:
+            assignee_name = aid
+
+        modeled_cost = max(0.0, float(sa.get("costEstimate") or 0.0))
+        ent = entities_by_id.get(aid) if atype == "entity" else None
+        modeled_lead = max(0.0, float(ent.get("leadTimeDays") or 0.0)) if ent is not None else 0.0
+
+        raw_ac = sa.get("actualUnitCost")
+        raw_al = sa.get("actualLeadDays")
+        has_actual_cost = raw_ac is not None
+        has_actual_lead = raw_al is not None
+        actual_cost = float(raw_ac) if has_actual_cost else None
+        actual_lead = float(raw_al) if has_actual_lead else None
+        effective_cost = actual_cost if actual_cost is not None else modeled_cost
+
+        if actual_cost is not None:
+            cost_var_usd = meta_loader._clean_num(round(actual_cost - modeled_cost, 2))
+            if modeled_cost > 0.0:
+                cost_var_pct = meta_loader._clean_num(round(((actual_cost - modeled_cost) / modeled_cost) * 100.0, 1))
+            else:
+                cost_var_pct = meta_loader._clean_num(100.0 if actual_cost > 0.0 else 0.0)
+        else:
+            cost_var_usd = 0
+            cost_var_pct = 0
+
+        if actual_lead is not None:
+            lead_var_days = meta_loader._clean_num(round(actual_lead - modeled_lead, 1))
+        else:
+            lead_var_days = 0
+
+        if not has_actual_cost and not has_actual_lead:
+            cal_status = "uncalibrated"
+        elif (has_actual_cost and float(cost_var_pct) > 10.0) or (has_actual_lead and float(lead_var_days) > 3.0):
+            cal_status = "cost_overrun"
+        elif (has_actual_cost and float(cost_var_pct) < -5.0) or (has_actual_lead and float(lead_var_days) < -2.0):
+            cal_status = "faster_cheaper"
+        else:
+            cal_status = "verified_on_track"
+
+        hops.append({
+            "assignmentId": str(sa.get("id") or ""),
+            "stage": str(sa.get("stage") or "build"),
+            "sequenceStep": int(sa.get("sequenceStep") or 1),
+            "assigneeType": atype,
+            "assigneeId": aid,
+            "assigneeName": assignee_name,
+            "roleInStage": str(sa.get("roleInStage") or ""),
+            "modeledCostUsd": meta_loader._clean_num(round(modeled_cost, 2)),
+            "modeledLeadDays": meta_loader._clean_num(round(modeled_lead, 1)),
+            "actualUnitCost": meta_loader._clean_num(round(actual_cost, 2)) if actual_cost is not None else None,
+            "actualLeadDays": meta_loader._clean_num(round(actual_lead, 1)) if actual_lead is not None else None,
+            "actualSourceNote": str(sa.get("actualSourceNote") or ""),
+            "actualVerifiedAt": str(sa.get("actualVerifiedAt") or ""),
+            "hasActualCost": has_actual_cost,
+            "hasActualLead": has_actual_lead,
+            "effectiveCostUsd": meta_loader._clean_num(round(effective_cost, 2)),
+            "costVarianceUsd": cost_var_usd,
+            "costVariancePct": cost_var_pct,
+            "leadTimeVarianceDays": lead_var_days,
+            "calibrationStatus": cal_status,
+        })
+
+    # Ledger reconciliation (strict ideaId, exact id token, or full idea name >= 6 chars)
+    idea_name_clean = str(cand.get("name") or "").strip().lower()
+    iid_low = iid.lower()
+    linked_outflow = 0.0
+    linked_inflow = 0.0
+    linked_ledger_count = 0
+    for tx in state.get("ledger") or []:
+        if not isinstance(tx, dict):
+            continue
+        tx_iid = str(tx.get("ideaId") or "").strip()
+        hay = f"{tx.get('item') or ''} {tx.get('notes') or ''}".lower()
+        matched = (
+            (tx_iid == iid)
+            or (iid_low in hay)
+            or (len(idea_name_clean) >= 6 and idea_name_clean in hay)
+        )
+        if matched:
+            linked_ledger_count += 1
+            linked_outflow += max(0.0, float(tx.get("outflow") or 0.0))
+            linked_inflow += max(0.0, float(tx.get("inflow") or 0.0))
+
+    # Belief updates reconciliation (vendor_rfq / buyer_call)
+    matched_beliefs = [
+        {
+            "id": str(b.get("id") or ""),
+            "date": str(b.get("date") or ""),
+            "sourceType": str(b.get("sourceType") or ""),
+            "rawObservation": str(b.get("rawObservation") or ""),
+            "challengedAssumption": str(b.get("challengedAssumption") or ""),
+            "ruleChangeProposed": str(b.get("ruleChangeProposed") or ""),
+            "linkedIdeaId": str(b.get("linkedIdeaId") or ""),
+        }
+        for b in (state.get("beliefUpdates") or [])
+        if isinstance(b, dict)
+        and str(b.get("linkedIdeaId") or "").strip() == iid
+        and str(b.get("sourceType") or "").strip().lower() in ("vendor_rfq", "buyer_call")
+    ]
+
+    total_modeled = meta_loader._clean_num(round(sum(float(h["modeledCostUsd"]) for h in hops), 2))
+    total_actual_or_est = meta_loader._clean_num(round(sum(float(h["effectiveCostUsd"]) for h in hops), 2))
+    calibrated_modeled_cost = sum(float(h["modeledCostUsd"]) for h in hops if h["hasActualCost"])
+    calibrated_hop_count = sum(1 for h in hops if h["hasActualCost"] or h["hasActualLead"])
+
+    if float(total_modeled) > 0.0:
+        calibration_pct = meta_loader._clean_num(round((calibrated_modeled_cost / float(total_modeled)) * 100.0, 1))
+    elif len(hops) > 0:
+        calibration_pct = meta_loader._clean_num(round((calibrated_hop_count / len(hops)) * 100.0, 1))
+    else:
+        calibration_pct = 0
+
+    if float(total_modeled) > 0.0:
+        net_cost_drift_pct = meta_loader._clean_num(
+            round(((float(total_actual_or_est) - float(total_modeled)) / float(total_modeled)) * 100.0, 1)
+        )
+    elif float(total_actual_or_est) > 0.0:
+        net_cost_drift_pct = 100
+    else:
+        net_cost_drift_pct = 0
+
+    net_lead_drift_days = meta_loader._clean_num(round(sum(float(h["leadTimeVarianceDays"]) for h in hops), 1))
+
+    return {
+        "ok": True,
+        "ideaId": iid,
+        "calibrationPct": calibration_pct,
+        "totalModeledCostUsd": total_modeled,
+        "totalActualOrEstCostUsd": total_actual_or_est,
+        "netCostDriftPct": net_cost_drift_pct,
+        "netLeadTimeDriftDays": net_lead_drift_days,
+        "linkedLedgerOutflowUsd": meta_loader._clean_num(round(linked_outflow, 2)),
+        "linkedLedgerInflowUsd": meta_loader._clean_num(round(linked_inflow, 2)),
+        "linkedLedgerCount": linked_ledger_count,
+        "linkedBeliefSignals": matched_beliefs[:20],
+        "linkedBeliefSignalCount": len(matched_beliefs),
+        "hops": hops,
+    }
+
+
+def _load_circuit_templates_data() -> dict[str, Any]:
+    meta = meta_loader.load_meta_bundle()
+    ct = meta.get("circuitTemplates")
+    if isinstance(ct, dict) and isinstance(ct.get("templates"), list) and ct["templates"]:
+        return ct
+    tpl_path = meta_loader.META_DIR / "circuit_templates.json"
+    if tpl_path.is_file():
+        loaded = json.loads(tpl_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return loaded
+    return {"version": "1.0.0", "templates": []}
+
+
+def list_circuit_templates() -> dict[str, Any]:
+    """Return declarative USD starter circuit blueprint templates from meta/circuit_templates.json."""
+    data = _load_circuit_templates_data()
+    templates = [copy.deepcopy(t) for t in (data.get("templates") or []) if isinstance(t, dict)]
+    return {
+        "ok": True,
+        "version": str(data.get("version") or "1.0.0"),
+        "templates": templates,
+        "count": len(templates),
+    }
+
+
+def instantiate_circuit_template(
+    template_id: str,
+    custom_title: str = "",
+    overrides: dict[str, Any] | None = None,
+    actor: str = "founder",
+) -> dict[str, Any]:
+    """Instantiate a declarative circuit template into an atomic Idea + Stage Assignments + Flows + Swap Pools."""
+    tid = str(template_id or "").strip()
+    if not tid:
+        raise KeyError("templateId is required.")
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("overrides must be a JSON object.")
+    ovr = dict(overrides or {})
+
+    tpl_data = _load_circuit_templates_data()
+    tpl = next((t for t in (tpl_data.get("templates") or []) if isinstance(t, dict) and str(t.get("id") or "") == tid), None)
+    if tpl is None:
+        raise KeyError(f"Circuit template '{tid}' not found.")
+
+    state_now = db.read_state_readonly()
+    meta = meta_loader.load_meta_bundle()
+    existing_idea_ids = {str(c.get("id") or "") for c in (state_now.get("candidates") or []) if isinstance(c, dict)}
+    ent_by_id = {str(e.get("id") or ""): e for e in (state_now.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    res_by_id = {str(r.get("id") or ""): r for r in (state_now.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    valid_tracks = set((meta.get("taxonomy") or {}).get("tracks") or [])
+
+    slug = re.sub(r"[^a-z0-9]+", "-", tid.lower()).strip("-")[:24] or "circuit"
+    opp_id = f"opp-tpl-{slug}-{uuid.uuid4().hex[:6]}"
+    while opp_id in existing_idea_ids:
+        opp_id = f"opp-tpl-{slug}-{uuid.uuid4().hex[:6]}"
+
+    defaults = tpl.get("defaults") if isinstance(tpl.get("defaults"), dict) else {}
+    title = str(custom_title or ovr.get("title") or ovr.get("name") or tpl.get("title") or tid).strip()
+    raw_track = str(ovr.get("track") or tpl.get("track") or "SaaS & Workflow").strip()
+    track = raw_track if (not valid_tracks or raw_track in valid_tracks) else str(tpl.get("track") or "SaaS & Workflow")
+    buyer = str(ovr.get("buyer") or ovr.get("targetBuyer") or ovr.get("target_buyer") or defaults.get("buyer") or _default_buyer_for_track(track)).strip()
+    what_it_is = str(ovr.get("whatItIs") or ovr.get("problemStatement") or ovr.get("problem_statement") or defaults.get("whatItIs") or tpl.get("description") or "").strip()
+
+    ovr_econ = ovr.get("econ") if isinstance(ovr.get("econ"), dict) else {}
+    sell_price = max(1.0, float(ovr_econ.get("sellPrice") if "sellPrice" in ovr_econ else (ovr.get("sellPrice") if "sellPrice" in ovr else defaults.get("sellPrice", 500))))
+    target_bom = max(0.0, float(ovr_econ.get("landedBom") if "landedBom" in ovr_econ else (ovr.get("landedBom") if "landedBom" in ovr else defaults.get("landedBom", 50))))
+    target_capex = max(0.0, float(ovr_econ.get("capex") if "capex" in ovr_econ else (ovr.get("capex") if "capex" in ovr else defaults.get("capex", 1200))))
+    target_units = max(1.0, float(ovr_econ.get("targetMonthlyUnits") if "targetMonthlyUnits" in ovr_econ else (ovr.get("targetMonthlyUnits") if "targetMonthlyUnits" in ovr else defaults.get("targetMonthlyUnits", 10))))
+    init_inv = max(0.0, float(ovr_econ.get("initialInventory") if "initialInventory" in ovr_econ else (ovr.get("initialInventory") if "initialInventory" in ovr else 0.0)))
+    req_hours = max(0.0, float(ovr.get("requiredWeeklyHours") if "requiredWeeklyHours" in ovr else (ovr.get("required_weekly_hours") if "required_weekly_hours" in ovr else defaults.get("requiredWeeklyHours", 12))))
+    payback_days = max(1, round(float(ovr.get("paybackDays") if "paybackDays" in ovr else (ovr.get("payback_days") if "payback_days" in ovr else defaults.get("paybackDays", 30)))))
+
+    ent_map = ovr.get("entityMap") if isinstance(ovr.get("entityMap"), dict) else {}
+    res_map = ovr.get("resourceMap") if isinstance(ovr.get("resourceMap"), dict) else {}
+
+    created_entities: list[dict[str, Any]] = []
+    created_resources: list[dict[str, Any]] = []
+    created_eqs: list[dict[str, Any]] = []
+    stage_node_by_key: dict[str, tuple[str, str]] = {}
+
+    # Pre-assign equivalence pool IDs
+    pool_id_by_key: dict[str, str] = {}
+    for pool in tpl.get("equivalencePools") or []:
+        if not isinstance(pool, dict) or not pool.get("key"):
+            continue
+        pkey = str(pool["key"]).strip()
+        pkey_slug = re.sub(r"[^a-z0-9-]+", "-", pkey.lower()).strip("-") or "pool"
+        pool_id_by_key[pkey] = f"eq-{opp_id}-{pkey_slug}"
+
+    # Instantiate stage nodes (placeholder or mapped existing units)
+    for st in tpl.get("stages") or []:
+        if not isinstance(st, dict) or not st.get("key"):
+            continue
+        skey = str(st["key"]).strip()
+        skey_slug = re.sub(r"[^a-z0-9-]+", "-", skey.lower()).strip("-") or "stage"
+        akind = str(st.get("assigneeKind") or "entity").strip().lower()
+        cost_est = max(0.0, float(st.get("costEstimate") or 0.0))
+        lead_days = max(0.0, float(st.get("leadTimeDays") or 7.0))
+        role_or_cat = str(st.get("roleOrCategory") or "").strip()
+        rdom = str(st.get("resourceDomain") or "").strip().lower()
+        pname = str(st.get("placeholderName") or f"{title} {skey}").strip()
+
+        if akind == "entity":
+            mapped_eid = str(ent_map.get(skey) or "").strip()
+            if mapped_eid:
+                if mapped_eid not in ent_by_id:
+                    raise KeyError(f"entityMap['{skey}'] entity '{mapped_eid}' not found.")
+                stage_node_by_key[skey] = ("entity", mapped_eid)
+            else:
+                eid = f"ent-tpl-{opp_id}-{skey_slug}"
+                created_entities.append({
+                    "id": eid,
+                    "name": pname,
+                    "role": role_or_cat or "Supplier",
+                    "location": "Remote / Global",
+                    "productOrReq": str(st.get("roleInStage") or pname),
+                    "minUnitPrice": cost_est,
+                    "leadTimeDays": lead_days,
+                    "status": "Active",
+                    "tags": ["template_placeholder", f"template:{tid}"],
+                })
+                stage_node_by_key[skey] = ("entity", eid)
+        elif akind == "resource":
+            mapped_rid = str(res_map.get(skey) or "").strip()
+            if mapped_rid:
+                if mapped_rid not in res_by_id:
+                    raise KeyError(f"resourceMap['{skey}'] resource '{mapped_rid}' not found.")
+                stage_node_by_key[skey] = ("resource", mapped_rid)
+            else:
+                rid = f"res-tpl-{opp_id}-{skey_slug}"
+                cat = meta_loader.canonicalize_resource_category(role_or_cat or "component", default="component")
+                dom = meta_loader.infer_resource_domain(cat, rdom)
+                created_resources.append({
+                    "id": rid,
+                    "name": pname,
+                    "normalizedKey": f"{cat}::{opp_id}-{skey_slug}",
+                    "category": cat,
+                    "resourceDomain": dom,
+                    "unitCost": cost_est,
+                    "isStandalone": True,
+                    "tags": ["template_placeholder", f"template:{tid}"],
+                    "notes": str(st.get("roleInStage") or ""),
+                })
+                stage_node_by_key[skey] = ("resource", rid)
+        elif akind == "equivalence_class":
+            pkey = str(st.get("equivalencePoolKey") or skey).strip()
+            eq_id = pool_id_by_key.get(pkey) or f"eq-{opp_id}-{skey_slug}"
+            pool_id_by_key.setdefault(pkey, eq_id)
+            stage_node_by_key[skey] = ("equivalence_class", eq_id)
+
+    # Instantiate equivalence pools & members
+    for pool in tpl.get("equivalencePools") or []:
+        if not isinstance(pool, dict) or not pool.get("key"):
+            continue
+        pkey = str(pool["key"]).strip()
+        pkey_slug = re.sub(r"[^a-z0-9-]+", "-", pkey.lower()).strip("-") or "pool"
+        eq_id = pool_id_by_key[pkey]
+        dk = str(pool.get("domainKind") or "provider").strip().lower()
+        members_out: list[dict[str, Any]] = []
+        for idx_m, mem in enumerate(pool.get("members") or []):
+            if not isinstance(mem, dict):
+                continue
+            mtype = str(mem.get("memberType") or "entity").strip().lower()
+            ref_skey = str(mem.get("stageKey") or "").strip()
+            if ref_skey and ref_skey in stage_node_by_key and stage_node_by_key[ref_skey][0] == mtype:
+                mid = stage_node_by_key[ref_skey][1]
+            elif mem.get("memberId"):
+                mid = str(mem["memberId"]).strip()
+            elif mtype == "entity":
+                mid = f"ent-tpl-{opp_id}-{pkey_slug}-m{idx_m + 1}"
+                created_entities.append({
+                    "id": mid,
+                    "name": str(mem.get("placeholderName") or f"{pkey} Option {idx_m + 1}"),
+                    "role": str(mem.get("roleOrCategory") or "Service Provider"),
+                    "location": "Remote / Global",
+                    "productOrReq": str(pool.get("substitutionCriteria") or ""),
+                    "minUnitPrice": max(0.0, float(mem.get("costEstimate") or 0.0)),
+                    "leadTimeDays": max(0.0, float(mem.get("leadTimeDays") or 5.0)),
+                    "status": "Active",
+                    "tags": ["template_placeholder", f"template:{tid}"],
+                })
+            elif mtype == "resource":
+                mid = f"res-tpl-{opp_id}-{pkey_slug}-m{idx_m + 1}"
+                cat = meta_loader.canonicalize_resource_category(mem.get("roleOrCategory") or "software_api", default="component")
+                dom = meta_loader.infer_resource_domain(cat, mem.get("resourceDomain") or "")
+                created_resources.append({
+                    "id": mid,
+                    "name": str(mem.get("placeholderName") or f"{pkey} Resource {idx_m + 1}"),
+                    "normalizedKey": f"{cat}::{opp_id}-{pkey_slug}-m{idx_m + 1}",
+                    "category": cat,
+                    "resourceDomain": dom,
+                    "unitCost": max(0.0, float(mem.get("costEstimate") or 0.0)),
+                    "isStandalone": True,
+                    "tags": ["template_placeholder", f"template:{tid}"],
+                })
+            else:
+                continue
+            members_out.append({
+                "memberType": mtype,
+                "memberId": mid,
+                "rankOrder": idx_m + 1,
+                "fitNote": str(mem.get("fitNote") or f"Template pool member ({mtype})"),
+            })
+
+        created_eqs.append({
+            "id": eq_id,
+            "name": str(pool.get("name") or f"{title} {pkey}"),
+            "normalizedKey": f"{dk}::{opp_id}-{pkey_slug}",
+            "domainKind": dk,
+            "description": str(pool.get("substitutionCriteria") or ""),
+            "substitutionCriteria": str(pool.get("substitutionCriteria") or ""),
+            "switchingCost": str(pool.get("switchingCost") or "medium").lower(),
+            "members": members_out,
+        })
+
+    # Stage assignments
+    created_sas: list[dict[str, Any]] = []
+    untracked_res_capex = 0.0
+    res_lookup = {r["id"]: r for r in created_resources}
+    for st in tpl.get("stages") or []:
+        if not isinstance(st, dict) or not st.get("key"):
+            continue
+        skey = str(st["key"]).strip()
+        skey_slug = re.sub(r"[^a-z0-9-]+", "-", skey.lower()).strip("-") or "stage"
+        if skey not in stage_node_by_key:
+            continue
+        atype, aid = stage_node_by_key[skey]
+        pkey = str(st.get("equivalencePoolKey") or "").strip()
+        eq_id = pool_id_by_key.get(pkey, "") if pkey else (aid if atype == "equivalence_class" else "")
+        norm_stage = meta_loader.normalize_idea_stage(st.get("stage"), meta=meta, default="build")
+        cost_est = max(0.0, float(st.get("costEstimate") or 0.0))
+        if atype == "resource":
+            r_obj = res_lookup.get(aid) or res_by_id.get(aid) or {}
+            rcat = meta_loader.canonicalize_resource_category(r_obj.get("category"), default="component")
+            if rcat in ("equipment", "facility", "capital_facility") or norm_stage in ("prototype", "finance"):
+                uc = max(0.0, float(r_obj.get("unitCost") or 0.0))
+                untracked_res_capex += cost_est if cost_est > 0 else uc
+
+        created_sas.append({
+            "id": f"sa-{opp_id}-{skey_slug}",
+            "ideaId": opp_id,
+            "stage": norm_stage,
+            "sequenceStep": int(st.get("sequenceStep") or 1),
+            "assigneeType": atype,
+            "assigneeId": aid,
+            "roleInStage": str(st.get("roleInStage") or ""),
+            "equivalenceClassId": eq_id,
+            "isSwappable": True,
+            "isPrimary": True,
+            "costEstimate": cost_est,
+            "status": "planned",
+            "paymentTermsDays": int(st.get("paymentTermsDays") or 0),
+            "upfrontDepositPct": float(st.get("upfrontDepositPct") or 0.0),
+            "billingCadence": str(st.get("billingCadence") or "one_time"),
+            "notes": f"Instantiated from template '{tid}'",
+        })
+
+    # Circuit flows
+    created_flows: list[dict[str, Any]] = []
+    flow_var = 0.0
+    flow_capex = 0.0
+    for idx_f, fl in enumerate(tpl.get("flows") or []):
+        if not isinstance(fl, dict):
+            continue
+        f_key = str(fl.get("fromStageKey") or "").strip()
+        t_key = str(fl.get("toStageKey") or "").strip()
+        fnt, fni = ("idea", opp_id) if f_key == "_idea" else stage_node_by_key.get(f_key, ("", ""))
+        tnt, tni = ("idea", opp_id) if t_key == "_idea" else stage_node_by_key.get(t_key, ("", ""))
+        if not fnt or not fni or not tnt or not tni or (fnt == tnt and fni == tni):
+            continue
+        ftype = str(fl.get("flowType") or "material").strip().lower()
+        if ftype not in db.VALID_FLOW_TYPES:
+            continue
+        uval = max(0.0, float(fl.get("unitValueUsd") or 0.0))
+        if ftype in ("material", "agency", "data"):
+            flow_var += uval
+        elif ftype == "capital":
+            flow_capex += uval
+        created_flows.append({
+            "id": f"cf-{opp_id}-{idx_f + 1}",
+            "ideaId": opp_id,
+            "fromNodeType": fnt,
+            "fromNodeId": fni,
+            "toNodeType": tnt,
+            "toNodeId": tni,
+            "flowType": ftype,
+            "stage": meta_loader.normalize_idea_stage(fl.get("stage"), meta=meta, default="build"),
+            "label": str(fl.get("label") or ""),
+            "unitValueUsd": uval,
+            "latencyDays": max(0.0, float(fl.get("latencyDays") or 0.0)),
+            "paymentTermsDays": int(fl.get("paymentTermsDays") or 0),
+            "upfrontDepositPct": float(fl.get("upfrontDepositPct") or 0.0),
+            "billingCadence": str(fl.get("billingCadence") or "one_time"),
+            "notes": f"Template '{tid}' flow",
+        })
+
+    default_econ, _ = _default_econ_and_payback_for_track(track)
+    default_flags, default_cell = _default_flags_and_cell_for_track(track)
+    base_bom = max(0.0, round(target_bom - flow_var, 2))
+    base_capex = max(0.0, round(target_capex - flow_capex - untracked_res_capex, 2))
+    econ_obj = {
+        **default_econ,
+        **ovr_econ,
+        "sellPrice": round(sell_price, 2),
+        "landedBom": base_bom,
+        "outsourcedMfg": float(ovr_econ.get("outsourcedMfg", 0.0)),
+        "pkgShip": float(ovr_econ.get("pkgShip", 0.0)),
+        "scrapPct": float(ovr_econ.get("scrapPct", 2.0 if not default_flags.get("requiresPhysicalHardwareOps") else 5.0)),
+        "capex": base_capex,
+        "initialInventory": round(init_inv, 2),
+        "targetMonthlyUnits": target_units,
+    }
+    raw_status = _norm_opp_status(ovr.get("status") or ovr.get("oppStatus") or "exploring")
+    if raw_status == "killed":
+        raise ValueError("Cannot instantiate a circuit template directly in 'killed' status without kill_reason.")
+
+    out_cap = str(ovr.get("outputCapability") if "outputCapability" in ovr else tpl.get("outputCapability") or "").strip()
+    out_dom = str(ovr.get("outputDomain") if "outputDomain" in ovr else tpl.get("outputDomain") or "").strip().lower()
+    raw_ouc = ovr.get("outputUnitCost") if "outputUnitCost" in ovr else tpl.get("outputUnitCost")
+    out_uc = float(raw_ouc) if raw_ouc is not None else None
+
+    cand_obj: dict[str, Any] = {
+        "id": opp_id,
+        "name": title,
+        "track": track,
+        "ideaKind": "product",
+        "reviewStatus": "shortlisted" if raw_status in ("validating", "active") else "inbox",
+        "oppStatus": raw_status,
+        "parametricCell": default_cell,
+        "timeToCash": str(defaults.get("timeToCash") or f"{payback_days} days"),
+        "paybackDays": payback_days,
+        "requiredWeeklyHours": req_hours,
+        "whatItIs": what_it_is,
+        "buyer": buyer,
+        "demandSupply": what_it_is,
+        "flags": default_flags,
+        "knockouts": {"k1": True, "k2": True, "k3": True, "k4": True, "k5": True},
+        "econ": econ_obj,
+        "dossier": {"problemSolved": what_it_is},
+        "killCriteria": [
+            {"id": "kc-1", "criterion": "Fewer than 2 target buyers confirm paid commitment during pilot", "triggered": False}
+        ],
+        "outputCapability": out_cap,
+        "outputDomain": out_dom if out_dom in ("", "physical", "financial", "digital", "operational") else "",
+        "outputUnitCost": out_uc,
+        "tags": ["circuit_template", f"template:{tid}"],
+    }
+    cand_obj["scores"] = meta_loader.compute_heuristic_scores(cand_obj, meta=meta)
+
+    pack = {
+        "schemaVersion": "circuit_pack_1.0",
+        "rootIdeaId": opp_id,
+        "ideas": [cand_obj],
+        "entities": created_entities,
+        "resources": created_resources,
+        "equivalenceClasses": created_eqs,
+        "stageAssignments": created_sas,
+        "circuitFlows": created_flows,
+    }
+    db.import_circuit_pack_atomic(pack)
+
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="instantiate_circuit_template",
+        dry_run=False,
+        affected_count=1,
+        summary=f"Instantiated circuit template '{tid}' as '{title}' ({opp_id}).",
+        details={"templateId": tid, "ideaId": opp_id, "stageAssignmentCount": len(created_sas), "flowCount": len(created_flows)},
+    )
+
+    state_after = db.read_state_readonly()
+    ctx_after = _build_circuit_context(state=state_after, meta=meta)
+    cand_after = next((c for c in (state_after.get("candidates") or []) if c.get("id") == opp_id), cand_obj)
+    sg_after = state_after.get("selfGraph") or meta_loader.get_default_self_graph(meta)
+    opp_view = project_opportunity(
+        cand_after,
+        self_graph=sg_after,
+        evidence_atoms=state_after.get("evidenceLedger") or [],
+        bets=state_after.get("validationBets") or [],
+        profile=state_after.get("profile"),
+        buyers=state_after.get("buyers") or [],
+        experiments=state_after.get("experiments") or [],
+        meta=meta,
+    )
+    evaluation = meta_loader.evaluate_idea_circuit(cand_after, ctx_after)
+    sas_after = [sa for sa in (state_after.get("stageAssignments") or []) if sa.get("ideaId") == opp_id]
+    flows_after = [cf for cf in (state_after.get("circuitFlows") or []) if cf.get("ideaId") == opp_id]
+    eq_ids_created = {e["id"] for e in created_eqs}
+    eqs_after = [ec for ec in (state_after.get("equivalenceClasses") or []) if ec.get("id") in eq_ids_created]
+
+    return {
+        "ok": True,
+        "templateId": tid,
+        "ideaId": opp_id,
+        "idea": opp_view,
+        "stageAssignments": sas_after,
+        "circuitFlows": flows_after,
+        "equivalenceClasses": eqs_after,
+        "evaluation": evaluation,
+    }
+
+
+def export_circuit_pack(idea_id: str) -> dict[str, Any]:
+    """Export a self-contained portable circuit_pack_1.0 JSON bundle for an idea and all recursive sub-ideas."""
+    iid = str(idea_id or "").strip()
+    if not iid:
+        raise ValueError("idea_id is required.")
+    state = db.read_state_readonly()
+    cand_by_id = {str(c["id"]): c for c in (state.get("candidates") or []) if isinstance(c, dict) and c.get("id")}
+    if iid not in cand_by_id:
+        raise KeyError(f"Idea '{iid}' not found.")
+
+    ent_by_id = {str(e["id"]): e for e in (state.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    res_by_id = {str(r["id"]): r for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    eq_by_id = {str(ec["id"]): ec for ec in (state.get("equivalenceClasses") or []) if isinstance(ec, dict) and ec.get("id")}
+    all_sas = [sa for sa in (state.get("stageAssignments") or []) if isinstance(sa, dict)]
+    all_flows = [cf for cf in (state.get("circuitFlows") or []) if isinstance(cf, dict)]
+
+    # Cycle-safe BFS over composed sub-ideas
+    collected_idea_ids: set[str] = {iid}
+    queue: list[str] = [iid]
+    while queue:
+        cur = queue.pop(0)
+        for sa in all_sas:
+            if str(sa.get("ideaId") or "") != cur:
+                continue
+            atype = str(sa.get("assigneeType") or "").strip().lower()
+            aid = str(sa.get("assigneeId") or "").strip()
+            eq_id = str(sa.get("equivalenceClassId") or "").strip()
+            if atype == "idea" and aid in cand_by_id and aid not in collected_idea_ids:
+                collected_idea_ids.add(aid)
+                queue.append(aid)
+            pool_ids = [aid] if atype == "equivalence_class" and aid else []
+            if eq_id and eq_id not in pool_ids:
+                pool_ids.append(eq_id)
+            for pid in pool_ids:
+                ec = eq_by_id.get(pid)
+                if not ec:
+                    continue
+                for mem in ec.get("members") or []:
+                    if str(mem.get("memberType") or "").lower() == "idea":
+                        mid = str(mem.get("memberId") or "").strip()
+                        if mid in cand_by_id and mid not in collected_idea_ids:
+                            collected_idea_ids.add(mid)
+                            queue.append(mid)
+        for cf in all_flows:
+            if str(cf.get("ideaId") or "") != cur:
+                continue
+            ft = str(cf.get("flowType") or "").strip().lower()
+            if ft == "revenue":
+                continue
+            for ntype_k, nid_k in (("fromNodeType", "fromNodeId"), ("toNodeType", "toNodeId")):
+                if str(cf.get(ntype_k) or "").strip().lower() == "idea":
+                    nid = str(cf.get(nid_k) or "").strip()
+                    if nid in cand_by_id and nid not in collected_idea_ids:
+                        collected_idea_ids.add(nid)
+                        queue.append(nid)
+
+    exported_sas = sorted(
+        [sa for sa in all_sas if str(sa.get("ideaId") or "") in collected_idea_ids],
+        key=lambda s: (str(s.get("ideaId") or ""), int(s.get("sequenceStep") or 1), str(s.get("stage") or ""), str(s.get("id") or "")),
+    )
+    exported_flows = sorted(
+        [cf for cf in all_flows if str(cf.get("ideaId") or "") in collected_idea_ids],
+        key=lambda f: (str(f.get("ideaId") or ""), str(f.get("stage") or ""), str(f.get("id") or "")),
+    )
+
+    ent_ids: set[str] = set()
+    res_ids: set[str] = set()
+    eq_ids: set[str] = set()
+
+    for cid in collected_idea_ids:
+        c = cand_by_id[cid]
+        for lk in c.get("linkedEntities") or []:
+            if isinstance(lk, dict) and lk.get("entityId"):
+                ent_ids.add(str(lk["entityId"]).strip())
+        c_res = c.get("resources") if isinstance(c.get("resources"), dict) else {}
+        for grp in ("capexItems", "bomItems", "workingCapitalItems"):
+            for it in c_res.get(grp) or []:
+                if isinstance(it, dict) and it.get("resourceId"):
+                    res_ids.add(str(it["resourceId"]).strip())
+
+    for sa in exported_sas:
+        atype = str(sa.get("assigneeType") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or "").strip()
+        eq_id = str(sa.get("equivalenceClassId") or "").strip()
+        if atype == "entity" and aid:
+            ent_ids.add(aid)
+        elif atype == "resource" and aid:
+            res_ids.add(aid)
+        elif atype == "equivalence_class" and aid:
+            eq_ids.add(aid)
+        if eq_id:
+            eq_ids.add(eq_id)
+
+    for cf in exported_flows:
+        for ntype_k, nid_k in (("fromNodeType", "fromNodeId"), ("toNodeType", "toNodeId")):
+            nt = str(cf.get(ntype_k) or "").strip().lower()
+            ni = str(cf.get(nid_k) or "").strip()
+            if nt == "entity" and ni:
+                ent_ids.add(ni)
+            elif nt == "resource" and ni:
+                res_ids.add(ni)
+            elif nt == "equivalence_class" and ni:
+                eq_ids.add(ni)
+
+    for eq_id in list(eq_ids):
+        ec = eq_by_id.get(eq_id)
+        if not ec:
+            continue
+        for mem in ec.get("members") or []:
+            mt = str(mem.get("memberType") or "").strip().lower()
+            mi = str(mem.get("memberId") or "").strip()
+            if mt == "entity" and mi:
+                ent_ids.add(mi)
+            elif mt == "resource" and mi:
+                res_ids.add(mi)
+
+    for eid in list(ent_ids):
+        ent = ent_by_id.get(eid)
+        if not ent:
+            continue
+        for eq_id in ent.get("equivalenceClassIds") or []:
+            if str(eq_id).strip():
+                eq_ids.add(str(eq_id).strip())
+        for item in [*(ent.get("capabilities") or []), *(ent.get("needs") or [])]:
+            if not isinstance(item, dict):
+                continue
+            if item.get("resourceId"):
+                res_ids.add(str(item["resourceId"]).strip())
+            if item.get("equivalenceClassId"):
+                eq_ids.add(str(item["equivalenceClassId"]).strip())
+
+    for rid in list(res_ids):
+        res_obj = res_by_id.get(rid)
+        if res_obj and res_obj.get("equivalenceClassId"):
+            eq_ids.add(str(res_obj["equivalenceClassId"]).strip())
+
+    ordered_idea_ids = [iid, *sorted(x for x in collected_idea_ids if x != iid)]
+    return {
+        "ok": True,
+        "schemaVersion": "circuit_pack_1.0",
+        "exportedAt": db.utc_now_iso(),
+        "rootIdeaId": iid,
+        "ideas": copy.deepcopy([cand_by_id[x] for x in ordered_idea_ids]),
+        "entities": copy.deepcopy([ent_by_id[x] for x in sorted(ent_ids) if x in ent_by_id]),
+        "resources": copy.deepcopy([res_by_id[x] for x in sorted(res_ids) if x in res_by_id]),
+        "equivalenceClasses": copy.deepcopy([eq_by_id[x] for x in sorted(eq_ids) if x in eq_by_id]),
+        "stageAssignments": copy.deepcopy(exported_sas),
+        "circuitFlows": copy.deepcopy(exported_flows),
+    }
+
+
+def import_circuit_pack(
+    pack: dict[str, Any],
+    dry_run: bool = True,
+    conflict_policy: str = "remap",
+    actor: str = "founder",
+) -> dict[str, Any]:
+    """Validate, check dangling refs & DAG cycles, remap collisions if requested, and atomically import a circuit pack."""
+    if not isinstance(pack, dict):
+        raise ValueError("Circuit pack must be a JSON object.")
+    if pack.get("schemaVersion") != "circuit_pack_1.0":
+        raise ValueError(f"Unsupported circuit pack schemaVersion '{pack.get('schemaVersion')}' (expected 'circuit_pack_1.0').")
+    policy = str(conflict_policy or "remap").strip().lower()
+    if policy not in ("remap", "upsert"):
+        raise ValueError(f"Invalid conflict_policy '{conflict_policy}' (expected 'remap' | 'upsert').")
+
+    raw_ideas = pack.get("ideas")
+    if not isinstance(raw_ideas, list) or not raw_ideas:
+        raise ValueError("Circuit pack must include a non-empty 'ideas' list.")
+    for item in raw_ideas:
+        if not isinstance(item, dict) or not str(item.get("id") or "").strip() or not str(item.get("name") or item.get("title") or "").strip():
+            raise ValueError("Every idea in circuit pack must be an object with non-empty 'id' and 'name'/'title'.")
+
+    list_sections = ("entities", "resources", "equivalenceClasses", "stageAssignments", "circuitFlows")
+    for sec in list_sections:
+        val = pack.get(sec)
+        if val is not None and not isinstance(val, list):
+            raise ValueError(f"Circuit pack '{sec}' must be a list.")
+        for elem in val or []:
+            if not isinstance(elem, dict):
+                raise ValueError(f"Every entry in circuit pack '{sec}' must be an object.")
+
+    raw_entities = list(pack.get("entities") or [])
+    raw_resources = list(pack.get("resources") or [])
+    raw_eqs = list(pack.get("equivalenceClasses") or [])
+    raw_sas = list(pack.get("stageAssignments") or [])
+    raw_flows = list(pack.get("circuitFlows") or [])
+
+    for e in raw_entities:
+        if not str(e.get("id") or "").strip() or not str(e.get("name") or "").strip():
+            raise ValueError("Every entity in circuit pack requires non-empty 'id' and 'name'.")
+    for r in raw_resources:
+        if not str(r.get("id") or "").strip() or not str(r.get("name") or "").strip():
+            raise ValueError("Every resource in circuit pack requires non-empty 'id' and 'name'.")
+    for ec in raw_eqs:
+        if not str(ec.get("id") or "").strip() or not str(ec.get("name") or "").strip():
+            raise ValueError("Every equivalenceClass in circuit pack requires non-empty 'id' and 'name'.")
+
+    pack_idea_ids = {str(c["id"]).strip() for c in raw_ideas}
+    pack_entity_ids = {str(e["id"]).strip() for e in raw_entities}
+    pack_resource_ids = {str(r["id"]).strip() for r in raw_resources}
+    pack_eq_ids = {str(ec["id"]).strip() for ec in raw_eqs}
+
+    raw_root_id = str(pack.get("rootIdeaId") or raw_ideas[0]["id"]).strip()
+    if raw_root_id not in pack_idea_ids:
+        raise ValueError(f"rootIdeaId '{raw_root_id}' is not present in pack ideas[].")
+
+    state = db.read_state_readonly()
+    existing_idea_ids = {str(c.get("id") or "") for c in (state.get("candidates") or []) if isinstance(c, dict) and c.get("id")}
+    existing_entity_ids = {str(e.get("id") or "") for e in (state.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    existing_resource_ids = {str(r.get("id") or "") for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("id")}
+    existing_eq_ids = {str(ec.get("id") or "") for ec in (state.get("equivalenceClasses") or []) if isinstance(ec, dict) and ec.get("id")}
+    existing_sa_ids = {str(sa.get("id") or "") for sa in (state.get("stageAssignments") or []) if isinstance(sa, dict) and sa.get("id")}
+    existing_flow_ids = {str(cf.get("id") or "") for cf in (state.get("circuitFlows") or []) if isinstance(cf, dict) and cf.get("id")}
+    existing_thought_ids = {str(t.get("id") or "") for t in (state.get("thoughts") or []) if isinstance(t, dict) and t.get("id")}
+    existing_cap_ids: set[str] = set()
+    for ent in state.get("entities") or []:
+        if isinstance(ent, dict):
+            for item in [*(ent.get("capabilities") or []), *(ent.get("needs") or [])]:
+                if isinstance(item, dict) and item.get("id"):
+                    existing_cap_ids.add(str(item["id"]))
+    existing_res_norm_keys = {str(r.get("normalizedKey") or "") for r in (state.get("resources") or []) if isinstance(r, dict) and r.get("normalizedKey")}
+    existing_eq_norm_keys = {str(ec.get("normalizedKey") or "") for ec in (state.get("equivalenceClasses") or []) if isinstance(ec, dict) and ec.get("normalizedKey")}
+
+    all_idea_ids = pack_idea_ids | existing_idea_ids
+    all_entity_ids = pack_entity_ids | existing_entity_ids
+    all_resource_ids = pack_resource_ids | existing_resource_ids
+    all_eq_ids = pack_eq_ids | existing_eq_ids
+
+    def _ref_exists(ntype: str, nid: str) -> bool:
+        if ntype == "idea":
+            return nid in all_idea_ids
+        if ntype == "entity":
+            return nid in all_entity_ids
+        if ntype == "resource":
+            return nid in all_resource_ids
+        if ntype == "equivalence_class":
+            return nid in all_eq_ids
+        if ntype == "thought":
+            return nid in existing_thought_ids
+        return False
+
+    # Strict dangling reference validation
+    for c in raw_ideas:
+        for lk in c.get("linkedEntities") or []:
+            if isinstance(lk, dict) and lk.get("entityId"):
+                eid = str(lk["entityId"]).strip()
+                if eid not in all_entity_ids:
+                    raise ValueError(f"Dangling reference in idea '{c['id']}' linkedEntities: entity '{eid}' not found.")
+
+    for ec in raw_eqs:
+        for mem in ec.get("members") or []:
+            if not isinstance(mem, dict):
+                raise ValueError(f"Invalid member entry in equivalenceClass '{ec['id']}'.")
+            mt = str(mem.get("memberType") or "entity").strip().lower()
+            mi = str(mem.get("memberId") or "").strip()
+            if mt not in ("entity", "resource", "idea") or not mi:
+                raise ValueError(f"Invalid member ({mt}:{mi}) in equivalenceClass '{ec['id']}'.")
+            if not _ref_exists(mt, mi):
+                raise ValueError(f"Dangling reference in equivalenceClass '{ec['id']}': {mt}:{mi} not found.")
+        for key_k, mt in (("memberEntityIds", "entity"), ("memberResourceIds", "resource"), ("memberIdeaIds", "idea")):
+            for mi_raw in ec.get(key_k) or []:
+                mi = str(mi_raw or "").strip()
+                if mi and not _ref_exists(mt, mi):
+                    raise ValueError(f"Dangling reference in equivalenceClass '{ec['id']}'.{key_k}: {mt}:{mi} not found.")
+
+    for sa in raw_sas:
+        sa_iid = str(sa.get("ideaId") or sa.get("idea_id") or "").strip()
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        aid = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+        eq_id = str(sa.get("equivalenceClassId") or sa.get("equivalence_class_id") or "").strip()
+        if not sa_iid or not aid:
+            raise ValueError("Every stageAssignment in circuit pack requires 'ideaId' and 'assigneeId'.")
+        if atype not in ("entity", "resource", "equivalence_class", "idea"):
+            raise ValueError(f"Invalid assigneeType '{atype}' in stageAssignment '{sa.get('id') or ''}'.")
+        if sa_iid not in all_idea_ids:
+            raise ValueError(f"Dangling reference in stageAssignment: ideaId '{sa_iid}' not found.")
+        if not _ref_exists(atype, aid):
+            raise ValueError(f"Dangling reference in stageAssignment: {atype}:{aid} not found.")
+        if eq_id and eq_id not in all_eq_ids:
+            raise ValueError(f"Dangling reference in stageAssignment: equivalenceClassId '{eq_id}' not found.")
+
+    for cf in raw_flows:
+        cf_iid = str(cf.get("ideaId") or cf.get("idea_id") or "").strip()
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip()
+        ftype = str(cf.get("flowType") or cf.get("flow_type") or "material").strip().lower()
+        if not cf_iid or not fni or not tni:
+            raise ValueError("Every circuitFlow in circuit pack requires 'ideaId', 'fromNodeId', and 'toNodeId'.")
+        if fnt not in db.VALID_CIRCUIT_NODE_TYPES or tnt not in db.VALID_CIRCUIT_NODE_TYPES:
+            raise ValueError(f"Invalid flow node type ({fnt} -> {tnt}) in circuit pack.")
+        if ftype not in db.VALID_FLOW_TYPES:
+            raise ValueError(f"Invalid flowType '{ftype}' in circuit pack.")
+        if fnt == tnt and fni == tni:
+            raise ValueError(f"Self-loop circuitFlow '{fnt}:{fni}' rejected.")
+        if cf_iid not in all_idea_ids:
+            raise ValueError(f"Dangling reference in circuitFlow: ideaId '{cf_iid}' not found.")
+        if not _ref_exists(fnt, fni):
+            raise ValueError(f"Dangling reference in circuitFlow fromNode: {fnt}:{fni} not found.")
+        if not _ref_exists(tnt, tni):
+            raise ValueError(f"Dangling reference in circuitFlow toNode: {tnt}:{tni} not found.")
+
+    # ID remapping / conflict resolution
+    short_hash = hashlib.sha1(json.dumps(pack, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:6]
+
+    def _alloc_id(orig: str, allocated: set[str]) -> str:
+        if policy == "upsert" or orig not in allocated:
+            allocated.add(orig)
+            return orig
+        base = f"{orig}-imp-{short_hash}"
+        if base not in allocated:
+            allocated.add(base)
+            return base
+        n = 2
+        while f"{base}-{n}" in allocated:
+            n += 1
+        cand_id = f"{base}-{n}"
+        allocated.add(cand_id)
+        return cand_id
+
+    alloc_ideas = set(existing_idea_ids)
+    alloc_entities = set(existing_entity_ids)
+    alloc_resources = set(existing_resource_ids)
+    alloc_eqs = set(existing_eq_ids)
+    alloc_sas = set(existing_sa_ids)
+    alloc_flows = set(existing_flow_ids)
+    alloc_caps = set(existing_cap_ids)
+
+    idea_map: dict[str, str] = {}
+    entity_map: dict[str, str] = {}
+    resource_map: dict[str, str] = {}
+    eq_map: dict[str, str] = {}
+    sa_map: dict[str, str] = {}
+    flow_map: dict[str, str] = {}
+    cap_map: dict[str, str] = {}
+    remapped_ids: dict[str, dict[str, str]] = {
+        "ideas": {},
+        "entities": {},
+        "resources": {},
+        "equivalenceClasses": {},
+        "stageAssignments": {},
+        "circuitFlows": {},
+        "capabilities": {},
+    }
+    warnings: list[str] = []
+
+    for c in raw_ideas:
+        oid = str(c["id"]).strip()
+        nid = _alloc_id(oid, alloc_ideas)
+        idea_map[oid] = nid
+        if nid != oid:
+            remapped_ids["ideas"][oid] = nid
+    for e in raw_entities:
+        oid = str(e["id"]).strip()
+        nid = _alloc_id(oid, alloc_entities)
+        entity_map[oid] = nid
+        if nid != oid:
+            remapped_ids["entities"][oid] = nid
+        for item in [*(e.get("capabilities") or []), *(e.get("needs") or [])]:
+            if isinstance(item, dict) and item.get("id"):
+                ocid = str(item["id"]).strip()
+                ncid = _alloc_id(ocid, alloc_caps)
+                cap_map[ocid] = ncid
+                if ncid != ocid:
+                    remapped_ids["capabilities"][ocid] = ncid
+    for r in raw_resources:
+        oid = str(r["id"]).strip()
+        nid = _alloc_id(oid, alloc_resources)
+        resource_map[oid] = nid
+        if nid != oid:
+            remapped_ids["resources"][oid] = nid
+    for ec in raw_eqs:
+        oid = str(ec["id"]).strip()
+        nid = _alloc_id(oid, alloc_eqs)
+        eq_map[oid] = nid
+        if nid != oid:
+            remapped_ids["equivalenceClasses"][oid] = nid
+    for idx_s, sa in enumerate(raw_sas):
+        oid = str(sa.get("id") or f"sa-pack-{idx_s + 1}").strip()
+        nid = _alloc_id(oid, alloc_sas)
+        sa_map[oid] = nid
+        if nid != oid:
+            remapped_ids["stageAssignments"][oid] = nid
+    for idx_f, cf in enumerate(raw_flows):
+        oid = str(cf.get("id") or f"cf-pack-{idx_f + 1}").strip()
+        nid = _alloc_id(oid, alloc_flows)
+        flow_map[oid] = nid
+        if nid != oid:
+            remapped_ids["circuitFlows"][oid] = nid
+
+    if any(remapped_ids.values()):
+        total_remaps = sum(len(v) for v in remapped_ids.values())
+        warnings.append(f"Remapped {total_remaps} existing ID collision(s) using policy '{policy}'.")
+
+    def _map_ref(ntype: str, nid: str) -> str:
+        if ntype == "idea":
+            return idea_map.get(nid, nid)
+        if ntype == "entity":
+            return entity_map.get(nid, nid)
+        if ntype == "resource":
+            return resource_map.get(nid, nid)
+        if ntype == "equivalence_class":
+            return eq_map.get(nid, nid)
+        return nid
+
+    # Rewrite all nested references cleanly
+    resolved_ideas: list[dict[str, Any]] = []
+    for c in raw_ideas:
+        nc = copy.deepcopy(c)
+        nc["id"] = idea_map[str(c["id"]).strip()]
+        for lk in nc.get("linkedEntities") or []:
+            if isinstance(lk, dict) and lk.get("entityId"):
+                lk["entityId"] = entity_map.get(str(lk["entityId"]).strip(), str(lk["entityId"]).strip())
+        c_res = nc.get("resources") if isinstance(nc.get("resources"), dict) else None
+        if c_res is not None:
+            for grp in ("capexItems", "bomItems", "workingCapitalItems"):
+                for it in c_res.get(grp) or []:
+                    if not isinstance(it, dict):
+                        continue
+                    old_rid = str(it.get("resourceId") or "").strip()
+                    if old_rid and old_rid in resource_map:
+                        new_rid = resource_map[old_rid]
+                        it["resourceId"] = new_rid
+                        if new_rid != old_rid and it.get("normalizedKey"):
+                            it["normalizedKey"] = f"{it['normalizedKey']}::{new_rid}"
+        resolved_ideas.append(nc)
+
+    alloc_res_nks = set(existing_res_norm_keys)
+    resolved_resources: list[dict[str, Any]] = []
+    for r in raw_resources:
+        nr = copy.deepcopy(r)
+        old_rid = str(r["id"]).strip()
+        new_rid = resource_map[old_rid]
+        nr["id"] = new_rid
+        if nr.get("equivalenceClassId"):
+            old_eq = str(nr["equivalenceClassId"]).strip()
+            nr["equivalenceClassId"] = eq_map.get(old_eq, old_eq)
+        cat = meta_loader.canonicalize_resource_category(nr.get("category"), default="component")
+        base_nk = str(nr.get("normalizedKey") or "").strip() or meta_loader.normalize_resource_key(nr.get("name"), cat)
+        if (new_rid != old_rid or (policy == "remap" and base_nk in alloc_res_nks)):
+            cand_nk = f"{base_nk}::{new_rid}"
+            while cand_nk in alloc_res_nks:
+                cand_nk = f"{cand_nk}-{uuid.uuid4().hex[:4]}"
+            nr["normalizedKey"] = cand_nk
+        alloc_res_nks.add(str(nr.get("normalizedKey") or base_nk))
+        resolved_resources.append(nr)
+
+    resolved_entities: list[dict[str, Any]] = []
+    for e in raw_entities:
+        ne = copy.deepcopy(e)
+        old_eid = str(e["id"]).strip()
+        new_eid = entity_map[old_eid]
+        ne["id"] = new_eid
+        for key_k in ("capabilities", "needs"):
+            for item in ne.get(key_k) or []:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("id"):
+                    old_cid = str(item["id"]).strip()
+                    item["id"] = cap_map.get(old_cid, old_cid)
+                item["entityId"] = new_eid
+                if item.get("resourceId"):
+                    old_rid = str(item["resourceId"]).strip()
+                    item["resourceId"] = resource_map.get(old_rid, old_rid)
+                if item.get("equivalenceClassId"):
+                    old_eq = str(item["equivalenceClassId"]).strip()
+                    item["equivalenceClassId"] = eq_map.get(old_eq, old_eq)
+        if isinstance(ne.get("equivalenceClassIds"), list):
+            ne["equivalenceClassIds"] = [
+                eq_map.get(str(x).strip(), str(x).strip()) for x in ne["equivalenceClassIds"] if str(x).strip()
+            ]
+        resolved_entities.append(ne)
+
+    alloc_eq_nks = set(existing_eq_norm_keys)
+    resolved_eqs: list[dict[str, Any]] = []
+    for ec in raw_eqs:
+        nec = copy.deepcopy(ec)
+        old_eqid = str(ec["id"]).strip()
+        new_eqid = eq_map[old_eqid]
+        nec["id"] = new_eqid
+        dk = str(nec.get("domainKind") or "provider").strip().lower()
+        clean_slug = re.sub(r"[^a-z0-9]+", "-", str(nec.get("name") or "").lower()).strip("-")[:48] or "pool"
+        base_nk = str(nec.get("normalizedKey") or f"{dk}::{clean_slug}").strip().lower()
+        if (new_eqid != old_eqid or (policy == "remap" and base_nk in alloc_eq_nks)):
+            cand_nk = f"{base_nk}::{new_eqid}"
+            while cand_nk in alloc_eq_nks:
+                cand_nk = f"{cand_nk}-{uuid.uuid4().hex[:4]}"
+            nec["normalizedKey"] = cand_nk
+        alloc_eq_nks.add(str(nec.get("normalizedKey") or base_nk))
+        for mem in nec.get("members") or []:
+            if isinstance(mem, dict) and mem.get("memberId"):
+                mt = str(mem.get("memberType") or "entity").strip().lower()
+                mem["memberId"] = _map_ref(mt, str(mem["memberId"]).strip())
+        if isinstance(nec.get("memberEntityIds"), list):
+            nec["memberEntityIds"] = [entity_map.get(str(x).strip(), str(x).strip()) for x in nec["memberEntityIds"] if str(x).strip()]
+        if isinstance(nec.get("memberResourceIds"), list):
+            nec["memberResourceIds"] = [resource_map.get(str(x).strip(), str(x).strip()) for x in nec["memberResourceIds"] if str(x).strip()]
+        if isinstance(nec.get("memberIdeaIds"), list):
+            nec["memberIdeaIds"] = [idea_map.get(str(x).strip(), str(x).strip()) for x in nec["memberIdeaIds"] if str(x).strip()]
+        resolved_eqs.append(nec)
+
+    resolved_sas: list[dict[str, Any]] = []
+    for idx_s, sa in enumerate(raw_sas):
+        nsa = copy.deepcopy(sa)
+        old_sid = str(sa.get("id") or f"sa-pack-{idx_s + 1}").strip()
+        nsa["id"] = sa_map[old_sid]
+        nsa["ideaId"] = idea_map.get(str(sa.get("ideaId") or sa.get("idea_id") or "").strip(), str(sa.get("ideaId") or "").strip())
+        atype = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+        nsa["assigneeType"] = atype
+        nsa["assigneeId"] = _map_ref(atype, str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip())
+        if sa.get("capabilityId") or sa.get("capability_id"):
+            old_cid = str(sa.get("capabilityId") or sa.get("capability_id") or "").strip()
+            nsa["capabilityId"] = cap_map.get(old_cid, old_cid)
+        if sa.get("equivalenceClassId") or sa.get("equivalence_class_id"):
+            old_eq = str(sa.get("equivalenceClassId") or sa.get("equivalence_class_id") or "").strip()
+            nsa["equivalenceClassId"] = eq_map.get(old_eq, old_eq)
+        resolved_sas.append(nsa)
+
+    resolved_flows: list[dict[str, Any]] = []
+    for idx_f, cf in enumerate(raw_flows):
+        ncf = copy.deepcopy(cf)
+        old_fid = str(cf.get("id") or f"cf-pack-{idx_f + 1}").strip()
+        ncf["id"] = flow_map[old_fid]
+        ncf["ideaId"] = idea_map.get(str(cf.get("ideaId") or cf.get("idea_id") or "").strip(), str(cf.get("ideaId") or "").strip())
+        fnt = str(cf.get("fromNodeType") or cf.get("from_node_type") or "").strip().lower()
+        tnt = str(cf.get("toNodeType") or cf.get("to_node_type") or "").strip().lower()
+        ncf["fromNodeType"] = fnt
+        ncf["toNodeType"] = tnt
+        ncf["fromNodeId"] = _map_ref(fnt, str(cf.get("fromNodeId") or cf.get("from_node_id") or "").strip())
+        ncf["toNodeId"] = _map_ref(tnt, str(cf.get("toNodeId") or cf.get("to_node_id") or "").strip())
+        resolved_flows.append(ncf)
+
+    # Full DAG cycle validation across existing DB + resolved pack before any write
+    replaced_sa_ids = {s["id"] for s in resolved_sas} if policy == "upsert" else set()
+    replaced_flow_ids = {f["id"] for f in resolved_flows} if policy == "upsert" else set()
+    replaced_eq_ids = {ec["id"] for ec in resolved_eqs} if policy == "upsert" else set()
+
+    combined_eqs = [
+        ec for ec in (state.get("equivalenceClasses") or [])
+        if isinstance(ec, dict) and str(ec.get("id") or "") not in replaced_eq_ids
+    ] + resolved_eqs
+    combined_sas = [
+        sa for sa in (state.get("stageAssignments") or [])
+        if isinstance(sa, dict) and str(sa.get("id") or "") not in replaced_sa_ids
+    ] + resolved_sas
+    combined_flows = [
+        cf for cf in (state.get("circuitFlows") or [])
+        if isinstance(cf, dict) and str(cf.get("id") or "") not in replaced_flow_ids
+    ] + resolved_flows
+
+    eq_idea_members: dict[str, list[str]] = {}
+    for ec in combined_eqs:
+        ecid = str(ec.get("id") or "").strip()
+        if not ecid:
+            continue
+        mems = [
+            str(m.get("memberId") or "").strip()
+            for m in (ec.get("members") or [])
+            if isinstance(m, dict) and str(m.get("memberType") or "").lower() == "idea" and m.get("memberId")
+        ]
+        if mems:
+            eq_idea_members[ecid] = mems
+
+    dag_edges: list[tuple[str, str]] = []
+    for sa in combined_sas:
+        iid = str(sa.get("ideaId") or "").strip()
+        atype = str(sa.get("assigneeType") or "").strip().lower()
+        aid = str(sa.get("assigneeId") or "").strip()
+        eq_id = str(sa.get("equivalenceClassId") or "").strip()
+        if atype == "idea" and aid:
+            dag_edges.append((aid, iid))
+        cls_ids: set[str] = set()
+        if atype == "equivalence_class" and aid:
+            cls_ids.add(aid)
+        if eq_id:
+            cls_ids.add(eq_id)
+        for cid in sorted(cls_ids):
+            for mid in eq_idea_members.get(cid, ()):
+                dag_edges.append((mid, iid))
+    for cf in combined_flows:
+        iid = str(cf.get("ideaId") or "").strip()
+        fnt = str(cf.get("fromNodeType") or "").strip().lower()
+        fni = str(cf.get("fromNodeId") or "").strip()
+        tnt = str(cf.get("toNodeType") or "").strip().lower()
+        tni = str(cf.get("toNodeId") or "").strip()
+        ft = str(cf.get("flowType") or "").strip().lower()
+        if fnt == "idea" and tnt == "idea" and fni and tni:
+            dag_edges.append((fni, tni))
+        if fnt == "idea" and fni and iid and fni != iid and ft != "revenue":
+            dag_edges.append((fni, iid))
+
+    cycle_path = meta_loader.find_idea_cycle_path(dag_edges)
+    if cycle_path:
+        raise ValueError(f"Circular idea composition rejected: {' -> '.join(cycle_path)}")
+
+    resolved_root_id = idea_map.get(raw_root_id, raw_root_id)
+    counts = {
+        "ideas": len(resolved_ideas),
+        "entities": len(resolved_entities),
+        "resources": len(resolved_resources),
+        "equivalenceClasses": len(resolved_eqs),
+        "stageAssignments": len(resolved_sas),
+        "circuitFlows": len(resolved_flows),
+    }
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dryRun": True,
+            "schemaVersion": "circuit_pack_1.0",
+            "conflictPolicy": policy,
+            "rootIdeaId": resolved_root_id,
+            "counts": counts,
+            "remappedIds": remapped_ids,
+            "warnings": warnings,
+        }
+
+    resolved_pack = {
+        "schemaVersion": "circuit_pack_1.0",
+        "rootIdeaId": resolved_root_id,
+        "ideas": resolved_ideas,
+        "entities": resolved_entities,
+        "resources": resolved_resources,
+        "equivalenceClasses": resolved_eqs,
+        "stageAssignments": resolved_sas,
+        "circuitFlows": resolved_flows,
+    }
+    db_res = db.import_circuit_pack_atomic(resolved_pack)
+    act = db.normalize_actor(actor, default="founder")
+    db.record_agent_run(
+        actor=act,
+        action="import_circuit_pack",
+        dry_run=False,
+        affected_count=counts["ideas"],
+        summary=(
+            f"Imported circuit pack '{resolved_root_id}' ({counts['ideas']} idea(s), "
+            f"{counts['stageAssignments']} stage hop(s), {counts['circuitFlows']} flow(s))."
+        ),
+        details={
+            "rootIdeaId": resolved_root_id,
+            "conflictPolicy": policy,
+            "counts": counts,
+            "remappedIds": remapped_ids,
+        },
+    )
+    return {
+        "ok": True,
+        "dryRun": False,
+        "schemaVersion": "circuit_pack_1.0",
+        "conflictPolicy": policy,
+        "rootIdeaId": resolved_root_id,
+        "counts": counts,
+        "remappedIds": remapped_ids,
+        "warnings": warnings,
+        "imported": db_res,
     }
 
