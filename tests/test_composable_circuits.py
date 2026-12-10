@@ -905,6 +905,58 @@ class ComposableCircuitsTests(unittest.TestCase):
         coh = meta_loader.audit_score_coherence(cand)
         self.assertFalse(any(w["code"] == "COHERENCE_RESOURCE_ECON_DELTA" for w in coh))
 
+        # Shared-CapEx amortized itemized case: circuitCapex < itemizedTotal
+        db.upsert_standalone_resource({"id": "res-shared-cnc", "name": "Shared CNC Bench", "category": "equipment", "unitCost": 1000})
+        shared_id = "idea-item-shared-resync"
+        peer_id = "idea-item-shared-peer"
+        db.upsert_idea({
+            "id": shared_id,
+            "name": "Shared CapEx Itemized Idea",
+            "oppStatus": "exploring",
+            "econ": {"sellPrice": 900, "landedBom": 50, "scrapPct": 0, "capex": 1000, "targetMonthlyUnits": 10},
+            "resources": {
+                "capexItems": [{"name": "Shared CNC Bench", "category": "equipment", "qty": 1, "unitCost": 1000, "lineTotal": 1000, "resourceId": "res-shared-cnc"}],
+                "bomItems": [{"name": "Unit Gasket", "category": "component", "qty": 1, "unitCost": 50, "lineTotal": 50}],
+                "workingCapitalItems": [],
+            },
+        })
+        db.upsert_idea({
+            "id": peer_id,
+            "name": "Shared CapEx Peer Idea",
+            "oppStatus": "exploring",
+            "econ": {"sellPrice": 700, "landedBom": 40, "scrapPct": 0, "capex": 1000, "targetMonthlyUnits": 10},
+            "resources": {
+                "capexItems": [{"name": "Shared CNC Bench", "category": "equipment", "qty": 1, "unitCost": 1000, "lineTotal": 1000, "resourceId": "res-shared-cnc"}],
+                "bomItems": [],
+                "workingCapitalItems": [],
+            },
+        })
+        db.upsert_stage_assignment({"ideaId": shared_id, "stage": "build", "assigneeType": "resource", "assigneeId": "res-shared-cnc"})
+        db.upsert_stage_assignment({"ideaId": shared_id, "stage": "distribution", "assigneeType": "entity", "assigneeId": "e-resync-buy"})
+        db.upsert_stage_assignment({"ideaId": peer_id, "stage": "build", "assigneeType": "resource", "assigneeId": "res-shared-cnc"})
+
+        first_sync = domain_service.sync_circuit_economics(shared_id, actor="founder")
+        self.assertEqual(first_sync["econ"]["capex"], 500)
+        self.assertEqual(first_sync["econ"]["lastSyncedPreSyncCapex"], 1000)
+
+        # Manual econ.capex edit causes DELTA_WARN
+        shared_cand = next(c for c in db.read_state_readonly()["candidates"] if c["id"] == shared_id)
+        db.upsert_idea({**shared_cand, "econ": {**shared_cand["econ"], "capex": 9999}}, prepend=False)
+        edited_cand = next(c for c in db.read_state_readonly()["candidates"] if c["id"] == shared_id)
+        edited_bd = meta_loader.compute_expense_breakdown(edited_cand)
+        self.assertEqual(edited_bd["reconciliation"]["status"], "DELTA_WARN")
+        self.assertTrue(any(w["code"] == "COHERENCE_RESOURCE_ECON_DELTA" for w in meta_loader.audit_score_coherence(edited_cand)))
+
+        # Re-sync clears divergence cleanly back to RECONCILED with capexDelta == 0
+        resynced = domain_service.sync_circuit_economics(shared_id, actor="founder")
+        self.assertEqual(resynced["econ"]["capex"], 500)
+        self.assertEqual(resynced["econ"]["lastSyncedPreSyncCapex"], 1000)
+        resynced_cand = next(c for c in db.read_state_readonly()["candidates"] if c["id"] == shared_id)
+        resynced_bd = meta_loader.compute_expense_breakdown(resynced_cand)
+        self.assertEqual(resynced_bd["reconciliation"]["status"], "RECONCILED")
+        self.assertEqual(resynced_bd["reconciliation"]["capexDelta"], 0)
+        self.assertFalse(any(w["code"] == "COHERENCE_RESOURCE_ECON_DELTA" for w in meta_loader.audit_score_coherence(resynced_cand)))
+
     def test_12_gate2_regression_missing_idea_notes_404(self) -> None:
         """POST /api/ideas/<nonexistent>/notes returns 404 (not 500)."""
         httpd, port = self._start_server()

@@ -2852,7 +2852,7 @@ def sync_circuit_economics(idea_id: str, actor: str = "founder") -> dict[str, An
     raw_synced_capex = econ.get("lastSyncedCircuitCapex")
     raw_pre_capex = econ.get("lastSyncedPreSyncCapex")
     raw_capex = float(econ.get("capex") or 0)
-    if capex_info.get("isItemized") and round(float(ev["circuitCapex"])) == round(float(capex_info.get("itemizedTotal") or 0)):
+    if capex_info.get("isItemized"):
         pre_capex: float | int = round(float(capex_info.get("itemizedTotal") or 0))
     elif raw_synced_capex is not None and raw_pre_capex is not None and raw_capex == float(raw_synced_capex):
         pre_capex = float(raw_pre_capex)
@@ -2862,7 +2862,7 @@ def sync_circuit_economics(idea_id: str, actor: str = "founder") -> dict[str, An
     raw_synced_bom = econ.get("lastSyncedCircuitDirectBom")
     raw_pre_bom = econ.get("lastSyncedPreSyncBom")
     raw_bom = float(econ.get("landedBom") or 0)
-    if bom_info.get("isItemized") and round(float(ev["circuitDirectBom"])) == round(float(bom_info.get("itemizedBomTotal") or 0)):
+    if bom_info.get("isItemized"):
         pre_bom: float | int = round(float(bom_info.get("itemizedBomTotal") or 0))
     elif raw_synced_bom is not None and raw_pre_bom is not None and raw_bom == float(raw_synced_bom):
         pre_bom = float(raw_pre_bom)
