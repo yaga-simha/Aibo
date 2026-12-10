@@ -49,6 +49,10 @@
     editingFlowId: "",
     collapsedCompounds: new Set(),
     lastSwapPreview: null,
+    focusCccExpanded: false,
+    reverseSynthOpen: false,
+    reverseSynthData: null,
+    reverseSynthLoading: false,
     openSections: {
       sweetSpots: false,
       themes: false,
@@ -1258,6 +1262,9 @@
     const curStage = _normStage(editingFlow?.stage || "build", "build");
     const curUnitVal = editingFlow ? Number(editingFlow.unitValueUsd || 0) : 0;
     const curLatency = editingFlow ? Number(editingFlow.latencyDays || 0) : 0;
+    const curPaymentTerms = editingFlow ? Number(editingFlow.paymentTermsDays ?? editingFlow.payment_terms_days ?? 0) : 0;
+    const curDepositPct = editingFlow ? Number(editingFlow.upfrontDepositPct ?? editingFlow.upfront_deposit_pct ?? 0) : 0;
+    const curCadence = String(editingFlow?.billingCadence || editingFlow?.billing_cadence || "one_time");
     const curLabel = editingFlow?.label || "";
 
     return `
@@ -1305,6 +1312,21 @@
           </label>
           <label class="kg-ctrl-select"><span>Lead Days</span>
             <input type="number" id="kgWireLatencyInput" min="0" step="1" value="${curLatency}" />
+          </label>
+        </div>
+        <div class="kg-wire-popover-grid-3">
+          <label class="kg-ctrl-select"><span>Payment Terms (d)</span>
+            <input type="number" id="kgWirePaymentTermsInput" name="paymentTermsDays" min="0" max="365" step="1" value="${curPaymentTerms}" />
+          </label>
+          <label class="kg-ctrl-select"><span>Upfront Deposit (%)</span>
+            <input type="number" id="kgWireDepositPctInput" name="upfrontDepositPct" min="0" max="100" step="1" value="${curDepositPct}" />
+          </label>
+          <label class="kg-ctrl-select"><span>Billing Cadence</span>
+            <select id="kgWireCadenceSelect" name="billingCadence">
+              <option value="one_time" ${curCadence === "one_time" ? "selected" : ""}>One-Time</option>
+              <option value="monthly" ${curCadence === "monthly" ? "selected" : ""}>Monthly</option>
+              <option value="annual" ${curCadence === "annual" ? "selected" : ""}>Annual</option>
+            </select>
           </label>
         </div>
         <label class="kg-ctrl-select"><span>Edge Label (Optional)</span>
@@ -1539,6 +1561,9 @@
                 <span class="mono-dim">${_esc(ctx, _normStage(cf.stage, "build"))}</span>
                 ${Number(cf.unitValueUsd || 0) > 0 ? `<span class="mono-dim">$${Number(cf.unitValueUsd)}/u</span>` : ""}
                 ${Number(cf.latencyDays || 0) > 0 ? `<span class="mono-dim">${Number(cf.latencyDays)}d</span>` : ""}
+                ${Number(cf.paymentTermsDays || 0) > 0 ? `<span class="mono-dim">Net-${Number(cf.paymentTermsDays)}d</span>` : ""}
+                ${Number(cf.upfrontDepositPct || 0) > 0 ? `<span class="mono-dim">${Number(cf.upfrontDepositPct)}% dep</span>` : ""}
+                ${cf.billingCadence && cf.billingCadence !== "one_time" ? `<span class="mono-dim">${_esc(ctx, _humanizeLabel(cf.billingCadence))}</span>` : ""}
               </div>
               <div><strong>${isOut ? "→" : "←"} ${_esc(ctx, _resolveResourceKeyLabel(ctx, peerKey))}</strong> <span class="mono-dim">(${_esc(ctx, _resolveItemTitle(ctx, "idea", cf.ideaId))})</span></div>
             </div>
@@ -1582,6 +1607,90 @@
           ${flowRowsHtml || `<div class="mono-dim">No circuit flows attached to this node yet.</div>`}
         </div>
       </div>
+    `;
+  }
+
+  function _getReverseSynthBlueprints(ctx) {
+    const Engine = root.VentureEngine;
+    if (patternUiState.reverseSynthData && Array.isArray(patternUiState.reverseSynthData.blueprints)) {
+      return patternUiState.reverseSynthData.blueprints;
+    }
+    if (Engine && typeof Engine.synthesizeReverseCircuitsPure === "function") {
+      const state = ctx.state || {};
+      return Engine.synthesizeReverseCircuitsPure(
+        {
+          candidates: state.candidates || [],
+          entities: state.entities || [],
+          resources: state.resources || [],
+          stageAssignments: state.stageAssignments || [],
+          circuitFlows: state.circuitFlows || [],
+          meta: ctx.meta || {}
+        },
+        { limit: 12 },
+        ctx.meta
+      );
+    }
+    return [];
+  }
+
+  function _renderReverseSynthDrawerInnerHtml(ctx, blueprints) {
+    const fmt = (v) => (ctx && typeof ctx.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0))}`);
+    const list = Array.isArray(blueprints) ? blueprints : [];
+    return `
+      <div class="panel-head">
+        <div>
+          <h2>${_ico("sparkles", 15)} Reverse-Synthesized Bench Blueprints (${list.length})</h2>
+          <p class="panel-sub">Deterministic intersection of unused capabilities, standalone bench assets, reusable sub-ideas, and documented buyer needs.</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn btn-xs btn-ghost mono" id="kgReverseSynthRefreshBtn">${_ico("refresh", 12)} Refresh</button>
+          <button type="button" class="icon-close mono" id="kgReverseSynthCloseBtn" aria-label="Close Reverse-Synthesize drawer">${_ico("x", 13)}</button>
+        </div>
+      </div>
+      ${patternUiState.reverseSynthLoading && !list.length ? `<div class="mono-dim">Synthesizing bench capabilities against buyer needs…</div>` : ""}
+      ${list.length ? `
+        <div class="kg-synth-grid">
+          ${list.map((bp) => {
+            const hops = Array.isArray(bp.missingHops) ? bp.missingHops : [];
+            const providers = Array.isArray(bp.matchedProviderUnits) ? bp.matchedProviderUnits : [];
+            const bench = Array.isArray(bp.matchedBenchAssets) ? bp.matchedBenchAssets : [];
+            const subs = Array.isArray(bp.matchedSubIdeas) ? bp.matchedSubIdeas : [];
+            const buyers = Array.isArray(bp.matchedBuyerUnits) ? bp.matchedBuyerUnits : [];
+            const channels = Array.isArray(bp.matchedChannelUnits) ? bp.matchedChannelUnits : [];
+            const preTone = Number(bp.preWiredPct || 0) >= 85 ? "tag-emerald" : (Number(bp.preWiredPct || 0) >= 65 ? "tag-cyan" : "tag-amber");
+            return `
+              <article class="kg-synth-card" data-kg-bp-id="${_esc(ctx, bp.blueprintId)}">
+                <div class="kg-synth-card-head">
+                  <strong>${_esc(ctx, bp.proposedTitle)}</strong>
+                  <div class="chip-grid">
+                    <span class="mono-tag ${preTone}">${Number(bp.preWiredPct || 0)}% Pre-Wired</span>
+                    <span class="mono-tag">Trust ${Number(bp.trustScore || 0)}</span>
+                    <span class="mono-tag">CapEx ${fmt(bp.estimatedCapexUsd || 0)}</span>
+                  </div>
+                </div>
+                <div class="chip-grid mt-4">
+                  ${providers.map((p) => `<span class="mono-tag tag-cyan">${_esc(ctx, p.name)} · ${_esc(ctx, p.capabilityName || p.role)}</span>`).join("")}
+                  ${bench.map((b) => `<span class="mono-tag tag-emerald">${_ico("box", 11)} ${_esc(ctx, b.name)}</span>`).join("")}
+                  ${subs.map((s) => `<span class="mono-tag tag-meta">${_ico("layers", 11)} ${_esc(ctx, s.outputCapability || s.name)}</span>`).join("")}
+                  ${channels.map((ch) => `<span class="mono-tag">${_esc(ctx, ch.name)} (${_esc(ctx, ch.role)})</span>`).join("")}
+                  ${buyers.map((bu) => `<span class="mono-tag tag-amber">Need: ${_esc(ctx, bu.needName || bu.name)}</span>`).join("")}
+                </div>
+                ${hops.length ? `
+                  <div class="kg-synth-hops chip-grid mt-4">
+                    ${hops.map((h) => {
+                      const code = typeof h === "string" ? h : (h.code || "MISSING_HOP");
+                      const msg = typeof h === "string" ? _humanizeLabel(h) : (h.message || _humanizeLabel(code));
+                      return `<span class="mono-tag tag-crimson" title="${_esc(ctx, msg)}">${_esc(ctx, code)}</span>`;
+                    }).join("")}
+                  </div>` : `<div class="chip-grid mt-4"><span class="mono-tag tag-emerald">Full Closed Path</span></div>`}
+                <div class="mono-dim micro-meta mt-4">${_esc(ctx, bp.rationale || "")}</div>
+                <div class="kg-synth-actions mt-8">
+                  <button type="button" class="btn btn-xs btn-primary mono" data-kg-materialize-bp="${_esc(ctx, bp.blueprintId)}">${_ico("plus", 12)} Materialize Blueprint</button>
+                  ${hops.length ? `<button type="button" class="btn btn-xs btn-ai mono" data-kg-close-hops-bp="${_esc(ctx, bp.blueprintId)}">${_ico("sparkle", 12)} Ask Gemini to Close Missing Hops</button>` : ""}
+                </div>
+              </article>`;
+          }).join("")}
+        </div>` : `<div class="mono-dim">No unlinked bench capability + buyer need blueprints detected yet. Add unused capabilities, standalone bench assets, or buyer needs in Resources.</div>`}
     `;
   }
 
@@ -1646,12 +1755,34 @@
     const focusEval = focusCand ? (model.circuitVerdictByIdea?.[focusCand.id] || patWithLayouts.circuitEvaluations?.[focusCand.id]) : null;
     const focusVerdictMeta = CIRCUIT_VERDICT_META[focusEval?.verdict] || { label: _humanizeLabel(focusEval?.verdict || "Evaluating"), cssClass: "is-open-no-supply" };
     const focusDefects = focusEval?.circuitDefects || { missingHops: [], spofFuses: [], highResistanceHops: [] };
+    const focusCcc = focusCand
+      ? ((Engine && typeof Engine.simulateCashConversionCycle === "function")
+        ? Engine.simulateCashConversionCycle(
+            focusCand,
+            {
+              candidates: state.candidates || [],
+              entities: state.entities || [],
+              resources: state.resources || [],
+              equivalenceClasses: state.equivalenceClasses || [],
+              stageAssignments: state.stageAssignments || [],
+              circuitFlows: state.circuitFlows || [],
+              profile: state.profile || {},
+              selfGraph: (typeof ctx.getEffectiveSelfGraph === "function" ? ctx.getEffectiveSelfGraph() : null) || state.selfGraph || {},
+              meta: ctx.meta || {},
+              circuitEvaluation: focusEval || undefined
+            },
+            null,
+            ctx.meta
+          )
+        : (focusEval?.cashCycleSummary || null))
+      : null;
 
     const activeIdeas = (state.candidates || []).filter((c) => !_isKilledOpp(c));
     const hasDrawer = Boolean(patternUiState.drawerOpen && patternUiState.activeNodeKey && _findNodeInModelOrState(ctx, model, patternUiState.activeNodeKey));
     const pillBarHtml = _renderFloatingPillBarHtml(ctx, model);
     const wirePopoverHtml = _renderWireFlowPopoverHtml(ctx, model);
     const nodeDrawerHtml = hasDrawer ? _renderNodeDrawerHtml(ctx, patWithLayouts, model) : "";
+    const synthBlueprints = patternUiState.reverseSynthOpen ? _getReverseSynthBlueprints(ctx) : [];
 
     host.innerHTML = `
       <div class="section-head section-head-compact">
@@ -1660,12 +1791,17 @@
           <p class="panel-sub">Design composable revenue circuits, inspect continuity verdicts, cluster ecosystem resources, and derive new ideas directly on the graph.</p>
         </div>
         <div class="head-actions">
+          <button type="button" class="btn btn-sm ${patternUiState.reverseSynthOpen ? "btn-primary" : "btn-ghost"} kg-reverse-synth-trigger" id="kgReverseSynthBtn" aria-expanded="${patternUiState.reverseSynthOpen ? "true" : "false"}">${_ico("sparkles", 13)} Reverse-Synthesize from Bench</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patSyncGemmaBtn">${_ico("refresh", 13)} Import Gemma Synergies</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patNewLinkBtn">+ Cross-Link</button>
           <button type="button" class="btn btn-sm btn-ai" id="patAskGeminiBtn" title="1-click enqueue into Research Queue">${_ico("sparkle", 14)} Analyze Patterns with Gemini</button>
           <button type="button" class="btn btn-sm btn-ghost" id="patInspectPromptBtn" title="Inspect or copy prompt manually">${_ico("eye", 14)} Prompt</button>
         </div>
       </div>
+
+      <section class="panel kg-reverse-synth-drawer mt-12" id="kgReverseSynthDrawer" ${patternUiState.reverseSynthOpen ? "" : "hidden"}>
+        ${patternUiState.reverseSynthOpen ? _renderReverseSynthDrawerInnerHtml(ctx, synthBlueprints) : ""}
+      </section>
 
       <section class="panel mt-12">
         <div class="panel-head">
@@ -1802,9 +1938,27 @@
                 ${((focusDefects.missingHops || []).length + (focusDefects.spofFuses || []).length + (focusDefects.highResistanceHops || []).length) > 0
                   ? `<span class="mono-tag tag-amber">${(focusDefects.missingHops || []).length + (focusDefects.spofFuses || []).length + (focusDefects.highResistanceHops || []).length} Defects</span>`
                   : `<span class="mono-tag tag-emerald">0 Defects</span>`}
+                ${focusCcc ? `
+                  <button type="button" class="btn btn-xs btn-ghost mono kg-focus-ccc-btn" id="kgFocusCccToggleBtn" aria-expanded="${patternUiState.focusCccExpanded ? "true" : "false"}" title="Inspect Cash-Conversion Cycle & Working-Capital Buffer">
+                    ${_ico("banknote", 12)} CCC ${focusCcc.cashConversionCycleDays}d
+                    ${focusCcc.isNegativeWorkingCapital
+                      ? `<span class="mono-tag det-ccc-badge-surplus">Negative WC</span>`
+                      : (focusCcc.cashStalled
+                        ? `<span class="mono-tag det-ccc-badge-stalled">CASH STALLED</span>`
+                        : `<span class="mono-tag tag-cyan">Peak ${ctx.formatCurrency ? ctx.formatCurrency(focusCcc.peakWorkingCapitalDrawUsd) : `$${focusCcc.peakWorkingCapitalDrawUsd}`}</span>`)}
+                  </button>` : ""}
               </div>
               <button type="button" class="btn btn-xs btn-primary mono" id="kgFocusSyncEconBtn">${_ico("refresh", 12)} Sync Circuit Costs → Idea Economics</button>
             </div>
+            ${focusCcc && patternUiState.focusCccExpanded ? `
+              <div class="kg-focus-ccc-detail" id="kgFocusCccDetail">
+                <span class="kg-focus-pnl-stat">DIO <strong>${focusCcc.daysInventoryAndBuild}d</strong></span>
+                <span class="kg-focus-pnl-stat">DSO <strong>${focusCcc.daysSalesOutstanding}d</strong></span>
+                <span class="kg-focus-pnl-stat">DPO <strong>${focusCcc.daysPayableOutstanding}d</strong></span>
+                <span class="kg-focus-pnl-stat">Peak Draw <strong>${ctx.formatCurrency ? ctx.formatCurrency(focusCcc.peakWorkingCapitalDrawUsd) : `$${focusCcc.peakWorkingCapitalDrawUsd}`} @ D${focusCcc.peakDrawDay}</strong></span>
+                <span class="kg-focus-pnl-stat">Day-90 Cash <strong>${ctx.formatCurrency ? ctx.formatCurrency(focusCcc.endingCashDay90Usd) : `$${focusCcc.endingCashDay90Usd}`}</strong></span>
+                <a class="btn btn-xs btn-ghost mono" href="#/ideas/${encodeURIComponent(focusCand.id)}">Open CCC Simulator &rarr;</a>
+              </div>` : ""}
           ` : ""}
         ` : ""}
 
@@ -2360,6 +2514,9 @@
         const stage = _normStage(document.getElementById("kgWireStageSelect")?.value || "build", "build");
         const unitValueUsd = Math.max(0, Number(document.getElementById("kgWireUnitValueInput")?.value || 0) || 0);
         const latencyDays = Math.max(0, Number(document.getElementById("kgWireLatencyInput")?.value || 0) || 0);
+        const paymentTermsDays = Math.max(0, Math.min(365, Math.round(Number(document.getElementById("kgWirePaymentTermsInput")?.value || 0) || 0)));
+        const upfrontDepositPct = Math.max(0, Math.min(100, Number(document.getElementById("kgWireDepositPctInput")?.value || 0) || 0));
+        const billingCadence = document.getElementById("kgWireCadenceSelect")?.value || "one_time";
         const label = document.getElementById("kgWireLabelInput")?.value.trim() || "";
         const [fromNodeType, ...fromRest] = srcRaw.split(":");
         const [toNodeType, ...toRest] = tgtRaw.split(":");
@@ -2391,7 +2548,10 @@
             stage,
             label,
             unitValueUsd,
-            latencyDays
+            latencyDays,
+            paymentTermsDays,
+            upfrontDepositPct,
+            billingCadence
           });
           if (out && out.ok === false) {
             patternUiState.wirePopoverOpen = prevPopover.wirePopoverOpen;
@@ -2503,6 +2663,115 @@
       });
     });
 
+    const bindReverseSynthDrawer = () => {
+      const drawerHost = document.getElementById("kgReverseSynthDrawer");
+      if (!drawerHost) return;
+      const curBps = _getReverseSynthBlueprints(ctx);
+      const bpMap = new Map(curBps.map((b) => [b.blueprintId, b]));
+
+      document.getElementById("kgReverseSynthCloseBtn")?.addEventListener("click", () => {
+        patternUiState.reverseSynthOpen = false;
+        renderPatternsView(ctx, callbacks);
+      });
+
+      document.getElementById("kgReverseSynthRefreshBtn")?.addEventListener("click", async () => {
+        if (typeof ctx.synthesizeReverseCircuits === "function") {
+          patternUiState.reverseSynthLoading = true;
+          try {
+            const out = await ctx.synthesizeReverseCircuits({ limit: 12 });
+            if (out && Array.isArray(out.blueprints)) {
+              patternUiState.reverseSynthData = out;
+            }
+          } catch (_) {}
+          patternUiState.reverseSynthLoading = false;
+        } else {
+          patternUiState.reverseSynthData = null;
+        }
+        if (patternUiState.reverseSynthOpen) {
+          const target = document.getElementById("kgReverseSynthDrawer");
+          if (target) {
+            target.innerHTML = _renderReverseSynthDrawerInnerHtml(ctx, _getReverseSynthBlueprints(ctx));
+            bindReverseSynthDrawer();
+          }
+        }
+      });
+
+      drawerHost.querySelectorAll("[data-kg-materialize-bp]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const bpId = btn.dataset.kgMaterializeBp;
+          const bp = bpMap.get(bpId);
+          if (!bpId) return;
+          if (typeof ctx.materializeReverseCircuit === "function") {
+            const out = await ctx.materializeReverseCircuit(bpId, {
+              enqueueMissingHopsResearch: false,
+              blueprint: bp
+            });
+            const newId = out?.ideaId || out?.opportunity?.id;
+            if (newId) {
+              patternUiState.layoutMode = "focus";
+              patternUiState.focusIdeaId = newId;
+              patternUiState.reverseSynthOpen = false;
+              const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+              const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+              renderPatternsView(freshCtx, freshCbs);
+            }
+          } else {
+            root.VentureToast?.("Materialize endpoint unavailable in offline mode.", "warn");
+          }
+        });
+      });
+
+      drawerHost.querySelectorAll("[data-kg-close-hops-bp]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const bpId = btn.dataset.kgCloseHopsBp;
+          const bp = bpMap.get(bpId);
+          if (!bpId) return;
+          if (typeof ctx.materializeReverseCircuit === "function") {
+            const out = await ctx.materializeReverseCircuit(bpId, {
+              enqueueMissingHopsResearch: true,
+              askGeminiToCloseHops: true,
+              blueprint: bp
+            });
+            const newId = out?.ideaId || out?.opportunity?.id;
+            if (newId) {
+              patternUiState.layoutMode = "focus";
+              patternUiState.focusIdeaId = newId;
+              patternUiState.reverseSynthOpen = false;
+              const freshCtx = callbacks?.getFreshCtx?.() || root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+              const freshCbs = root.VentureAppHooks?.().getDecisionCallbacks?.() || callbacks;
+              renderPatternsView(freshCtx, freshCbs);
+            }
+          } else {
+            root.VentureToast?.("Gemini hop-closing requires server wiring.", "warn");
+          }
+        });
+      });
+    };
+
+    if (patternUiState.reverseSynthOpen) {
+      bindReverseSynthDrawer();
+    }
+
+    document.getElementById("kgReverseSynthBtn")?.addEventListener("click", async () => {
+      patternUiState.reverseSynthOpen = !patternUiState.reverseSynthOpen;
+      renderPatternsView(ctx, callbacks);
+      if (patternUiState.reverseSynthOpen && typeof ctx.synthesizeReverseCircuits === "function") {
+        patternUiState.reverseSynthLoading = true;
+        try {
+          const out = await ctx.synthesizeReverseCircuits({ limit: 12 });
+          if (out && Array.isArray(out.blueprints)) {
+            patternUiState.reverseSynthData = out;
+          }
+        } catch (_) {}
+        patternUiState.reverseSynthLoading = false;
+        const target = document.getElementById("kgReverseSynthDrawer");
+        if (target && patternUiState.reverseSynthOpen) {
+          target.innerHTML = _renderReverseSynthDrawerInnerHtml(ctx, _getReverseSynthBlueprints(ctx));
+          bindReverseSynthDrawer();
+        }
+      }
+    });
+
     document.getElementById("patNewLinkBtn")?.addEventListener("click", () => openIdeaLinkModal(ctx, {}, callbacks));
     document.getElementById("patAskGeminiBtn")?.addEventListener("click", () => {
       const constraintOverrides = _getLiveConstraintOverrides(ctx);
@@ -2553,6 +2822,10 @@
       if (model.focusIdeaId && typeof ctx.syncCircuitEcon === "function") {
         await ctx.syncCircuitEcon(model.focusIdeaId);
       }
+    });
+    document.getElementById("kgFocusCccToggleBtn")?.addEventListener("click", () => {
+      patternUiState.focusCccExpanded = !patternUiState.focusCccExpanded;
+      renderPatternsView(ctx, callbacks);
     });
 
     host.querySelectorAll("[data-kg-flow-filter]").forEach((btn) => {

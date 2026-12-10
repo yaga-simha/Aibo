@@ -3,9 +3,168 @@
 
   const openDrawerKeys = new Set();
   const userToggledDrawerKeys = new Set();
+  /** @type {Map<string, Record<string, any>>} */
+  const cccOverridesByIdea = new Map();
+  /** @type {Map<string, number>} */
+  const cccSimGenByIdea = new Map();
 
   function ico(name, size = 13) {
     return root.AiboIcons?.svg?.(name, { size }) || "";
+  }
+
+  /**
+   * @param {CashCycleSimulation | null} sim
+   * @param {UiContext} ctx
+   * @returns {string}
+   */
+  function buildCashCurveSvg(sim, ctx) {
+    const curve = Array.isArray(sim?.dailyCashCurve) ? sim.dailyCashCurve : [];
+    const padL = 8;
+    const padR = 8;
+    const padTop = 10;
+    const padBot = 18;
+    const width = 360;
+    const height = 88;
+    const plotW = width - padL - padR;
+    const plotH = height - padTop - padBot;
+
+    if (!curve.length) {
+      const midY = padTop + plotH / 2;
+      return `
+        <svg class="det-ccc-svg" viewBox="0 0 360 88" role="img" aria-label="90-day cumulative cash conversion curve">
+          <line class="det-ccc-zero-line" x1="${padL}" y1="${midY.toFixed(1)}" x2="${width - padR}" y2="${midY.toFixed(1)}" stroke-dasharray="4 3" />
+          <text class="det-ccc-axis-lbl" x="${padL}" y="84">D0</text>
+          <text class="det-ccc-axis-lbl" x="122" y="84">D30</text>
+          <text class="det-ccc-axis-lbl" x="236" y="84">D60</text>
+          <text class="det-ccc-axis-lbl" x="${width - padR}" y="84" text-anchor="end">D90</text>
+        </svg>`;
+    }
+
+    const vals = curve.map((p) => Number(p.cumulativeCashUsd || 0));
+    let minV = Math.min(0, ...vals);
+    let maxV = Math.max(0, ...vals);
+    if (Math.abs(maxV - minV) < 1e-6) {
+      minV = -100;
+      maxV = 100;
+    }
+    const span = maxV - minV;
+    const xOf = (day) => padL + (Math.max(0, Math.min(90, Number(day || 0))) / 90) * plotW;
+    const yOf = (val) => padTop + ((maxV - val) / span) * plotH;
+    const zeroY = yOf(0);
+
+    const pts = curve.map((p) => ({
+      x: xOf(p.day),
+      y: yOf(Number(p.cumulativeCashUsd || 0))
+    }));
+    const linePath = pts.map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`).join(" ");
+    const firstX = pts[0].x.toFixed(2);
+    const lastX = pts[pts.length - 1].x.toFixed(2);
+    const areaPath = `${linePath} L ${lastX} ${zeroY.toFixed(2)} L ${firstX} ${zeroY.toFixed(2)} Z`;
+
+    const isDeficit = Boolean(sim?.cashStalled) || Number(sim?.endingCashDay90Usd || 0) < 0;
+    const toneCls = isDeficit ? "is-deficit" : "is-surplus";
+
+    const peakDay = Math.max(0, Math.min(curve.length - 1, Number(sim?.peakDrawDay || 0)));
+    const peakPt = curve[peakDay] || curve[0];
+    const peakCx = xOf(peakPt.day).toFixed(2);
+    const peakCy = yOf(Number(peakPt.cumulativeCashUsd || 0)).toFixed(2);
+    const endPt = curve[curve.length - 1];
+    const endCx = xOf(endPt.day).toFixed(2);
+    const endCy = yOf(Number(endPt.cumulativeCashUsd || 0)).toFixed(2);
+
+    const fmtVal = (v) => (typeof ctx?.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0))}`);
+    const tip = `Peak Draw: ${fmtVal(sim?.peakWorkingCapitalDrawUsd || 0)} @ D${peakDay} · Day-90: ${fmtVal(sim?.endingCashDay90Usd || 0)}`;
+
+    return `
+      <svg class="det-ccc-svg ${toneCls}" viewBox="0 0 360 88" role="img" aria-label="90-day cumulative cash conversion curve (${ctx.escapeHtml ? ctx.escapeHtml(tip) : tip})">
+        <title>${ctx.escapeHtml ? ctx.escapeHtml(tip) : tip}</title>
+        <path class="det-ccc-area ${toneCls}" d="${areaPath}" />
+        <line class="det-ccc-zero-line" x1="${padL}" y1="${zeroY.toFixed(2)}" x2="${width - padR}" y2="${zeroY.toFixed(2)}" stroke-dasharray="4 3" />
+        <path class="det-ccc-curve ${toneCls}" d="${linePath}" fill="none" />
+        ${Number(sim?.peakWorkingCapitalDrawUsd || 0) > 0 ? `<circle class="det-ccc-peak-dot" cx="${peakCx}" cy="${peakCy}" r="3.2" />` : ""}
+        <circle class="det-ccc-end-dot ${toneCls}" cx="${endCx}" cy="${endCy}" r="3.2" />
+        <text class="det-ccc-axis-lbl" x="${padL}" y="84">D0</text>
+        <text class="det-ccc-axis-lbl" x="${xOf(30).toFixed(1)}" y="84" text-anchor="middle">D30</text>
+        <text class="det-ccc-axis-lbl" x="${xOf(60).toFixed(1)}" y="84" text-anchor="middle">D60</text>
+        <text class="det-ccc-axis-lbl" x="${width - padR}" y="84" text-anchor="end">D90</text>
+      </svg>`;
+  }
+
+  /**
+   * @param {CashCycleSimulation | null} sim
+   * @param {UiContext} ctx
+   * @returns {string}
+   */
+  function renderCashCycleLiveHtml(sim, ctx) {
+    if (!sim) {
+      return `<div class="mono-dim">Cash-Conversion Cycle simulator requires VentureEngine.</div>`;
+    }
+    const fmt = (v) => (typeof ctx?.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0))}`);
+    const bd = sim.bufferDelta || {};
+    const peakSaved = Number(bd.peakDrawSavedUsd || 0);
+    const endGain = Number(bd.endingCashGainUsd || 0);
+    const hasDelta = Math.abs(peakSaved) > 0.01 || Math.abs(endGain) > 0.01;
+    const bufferDeltaText = hasDelta
+      ? `${endGain >= 0 ? "+" : ""}${fmt(endGain)} Day-90 (${peakSaved >= 0 ? "-" : "+"}${fmt(Math.abs(peakSaved))} draw)`
+      : `Margin ${fmt(bd.capitalBufferMarginUsd ?? 0)}`;
+    const cadenceLabel = humanizeToken(String(sim.effectiveTerms?.billingCadence || "one_time"));
+
+    let statusBadgeHtml = `<span class="mono-tag tag-cyan">${ico("banknote", 12)} Funded Working Capital</span>`;
+    if (sim.cashStalled) {
+      statusBadgeHtml = `<span class="mono-tag det-ccc-badge-stalled">${ico("alert", 12)} CASH_STALLED</span>`;
+    } else if (sim.isNegativeWorkingCapital) {
+      statusBadgeHtml = `<span class="mono-tag det-ccc-badge-surplus">${ico("trending-up", 12)} Negative Working Capital</span>`;
+    } else if (!sim.passesCapitalCeiling) {
+      statusBadgeHtml = `<span class="mono-tag tag-crimson">${ico("alert", 12)} Exceeds Capital Ceiling</span>`;
+    }
+
+    const negWcBadgeHtml = sim.isNegativeWorkingCapital && sim.cashStalled
+      ? `<span class="mono-tag det-ccc-badge-surplus">${ico("trending-up", 12)} Negative Working Capital</span>`
+      : "";
+
+    const day90Color = Number(sim.endingCashDay90Usd || 0) >= 0 ? "var(--tone-cash-surplus-fg)" : "var(--tone-cash-stalled-fg)";
+    const cccTone = sim.isNegativeWorkingCapital ? "var(--tone-cash-surplus-fg)" : (sim.cashStalled ? "var(--tone-cash-stalled-fg)" : "var(--ink)");
+
+    return `
+      <div class="det-ccc-badges chip-grid">
+        ${statusBadgeHtml}
+        ${negWcBadgeHtml}
+        <span class="mono-tag">Cadence: ${ctx.escapeHtml(cadenceLabel)}</span>
+        ${Number(sim.totalCreditInterestUsd || 0) > 0 ? `<span class="mono-tag tag-amber">90d Interest: ${fmt(sim.totalCreditInterestUsd)}</span>` : ""}
+      </div>
+      <div class="det-ccc-kpis mt-8">
+        <div class="det-ccc-kpi">
+          <span class="det-ccc-kpi-k">CCC</span>
+          <strong class="det-ccc-kpi-v mono" style="color:${cccTone}">${sim.cashConversionCycleDays}d</strong>
+        </div>
+        <div class="det-ccc-kpi">
+          <span class="det-ccc-kpi-k">DIO</span>
+          <strong class="det-ccc-kpi-v mono">${sim.daysInventoryAndBuild}d</strong>
+        </div>
+        <div class="det-ccc-kpi">
+          <span class="det-ccc-kpi-k">DSO</span>
+          <strong class="det-ccc-kpi-v mono">${sim.daysSalesOutstanding}d</strong>
+        </div>
+        <div class="det-ccc-kpi">
+          <span class="det-ccc-kpi-k">DPO</span>
+          <strong class="det-ccc-kpi-v mono">${sim.daysPayableOutstanding}d</strong>
+        </div>
+        <div class="det-ccc-kpi">
+          <span class="det-ccc-kpi-k">Peak Draw</span>
+          <strong class="det-ccc-kpi-v mono">${fmt(sim.peakWorkingCapitalDrawUsd)} <span class="mono-dim">@ D${sim.peakDrawDay}</span></strong>
+        </div>
+        <div class="det-ccc-kpi">
+          <span class="det-ccc-kpi-k">Day-90 Cash</span>
+          <strong class="det-ccc-kpi-v mono" style="color:${day90Color}">${fmt(sim.endingCashDay90Usd)}</strong>
+        </div>
+        <div class="det-ccc-kpi det-ccc-kpi-wide">
+          <span class="det-ccc-kpi-k">Buffer Delta</span>
+          <strong class="det-ccc-kpi-v mono">${ctx.escapeHtml(bufferDeltaText)}</strong>
+        </div>
+      </div>
+      <div class="det-ccc-svg-wrap mt-8">
+        ${buildCashCurveSvg(sim, ctx)}
+      </div>`;
   }
 
   const HUMAN_LABEL_MAP = {
@@ -754,6 +913,26 @@
     const baseBeCmp = circuitEval.baselineBreakEvenUnitsMo !== undefined ? circuitEval.baselineBreakEvenUnitsMo : calc.breakEvenUnitsMo;
     const baseLtCmp = circuitEval.baselineLeadTimeDays ?? (ev.timeToCashDays || 30);
 
+    const savedCccOvr = cccOverridesByIdea.get(c.id) || {};
+    const hasSavedCccOvr = Object.keys(savedCccOvr).some(
+      (k) => savedCccOvr[k] !== undefined && savedCccOvr[k] !== null && String(savedCccOvr[k]).trim() !== ""
+    );
+    const baseCashSim = Engine && typeof Engine.simulateCashConversionCycle === "function"
+      ? Engine.simulateCashConversionCycle(c, evalCircuitCtx, null, ctx.meta)
+      : null;
+    const activeCashSim = Engine && typeof Engine.simulateCashConversionCycle === "function"
+      ? (hasSavedCccOvr ? Engine.simulateCashConversionCycle(c, evalCircuitCtx, savedCccOvr, ctx.meta) : baseCashSim)
+      : null;
+    const effCcc = activeCashSim?.effectiveTerms || {};
+    const curBuyerTerms = savedCccOvr.buyerPaymentTermsDays ?? effCcc.buyerPaymentTermsDays ?? 0;
+    const curBuyerDeposit = savedCccOvr.buyerDepositPct ?? effCcc.buyerDepositPct ?? 0;
+    const curSupplierTerms = savedCccOvr.supplierTermsDays ?? effCcc.supplierTermsDays ?? 0;
+    const curCreditLine = savedCccOvr.creditLineUsd ?? effCcc.creditLineUsd ?? 0;
+    const curCadence = String(savedCccOvr.billingCadenceOverride || effCcc.billingCadence || "one_time");
+    const isDeposit50Active = Number(savedCccOvr.buyerDepositPct) === 50;
+    const isNet60CreditActive = Number(savedCccOvr.supplierTermsDays) === 60 && Number(savedCccOvr.creditLineUsd || 0) > 0;
+    const isAnnualPrepayActive = savedCccOvr.billingCadenceOverride === "annual";
+
     host.innerHTML = `
       <div class="section-head">
         <div>
@@ -936,6 +1115,47 @@
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div class="det-cash-cycle-panel mt-12" id="detCashCyclePanel" data-ccc-idea-id="${ctx.escapeHtml(c.id)}">
+          <div class="det-ccc-head">
+            <div>
+              <h3>${ico("banknote", 14)} Cash-Conversion Cycle &amp; Working-Capital Buffer</h3>
+              <p class="panel-sub">90-day cash trough vs. capital ceiling with live What-If payment terms and credit simulation.</p>
+            </div>
+            <div class="det-ccc-toggles" role="group" aria-label="Cash cycle quick What-If presets">
+              <button type="button" class="btn btn-xs btn-ghost mono det-ccc-toggle-chip ${isDeposit50Active ? "is-active" : ""}" data-ccc-preset="deposit50" aria-pressed="${isDeposit50Active ? "true" : "false"}">50% Upfront Deposit</button>
+              <button type="button" class="btn btn-xs btn-ghost mono det-ccc-toggle-chip ${isNet60CreditActive ? "is-active" : ""}" data-ccc-preset="net60credit" aria-pressed="${isNet60CreditActive ? "true" : "false"}">Net-60 PO Credit Line</button>
+              <button type="button" class="btn btn-xs btn-ghost mono det-ccc-toggle-chip ${isAnnualPrepayActive ? "is-active" : ""}" data-ccc-preset="annualPrepay" aria-pressed="${isAnnualPrepayActive ? "true" : "false"}">Annual Prepay</button>
+              <button type="button" class="btn btn-xs btn-ghost mono" id="detCccResetBtn">${ico("refresh", 12)} Reset</button>
+            </div>
+          </div>
+
+          <div id="detCashCycleLive" class="mt-8">
+            ${renderCashCycleLiveHtml(activeCashSim, ctx)}
+          </div>
+
+          <div class="det-ccc-inputs mt-12" aria-label="Cash cycle What-If overrides">
+            <label class="kg-ctrl-select"><span>Buyer Terms (d)</span>
+              <input type="number" id="detCccBuyerTerms" name="buyerPaymentTermsDays" min="0" max="365" step="1" value="${ctx.escapeHtml(String(curBuyerTerms))}" />
+            </label>
+            <label class="kg-ctrl-select"><span>Buyer Deposit (%)</span>
+              <input type="number" id="detCccBuyerDeposit" name="buyerDepositPct" min="0" max="100" step="1" value="${ctx.escapeHtml(String(curBuyerDeposit))}" />
+            </label>
+            <label class="kg-ctrl-select"><span>Supplier Terms (d)</span>
+              <input type="number" id="detCccSupplierTerms" name="supplierTermsDays" min="0" max="365" step="1" value="${ctx.escapeHtml(String(curSupplierTerms))}" />
+            </label>
+            <label class="kg-ctrl-select"><span>Credit Line (${curSym})</span>
+              <input type="number" id="detCccCreditLine" name="creditLineUsd" min="0" step="100" value="${ctx.escapeHtml(String(curCreditLine))}" />
+            </label>
+            <label class="kg-ctrl-select"><span>Billing Cadence</span>
+              <select id="detCccCadence" name="billingCadenceOverride">
+                <option value="one_time" ${curCadence === "one_time" ? "selected" : ""}>One-Time</option>
+                <option value="monthly" ${curCadence === "monthly" ? "selected" : ""}>Monthly</option>
+                <option value="annual" ${curCadence === "annual" ? "selected" : ""}>Annual</option>
+              </select>
+            </label>
+          </div>
         </div>
 
         <form id="detOutputDeclForm" class="inline-add-bar mt-12">
@@ -1305,6 +1525,117 @@
       if (typeof ctx.syncCircuitEcon === "function") {
         await ctx.syncCircuitEcon(c.id);
       }
+    });
+
+    const syncCccUi = (ovrMap, syncInputs = false) => {
+      const cleaned = {};
+      for (const [k, v] of Object.entries(ovrMap || {})) {
+        if (v !== undefined && v !== null && String(v).trim() !== "") {
+          cleaned[k] = v;
+        }
+      }
+      if (Object.keys(cleaned).length) cccOverridesByIdea.set(c.id, cleaned);
+      else cccOverridesByIdea.delete(c.id);
+
+      const hasOvrNow = Object.keys(cleaned).length > 0;
+      const simNow = Engine && typeof Engine.simulateCashConversionCycle === "function"
+        ? Engine.simulateCashConversionCycle(c, evalCircuitCtx, hasOvrNow ? cleaned : null, ctx.meta)
+        : null;
+      const liveEl = document.getElementById("detCashCycleLive");
+      if (liveEl) liveEl.innerHTML = renderCashCycleLiveHtml(simNow, ctx);
+
+      const depActive = Number(cleaned.buyerDepositPct) === 50;
+      const net60Active = Number(cleaned.supplierTermsDays) === 60 && Number(cleaned.creditLineUsd || 0) > 0;
+      const annActive = cleaned.billingCadenceOverride === "annual";
+      host.querySelectorAll("[data-ccc-preset]").forEach((b) => {
+        if (!(b instanceof HTMLElement)) return;
+        const p = b.dataset.cccPreset;
+        const act = p === "deposit50" ? depActive : (p === "net60credit" ? net60Active : (p === "annualPrepay" ? annActive : false));
+        b.classList.toggle("is-active", act);
+        b.setAttribute("aria-pressed", act ? "true" : "false");
+      });
+
+      if (syncInputs && simNow?.effectiveTerms) {
+        const eff = simNow.effectiveTerms;
+        const btIn = /** @type {HTMLInputElement | null} */ (document.getElementById("detCccBuyerTerms"));
+        const bdIn = /** @type {HTMLInputElement | null} */ (document.getElementById("detCccBuyerDeposit"));
+        const stIn = /** @type {HTMLInputElement | null} */ (document.getElementById("detCccSupplierTerms"));
+        const clIn = /** @type {HTMLInputElement | null} */ (document.getElementById("detCccCreditLine"));
+        const cdSel = /** @type {HTMLSelectElement | null} */ (document.getElementById("detCccCadence"));
+        if (btIn) btIn.value = String(cleaned.buyerPaymentTermsDays ?? eff.buyerPaymentTermsDays ?? 0);
+        if (bdIn) bdIn.value = String(cleaned.buyerDepositPct ?? eff.buyerDepositPct ?? 0);
+        if (stIn) stIn.value = String(cleaned.supplierTermsDays ?? eff.supplierTermsDays ?? 0);
+        if (clIn) clIn.value = String(cleaned.creditLineUsd ?? eff.creditLineUsd ?? 0);
+        if (cdSel) cdSel.value = String(cleaned.billingCadenceOverride || eff.billingCadence || "one_time");
+      }
+
+      if (typeof ctx.simulateIdeaCashCycle === "function") {
+        const nextGen = (cccSimGenByIdea.get(c.id) || 0) + 1;
+        cccSimGenByIdea.set(c.id, nextGen);
+        Promise.resolve(ctx.simulateIdeaCashCycle(c.id, cleaned))
+          .then((srvSim) => {
+            if (!srvSim || typeof srvSim !== "object") return;
+            if (cccSimGenByIdea.get(c.id) !== nextGen) return;
+            const panel = document.getElementById("detCashCyclePanel");
+            if (!panel || panel.dataset.cccIdeaId !== c.id) return;
+            const targetLive = document.getElementById("detCashCycleLive");
+            if (targetLive) targetLive.innerHTML = renderCashCycleLiveHtml(srvSim, ctx);
+          })
+          .catch(() => {});
+      }
+    };
+
+    host.querySelectorAll("[data-ccc-preset]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", () => {
+        const preset = btn.dataset.cccPreset;
+        const cur = { ...(cccOverridesByIdea.get(c.id) || {}) };
+        if (preset === "deposit50") {
+          if (Number(cur.buyerDepositPct) === 50) delete cur.buyerDepositPct;
+          else cur.buyerDepositPct = 50;
+        } else if (preset === "net60credit") {
+          const isSet = Number(cur.supplierTermsDays) === 60 && Number(cur.creditLineUsd || 0) > 0;
+          if (isSet) {
+            delete cur.supplierTermsDays;
+            delete cur.creditLineUsd;
+          } else {
+            cur.supplierTermsDays = 60;
+            const suggestedLine = Math.max(10000, Math.ceil((Number(baseCashSim?.peakWorkingCapitalDrawUsd || 0) || 10000) / 1000) * 1000);
+            cur.creditLineUsd = suggestedLine;
+          }
+        } else if (preset === "annualPrepay") {
+          if (cur.billingCadenceOverride === "annual") delete cur.billingCadenceOverride;
+          else cur.billingCadenceOverride = "annual";
+        }
+        syncCccUi(cur, true);
+      });
+    });
+
+    document.getElementById("detCccResetBtn")?.addEventListener("click", () => {
+      syncCccUi({}, true);
+    });
+
+    const inputBindings = [
+      { id: "detCccBuyerTerms", key: "buyerPaymentTermsDays", evt: "input", parse: (v) => Math.max(0, Math.min(365, Number(v || 0) || 0)) },
+      { id: "detCccBuyerDeposit", key: "buyerDepositPct", evt: "input", parse: (v) => Math.max(0, Math.min(100, Number(v || 0) || 0)) },
+      { id: "detCccSupplierTerms", key: "supplierTermsDays", evt: "input", parse: (v) => Math.max(0, Math.min(365, Number(v || 0) || 0)) },
+      { id: "detCccCreditLine", key: "creditLineUsd", evt: "input", parse: (v) => Math.max(0, Number(v || 0) || 0) },
+      { id: "detCccCadence", key: "billingCadenceOverride", evt: "change", parse: (v) => String(v || "one_time") }
+    ];
+
+    inputBindings.forEach((b) => {
+      const el = document.getElementById(b.id);
+      if (!el) return;
+      el.addEventListener(b.evt, () => {
+        const cur = { ...(cccOverridesByIdea.get(c.id) || {}) };
+        const raw = (/** @type {HTMLInputElement | HTMLSelectElement} */ (el)).value;
+        if (String(raw ?? "").trim() === "") {
+          delete cur[b.key];
+        } else {
+          cur[b.key] = b.parse(raw);
+        }
+        syncCccUi(cur, false);
+      });
     });
     document.getElementById("detOutputDeclForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();

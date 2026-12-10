@@ -417,6 +417,18 @@
     justify-content: flex-start;
   }
 
+  .det-ccc-inputs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kg-wire-popover-grid-3 {
+    grid-template-columns: 1fr;
+  }
+
+  .kg-synth-grid {
+    grid-template-columns: 1fr;
+  }
+
   .welcome-quickstart-bar.tone-example,
   .welcome-quickstart-bar.tone-example .welcome-qs-copy,
   .welcome-quickstart-bar.tone-example .welcome-qs-actions {
@@ -535,5 +547,14 @@
 
   .ingest-actions-row .btn {
     flex: 1 1 auto;
+  }
+
+  .det-ccc-inputs,
+  .det-ccc-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .det-ccc-kpi-wide {
+    grid-column: span 1;
   }
 }

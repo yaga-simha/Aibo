@@ -742,3 +742,203 @@ textarea {
 .prep-head a:visited {
   color: var(--cyan);
 }
+
+/* ==================== PHASE 3: CASH-CONVERSION CYCLE & AUTOPILOT RULE 4 ==================== */
+.det-cash-cycle-panel {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 12px 14px;
+}
+
+.det-ccc-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.det-ccc-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.det-ccc-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.det-ccc-toggle-chip.is-active {
+  border-color: var(--cyan-border);
+  background: var(--cyan-soft);
+  color: var(--cyan);
+}
+
+.det-ccc-badge-surplus {
+  border-color: var(--tone-salvage-border);
+  background: var(--tone-salvage-bg);
+  color: var(--tone-cash-surplus-fg);
+}
+
+.det-ccc-badge-stalled {
+  border-color: var(--crimson-border);
+  background: var(--tone-cash-stalled-bg);
+  color: var(--tone-cash-stalled-fg);
+}
+
+.det-ccc-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+}
+
+.det-ccc-kpi {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.det-ccc-kpi-wide {
+  grid-column: span 2;
+}
+
+.det-ccc-kpi-k {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.det-ccc-kpi-v {
+  font-size: var(--text-sm);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.det-ccc-svg-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 6px 8px;
+}
+
+.det-ccc-svg {
+  display: block;
+  width: 100%;
+  height: 88px;
+  overflow: visible;
+}
+
+.det-ccc-zero-line {
+  stroke: var(--chart-axis);
+  stroke-width: 1;
+}
+
+.det-ccc-curve {
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.det-ccc-curve.is-surplus {
+  stroke: var(--tone-cash-surplus-fg);
+}
+
+.det-ccc-curve.is-deficit {
+  stroke: var(--tone-cash-stalled-fg);
+}
+
+.det-ccc-area.is-surplus {
+  fill: color-mix(in oklab, var(--tone-cash-surplus-fg) 14%, transparent);
+}
+
+.det-ccc-area.is-deficit {
+  fill: color-mix(in oklab, var(--tone-cash-stalled-fg) 14%, transparent);
+}
+
+.det-ccc-peak-dot {
+  fill: var(--amber);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+
+.det-ccc-end-dot.is-surplus {
+  fill: var(--tone-cash-surplus-fg);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+
+.det-ccc-end-dot.is-deficit {
+  fill: var(--tone-cash-stalled-fg);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+
+.det-ccc-axis-lbl {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  fill: var(--muted);
+}
+
+.det-ccc-inputs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.det-ccc-inputs .kg-ctrl-select {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.det-ccc-inputs input,
+.det-ccc-inputs select {
+  width: 100%;
+  min-width: 0;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+
+.rq-rule4-limit {
+  gap: 8px;
+}
+
+.rq-rule4-limit input {
+  width: 64px;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+
+.rq-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}

@@ -1077,3 +1077,93 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== PHASE 3: PATTERNS CCC FOCUS BADGE, FLOW TERMS & REVERSE SYNTHESIS ==================== */
+.kg-wire-popover-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.kg-wire-popover-grid-3 input,
+.kg-wire-popover-grid-3 select {
+  width: 100%;
+  min-width: 0;
+  background: var(--elevated);
+  border: 1px solid var(--border-control);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+
+.kg-wire-popover-grid-3 .kg-ctrl-select {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.kg-focus-ccc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kg-focus-ccc-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  font-size: var(--text-2xs);
+}
+
+.kg-reverse-synth-trigger {
+  border-color: color-mix(in oklab, var(--tone-synth-accent) 42%, var(--border-control));
+  color: var(--tone-synth-accent);
+}
+
+.kg-reverse-synth-drawer {
+  border-color: color-mix(in oklab, var(--tone-synth-accent) 36%, var(--border));
+}
+
+.kg-reverse-synth-drawer[hidden] {
+  display: none;
+}
+
+.kg-synth-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+}
+
+.kg-synth-card {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kg-synth-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kg-synth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+}
