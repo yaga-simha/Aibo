@@ -11,12 +11,14 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
 import tempfile
 import threading
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +107,9 @@ CREATE TABLE IF NOT EXISTS ideas (
     payback_days INTEGER DEFAULT 45,
     leverage_tags_json TEXT DEFAULT '[]',
     derived_scores_json TEXT DEFAULT '{}',
+    output_capability TEXT NOT NULL DEFAULT '',
+    output_domain TEXT NOT NULL DEFAULT '',
+    output_unit_cost REAL DEFAULT NULL,
     sort_order INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -135,6 +140,7 @@ CREATE TABLE IF NOT EXISTS thoughts (
     energy_score INTEGER NOT NULL DEFAULT 3,
     status TEXT NOT NULL DEFAULT 'raw',
     linked_idea_ids_json TEXT NOT NULL DEFAULT '[]',
+    linked_resource_keys_json TEXT NOT NULL DEFAULT '[]',
     promoted_idea_id TEXT NOT NULL DEFAULT '',
     source_url TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -400,6 +406,37 @@ CREATE TABLE IF NOT EXISTS idea_stage_assignments (
 CREATE INDEX IF NOT EXISTS idx_stage_assign_idea ON idea_stage_assignments(idea_id, stage, sequence_step);
 CREATE INDEX IF NOT EXISTS idx_stage_assign_assignee ON idea_stage_assignments(assignee_type, assignee_id);
 CREATE INDEX IF NOT EXISTS idx_stage_assign_eq ON idea_stage_assignments(equivalence_class_id);
+
+CREATE TABLE IF NOT EXISTS circuit_flows (
+    id TEXT PRIMARY KEY,
+    idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    from_node_type TEXT NOT NULL,
+    from_node_id TEXT NOT NULL,
+    to_node_type TEXT NOT NULL,
+    to_node_id TEXT NOT NULL,
+    flow_type TEXT NOT NULL DEFAULT 'material',
+    stage TEXT NOT NULL DEFAULT 'build',
+    label TEXT NOT NULL DEFAULT '',
+    unit_value_usd REAL NOT NULL DEFAULT 0,
+    latency_days REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_circuit_flows_idea ON circuit_flows(idea_id, stage);
+CREATE INDEX IF NOT EXISTS idx_circuit_flows_from ON circuit_flows(from_node_type, from_node_id);
+CREATE INDEX IF NOT EXISTS idx_circuit_flows_to ON circuit_flows(to_node_type, to_node_id);
+
+CREATE TABLE IF NOT EXISTS canvas_layouts (
+    view_key TEXT NOT NULL,
+    node_key TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (view_key, node_key)
+);
 
 CREATE INDEX IF NOT EXISTS idx_ideas_sort ON ideas(sort_order ASC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(opp_status, review_status);
@@ -760,6 +797,12 @@ VALID_IDEA_STAGES = (
     "finance",
     "support",
 )
+STAGE_ALIASES: dict[str, str] = {
+    "validation": "pilot",
+    "sales": "distribution",
+}
+VALID_FLOW_TYPES = ("agency", "material", "data", "capital", "revenue")
+VALID_CIRCUIT_NODE_TYPES = ("entity", "resource", "equivalence_class", "idea", "thought")
 VALID_LINK_NODE_TYPES = ("idea", "thought", "entity", "resource", "equivalence_class")
 VALID_LINK_RELATIONS = (
     "synergy",
@@ -779,6 +822,9 @@ VALID_LINK_RELATIONS = (
     "funds",
     "manages_supply_for",
     "reusable_for",
+    "about_resource",
+    "composes_idea",
+    "flows_into",
 )
 
 
@@ -803,6 +849,7 @@ def _infer_stage_from_relation_and_step(relation: str, sequence_step: int = 1) -
 
 def _norm_idea_stage(stage: Any, default: str = "build") -> str:
     s = str(stage or "").strip().lower().replace("-", "_").replace(" ", "_")
+    s = STAGE_ALIASES.get(s, s)
     if s in VALID_IDEA_STAGES:
         return s
     return default
@@ -825,10 +872,17 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
         ("payback_days INTEGER DEFAULT 45", "payback_days"),
         ("leverage_tags_json TEXT DEFAULT '[]'", "leverage_tags_json"),
         ("derived_scores_json TEXT DEFAULT '{}'", "derived_scores_json"),
+        ("output_capability TEXT NOT NULL DEFAULT ''", "output_capability"),
+        ("output_domain TEXT NOT NULL DEFAULT ''", "output_domain"),
+        ("output_unit_cost REAL DEFAULT NULL", "output_unit_cost"),
     ):
         if col_name not in cols:
             conn.execute(f"ALTER TABLE ideas ADD COLUMN {col_def}")
             added = True
+    th_cols = {r["name"] for r in conn.execute("PRAGMA table_info(thoughts)").fetchall()}
+    if th_cols and "linked_resource_keys_json" not in th_cols:
+        conn.execute("ALTER TABLE thoughts ADD COLUMN linked_resource_keys_json TEXT NOT NULL DEFAULT '[]'")
+        added = True
     sg_cols = {r["name"] for r in conn.execute("PRAGMA table_info(self_graph)").fetchall()}
     for col_def, col_name in (
         ("interests_json TEXT NOT NULL DEFAULT '[]'", "interests_json"),
@@ -1154,6 +1208,22 @@ def _upsert_idea_row(
     raw_lev = c.get("leverageTags") if "leverageTags" in c else c.get("leverage_tags")
     lev_tags = sorted({str(t).strip().lower() for t in (raw_lev or []) if str(t).strip()}) if isinstance(raw_lev, list) else []
     derived_scores = c.get("derivedScores") if isinstance(c.get("derivedScores"), dict) else (c.get("derived_scores") if isinstance(c.get("derived_scores"), dict) else {})
+    output_capability = str(
+        c.get("outputCapability") if c.get("outputCapability") is not None else (c.get("output_capability") or "")
+    ).strip()
+    raw_out_domain = str(
+        c.get("outputDomain") if c.get("outputDomain") is not None else (c.get("output_domain") or "")
+    ).strip().lower()
+    output_domain = raw_out_domain if raw_out_domain in ("", "physical", "financial", "digital", "operational") else ""
+    raw_ouc = c.get("outputUnitCost") if "outputUnitCost" in c else c.get("output_unit_cost")
+    output_unit_cost: float | None = None
+    if raw_ouc is not None and str(raw_ouc).strip() != "":
+        try:
+            ouc_val = float(raw_ouc)
+            if math.isfinite(ouc_val):
+                output_unit_cost = max(0.0, ouc_val)
+        except (TypeError, ValueError):
+            output_unit_cost = None
 
     conn.execute(
         """INSERT INTO ideas (
@@ -1163,8 +1233,9 @@ def _upsert_idea_row(
             econ_json, dossier_json, idea_kind, limit_status, limit_reasons_json,
             tags_json, semantic_cluster, opp_status, kill_criteria_json, kill_reason,
             required_weekly_hours, payback_days, leverage_tags_json, derived_scores_json,
+            output_capability, output_domain, output_unit_cost,
             sort_order, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name=excluded.name,
             track=excluded.track,
@@ -1199,6 +1270,9 @@ def _upsert_idea_row(
             payback_days=excluded.payback_days,
             leverage_tags_json=excluded.leverage_tags_json,
             derived_scores_json=excluded.derived_scores_json,
+            output_capability=excluded.output_capability,
+            output_domain=excluded.output_domain,
+            output_unit_cost=excluded.output_unit_cost,
             sort_order=excluded.sort_order,
             updated_at=excluded.updated_at""",
         (
@@ -1236,6 +1310,9 @@ def _upsert_idea_row(
             payback_days,
             json.dumps(lev_tags, ensure_ascii=False),
             json.dumps(derived_scores, ensure_ascii=False),
+            output_capability,
+            output_domain,
+            output_unit_cost,
             int(sort_order),
             str(c.get("ingestedAt") or ts),
             ts,
@@ -1832,6 +1909,12 @@ def _insert_seed_into_conn(conn: sqlite3.Connection, seed: dict, meta: dict[str,
     for sa in seed.get("stageAssignments") or []:
         if isinstance(sa, dict) and sa.get("ideaId") and sa.get("assigneeId"):
             _upsert_stage_assignment_row(conn, sa, now=now)
+    for cf in seed.get("circuitFlows") or []:
+        if isinstance(cf, dict) and cf.get("ideaId") and cf.get("fromNodeId") and cf.get("toNodeId"):
+            _upsert_circuit_flow_row(conn, cf, now=now)
+    if seed.get("canvasLayouts") is not None:
+        _restore_canvas_layouts_in_conn(conn, seed.get("canvasLayouts"), now=now)
+    detect_idea_dag_cycle(conn)
 
 
 def _resolve_entity_id_for_upsert(
@@ -2153,6 +2236,41 @@ def _restore_from_snapshot(conn: sqlite3.Connection, snap: dict, meta: dict[str,
     for lk in snap.get("ideaLinks") or []:
         if isinstance(lk, dict) and lk.get("sourceId") and lk.get("targetId"):
             _upsert_idea_link_row(conn, lk, now=now)
+    for eqc in snap.get("equivalenceClasses") or []:
+        if isinstance(eqc, dict) and str(eqc.get("name") or "").strip():
+            _upsert_equivalence_class_row(conn, eqc, now=now, skip_cycle_check=True)
+    for res_item in snap.get("resources") or []:
+        if isinstance(res_item, dict) and str(res_item.get("name") or "").strip():
+            if res_item.get("isStandalone") or res_item.get("is_standalone"):
+                rid = _upsert_resource_row(conn, {**res_item, "isStandalone": True}, now=now)
+                eq_id = str(res_item.get("equivalenceClassId") or res_item.get("equivalence_class_id") or "").strip()
+                if eq_id:
+                    _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now, skip_cycle_check=True)
+    for ent in [*(snap.get("ecosystemEntities") or []), *(snap.get("entities") or [])]:
+        if not isinstance(ent, dict):
+            continue
+        eid = str(ent.get("id") or "").strip()
+        if not eid:
+            continue
+        for cap in ent.get("capabilities") or []:
+            if isinstance(cap, dict) and str(cap.get("name") or "").strip():
+                _upsert_entity_capability_row(conn, {**cap, "entityId": eid, "direction": "provides"}, now=now)
+        for nd in ent.get("needs") or []:
+            if isinstance(nd, dict) and str(nd.get("name") or "").strip():
+                _upsert_entity_capability_row(conn, {**nd, "entityId": eid, "direction": "needs"}, now=now)
+        for eq_id in ent.get("equivalenceClassIds") or []:
+            clean_eq = str(eq_id or "").strip()
+            if clean_eq:
+                _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now, skip_cycle_check=True)
+    for sa in snap.get("stageAssignments") or []:
+        if isinstance(sa, dict) and sa.get("ideaId") and sa.get("assigneeId"):
+            _upsert_stage_assignment_row(conn, sa, now=now, skip_cycle_check=True)
+    for cf in snap.get("circuitFlows") or []:
+        if isinstance(cf, dict) and cf.get("ideaId") and cf.get("fromNodeId") and cf.get("toNodeId"):
+            _upsert_circuit_flow_row(conn, cf, now=now, skip_cycle_check=True)
+    if snap.get("canvasLayouts") is not None:
+        _restore_canvas_layouts_in_conn(conn, snap.get("canvasLayouts"), now=now)
+    detect_idea_dag_cycle(conn)
     if isinstance(snap.get("autopilotConfig"), dict):
         conn.execute(
             "INSERT OR REPLACE INTO meta_kv (key, value_json, updated_at) VALUES ('autopilot_config', ?, ?)",
@@ -2320,6 +2438,7 @@ def get_stats() -> dict:
                 "capabilitiesCount": int(conn.execute("SELECT COUNT(*) FROM entity_capabilities WHERE direction = 'provides'").fetchone()[0]) if "entity_capabilities" in tables else 0,
                 "needsCount": int(conn.execute("SELECT COUNT(*) FROM entity_capabilities WHERE direction = 'needs'").fetchone()[0]) if "entity_capabilities" in tables else 0,
                 "stageAssignmentsCount": int(conn.execute("SELECT COUNT(*) FROM idea_stage_assignments").fetchone()[0]) if "idea_stage_assignments" in tables else 0,
+                "circuitFlowsCount": int(conn.execute("SELECT COUNT(*) FROM circuit_flows").fetchone()[0]) if "circuit_flows" in tables else 0,
                 "standaloneResourcesCount": int(conn.execute("SELECT COUNT(*) FROM resources WHERE COALESCE(is_standalone, 0) = 1").fetchone()[0]) if has_res else 0,
                 "killedOpportunitiesCount": killed_cnt,
                 "provenanceCounts": prov_counts,
@@ -2563,6 +2682,10 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
             cand["derivedScores"] = json.loads(r["derived_scores_json"] or "{}") if "derived_scores_json" in r_keys else {}
         except json.JSONDecodeError:
             cand["derivedScores"] = {}
+        cand["outputCapability"] = str(r["output_capability"] or "") if "output_capability" in r_keys else ""
+        cand["outputDomain"] = str(r["output_domain"] or "") if "output_domain" in r_keys else ""
+        ouc_raw = r["output_unit_cost"] if "output_unit_cost" in r_keys else None
+        cand["outputUnitCost"] = float(ouc_raw) if ouc_raw is not None else None
         if r["id"] in resources_by_idea:
             cand["resources"] = resources_by_idea[r["id"]]
         candidates.append(cand)
@@ -2727,6 +2850,8 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
     state["resources"] = _list_resources_from_conn(conn) if has_res_tables else []
     state["equivalenceClasses"] = eq_classes
     state["stageAssignments"] = stage_assignments
+    state["circuitFlows"] = _list_circuit_flows_from_conn(conn) if "circuit_flows" in tables else []
+    state["canvasLayouts"] = _list_canvas_layouts_from_conn(conn) if "canvas_layouts" in tables else {}
     state["buyers"] = buyers
     state["ideaNotes"] = idea_notes
     state["experiments"] = experiments
@@ -2760,10 +2885,14 @@ def read_state_readonly() -> dict:
         if isinstance(snap, dict):
             _hydrate_meta_precedence(snap, meta)
             snap.setdefault("resources", [])
+            snap.setdefault("circuitFlows", [])
+            snap.setdefault("canvasLayouts", {})
             return snap
     seed = _load_seed_from_json(meta=meta)
     _hydrate_meta_precedence(seed, meta)
     seed.setdefault("resources", [])
+    seed.setdefault("circuitFlows", [])
+    seed.setdefault("canvasLayouts", {})
     return seed
 
 
@@ -3059,7 +3188,7 @@ def save_full_state(state: dict) -> str:
                 eq_ids: list[str] = []
                 for eqc in state["equivalenceClasses"]:
                     if isinstance(eqc, dict) and str(eqc.get("name") or "").strip():
-                        saved_eq = _upsert_equivalence_class_row(conn, eqc, now=now)
+                        saved_eq = _upsert_equivalence_class_row(conn, eqc, now=now, skip_cycle_check=True)
                         if saved_eq:
                             eq_ids.append(saved_eq)
                 if eq_ids:
@@ -3075,7 +3204,7 @@ def save_full_state(state: dict) -> str:
                             rid = _upsert_resource_row(conn, {**r_item, "isStandalone": True}, now=now)
                             eq_id = str(r_item.get("equivalenceClassId") or r_item.get("equivalence_class_id") or "").strip()
                             if eq_id:
-                                _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now)
+                                _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now, skip_cycle_check=True)
 
             if isinstance(entities, list):
                 for ent in entities:
@@ -3094,13 +3223,13 @@ def save_full_state(state: dict) -> str:
                         for eq_id in ent["equivalenceClassIds"]:
                             clean_eq = str(eq_id or "").strip()
                             if clean_eq:
-                                _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now)
+                                _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now, skip_cycle_check=True)
 
             if isinstance(state.get("stageAssignments"), list):
                 sa_ids: list[str] = []
                 for sa in state["stageAssignments"]:
                     if isinstance(sa, dict) and sa.get("ideaId") and sa.get("assigneeId"):
-                        saved_sa = _upsert_stage_assignment_row(conn, sa, now=now)
+                        saved_sa = _upsert_stage_assignment_row(conn, sa, now=now, skip_cycle_check=True)
                         if saved_sa:
                             sa_ids.append(saved_sa)
                 if sa_ids:
@@ -3109,6 +3238,25 @@ def save_full_state(state: dict) -> str:
                 elif allow_bulk:
                     conn.execute("DELETE FROM idea_stage_assignments")
 
+            if isinstance(state.get("circuitFlows"), list):
+                cf_ids: list[str] = []
+                for cf in state["circuitFlows"]:
+                    if isinstance(cf, dict) and cf.get("ideaId") and cf.get("fromNodeId") and cf.get("toNodeId"):
+                        saved_cf = _upsert_circuit_flow_row(conn, cf, now=now, skip_cycle_check=True)
+                        if saved_cf:
+                            cf_ids.append(saved_cf)
+                if cf_ids:
+                    q_marks = ",".join("?" for _ in cf_ids)
+                    conn.execute(f"DELETE FROM circuit_flows WHERE id NOT IN ({q_marks})", cf_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM circuit_flows")
+
+            if "canvasLayouts" in state and state.get("canvasLayouts") is not None:
+                if allow_bulk:
+                    conn.execute("DELETE FROM canvas_layouts")
+                _restore_canvas_layouts_in_conn(conn, state.get("canvasLayouts"), now=now)
+
+            detect_idea_dag_cycle(conn)
             conn.commit()
             export_snapshot(conn)
         return now
@@ -3414,6 +3562,22 @@ def delete_idea(idea_id: str) -> bool:
             conn.execute(
                 "DELETE FROM idea_links WHERE (source_type = 'idea' AND source_id = ?) OR (target_type = 'idea' AND target_id = ?)",
                 (iid, iid),
+            )
+            conn.execute(
+                "DELETE FROM idea_stage_assignments WHERE assignee_type = 'idea' AND assignee_id = ?",
+                (iid,),
+            )
+            conn.execute(
+                "DELETE FROM equivalence_members WHERE member_type = 'idea' AND member_id = ?",
+                (iid,),
+            )
+            conn.execute(
+                "DELETE FROM circuit_flows WHERE (from_node_type = 'idea' AND from_node_id = ?) OR (to_node_type = 'idea' AND to_node_id = ?)",
+                (iid, iid),
+            )
+            conn.execute(
+                "DELETE FROM canvas_layouts WHERE view_key = ? OR node_key = ?",
+                (f"focus:{iid}", f"idea:{iid}"),
             )
             cur = conn.execute("DELETE FROM ideas WHERE id = ?", (iid,))
             _prune_orphan_resources(conn)
@@ -4582,6 +4746,8 @@ def delete_validation_bet(bet_id: str) -> bool:
 
 
 def _row_to_thought(row: sqlite3.Row) -> dict[str, Any]:
+    r_keys = set(row.keys())
+
     def _jlist(raw: Any) -> list[str]:
         try:
             v = json.loads(raw or "[]")
@@ -4597,11 +4763,34 @@ def _row_to_thought(row: sqlite3.Row) -> dict[str, Any]:
         "energyScore": int(row["energy_score"] or 3),
         "status": str(row["status"] or "raw"),
         "linkedIdeaIds": _jlist(row["linked_idea_ids_json"]),
+        "linkedResourceKeys": _jlist(row["linked_resource_keys_json"]) if "linked_resource_keys_json" in r_keys else [],
         "promotedIdeaId": str(row["promoted_idea_id"] or ""),
         "sourceUrl": str(row["source_url"] or ""),
         "createdAt": str(row["created_at"] or ""),
         "updatedAt": str(row["updated_at"] or ""),
     }
+
+
+def _normalize_thought_resource_keys(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    valid_prefixes = ("entity", "resource", "equivalence_class", "idea")
+    for item in raw:
+        s = str(item or "").strip()
+        if ":" not in s:
+            continue
+        prefix, ident = s.split(":", 1)
+        prefix_clean = prefix.strip().lower()
+        ident_clean = ident.strip()
+        if prefix_clean not in valid_prefixes or not ident_clean:
+            continue
+        norm = f"{prefix_clean}:{ident_clean}"
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
 
 
 def _upsert_thought_row(conn: sqlite3.Connection, th: dict[str, Any], now: str | None = None) -> str:
@@ -4630,17 +4819,25 @@ def _upsert_thought_row(conn: sqlite3.Connection, th: dict[str, Any], now: str |
     raw_lnk_b = th.get("linked_idea_ids")
     linked_raw: list[Any] = raw_lnk_a if isinstance(raw_lnk_a, list) else (raw_lnk_b if isinstance(raw_lnk_b, list) else [])
     linked = list(dict.fromkeys(str(x).strip() for x in linked_raw if str(x).strip()))
+    has_lrk = ("linkedResourceKeys" in th) or ("linked_resource_keys" in th)
+    raw_lrk = th.get("linkedResourceKeys") if "linkedResourceKeys" in th else th.get("linked_resource_keys")
+    linked_res_keys = _normalize_thought_resource_keys(raw_lrk) if has_lrk else []
     promoted_id = str(th.get("promotedIdeaId") if th.get("promotedIdeaId") is not None else th.get("promoted_idea_id", "")).strip()
     if promoted_id and status == "raw":
         status = "promoted"
     src_url = str(th.get("sourceUrl") if th.get("sourceUrl") is not None else th.get("source_url", "")).strip()
     created_at = str(th.get("createdAt") or th.get("created_at") or ts)
 
+    lrk_update_expr = (
+        "excluded.linked_resource_keys_json"
+        if has_lrk
+        else "thoughts.linked_resource_keys_json"
+    )
     conn.execute(
-        """INSERT INTO thoughts (
+        f"""INSERT INTO thoughts (
             id, title, body, kind, tags_json, energy_score, status,
-            linked_idea_ids_json, promoted_idea_id, source_url, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            linked_idea_ids_json, linked_resource_keys_json, promoted_idea_id, source_url, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title=excluded.title,
             body=excluded.body,
@@ -4649,11 +4846,45 @@ def _upsert_thought_row(conn: sqlite3.Connection, th: dict[str, Any], now: str |
             energy_score=excluded.energy_score,
             status=excluded.status,
             linked_idea_ids_json=excluded.linked_idea_ids_json,
+            linked_resource_keys_json={lrk_update_expr},
             promoted_idea_id=excluded.promoted_idea_id,
             source_url=excluded.source_url,
             updated_at=excluded.updated_at""",
-        (tid, title, body, kind, json.dumps(tags, ensure_ascii=False), energy, status, json.dumps(linked, ensure_ascii=False), promoted_id, src_url, created_at, ts),
+        (
+            tid,
+            title,
+            body,
+            kind,
+            json.dumps(tags, ensure_ascii=False),
+            energy,
+            status,
+            json.dumps(linked, ensure_ascii=False),
+            json.dumps(linked_res_keys, ensure_ascii=False),
+            promoted_id,
+            src_url,
+            created_at,
+            ts,
+        ),
     )
+    if has_lrk and "idea_links" in _existing_tables(conn):
+        conn.execute(
+            "DELETE FROM idea_links WHERE source_type = 'thought' AND source_id = ? AND relation = 'about_resource'",
+            (tid,),
+        )
+        for rk in linked_res_keys:
+            t_type, t_id = rk.split(":", 1)
+            _upsert_idea_link_row(
+                conn,
+                {
+                    "sourceType": "thought",
+                    "sourceId": tid,
+                    "targetType": t_type,
+                    "targetId": t_id,
+                    "relation": "about_resource",
+                    "origin": "manual",
+                },
+                now=ts,
+            )
     return tid
 
 
@@ -5511,6 +5742,165 @@ def delete_entity_capability(cap_id: str) -> bool:
             return cur.rowcount > 0
 
 
+def _local_would_create_idea_cycle(
+    edges: list[tuple[str, str]],
+    candidate_edge: tuple[str, str],
+) -> tuple[bool, list[str]]:
+    src = str(candidate_edge[0] or "").strip()
+    dst = str(candidate_edge[1] or "").strip()
+    if not src or not dst:
+        return False, []
+    if src == dst:
+        return True, [src, dst]
+    adj: dict[str, list[str]] = {}
+    for u, v in edges:
+        uu = str(u or "").strip()
+        vv = str(v or "").strip()
+        if uu and vv:
+            adj.setdefault(uu, []).append(vv)
+    for k in adj:
+        adj[k] = sorted(set(adj[k]))
+    queue: deque[str] = deque([dst])
+    parent: dict[str, str | None] = {dst: None}
+    while queue:
+        cur = queue.popleft()
+        if cur == src:
+            path = [cur]
+            p = parent[cur]
+            while p is not None:
+                path.append(p)
+                p = parent[p]
+            path.reverse()
+            return True, [src, *path]
+        for nxt in adj.get(cur, ()):
+            if nxt not in parent:
+                parent[nxt] = cur
+                queue.append(nxt)
+    return False, []
+
+
+def _invoke_cycle_checker(
+    cur_edges: list[tuple[str, str]],
+    edge: tuple[str, str],
+) -> list[str] | None:
+    checker: Any = getattr(meta_loader, "would_create_idea_cycle", _local_would_create_idea_cycle)
+    res: Any = checker(cur_edges, edge)
+    has_cycle = False
+    cycle_path: list[str] = []
+    if isinstance(res, tuple):
+        has_cycle = bool(res[0])
+        if len(res) > 1 and isinstance(res[1], (list, tuple)):
+            cycle_path = [str(x) for x in res[1]]
+    elif isinstance(res, dict):
+        has_cycle = bool(res.get("hasCycle") or res.get("cycle") or res.get("wouldCycle"))
+        raw_p = res.get("cyclePath") or res.get("path") or []
+        if isinstance(raw_p, (list, tuple)):
+            cycle_path = [str(x) for x in raw_p]
+    else:
+        has_cycle = bool(res)
+    if not has_cycle:
+        return None
+    if not cycle_path:
+        _, cycle_path = _local_would_create_idea_cycle(cur_edges, edge)
+        if not cycle_path:
+            cycle_path = [edge[0], edge[1]]
+    return cycle_path
+
+
+def detect_idea_dag_cycle(
+    conn: sqlite3.Connection,
+    candidate_edge: tuple[str, str] | None = None,
+    *,
+    candidate_edges: list[tuple[str, str]] | None = None,
+    ignore_assignment_ids: set[str] | None = None,
+    ignore_flow_ids: set[str] | None = None,
+    raise_on_cycle: bool = True,
+) -> list[str] | None:
+    """
+    Build the directed supply-to-consumer idea graph G_ideas across:
+    1) idea_stage_assignments (assignee_type='idea')
+    2) equivalence_members (member_type='idea') + idea_stage_assignments referencing that class
+    3) circuit_flows (idea -> idea, or upstream idea -> flow.idea_id for non-revenue flows)
+    and check whether candidate_edge(s) (or the full graph if none supplied) introduce a cycle.
+    """
+    tables = _existing_tables(conn)
+    edges: list[tuple[str, str]] = []
+    eq_idea_members: dict[str, list[str]] = {}
+    if "equivalence_members" in tables:
+        for mr in conn.execute(
+            "SELECT class_id, member_id FROM equivalence_members WHERE member_type = 'idea' ORDER BY class_id ASC, member_id ASC"
+        ).fetchall():
+            eq_idea_members.setdefault(str(mr["class_id"]), []).append(str(mr["member_id"]))
+
+    if "idea_stage_assignments" in tables:
+        for sa in conn.execute(
+            "SELECT id, idea_id, assignee_type, assignee_id, equivalence_class_id FROM idea_stage_assignments ORDER BY id ASC"
+        ).fetchall():
+            sid = str(sa["id"])
+            if ignore_assignment_ids and sid in ignore_assignment_ids:
+                continue
+            iid = str(sa["idea_id"])
+            atype = str(sa["assignee_type"] or "")
+            aid = str(sa["assignee_id"] or "")
+            eq_id = str(sa["equivalence_class_id"] or "")
+            if atype == "idea" and aid:
+                edges.append((aid, iid))
+            cls_ids: set[str] = set()
+            if atype == "equivalence_class" and aid:
+                cls_ids.add(aid)
+            if eq_id:
+                cls_ids.add(eq_id)
+            for cid in sorted(cls_ids):
+                for mid in eq_idea_members.get(cid, ()):
+                    edges.append((mid, iid))
+
+    if "circuit_flows" in tables:
+        for cf in conn.execute(
+            "SELECT id, idea_id, from_node_type, from_node_id, to_node_type, to_node_id, flow_type FROM circuit_flows ORDER BY id ASC"
+        ).fetchall():
+            fid = str(cf["id"])
+            if ignore_flow_ids and fid in ignore_flow_ids:
+                continue
+            iid = str(cf["idea_id"] or "")
+            ft = str(cf["from_node_type"] or "")
+            fid_node = str(cf["from_node_id"] or "")
+            tt = str(cf["to_node_type"] or "")
+            tid_node = str(cf["to_node_id"] or "")
+            ftype = str(cf["flow_type"] or "")
+            if ft == "idea" and tt == "idea" and fid_node and tid_node:
+                edges.append((fid_node, tid_node))
+            if ft == "idea" and fid_node and iid and fid_node != iid and ftype != "revenue":
+                edges.append((fid_node, iid))
+
+    to_check: list[tuple[str, str]] = []
+    if candidate_edge is not None:
+        to_check.append((str(candidate_edge[0] or "").strip(), str(candidate_edge[1] or "").strip()))
+    if candidate_edges:
+        for u, v in candidate_edges:
+            to_check.append((str(u or "").strip(), str(v or "").strip()))
+
+    if to_check:
+        acc = list(edges)
+        for edge in to_check:
+            cp = _invoke_cycle_checker(acc, edge)
+            if cp:
+                if raise_on_cycle:
+                    raise ValueError(f"Circular idea composition rejected: {' -> '.join(cp)}")
+                return cp
+            acc.append(edge)
+        return None
+
+    acc_full: list[tuple[str, str]] = []
+    for edge in edges:
+        cp = _invoke_cycle_checker(acc_full, edge)
+        if cp:
+            if raise_on_cycle:
+                raise ValueError(f"Circular idea composition rejected: {' -> '.join(cp)}")
+            return cp
+        acc_full.append(edge)
+    return None
+
+
 def _upsert_equivalence_member_row(
     conn: sqlite3.Connection,
     class_id: str,
@@ -5519,15 +5909,39 @@ def _upsert_equivalence_member_row(
     rank_order: int = 0,
     fit_note: str = "",
     now: str | None = None,
+    *,
+    skip_cycle_check: bool = False,
 ) -> bool:
     cid = str(class_id or "").strip()
     mid = str(member_id or "").strip()
-    mtype = "resource" if str(member_type or "entity").strip().lower() == "resource" else "entity"
+    raw_mt = str(member_type or "entity").strip().lower()
+    if raw_mt not in ("entity", "resource", "idea"):
+        raise ValueError(f"Invalid equivalence member_type '{member_type}' (expected entity|resource|idea).")
+    mtype = raw_mt
     if not cid or not mid:
         return False
     exists_cls = conn.execute("SELECT 1 FROM equivalence_classes WHERE id = ?", (cid,)).fetchone()
     if not exists_cls:
         return False
+    if mtype == "idea":
+        exists_idea = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (mid,)).fetchone()
+        if not exists_idea:
+            raise KeyError(f"Idea '{mid}' not found.")
+        if not skip_cycle_check and "idea_stage_assignments" in _existing_tables(conn):
+            sa_rows = conn.execute(
+                """SELECT idea_id FROM idea_stage_assignments
+                   WHERE (assignee_type = 'equivalence_class' AND assignee_id = ?)
+                      OR equivalence_class_id = ?""",
+                (cid, cid),
+            ).fetchall()
+            cand_edges: list[tuple[str, str]] = []
+            for sar in sa_rows:
+                target_iid = str(sar["idea_id"])
+                if mid == target_iid:
+                    raise ValueError(f"Circular idea composition rejected: {mid} -> {mid}")
+                cand_edges.append((mid, target_iid))
+            if cand_edges:
+                detect_idea_dag_cycle(conn, candidate_edges=cand_edges)
     ts = now or utc_now_iso()
     conn.execute(
         """INSERT INTO equivalence_members (class_id, member_type, member_id, rank_order, fit_note, created_at)
@@ -5544,6 +5958,8 @@ def _upsert_equivalence_class_row(
     conn: sqlite3.Connection,
     eq_obj: dict[str, Any],
     now: str | None = None,
+    *,
+    skip_cycle_check: bool = False,
 ) -> str:
     ts = now or utc_now_iso()
     name = str(eq_obj.get("name") or "").strip()
@@ -5594,19 +6010,31 @@ def _upsert_equivalence_class_row(
             ts,
         ),
     )
-    if isinstance(eq_obj.get("memberEntityIds") or eq_obj.get("member_entity_ids"), list):
-        m_eids = eq_obj.get("memberEntityIds") if isinstance(eq_obj.get("memberEntityIds"), list) else eq_obj.get("member_entity_ids")
-        if eq_obj.get("_replaceMembers"):
+    replace_members = bool(eq_obj.get("_replaceMembers"))
+    has_eids = isinstance(eq_obj.get("memberEntityIds") if "memberEntityIds" in eq_obj else eq_obj.get("member_entity_ids"), list)
+    has_rids = isinstance(eq_obj.get("memberResourceIds") if "memberResourceIds" in eq_obj else eq_obj.get("member_resource_ids"), list)
+    has_iids = isinstance(eq_obj.get("memberIdeaIds") if "memberIdeaIds" in eq_obj else eq_obj.get("member_idea_ids"), list)
+    if has_eids:
+        m_eids = eq_obj.get("memberEntityIds") if "memberEntityIds" in eq_obj else eq_obj.get("member_entity_ids")
+        if replace_members:
             conn.execute("DELETE FROM equivalence_members WHERE class_id = ? AND member_type = 'entity'", (cid,))
         for idx, mid in enumerate(m_eids or []):
-            _upsert_equivalence_member_row(conn, cid, "entity", str(mid), rank_order=idx, now=ts)
-    if isinstance(eq_obj.get("memberResourceIds") or eq_obj.get("member_resource_ids"), list):
-        m_rids = eq_obj.get("memberResourceIds") if isinstance(eq_obj.get("memberResourceIds"), list) else eq_obj.get("member_resource_ids")
-        if eq_obj.get("_replaceMembers"):
+            _upsert_equivalence_member_row(conn, cid, "entity", str(mid), rank_order=idx, now=ts, skip_cycle_check=skip_cycle_check)
+    if has_rids:
+        m_rids = eq_obj.get("memberResourceIds") if "memberResourceIds" in eq_obj else eq_obj.get("member_resource_ids")
+        if replace_members:
             conn.execute("DELETE FROM equivalence_members WHERE class_id = ? AND member_type = 'resource'", (cid,))
         for idx, mid in enumerate(m_rids or []):
-            _upsert_equivalence_member_row(conn, cid, "resource", str(mid), rank_order=idx, now=ts)
+            _upsert_equivalence_member_row(conn, cid, "resource", str(mid), rank_order=idx, now=ts, skip_cycle_check=skip_cycle_check)
+    if has_iids:
+        m_iids = eq_obj.get("memberIdeaIds") if "memberIdeaIds" in eq_obj else eq_obj.get("member_idea_ids")
+        if replace_members:
+            conn.execute("DELETE FROM equivalence_members WHERE class_id = ? AND member_type = 'idea'", (cid,))
+        for idx, mid in enumerate(m_iids or []):
+            _upsert_equivalence_member_row(conn, cid, "idea", str(mid), rank_order=idx, now=ts, skip_cycle_check=skip_cycle_check)
     if isinstance(eq_obj.get("members"), list):
+        if replace_members and not (has_eids or has_rids or has_iids):
+            conn.execute("DELETE FROM equivalence_members WHERE class_id = ?", (cid,))
         for idx, mem in enumerate(eq_obj["members"]):
             if isinstance(mem, dict) and mem.get("memberId"):
                 _upsert_equivalence_member_row(
@@ -5617,6 +6045,7 @@ def _upsert_equivalence_class_row(
                     rank_order=int(mem.get("rankOrder", idx)),
                     fit_note=str(mem.get("fitNote") or ""),
                     now=ts,
+                    skip_cycle_check=skip_cycle_check,
                 )
     return cid
 
@@ -5656,6 +6085,7 @@ def _list_equivalence_classes_from_conn(conn: sqlite3.Connection) -> list[dict[s
             "members": mems,
             "memberEntityIds": [m["memberId"] for m in mems if m["memberType"] == "entity"],
             "memberResourceIds": [m["memberId"] for m in mems if m["memberType"] == "resource"],
+            "memberIdeaIds": [m["memberId"] for m in mems if m["memberType"] == "idea"],
             "createdAt": str(r["created_at"] or ""),
             "updatedAt": str(r["updated_at"] or ""),
         })
@@ -5713,7 +6143,9 @@ def set_equivalence_member(
 
 
 def remove_equivalence_member(class_id: str, member_type: str, member_id: str) -> bool:
-    mtype = "resource" if str(member_type or "entity").strip().lower() == "resource" else "entity"
+    mtype = str(member_type or "entity").strip().lower()
+    if mtype not in ("entity", "resource", "idea"):
+        raise ValueError(f"Invalid equivalence member_type '{member_type}' (expected entity|resource|idea).")
     with _DB_LOCK:
         init_db()
         with get_connection() as conn:
@@ -5731,7 +6163,7 @@ def _row_to_stage_assignment(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
         "ideaId": str(row["idea_id"]),
-        "stage": str(row["stage"] or "build"),
+        "stage": _norm_idea_stage(row["stage"], default="build"),
         "sequenceStep": int(row["sequence_step"] or 1),
         "assigneeType": str(row["assignee_type"] or "entity"),
         "assigneeId": str(row["assignee_id"]),
@@ -5786,6 +6218,8 @@ def _upsert_stage_assignment_row(
     conn: sqlite3.Connection,
     sa: dict[str, Any],
     now: str | None = None,
+    *,
+    skip_cycle_check: bool = False,
 ) -> str:
     ts = now or utc_now_iso()
     idea_id = str(sa.get("ideaId") or sa.get("idea_id") or sa.get("opportunityId") or sa.get("opportunity_id") or "").strip()
@@ -5795,7 +6229,7 @@ def _upsert_stage_assignment_row(
     if not exists_idea:
         raise KeyError(f"Idea '{idea_id}' not found.")
     a_type = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
-    if a_type not in ("entity", "resource", "equivalence_class"):
+    if a_type not in ("entity", "resource", "equivalence_class", "idea"):
         a_type = "entity"
     a_id = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
     if not a_id:
@@ -5816,6 +6250,30 @@ def _upsert_stage_assignment_row(
     status = str(sa.get("status") or "planned").strip().lower()
     if status not in ("planned", "active", "verified", "backup", "replaced"):
         status = "planned"
+
+    if a_type == "idea":
+        exists_sub = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (a_id,)).fetchone()
+        if not exists_sub:
+            raise KeyError(f"Assignee idea '{a_id}' not found.")
+        if a_id == idea_id:
+            raise ValueError(f"Circular idea composition rejected: {idea_id} -> {idea_id}")
+        if not skip_cycle_check:
+            detect_idea_dag_cycle(conn, candidate_edge=(a_id, idea_id), ignore_assignment_ids={sid})
+    if eq_id and not skip_cycle_check and "equivalence_members" in _existing_tables(conn):
+        eq_ideas = [
+            str(r["member_id"])
+            for r in conn.execute(
+                "SELECT member_id FROM equivalence_members WHERE class_id = ? AND member_type = 'idea'",
+                (eq_id,),
+            ).fetchall()
+        ]
+        eq_edges: list[tuple[str, str]] = []
+        for mid in eq_ideas:
+            if mid == idea_id:
+                raise ValueError(f"Circular idea composition rejected: {idea_id} -> {idea_id}")
+            eq_edges.append((mid, idea_id))
+        if eq_edges:
+            detect_idea_dag_cycle(conn, candidate_edges=eq_edges, ignore_assignment_ids={sid})
 
     conn.execute(
         """INSERT INTO idea_stage_assignments (
@@ -5920,11 +6378,13 @@ def swap_stage_assignment(
     cascade_scope: str = "single",
     note: str = "",
 ) -> dict[str, Any]:
-    """Atomically swap an assigned entity/resource to an equivalent member (single, idea, or workspace scope)."""
+    """Atomically swap an assigned entity/resource/idea to an equivalent member (single, idea, or workspace scope)."""
     clean_new_id = str(new_assignee_id or "").strip()
     if not clean_new_id:
         raise ValueError("new_assignee_id is required for swap.")
-    clean_new_type = "resource" if str(new_assignee_type or "entity").strip().lower() == "resource" else "entity"
+    clean_new_type = str(new_assignee_type or "entity").strip().lower()
+    if clean_new_type not in ("entity", "resource", "idea"):
+        raise ValueError(f"Invalid new_assignee_type '{new_assignee_type}' (expected entity|resource|idea).")
     scope = str(cascade_scope or "single").strip().lower()
     if scope not in ("single", "idea", "workspace"):
         scope = "single"
@@ -5934,6 +6394,16 @@ def swap_stage_assignment(
         with get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if clean_new_type == "entity":
+                    if not conn.execute("SELECT 1 FROM entities WHERE id = ?", (clean_new_id,)).fetchone():
+                        raise KeyError(f"Target entity '{clean_new_id}' not found.")
+                elif clean_new_type == "resource":
+                    if not conn.execute("SELECT 1 FROM resources WHERE id = ?", (clean_new_id,)).fetchone():
+                        raise KeyError(f"Target resource '{clean_new_id}' not found.")
+                elif clean_new_type == "idea":
+                    if not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (clean_new_id,)).fetchone():
+                        raise KeyError(f"Target idea '{clean_new_id}' not found.")
+
                 row = conn.execute("SELECT * FROM idea_stage_assignments WHERE id = ?", (assignment_id,)).fetchone()
                 if not row:
                     raise KeyError(f"Stage assignment '{assignment_id}' not found.")
@@ -5956,6 +6426,16 @@ def swap_stage_assignment(
                     ).fetchall()
                 else:
                     target_rows = [row]
+
+                if clean_new_type == "idea":
+                    target_ids = {str(tr["id"]) for tr in target_rows}
+                    cand_edges: list[tuple[str, str]] = []
+                    for tr in target_rows:
+                        t_idea = str(tr["idea_id"])
+                        if clean_new_id == t_idea:
+                            raise ValueError(f"Circular idea composition rejected: {clean_new_id} -> {clean_new_id}")
+                        cand_edges.append((clean_new_id, t_idea))
+                    detect_idea_dag_cycle(conn, candidate_edges=cand_edges, ignore_assignment_ids=target_ids)
 
                 swapped_ids: list[str] = []
                 affected_idea_ids: set[str] = set()
@@ -6005,6 +6485,351 @@ def swap_stage_assignment(
             except Exception:
                 conn.rollback()
                 raise
+
+
+def _row_to_circuit_flow(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "ideaId": str(row["idea_id"]),
+        "fromNodeType": str(row["from_node_type"]),
+        "fromNodeId": str(row["from_node_id"]),
+        "toNodeType": str(row["to_node_type"]),
+        "toNodeId": str(row["to_node_id"]),
+        "flowType": str(row["flow_type"] or "material"),
+        "stage": _norm_idea_stage(row["stage"], default="build"),
+        "label": str(row["label"] or ""),
+        "unitValueUsd": float(row["unit_value_usd"] or 0),
+        "latencyDays": float(row["latency_days"] or 0),
+        "notes": str(row["notes"] or ""),
+        "isInferred": False,
+        "createdAt": str(row["created_at"] or ""),
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+
+
+def _list_circuit_flows_from_conn(
+    conn: sqlite3.Connection,
+    *,
+    idea_id: str | None = None,
+    flow_type: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "circuit_flows" not in tables:
+        return []
+    clauses: list[str] = []
+    params: list[Any] = []
+    if idea_id:
+        clauses.append("idea_id = ?")
+        params.append(str(idea_id).strip())
+    if flow_type:
+        ft = str(flow_type).strip().lower()
+        if ft not in VALID_FLOW_TYPES:
+            raise ValueError(f"Invalid flowType '{flow_type}' (expected one of {VALID_FLOW_TYPES}).")
+        clauses.append("flow_type = ?")
+        params.append(ft)
+    if stage:
+        clauses.append("stage = ?")
+        params.append(_norm_idea_stage(stage))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM circuit_flows {where_sql} ORDER BY idea_id ASC, stage ASC, created_at ASC, id ASC",
+        tuple(params),
+    ).fetchall()
+    return [_row_to_circuit_flow(r) for r in rows]
+
+
+def _upsert_circuit_flow_row(
+    conn: sqlite3.Connection,
+    flow: dict[str, Any],
+    now: str | None = None,
+    *,
+    skip_cycle_check: bool = False,
+) -> str:
+    ts = now or utc_now_iso()
+    idea_id = str(flow.get("ideaId") or flow.get("idea_id") or "").strip()
+    if not idea_id:
+        raise ValueError("ideaId is required for circuit flow.")
+    if not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone():
+        raise KeyError(f"Idea '{idea_id}' not found.")
+    from_type = str(flow.get("fromNodeType") or flow.get("from_node_type") or "").strip().lower()
+    to_type = str(flow.get("toNodeType") or flow.get("to_node_type") or "").strip().lower()
+    if from_type not in VALID_CIRCUIT_NODE_TYPES:
+        raise ValueError(f"Invalid fromNodeType '{from_type}' (expected one of {VALID_CIRCUIT_NODE_TYPES}).")
+    if to_type not in VALID_CIRCUIT_NODE_TYPES:
+        raise ValueError(f"Invalid toNodeType '{to_type}' (expected one of {VALID_CIRCUIT_NODE_TYPES}).")
+    from_id = str(flow.get("fromNodeId") or flow.get("from_node_id") or "").strip()
+    to_id = str(flow.get("toNodeId") or flow.get("to_node_id") or "").strip()
+    if not from_id or not to_id:
+        raise ValueError("fromNodeId and toNodeId are required for circuit flow.")
+    if from_type == to_type and from_id == to_id:
+        raise ValueError("Circuit flow cannot be a self-loop.")
+    flow_type = str(flow.get("flowType") or flow.get("flow_type") or "material").strip().lower()
+    if flow_type not in VALID_FLOW_TYPES:
+        raise ValueError(f"Invalid flowType '{flow_type}' (expected one of {VALID_FLOW_TYPES}).")
+    stage = _norm_idea_stage(flow.get("stage"), default="build")
+    label = str(flow.get("label") or "").strip()
+    raw_uv = flow.get("unitValueUsd") if "unitValueUsd" in flow else flow.get("unit_value_usd", 0)
+    try:
+        unit_val = max(0.0, float(raw_uv if raw_uv is not None else 0.0))
+    except (TypeError, ValueError):
+        unit_val = 0.0
+    if not math.isfinite(unit_val):
+        unit_val = 0.0
+    raw_lat = flow.get("latencyDays") if "latencyDays" in flow else flow.get("latency_days", 0)
+    try:
+        lat_days = max(0.0, float(raw_lat if raw_lat is not None else 0.0))
+    except (TypeError, ValueError):
+        lat_days = 0.0
+    if not math.isfinite(lat_days):
+        lat_days = 0.0
+    notes = str(flow.get("notes") or "").strip()
+    raw_id = str(flow.get("id") or "").strip()
+    fid = raw_id or f"cf-{hashlib.sha1(f'{idea_id}|{from_type}|{from_id}|{to_type}|{to_id}|{flow_type}|{stage}'.encode()).hexdigest()[:10]}"
+    created_at = str(flow.get("createdAt") or flow.get("created_at") or ts)
+
+    if not skip_cycle_check:
+        cand_edges: list[tuple[str, str]] = []
+        if from_type == "idea" and to_type == "idea":
+            cand_edges.append((from_id, to_id))
+        if from_type == "idea" and from_id != idea_id and flow_type != "revenue":
+            cand_edges.append((from_id, idea_id))
+        if cand_edges:
+            detect_idea_dag_cycle(conn, candidate_edges=cand_edges, ignore_flow_ids={fid})
+
+    conn.execute(
+        """INSERT INTO circuit_flows (
+            id, idea_id, from_node_type, from_node_id, to_node_type, to_node_id,
+            flow_type, stage, label, unit_value_usd, latency_days, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            idea_id=excluded.idea_id,
+            from_node_type=excluded.from_node_type,
+            from_node_id=excluded.from_node_id,
+            to_node_type=excluded.to_node_type,
+            to_node_id=excluded.to_node_id,
+            flow_type=excluded.flow_type,
+            stage=excluded.stage,
+            label=excluded.label,
+            unit_value_usd=excluded.unit_value_usd,
+            latency_days=excluded.latency_days,
+            notes=excluded.notes,
+            updated_at=excluded.updated_at""",
+        (fid, idea_id, from_type, from_id, to_type, to_id, flow_type, stage, label, unit_val, lat_days, notes, created_at, ts),
+    )
+    return fid
+
+
+def list_circuit_flows(
+    *,
+    idea_id: str | None = None,
+    flow_type: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_circuit_flows_from_conn(conn, idea_id=idea_id, flow_type=flow_type, stage=stage)
+
+
+def get_circuit_flow(flow_id: str) -> dict[str, Any] | None:
+    fid = str(flow_id or "").strip()
+    if not fid:
+        return None
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            if "circuit_flows" not in _existing_tables(conn):
+                return None
+            row = conn.execute("SELECT * FROM circuit_flows WHERE id = ?", (fid,)).fetchone()
+            return _row_to_circuit_flow(row) if row else None
+
+
+def upsert_circuit_flow(payload: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            fid = _upsert_circuit_flow_row(conn, payload, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            row = conn.execute("SELECT * FROM circuit_flows WHERE id = ?", (fid,)).fetchone()
+            return _row_to_circuit_flow(row)
+
+
+def delete_circuit_flow(flow_id: str) -> bool:
+    fid = str(flow_id or "").strip()
+    if not fid:
+        return False
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM circuit_flows WHERE id = ?", (fid,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def _list_canvas_layouts_from_conn(
+    conn: sqlite3.Connection,
+    view_key: str | None = None,
+) -> dict[str, Any]:
+    if "canvas_layouts" not in _existing_tables(conn):
+        return {}
+    clean_vk = str(view_key or "").strip()
+    if clean_vk:
+        rows = conn.execute(
+            "SELECT node_key, x, y, pinned, updated_at FROM canvas_layouts WHERE view_key = ? ORDER BY node_key ASC",
+            (clean_vk,),
+        ).fetchall()
+        return {
+            str(r["node_key"]): {
+                "x": float(r["x"]),
+                "y": float(r["y"]),
+                "pinned": bool(r["pinned"]),
+                "updatedAt": str(r["updated_at"] or ""),
+            }
+            for r in rows
+        }
+    rows = conn.execute(
+        "SELECT view_key, node_key, x, y, pinned, updated_at FROM canvas_layouts ORDER BY view_key ASC, node_key ASC"
+    ).fetchall()
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        vk = str(r["view_key"])
+        nk = str(r["node_key"])
+        out.setdefault(vk, {})[nk] = {
+            "x": float(r["x"]),
+            "y": float(r["y"]),
+            "pinned": bool(r["pinned"]),
+            "updatedAt": str(r["updated_at"] or ""),
+        }
+    return out
+
+
+def _restore_canvas_layouts_in_conn(
+    conn: sqlite3.Connection,
+    raw_layouts: Any,
+    now: str | None = None,
+) -> None:
+    ts = now or utc_now_iso()
+    if "canvas_layouts" not in _existing_tables(conn):
+        return
+
+    def _insert_entry(vk: str, nk: str, entry: dict[str, Any]) -> None:
+        clean_vk = str(vk or "").strip()
+        clean_nk = str(nk or "").strip()
+        if not clean_vk or not clean_nk:
+            return
+        try:
+            xv = float(entry.get("x"))  # type: ignore[arg-type]
+            yv = float(entry.get("y"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return
+        if not (math.isfinite(xv) and math.isfinite(yv)):
+            return
+        pinned = 1 if entry.get("pinned", True) else 0
+        upd = str(entry.get("updatedAt") or entry.get("updated_at") or ts)
+        conn.execute(
+            """INSERT INTO canvas_layouts (view_key, node_key, x, y, pinned, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(view_key, node_key) DO UPDATE SET
+                   x=excluded.x,
+                   y=excluded.y,
+                   pinned=excluded.pinned,
+                   updated_at=excluded.updated_at""",
+            (clean_vk, clean_nk, xv, yv, pinned, upd),
+        )
+
+    if isinstance(raw_layouts, dict):
+        for vk, nodes_map in raw_layouts.items():
+            if isinstance(nodes_map, dict):
+                for nk, pos in nodes_map.items():
+                    if isinstance(pos, dict):
+                        _insert_entry(str(vk), str(nk), pos)
+            elif isinstance(nodes_map, list):
+                for pos in nodes_map:
+                    if isinstance(pos, dict):
+                        _insert_entry(str(vk), str(pos.get("nodeKey") or pos.get("node_key") or ""), pos)
+    elif isinstance(raw_layouts, list):
+        for pos in raw_layouts:
+            if isinstance(pos, dict):
+                _insert_entry(
+                    str(pos.get("viewKey") or pos.get("view_key") or ""),
+                    str(pos.get("nodeKey") or pos.get("node_key") or ""),
+                    pos,
+                )
+
+
+def get_canvas_layouts(view_key: str | None = None) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_canvas_layouts_from_conn(conn, view_key=view_key)
+
+
+def save_canvas_layout(
+    view_key: str,
+    positions: list[dict[str, Any]] | dict[str, Any] | None = None,
+    reset: bool = False,
+) -> dict[str, Any]:
+    clean_vk = str(view_key or "").strip()
+    if not clean_vk:
+        raise ValueError("view_key is required for canvas layout.")
+    items: list[dict[str, Any]] = []
+    if isinstance(positions, list):
+        items = [p for p in positions if isinstance(p, dict)]
+    elif isinstance(positions, dict):
+        for nk, pos in positions.items():
+            if isinstance(pos, dict):
+                items.append({"nodeKey": nk, **pos})
+    elif positions is not None:
+        raise ValueError("positions must be a list of {nodeKey, x, y} objects.")
+
+    parsed: list[tuple[str, float, float, int]] = []
+    for pos in items:
+        nk = str(pos.get("nodeKey") or pos.get("node_key") or "").strip()
+        if not nk:
+            raise ValueError("Each canvas layout position requires nodeKey.")
+        try:
+            xv = float(pos["x"])
+            yv = float(pos["y"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Canvas layout coordinates x and y for '{nk}' must be finite numbers.") from exc
+        if not (math.isfinite(xv) and math.isfinite(yv)):
+            raise ValueError(f"Canvas layout coordinates x and y for '{nk}' must be finite numbers.")
+        pinned = 1 if pos.get("pinned", True) else 0
+        parsed.append((nk, xv, yv, pinned))
+
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if reset:
+                conn.execute("DELETE FROM canvas_layouts WHERE view_key = ?", (clean_vk,))
+            for nk, xv, yv, pinned in parsed:
+                conn.execute(
+                    """INSERT INTO canvas_layouts (view_key, node_key, x, y, pinned, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(view_key, node_key) DO UPDATE SET
+                           x=excluded.x,
+                           y=excluded.y,
+                           pinned=excluded.pinned,
+                           updated_at=excluded.updated_at""",
+                    (clean_vk, nk, xv, yv, pinned, now),
+                )
+            conn.commit()
+            export_snapshot(conn)
+            saved_positions = _list_canvas_layouts_from_conn(conn, view_key=clean_vk)
+            return {
+                "ok": True,
+                "viewKey": clean_vk,
+                "reset": bool(reset),
+                "count": len(saved_positions),
+                "positions": saved_positions,
+            }
 
 
 def upsert_standalone_resource(payload: dict[str, Any]) -> dict[str, Any]:
@@ -6066,6 +6891,8 @@ def reset_to_seed() -> dict[str, Any]:
                 "research_job_events",
                 "research_jobs",
                 "worker_heartbeats",
+                "canvas_layouts",
+                "circuit_flows",
                 "idea_stage_assignments",
                 "entity_capabilities",
                 "equivalence_members",
