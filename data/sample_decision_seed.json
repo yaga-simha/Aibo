@@ -40,6 +40,9 @@
       "ideaKind": "product",
       "reviewStatus": "shortlisted",
       "oppStatus": "validating",
+      "outputCapability": "Continuous SOC2 & Cloud IAM Drift Evidence Bundle",
+      "outputDomain": "digital",
+      "outputUnitCost": 35,
       "parametricCell": "L01-A3-G1",
       "timeToCash": "30 days",
       "requiredWeeklyHours": 12,
@@ -647,6 +650,7 @@
       "energyScore": 3,
       "status": "raw",
       "linkedIdeaIds": ["opp-soc2-drift"],
+      "linkedResourceKeys": ["entity:ent-partner-cpa"],
       "promotedIdeaId": "",
       "sourceUrl": ""
     }
@@ -693,6 +697,17 @@
       "targetId": "opp-cnc-spindle",
       "relation": "conflicts_with",
       "note": "Physical leases/inventory strain solo 18h/wk & $15k constraints.",
+      "strength": 4,
+      "origin": "manual"
+    },
+    {
+      "id": "lk-th-cpa-resource",
+      "sourceType": "thought",
+      "sourceId": "th-question-cpa",
+      "targetType": "entity",
+      "targetId": "ent-partner-cpa",
+      "relation": "about_resource",
+      "note": "CPA auditor channel question linked directly to LedgerGuard Independent CPA Auditors.",
       "strength": 4,
       "origin": "manual"
     }
@@ -833,6 +848,27 @@
         { "id": "cap-cpa-audit", "direction": "provides", "category": "compliance", "resourceDomain": "operational", "name": "SOC2 Type II Attestation & Referral Channel", "specs": "Co-branded readiness checklist for Seed startups", "unitPrice": 0, "leadTimeDays": 14 }
       ],
       "needs": []
+    },
+    {
+      "id": "ent-clearinghouse-edi",
+      "name": "DentalBridge EDI 835 Clearinghouse",
+      "role": "Service Provider",
+      "entityKind": "platform",
+      "location": "National / Remote",
+      "corridor": "Healthcare EDI Rails",
+      "productOrReq": "Automated EDI 835/837 dental remittance parsing & claim appeal clearinghouse gateway.",
+      "moqQty": "1 clinic+",
+      "priceBand": "$25 - $45 / clinic / mo",
+      "minUnitPrice": 25,
+      "leadTimeDays": 7,
+      "status": "Active",
+      "tags": ["dental", "edi", "clearinghouse", "api", "hipaa"],
+      "linkedIdeaIds": ["opp-dental-denials"],
+      "equivalenceClassIds": ["eq-clearinghouse-api"],
+      "capabilities": [
+        { "id": "cap-edi-835", "direction": "provides", "category": "software_api", "resourceDomain": "digital", "name": "EDI 835 Remittance & Appeal Gateway", "specs": "HIPAA BAA included, batch 835 remittance export", "unitPrice": 25, "leadTimeDays": 7 }
+      ],
+      "needs": []
     }
   ],
   "resources": [
@@ -879,6 +915,17 @@
       "switchingCriteria": "Serialized barcode intake, 48h SLA, no mandatory 12-month lease.",
       "members": [
         { "memberType": "entity", "memberId": "ent-3pl-coldchain", "rankOrder": 1, "fitNote": "Currently single-source (SPOF) — qualify 2nd backup" }
+      ]
+    },
+    {
+      "id": "eq-clearinghouse-api",
+      "name": "Dental EDI 835 Clearinghouse APIs",
+      "domainKind": "provider",
+      "description": "Interchangeable HIPAA-compliant dental clearinghouse remittance & appeal submission gateways.",
+      "switchingCriteria": "HIPAA BAA included, EDI 835/837 support, <= $50/clinic/mo, <= 10d onboarding.",
+      "switchingCost": "high",
+      "members": [
+        { "memberType": "entity", "memberId": "ent-clearinghouse-edi", "rankOrder": 1, "fitNote": "Currently single-source clearinghouse gateway (SPOF) — qualify 2nd backup" }
       ]
     }
   ],
@@ -946,8 +993,8 @@
     {
       "id": "sa-soc2-buyer",
       "ideaId": "opp-soc2-drift",
-      "stage": "validation",
-      "sequenceStep": 1,
+      "stage": "pilot",
+      "sequenceStep": 5,
       "assigneeType": "entity",
       "assigneeId": "ent-buyer-saas-cto",
       "roleInStage": "Design Partner Buyer Validation",
@@ -960,8 +1007,8 @@
     {
       "id": "sa-soc2-cpa",
       "ideaId": "opp-soc2-drift",
-      "stage": "sales",
-      "sequenceStep": 5,
+      "stage": "distribution",
+      "sequenceStep": 4,
       "assigneeType": "entity",
       "assigneeId": "ent-partner-cpa",
       "roleInStage": "CPA Auditor Referral Channel",
@@ -973,10 +1020,39 @@
       "notes": "15% rev-share channel test"
     },
     {
+      "id": "sa-dental-clearinghouse",
+      "ideaId": "opp-dental-denials",
+      "stage": "sourcing",
+      "sequenceStep": 1,
+      "assigneeType": "entity",
+      "assigneeId": "ent-clearinghouse-edi",
+      "roleInStage": "EDI 835 Remittance & Appeal Gateway",
+      "capabilityId": "cap-edi-835",
+      "equivalenceClassId": "eq-clearinghouse-api",
+      "isSwappable": true,
+      "costEstimate": 25,
+      "status": "active",
+      "notes": "SPOF clearinghouse dependency until 2nd EDI gateway is qualified"
+    },
+    {
+      "id": "sa-dental-soc2-sub",
+      "ideaId": "opp-dental-denials",
+      "stage": "pilot",
+      "sequenceStep": 2,
+      "assigneeType": "idea",
+      "assigneeId": "opp-soc2-drift",
+      "roleInStage": "Zero-Egress Vendor SOC2 Compliance Attestation",
+      "equivalenceClassId": "",
+      "isSwappable": false,
+      "costEstimate": 35,
+      "status": "planned",
+      "notes": "Composes opp-soc2-drift continuous drift bundle to satisfy clinic vendor security review"
+    },
+    {
       "id": "sa-dental-client",
       "ideaId": "opp-dental-denials",
-      "stage": "validation",
-      "sequenceStep": 1,
+      "stage": "pilot",
+      "sequenceStep": 3,
       "assigneeType": "entity",
       "assigneeId": "ent-client-dental-ops",
       "roleInStage": "Anchor Multi-Site Clinic Pilot",
@@ -985,6 +1061,106 @@
       "costEstimate": 0,
       "status": "active",
       "notes": "Needs EDI 835 denial automation + SOC2 vendor attestation"
+    }
+  ],
+  "circuitFlows": [
+    {
+      "id": "cf-soc2-cpa-supply",
+      "ideaId": "opp-soc2-drift",
+      "fromNodeType": "entity",
+      "fromNodeId": "ent-partner-cpa",
+      "toNodeType": "idea",
+      "toNodeId": "opp-soc2-drift",
+      "flowType": "agency",
+      "stage": "distribution",
+      "label": "CPA Audit Channel Referrals",
+      "unitValueUsd": 0,
+      "latencyDays": 7,
+      "notes": "Warm audit-partner referral channel feeding Seed SaaS CTOs"
+    },
+    {
+      "id": "cf-soc2-cto-deliver",
+      "ideaId": "opp-soc2-drift",
+      "fromNodeType": "idea",
+      "fromNodeId": "opp-soc2-drift",
+      "toNodeType": "entity",
+      "toNodeId": "ent-buyer-saas-cto",
+      "flowType": "data",
+      "stage": "pilot",
+      "label": "Signed Drift Evidence Bundle",
+      "unitValueUsd": 0,
+      "latencyDays": 2,
+      "notes": "Continuous read-only IAM/CI evidence packets delivered in customer VPC"
+    },
+    {
+      "id": "cf-soc2-cto-revenue",
+      "ideaId": "opp-soc2-drift",
+      "fromNodeType": "entity",
+      "fromNodeId": "ent-buyer-saas-cto",
+      "toNodeType": "idea",
+      "toNodeId": "opp-soc2-drift",
+      "flowType": "revenue",
+      "stage": "distribution",
+      "label": "Monthly Subscription ($650/mo)",
+      "unitValueUsd": 650,
+      "latencyDays": 1,
+      "notes": "Recurring $650/mo SaaS subscription closing the revenue loop"
+    },
+    {
+      "id": "cf-dental-edi-data",
+      "ideaId": "opp-dental-denials",
+      "fromNodeType": "entity",
+      "fromNodeId": "ent-clearinghouse-edi",
+      "toNodeType": "idea",
+      "toNodeId": "opp-dental-denials",
+      "flowType": "data",
+      "stage": "sourcing",
+      "label": "EDI 835 Remittance Batch",
+      "unitValueUsd": 25,
+      "latencyDays": 5,
+      "notes": "Single-source EDI 835 feed from eq-clearinghouse-api"
+    },
+    {
+      "id": "cf-dental-soc2-sub",
+      "ideaId": "opp-dental-denials",
+      "fromNodeType": "idea",
+      "fromNodeId": "opp-soc2-drift",
+      "toNodeType": "idea",
+      "toNodeId": "opp-dental-denials",
+      "flowType": "data",
+      "stage": "pilot",
+      "label": "SOC2 Attestation Module",
+      "unitValueUsd": 0,
+      "latencyDays": 2,
+      "notes": "Reuses opp-soc2-drift output capability for clinic security review"
+    },
+    {
+      "id": "cf-dental-client-deliver",
+      "ideaId": "opp-dental-denials",
+      "fromNodeType": "idea",
+      "fromNodeId": "opp-dental-denials",
+      "toNodeType": "entity",
+      "toNodeId": "ent-client-dental-ops",
+      "flowType": "data",
+      "stage": "pilot",
+      "label": "CDT Appeal Packets",
+      "unitValueUsd": 0,
+      "latencyDays": 2,
+      "notes": "De-identified payer-specific appeal letters"
+    },
+    {
+      "id": "cf-dental-client-rev",
+      "ideaId": "opp-dental-denials",
+      "fromNodeType": "entity",
+      "fromNodeId": "ent-client-dental-ops",
+      "toNodeType": "idea",
+      "toNodeId": "opp-dental-denials",
+      "flowType": "revenue",
+      "stage": "distribution",
+      "label": "Clinic Subscription ($480/mo)",
+      "unitValueUsd": 480,
+      "latencyDays": 1,
+      "notes": "Monthly clinic SaaS subscription"
     }
   ]
 }

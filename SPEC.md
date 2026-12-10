@@ -1,6 +1,6 @@
 # SPEC.md — Aibo v2 (Entrepreneur Brain-to-Business OS)
 
-> **Mission:** Help budding entrepreneurs who overflow with ideas turn scattered sparks, personal interests, ground realities, and Gemini market research into a clear, evidence-backed decision on *what to build, where to start, and how to validate it*—while interlinking compounding ideas and archiving dead ones cleanly.
+> **Mission:** Help budding entrepreneurs who overflow with ideas turn scattered sparks, personal interests, ground realities, reusable resources, and Gemini market research into **composable revenue circuits** with clear, evidence-backed decisions on *what to build, where to start, and how to validate it*—while interlinking compounding ideas and archiving dead ones cleanly.
 
 ---
 
@@ -17,9 +17,16 @@ Aibo solves all five in a calm, local-first workbench powered by SQLite, declara
 
 ---
 
-## 2. Architecture & Data Model (6 Linked Entities)
+## 2. Architecture & Data Model (Composable Revenue Circuits)
 
 All workspace state lives locally in SQLite (`data/aibo.db`) with atomic JSON snapshots (`data/aibo_snapshot.json`) and strict domain service boundaries (`domain_service.py`), ready for MCP or CLI automation.
+
+### 2.0 Core Philosophy: Ideas as Composable Revenue Circuits
+Aibo treats every **Opportunity Node (`idea`)** not as an isolated card, but as a **directed value-transfer circuit** connecting supply/agency/data/capital inputs (Ecosystem Participants, Standalone Resources, Equivalence Swap Pools, and recursively composed **Sub-Ideas**) through **9 unified lifecycle stages** (`discovery`, `sourcing`, `prototype`, `build`, `pilot`, `fulfillment`, `distribution`, `finance`, `support`; legacy aliases `validation -> pilot`, `sales -> distribution`) to a paying buyer/demand node returning `revenue`.
+
+- **Recursive Idea-as-a-Resource:** An idea can publish an output contract (`outputCapability`, `outputDomain`, `outputUnitCost`) and be wired as an upstream sub-idea (`assignee_type='idea'`, `member_type='idea'`, `from_node_type='idea'`). Strict DAG acyclicity (`detect_idea_dag_cycle` / `find_idea_cycle_path`) prevents circular composition.
+- **Circuit Continuity Verdicts:** Deterministic evaluation (`meta_loader.py` & `engine.js` with `0` diff) classifies every circuit into `CLOSED_PROFITABLE`, `CLOSED_FRAGILE`, `CASH_STALLED`, `OPEN_NO_DEMAND`, or `OPEN_NO_SUPPLY`, while computing **Shared CapEx Amortization** across active ideas, sub-idea cost/lead-time rollups, SPOF fuses, and high-resistance hops (`>14d` latency, `>70%` unit cost, high switching cost).
+- **Zero-Mutation Swap Simulation:** `simulate_circuit_swap()` previews Before/After circuit verdicts, CapEx, BoM, lead time, gross margin, and break-even deltas across `single`, `idea`, or `workspace` cascade scopes without mutating SQLite.
 
 ### 2.1 Self-Graph (Ground Realities, Interests, Anti-Goals & Leverage)
 - **Hard Ground Realities:** `capitalCeiling`, `runwayMonths`, `weeklyHoursAvailable`, `paybackHorizonDays`, `riskTolerance`, `groundRealitiesNote` (free-text context such as family commitments, regulatory constraints, or distribution unfair advantages).
@@ -29,13 +36,13 @@ All workspace state lives locally in SQLite (`data/aibo.db`) with atomic JSON sn
 
 ### 2.2 Thought Inbox (`thoughts`)
 Lightweight zero-friction scratchpad before full business structuring:
-- `id`, `title`, `body`, `kind` (`spark | observation | market_note | interest | question | gemini_snippet`), `tags[]`, `energy_score` (1–5 founder excitement), `status` (`raw | incubating | promoted | archived`), `linked_idea_ids[]`, `promoted_idea_id`, `source_url`, `created_at`, `updated_at`.
-- **Workflows:** Capture sparks in seconds; group/select raw thoughts into a **Gemini Spark-to-Opportunity Synthesis** prompt; or **Promote** any thought directly into a structured `OpportunityNode` with an automatic `inspired_by` cross-link.
+- `id`, `title`, `body`, `kind` (`spark | observation | market_note | interest | question | gemini_snippet`), `tags[]`, `energy_score` (1–5 founder excitement), `status` (`raw | incubating | promoted | archived`), `linked_idea_ids[]`, `linked_resource_keys[]` (e.g. `["entity:ent-partner-cpa"]`, auto-synced to `about_resource` links), `promoted_idea_id`, `source_url`, `created_at`, `updated_at`.
+- **Workflows:** Capture sparks in seconds; attach resource/entity references; group/select raw thoughts into a **Gemini Spark-to-Opportunity Synthesis** prompt; or **Promote** any thought directly into a structured `OpportunityNode` with an automatic `inspired_by` cross-link.
 
 ### 2.3 Opportunity Nodes (`ideas`)
-Structured, falsifiable business wedges:
-- `id`, `title`, `problem_statement`, `target_buyer`, `track`, `status` (`exploring | validating | active | killed`), `kill_criteria[]`, `kill_reason` (mandatory invariant when `status = killed`), `required_weekly_hours`, `capital_required`, `payback_days`, `leverage_tags[]`.
-- Derived MCDA scores (`meta_loader.py` & `engine.js` with `0` diff): `personal_edge`, `market_pull`, `confidence`, `effort`, `interest_fit`, `quadrant`, plus `constraints` (`passes`, `violations[]`, `advisories[]`).
+Structured, falsifiable business wedges and composable circuit nodes:
+- `id`, `title`, `problem_statement`, `target_buyer`, `track`, `status` (`exploring | validating | active | killed`), `kill_criteria[]`, `kill_reason` (mandatory invariant when `status = killed`), `required_weekly_hours`, `capital_required`, `payback_days`, `leverage_tags[]`, `outputCapability`, `outputDomain`, `outputUnitCost`.
+- Derived MCDA scores (`meta_loader.py` & `engine.js` with `0` diff): `personal_edge`, `market_pull`, `confidence`, `effort`, `interest_fit`, `quadrant`, `constraints` (`passes`, `violations[]`, `advisories[]`), plus `circuitEvaluation` (`verdict`, `circuitCapex`, `circuitVariableCost`, `circuitLeadTimeDays`, `amortizedCapexSavings`, `impliedGrossMarginPct`, `circuitDefects`).
 
 ### 2.4 Evidence Ledger (`evidence_ledger` + M:N links)
 Atomic, source-backed claims linked across one or more `OpportunityNode` IDs:
@@ -45,9 +52,10 @@ Atomic, source-backed claims linked across one or more `OpportunityNode` IDs:
 Time-boxed offline customer/vendor experiments linked to specific `Unknown` or `Assumed` evidence atoms:
 - `id`, `opportunityId`, `evidenceId`, `title`, `hypothesis`, `successMetric`, `deadline`, `timeBoxHours`, `budgetUsd`, `status` (`planned | running | passed | failed`), `outcome`.
 
-### 2.6 Knowledge Graph Cross-Links (`idea_links`)
-Explicit typed directional edges linking **Ideas ↔ Ideas**, **Thoughts ↔ Ideas**, or **Thoughts ↔ Thoughts**:
-- `id`, `sourceType` (`idea | thought`), `sourceId`, `targetType` (`idea | thought`), `targetId`, `relation` (`synergy | builds_on | variant_of | prerequisite | shared_buyer | shared_tech | conflicts_with | inspired_by`), `note`, `strength` (1–5), `origin` (`manual | gemini | local_gemma`), `createdAt`.
+### 2.6 Knowledge Graph Cross-Links (`idea_links`) & Directed Circuit Flows (`circuit_flows`, `canvas_layouts`)
+- **Cross-Links (`idea_links`):** Typed directional edges across `idea | thought | entity | resource | equivalence_class` with `relation` (`synergy | builds_on | variant_of | prerequisite | shared_buyer | shared_tech | conflicts_with | inspired_by | provides | needs | supplies_stage | buys_from | equivalent_to | substitutes_for | funds | manages_supply_for | reusable_for | about_resource | composes_idea | flows_into`), `note`, `strength` (1–5), `origin` (`manual | gemini | local_gemma`).
+- **Directed Circuit Flows (`circuit_flows`):** Explicit typed value-transfer edges (`agency | material | data | capital | revenue`) connecting `entity | resource | equivalence_class | idea | thought` nodes within an idea's lifecycle stage, carrying `unitValueUsd` and `latencyDays` (with deterministic sequential fallback inference via `infer_sequential_fallback_flows` when explicit flows are absent).
+- **Canvas Layouts (`canvas_layouts`):** Persistent pinned node coordinates `(view_key, node_key, x, y, pinned)` across the 4 Cytoscape canvas modes.
 
 ---
 
@@ -56,19 +64,22 @@ Explicit typed directional edges linking **Ideas ↔ Ideas**, **Thoughts ↔ Ide
 ### 3.1 Universal Instant Search (`⌘K` / `GET /api/search`)
 Full-text multi-term search across **Thoughts**, **Opportunities** (titles, problems, solutions, buyers, moats, tags, kill reasons), **Evidence Ledger**, **Validation Bets**, **Cross-Links**, **Entities/Buyers**, and **Resources**, with snippet highlights and 1-click navigation straight to the target Drawer or View.
 
-### 3.2 Pattern Intelligence Engine (`GET /api/patterns` & `#/patterns`)
-Deterministic cross-portfolio synthesis + interactive SVG Constellation Graph:
-1. **Sweet-Spot Convergence (`Interest × Edge × Pull`):** Ranks active ideas combining strong market demand, founder leverage fit, and genuine personal interest while checking constraints and anti-goal warnings.
-2. **Recurring Themes & Buyer Patterns:** Clusters shared tags/keywords recurring across Thoughts, Ideas, and Evidence so scattered hunches coalesce into thesis themes.
-3. **Shared Leverage:** Surfaces skills, interests, and itemized resources reused across 2+ active ideas.
-4. **Blind-Spot Patterns & Graveyard Guardrails:** Highlights recurring unresolved risk categories, repeated constraint bottlenecks, and `ANTI_GOAL_CONFLICT` patterns across your ideas.
+### 3.2 Pattern Intelligence & 4-Mode Interactive Circuit Canvas (`GET /api/patterns`, `GET /api/circuits` & `#/patterns`)
+Deterministic cross-portfolio synthesis + offline **Cytoscape.js + Dagre** interactive graph canvas (`circuit_graph.js` + vendored `assets/vendor/`):
+1. **4 Interactive Canvas Modes:**
+   - **Circuit Flow (`circuit`):** Left-to-right Dagre revenue circuit view showing supply/data/agency/capital flows → Equivalence Swap Pools → Ideas → Buyers → `revenue` closing loops and continuity verdict badges.
+   - **Ecosystem Constellation (`constellation`):** CoSE spring layout with collapsible compound cluster containers (`equivalence_class`, `resource_role`, `idea_stage`, `capability_need`, `reuse_tier`, `connectedness`, `theme`, `thought`, `track`, `feasibility`).
+   - **Feasibility Quadrants (`quadrants`):** 2D deterministic scatter plotting customizable `X`/`Y` metrics (`personal_edge`, `market_pull`, `interest_fit`, `confidence`, `feasibility`, `convergence`).
+   - **Single-Idea Circuit Focus (`focus`):** Isolated upstream/downstream circuit subgraph for a single idea, including composed sub-ideas and swap pools.
+2. **Canvas Interactions:** Floating Action Pill Bar, `#kgNodeDrawer` inspection & swap-simulation drawer, direct click-to-wire edge creation (`circuit_flows` & `idea_links`), drag-to-pin coordinates (`canvas_layouts`), and multi-select **Derive Idea from Selection** (`POST /api/ideas/derive-from-resources`).
+3. **Portfolio Intelligence Panels:** Sweet-Spot Convergence (`Interest × Edge × Pull`), Recurring Themes & Buyer Patterns, Shared Leverage, and Blind-Spot Patterns & Graveyard Guardrails.
 
-### 3.3 Bidirectional Gemini Research Loop (3 Modes)
+### 3.3 Bidirectional Gemini Research Loop (3 Modes · Schema v1.0–v1.5)
 Strict Context-In / Schema-Out contract (`gemini_bridge.py`, [GEMINI_GEM_PROMPT.md](GEMINI_GEM_PROMPT.md), [meta/schemas/gemini_research_response.schema.json](meta/schemas/gemini_research_response.schema.json)):
 - **Mode A — Spark-to-Opportunity Synthesis (`POST /api/gemini/prompt/thoughts`):** Compiles selected raw Thoughts + Self-Graph (Ground Realities, Interests, Anti-Goals, Leverage) into a prompt asking Gemini to synthesize concrete `new_opportunities[]`, initial `evidence_atoms[]`, and `suggested_links[]`.
-- **Mode B — Gap-Driven Opportunity Research (`GET /api/gemini/prompt`):** Targets an Opportunity's highest-risk `Unknown`/`Assumed`/`Contradicted` facts + existing links and asks Gemini for disconfirming primary evidence first.
-- **Mode C — Cross-Idea Pattern & Strategy Synthesis (`POST /api/gemini/prompt/patterns`):** Sends active Ideas, Cross-Links, Graveyard lessons, and Self-Graph to Gemini to discover combinable wedges, shared distribution plays, and missing `suggested_links[]`.
-- **Preview, Contradiction Detection & Commit (`/api/gemini/preview` & `/api/gemini/commit`):** Extracts fenced ```` ```json ```` blocks, validates against JSON Schema `1.0`/`1.1`, flags conflicts against existing `Verified`/`Assumed` claims, previews score deltas + `new_opportunities` + `suggested_links`, and commits atomically.
+- **Mode B — Gap-Driven Opportunity Research (`GET /api/gemini/prompt`):** Targets an Opportunity's highest-risk `Unknown`/`Assumed`/`Contradicted` facts + existing links + circuit gaps and asks Gemini for disconfirming primary evidence first.
+- **Mode C — Cross-Idea Pattern & Strategy Synthesis (`POST /api/gemini/prompt/patterns`):** Sends active Ideas, Cross-Links, Circuit Verdicts, Graveyard lessons, and Self-Graph to Gemini to discover combinable wedges, shared distribution plays, and missing `suggested_links[]` / `circuit_flows[]`.
+- **Preview, Contradiction Detection & Commit (`/api/gemini/preview` & `/api/gemini/commit`):** Extracts fenced ```` ```json ```` blocks, validates against JSON Schema `1.0`–`1.5` (including `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, `sub_idea_usages[]`, and `output_contract`), flags conflicts against existing `Verified`/`Assumed` claims, enforces DAG acyclicity, previews score/circuit deltas, and commits atomically. Also exposed across **26 MCP tools** (`scripts/aibo_mcp.py`, adding `aibo_get_idea_circuit`, `aibo_wire_circuit_flow`, and `aibo_derive_idea_from_resources`).
 
 ### 3.4 Offline Local Gemma Correlation (16GB MacBook Pro Ready)
 Via local Ollama (`scripts/local_hygiene.py`):
