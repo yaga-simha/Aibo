@@ -115,6 +115,10 @@
     const path = require("path");
     const metaDir = path.join(__dirname, "meta");
     const readMetaJson = (filename) => JSON.parse(fs.readFileSync(path.join(metaDir, filename), "utf8"));
+    const tplPath = path.join(metaDir, "circuit_templates.json");
+    const circuitTemplates = fs.existsSync(tplPath)
+      ? readMetaJson("circuit_templates.json")
+      : { version: "1.0.0", templates: [] };
     configureMeta({
       founderConstraints: readMetaJson("founder_constraints.json"),
       knockouts: readMetaJson("knockouts.json"),
@@ -122,7 +126,8 @@
       coherenceRules: readMetaJson("coherence_rules.json"),
       ecosystemRules: readMetaJson("ecosystem_rules.json"),
       taxonomy: readMetaJson("taxonomy.json"),
-      narrativePolicy: readMetaJson("narrative_policy.json")
+      narrativePolicy: readMetaJson("narrative_policy.json"),
+      circuitTemplates
     });
   }
 
@@ -5960,6 +5965,1648 @@
     };
   }
 
+  // ---------- PHASE 4: NODE SHOCK SIMULATOR & PORTFOLIO LAUNCH SEQUENCER ----------
+
+  function _p4Num(val, defVal = 0) {
+    return isFiniteNum(val) ? Number(val) : defVal;
+  }
+
+  function _p4Fget(obj, camel, snake, defVal = 0) {
+    if (!obj || typeof obj !== "object") return defVal;
+    const v = obj[camel] !== undefined && obj[camel] !== null ? obj[camel] : obj[snake];
+    return _p4Num(v, defVal);
+  }
+
+  function _normalizeEqMembersRanked(ec) {
+    if (Array.isArray(ec?.members) && ec.members.length) {
+      const out = [];
+      for (let idx = 0; idx < ec.members.length; idx++) {
+        const mItem = ec.members[idx];
+        if (!mItem || typeof mItem !== "object") continue;
+        const mt = String(mItem.memberType || mItem.member_type || "entity").trim().toLowerCase();
+        const mid = String(mItem.memberId || mItem.member_id || "").trim();
+        const rawRo = mItem.rankOrder !== undefined && mItem.rankOrder !== null ? mItem.rankOrder : mItem.rank_order;
+        const ro = isFiniteNum(rawRo) ? Math.trunc(Number(rawRo)) : idx;
+        if (mid) out.push({ memberType: mt, memberId: mid, rankOrder: ro });
+      }
+      return out;
+    }
+    const outFb = [];
+    let idxFb = 0;
+    for (const eid of ec?.memberEntityIds || ec?.member_entity_ids || []) {
+      if (String(eid || "").trim()) outFb.push({ memberType: "entity", memberId: String(eid).trim(), rankOrder: idxFb++ });
+    }
+    for (const rid of ec?.memberResourceIds || ec?.member_resource_ids || []) {
+      if (String(rid || "").trim()) outFb.push({ memberType: "resource", memberId: String(rid).trim(), rankOrder: idxFb++ });
+    }
+    for (const iid of ec?.memberIdeaIds || ec?.member_idea_ids || []) {
+      if (String(iid || "").trim()) outFb.push({ memberType: "idea", memberId: String(iid).trim(), rankOrder: idxFb++ });
+    }
+    return outFb;
+  }
+
+  function _recomputeShockIdeaEval(
+    ev,
+    cand,
+    sg,
+    profile,
+    subVerdicts,
+    { capexDelta = 0, bomDelta = 0, leadDelta = 0 } = {}
+  ) {
+    const out = JSON.parse(JSON.stringify(ev));
+    const defaultScrap = Number(UNIT_ECON_DEFAULTS.scrapPct ?? 5);
+    const econ = (cand && typeof cand.econ === "object" && cand.econ) || {};
+    const sellPrice = Math.max(0, Number(econ.sellPrice || 0));
+    const econMfg = Math.max(0, Number(econ.outsourcedMfg || 0));
+    const econPkg = Math.max(0, Number(econ.pkgShip || 0));
+    const scrapPct = clamp(econ.scrapPct ?? defaultScrap, 0, 50);
+    const initialInv = Math.max(0, Number(econ.initialInventory || 0));
+    const baseUe = computeUnitEconomics(econ, profile);
+    const monthlyFixedBurn = Number(baseUe.monthlyFixedBurn);
+
+    if (capexDelta !== 0) {
+      out.circuitCapex = Math.max(0, pyRound(Number(out.circuitCapex) + capexDelta));
+      out.circuitTotalCapitalAtRisk = pyRound(Number(out.circuitCapex) + initialInv);
+    }
+
+    if (bomDelta !== 0) {
+      out.circuitDirectBom = Math.max(0, pyRound(Number(out.circuitDirectBom) + bomDelta));
+      const circuitDirect = Number(out.circuitDirectBom) + econMfg + econPkg;
+      out.circuitVariableCost = pyRound(circuitDirect * (1 + scrapPct / 100));
+      out.impliedContributionMargin = pyRound(sellPrice - Number(out.circuitVariableCost));
+      out.impliedGrossMarginPct = sellPrice > 0 ? pyRound((Number(out.impliedContributionMargin) / sellPrice) * 100, 1) : 0;
+      out.impliedBreakEvenUnitsMo = out.impliedContributionMargin > 0
+        ? Math.ceil(monthlyFixedBurn / Number(out.impliedContributionMargin))
+        : null;
+    }
+
+    if (leadDelta !== 0) {
+      const newLt = Math.max(0, Number(out.circuitLeadTimeDays) + leadDelta);
+      out.circuitLeadTimeDays = pyRound(newLt, 1);
+    }
+
+    if (!String(out.verdict).startsWith("OPEN_")) {
+      const capCeiling = Math.max(0, _p4Fget(sg, "capitalCeiling", "capital_ceiling", 25000));
+      const pbHorizon = Math.max(0, _p4Fget(sg, "paybackHorizonDays", "payback_horizon_days", 60));
+      const isStalled = (
+        Number(out.impliedContributionMargin) <= 0 ||
+        Number(out.impliedGrossMarginPct) < 15.0 ||
+        (capCeiling > 0 && Number(out.circuitTotalCapitalAtRisk) > capCeiling) ||
+        (pbHorizon > 0 && Number(out.circuitLeadTimeDays) > pbHorizon) ||
+        subVerdicts.includes("CASH_STALLED")
+      );
+      if (isStalled) {
+        out.verdict = "CASH_STALLED";
+      } else if (
+        out.circuitDefects.spofFuses.length > 0 ||
+        out.circuitDefects.highResistanceHops.length > 0 ||
+        subVerdicts.includes("CLOSED_FRAGILE")
+      ) {
+        out.verdict = "CLOSED_FRAGILE";
+      } else {
+        out.verdict = "CLOSED_PROFITABLE";
+      }
+    }
+    return out;
+  }
+
+  function simulateNodeShock(
+    nodeType,
+    nodeId,
+    shockType = "offline",
+    magnitude = 0,
+    autoFailover = true,
+    context = null
+  ) {
+    const cleanNodeType = String(nodeType || "").trim().toLowerCase();
+    if (!["entity", "resource", "idea"].includes(cleanNodeType)) {
+      throw new Error(`Unsupported nodeType '${nodeType}' (expected entity|resource|idea).`);
+    }
+    const cleanNodeId = String(nodeId || "").trim();
+    if (!cleanNodeId) {
+      throw new Error("nodeId must be a non-empty string.");
+    }
+    const cleanShockType = shockType === null || shockType === undefined
+      ? "offline"
+      : String(shockType).trim().toLowerCase();
+    if (!["offline", "cost_spike", "latency_shock"].includes(cleanShockType)) {
+      throw new Error(`Unsupported shockType '${shockType}' (expected offline|cost_spike|latency_shock).`);
+    }
+
+    let mag = 0;
+    if (cleanShockType === "offline") {
+      mag = 0;
+    } else if (magnitude === null || magnitude === undefined) {
+      mag = 0;
+    } else if (!isFiniteNum(magnitude)) {
+      throw new Error("magnitude must be a finite number.");
+    } else {
+      mag = Math.min(1000, Math.max(0, Number(magnitude)));
+    }
+    const magClean = pyRound(mag, 2);
+    const useAutoFailover = Boolean(autoFailover);
+
+    /** @type {Record<string, any>} */
+    const ctx = context && typeof context === "object" ? context : {};
+    const shared = _prepareCircuitSharedContext(ctx);
+    const profile = shared.profile;
+    const sg = shared.selfGraph;
+    const candById = shared.candById;
+    const entitiesById = shared.entitiesById;
+    const resourcesById = shared.resourcesById;
+    const eqById = shared.eqById;
+    const sasByIdea = shared.sasByIdea;
+    const flowsByIdea = shared.flowsByIdea;
+    const nonKilledIds = shared.nonKilledIds;
+    const parentsBySub = shared.parentsBySub;
+
+    const nodeName = (ntype, nid) => {
+      if (ntype === "entity") return String(entitiesById.get(nid)?.name || nid);
+      if (ntype === "resource") return String(resourcesById.get(nid)?.name || nid);
+      if (ntype === "idea") return String(candById.get(nid)?.name || candById.get(nid)?.title || nid);
+      return nid;
+    };
+
+    const targetInfo = {
+      nodeType: cleanNodeType,
+      nodeId: cleanNodeId,
+      nodeName: nodeName(cleanNodeType, cleanNodeId),
+      nodeKey: `${cleanNodeType}:${cleanNodeId}`
+    };
+
+    const beforeEvalById = evaluateAllCircuits(ctx);
+
+    const isActiveSa = (sa) => !["salvaged", "replaced"].includes(String(sa?.status || "").trim().toLowerCase());
+
+    const eqRankedById = new Map();
+    for (const [eid, ec] of eqById.entries()) {
+      eqRankedById.set(eid, _normalizeEqMembersRanked(ec));
+    }
+
+    const eqPrimaryMember = (poolId) => {
+      const mems = eqRankedById.get(poolId) || [];
+      if (!mems.length) return null;
+      const ordered = [...mems].sort((a, b) => {
+        if (a.rankOrder !== b.rankOrder) return a.rankOrder - b.rankOrder;
+        const tc = _cmpStr(a.memberType, b.memberType);
+        return tc !== 0 ? tc : _cmpStr(a.memberId, b.memberId);
+      });
+      return [ordered[0].memberType, ordered[0].memberId];
+    };
+
+    const saTouchesTarget = (sa) => {
+      if (!isActiveSa(sa)) return false;
+      const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype === cleanNodeType && aid === cleanNodeId) return true;
+      if (atype === "equivalence_class" && aid) {
+        const mems = eqRankedById.get(aid) || [];
+        const hasTarget = mems.some((mm) => mm.memberType === cleanNodeType && mm.memberId === cleanNodeId);
+        if (hasTarget) {
+          if (mems.length === 1) return true;
+          if (!useAutoFailover) {
+            const prim = eqPrimaryMember(aid);
+            if (prim && prim[0] === cleanNodeType && prim[1] === cleanNodeId) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const directHitIds = new Set();
+    for (const iid of Array.from(nonKilledIds).sort(_cmpStr)) {
+      if (cleanNodeType === "idea" && iid === cleanNodeId) {
+        directHitIds.add(iid);
+        continue;
+      }
+      const ideaSas = sasByIdea.get(iid) || [];
+      if (ideaSas.some((sa) => saTouchesTarget(sa))) {
+        directHitIds.add(iid);
+        continue;
+      }
+      const explicitFlows = flowsByIdea.get(iid) || [];
+      const activeSasOnly = ideaSas.filter((sa) => isActiveSa(sa));
+      const checkFlows = explicitFlows.length
+        ? explicitFlows
+        : inferSequentialFallbackFlows(iid, activeSasOnly, entitiesById, resourcesById, candById);
+      let flowHit = false;
+      for (const cf of checkFlows) {
+        const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+        const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+        const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+        const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+        if ((fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId)) {
+          flowHit = true;
+          break;
+        }
+      }
+      if (flowHit) {
+        directHitIds.add(iid);
+        continue;
+      }
+      if (ideaSas.length === 0 && cleanNodeType === "entity") {
+        const cand = candById.get(iid);
+        for (const lk of Array.isArray(cand?.linkedEntities) ? cand.linkedEntities : []) {
+          if (lk && typeof lk === "object" && String(lk.entityId || "").trim() === cleanNodeId) {
+            directHitIds.add(iid);
+            break;
+          }
+        }
+      }
+    }
+
+    const hopDepthById = new Map();
+    const bfsQ = Array.from(directHitIds).sort(_cmpStr);
+    for (const iid of bfsQ) hopDepthById.set(iid, 0);
+    let qIdx = 0;
+    while (qIdx < bfsQ.length) {
+      const cur = bfsQ[qIdx++];
+      const curDepth = hopDepthById.get(cur);
+      const parents = parentsBySub.get(cur) ? Array.from(parentsBySub.get(cur)).sort(_cmpStr) : [];
+      for (const pid of parents) {
+        if (nonKilledIds.has(pid) && !hopDepthById.has(pid)) {
+          hopDepthById.set(pid, curDepth + 1);
+          bfsQ.push(pid);
+        }
+      }
+    }
+
+    const affectedIdeaIds = Array.from(hopDepthById.keys()).sort(_cmpStr);
+    const affectedIdeaSet = new Set(affectedIdeaIds);
+
+    const affectedTopo = [];
+    const visitedTopo = new Set();
+    const visitTopo = (nid) => {
+      if (visitedTopo.has(nid) || !affectedIdeaSet.has(nid)) return;
+      visitedTopo.add(nid);
+      const subs = [...(beforeEvalById[nid]?.subIdeaIds || [])].sort(_cmpStr);
+      for (const sid of subs) {
+        if (affectedIdeaSet.has(sid)) visitTopo(sid);
+      }
+      affectedTopo.push(nid);
+    };
+    for (const aid of affectedIdeaIds) visitTopo(aid);
+
+    const baseIdeaEdges = [];
+    for (const iid of Array.from(nonKilledIds).sort(_cmpStr)) {
+      for (const sa of sasByIdea.get(iid) || []) {
+        if (!isActiveSa(sa)) continue;
+        const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+        const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+        const eqId = String(sa.equivalenceClassId || sa.equivalence_class_id || "").trim();
+        if (atype === "idea" && aid && aid !== iid) baseIdeaEdges.push([aid, iid]);
+        const pEqs = [];
+        if (atype === "equivalence_class" && aid) pEqs.push(aid);
+        if (eqId) pEqs.push(eqId);
+        for (const pEq of pEqs) {
+          for (const mem of eqRankedById.get(pEq) || []) {
+            if (mem.memberType === "idea" && mem.memberId !== iid) baseIdeaEdges.push([mem.memberId, iid]);
+          }
+        }
+      }
+      for (const cf of flowsByIdea.get(iid) || []) {
+        const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+        const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+        const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+        const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+        const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+        if (fnt === "idea" && tnt === "idea" && fni && tni) baseIdeaEdges.push([fni, tni]);
+        else if (fnt === "idea" && fni && fni !== iid && ft !== "revenue") baseIdeaEdges.push([fni, iid]);
+      }
+    }
+
+    const nodeUnitCost = (ntype, nid) => {
+      if (ntype === "entity") return Math.max(0, _p4Fget(entitiesById.get(nid), "minUnitPrice", "min_unit_price", 0));
+      if (ntype === "resource") return Math.max(0, _p4Fget(resourcesById.get(nid), "unitCost", "unit_cost", 0));
+      if (ntype === "idea") {
+        const c = candById.get(nid);
+        if (c) {
+          const rawOuc = c.outputUnitCost !== undefined && c.outputUnitCost !== null ? c.outputUnitCost : c.output_unit_cost;
+          if (isFiniteNum(rawOuc)) return Math.max(0, Number(rawOuc));
+        }
+        return Math.max(0, Number(beforeEvalById[nid]?.circuitVariableCost || 0));
+      }
+      return 0;
+    };
+
+    const nodeLeadDays = (ntype, nid) => {
+      if (ntype === "entity") return Math.max(0, _p4Fget(entitiesById.get(nid), "leadTimeDays", "lead_time_days", 0));
+      if (ntype === "idea") return Math.max(0, Number(beforeEvalById[nid]?.circuitLeadTimeDays || 0));
+      return 0;
+    };
+
+    const nonSubUnitCost = (ntype, nid) => {
+      if (ntype === "entity") return Math.max(0, _p4Fget(entitiesById.get(nid), "minUnitPrice", "min_unit_price", 0));
+      if (ntype === "resource") {
+        const res = resourcesById.get(nid);
+        if (res) {
+          const cat = canonicalizeResourceCategory(res.category, "component");
+          if (CAPEX_RESOURCE_CATEGORIES.has(cat)) return 0;
+          return Math.max(0, _p4Fget(res, "unitCost", "unit_cost", 0));
+        }
+      }
+      return 0;
+    };
+
+    const qualifiedPeers = (poolId, ideaId) => {
+      if (!poolId || !eqRankedById.has(poolId)) return [];
+      const peers = [];
+      for (const mem of eqRankedById.get(poolId)) {
+        const mt = mem.memberType;
+        const mid = mem.memberId;
+        if (mt === cleanNodeType && mid === cleanNodeId) continue;
+        if (mt === "entity") {
+          if (!entitiesById.has(mid)) continue;
+        } else if (mt === "resource") {
+          if (!resourcesById.has(mid)) continue;
+        } else if (mt === "idea") {
+          if (!candById.has(mid) || !nonKilledIds.has(mid) || affectedIdeaSet.has(mid)) continue;
+          if (wouldCreateIdeaCycle(baseIdeaEdges, [mid, ideaId])) continue;
+        } else {
+          continue;
+        }
+        peers.push({
+          memberType: mt,
+          memberId: mid,
+          rankOrder: Math.trunc(mem.rankOrder),
+          unitCost: nodeUnitCost(mt, mid),
+          leadDays: nodeLeadDays(mt, mid)
+        });
+      }
+      peers.sort((a, b) => {
+        if (a.unitCost !== b.unitCost) return a.unitCost - b.unitCost;
+        if (a.leadDays !== b.leadDays) return a.leadDays - b.leadDays;
+        if (a.rankOrder !== b.rankOrder) return a.rankOrder - b.rankOrder;
+        const tc = _cmpStr(a.memberType, b.memberType);
+        return tc !== 0 ? tc : _cmpStr(a.memberId, b.memberId);
+      });
+      return peers;
+    };
+
+    const touchingSlots = [];
+    const impactedPoolIds = new Set();
+    const oldCost = nodeUnitCost(cleanNodeType, cleanNodeId);
+    const oldLead = nodeLeadDays(cleanNodeType, cleanNodeId);
+
+    for (const iid of affectedIdeaIds) {
+      for (const sa of sasByIdea.get(iid) || []) {
+        if (!saTouchesTarget(sa)) continue;
+        const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+        const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+        const eqId = String(sa.equivalenceClassId || sa.equivalence_class_id || "").trim();
+        let poolId = eqId || (atype === "equivalence_class" ? aid : "");
+        if (!poolId) {
+          const matchingPools = Array.from(eqRankedById.keys())
+            .filter((pid) => eqRankedById.get(pid).some((mm) => mm.memberType === cleanNodeType && mm.memberId === cleanNodeId))
+            .sort(_cmpStr);
+          for (const candPid of matchingPools) {
+            if (qualifiedPeers(candPid, iid).length > 0) {
+              poolId = candPid;
+              break;
+            }
+          }
+          if (!poolId && matchingPools.length > 0) poolId = matchingPools[0];
+        }
+
+        if (poolId) impactedPoolIds.add(poolId);
+
+        const peers = qualifiedPeers(poolId, iid);
+        let failoverAvail = false;
+        let recType = null;
+        let recId = null;
+        let recName = null;
+        let costDelta = 0;
+        let leadDelta = 0;
+        if (peers.length > 0) {
+          const best = peers[0];
+          failoverAvail = true;
+          recType = best.memberType;
+          recId = best.memberId;
+          recName = nodeName(best.memberType, best.memberId);
+          costDelta = pyRound(best.unitCost - oldCost, 2);
+          leadDelta = pyRound(best.leadDays - oldLead, 1);
+        }
+
+        touchingSlots.push({
+          assignmentId: String(sa.id || ""),
+          ideaId: iid,
+          stage: normalizeIdeaStage(sa.stage, "build"),
+          poolId,
+          oldAssigneeType: atype,
+          oldAssigneeId: aid,
+          failoverAvailable: failoverAvail,
+          recommendedBackupType: recType,
+          recommendedBackupId: recId,
+          recommendedBackupName: recName,
+          failoverCostDeltaUsd: costDelta,
+          failoverLeadDaysDelta: leadDelta
+        });
+      }
+    }
+
+    touchingSlots.sort((a, b) => {
+      const c1 = _cmpStr(a.ideaId, b.ideaId);
+      if (c1 !== 0) return c1;
+      const c2 = _cmpStr(a.stage, b.stage);
+      return c2 !== 0 ? c2 : _cmpStr(a.assignmentId, b.assignmentId);
+    });
+
+    const rawCands = Array.isArray(ctx.candidates) ? ctx.candidates : (Array.isArray(ctx.opportunities) ? ctx.opportunities : (Array.isArray(ctx.ideas) ? ctx.ideas : []));
+    const rawEnts = Array.isArray(ctx.entities) ? ctx.entities : [];
+    const rawRess = Array.isArray(ctx.resources) ? ctx.resources : [];
+    const rawEqs = Array.isArray(ctx.equivalenceClasses) ? ctx.equivalenceClasses : (Array.isArray(ctx.equivalence_classes) ? ctx.equivalence_classes : []);
+    const rawSas = Array.isArray(ctx.stageAssignments) ? ctx.stageAssignments : (Array.isArray(ctx.stage_assignments) ? ctx.stage_assignments : []);
+    const rawFlows = Array.isArray(ctx.circuitFlows) ? ctx.circuitFlows : (Array.isArray(ctx.circuit_flows) ? ctx.circuit_flows : []);
+
+    const buildUnmitigatedEvals = () => {
+      if (cleanShockType === "offline") {
+        const directEqHitPools = new Set(
+          touchingSlots.filter((s) => s.oldAssigneeType === "equivalence_class" && s.poolId).map((s) => s.poolId)
+        );
+        const simSas = [];
+        for (const sa of rawSas) {
+          if (!sa || typeof sa !== "object") continue;
+          const saIid = String(sa.ideaId || sa.idea_id || "").trim();
+          const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+          const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+          if (cleanNodeType === "idea") {
+            if (saIid === cleanNodeId) continue;
+            simSas.push(sa);
+          } else {
+            if (atype === cleanNodeType && aid === cleanNodeId) continue;
+            if (atype === "equivalence_class" && directEqHitPools.has(aid)) continue;
+            simSas.push(sa);
+          }
+        }
+
+        const simFlows = [];
+        for (const cf of rawFlows) {
+          if (!cf || typeof cf !== "object") continue;
+          const cfIid = String(cf.ideaId || cf.idea_id || "").trim();
+          const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+          const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+          const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+          const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+          const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+          if (cleanNodeType === "idea") {
+            if (cfIid === cleanNodeId) continue;
+            if (fnt === "idea" && fni === cleanNodeId && cfIid !== cleanNodeId && ft !== "revenue") {
+              simFlows.push(cf);
+              continue;
+            }
+            if ((fnt === "idea" && fni === cleanNodeId) || (tnt === "idea" && tni === cleanNodeId)) continue;
+            simFlows.push(cf);
+          } else {
+            if ((fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId)) continue;
+            simFlows.push(cf);
+          }
+        }
+
+        const simEqs = [];
+        for (const ec of rawEqs) {
+          if (!ec || typeof ec !== "object") continue;
+          const ecId = String(ec.id || "");
+          if (directEqHitPools.has(ecId)) {
+            simEqs.push({
+              ...ec,
+              members: [],
+              memberEntityIds: [],
+              memberResourceIds: [],
+              memberIdeaIds: []
+            });
+          } else {
+            const newMems = _normalizeEqMembersRanked(ec).filter(
+              (mm) => !(mm.memberType === cleanNodeType && mm.memberId === cleanNodeId)
+            );
+            simEqs.push({
+              ...ec,
+              members: newMems,
+              memberEntityIds: newMems.filter((mm) => mm.memberType === "entity").map((mm) => mm.memberId),
+              memberResourceIds: newMems.filter((mm) => mm.memberType === "resource").map((mm) => mm.memberId),
+              memberIdeaIds: newMems.filter((mm) => mm.memberType === "idea").map((mm) => mm.memberId)
+            });
+          }
+        }
+
+        const simCands = [];
+        for (const c of rawCands) {
+          if (!c || typeof c !== "object") continue;
+          const cid = String(c.id || "");
+          if (cleanNodeType === "idea" && cid === cleanNodeId) {
+            simCands.push({ ...c, linkedEntities: [] });
+          } else if (cleanNodeType === "entity" && nonKilledIds.has(cid)) {
+            const filteredLks = (Array.isArray(c.linkedEntities) ? c.linkedEntities : []).filter(
+              (lk) => !(lk && typeof lk === "object" && String(lk.entityId || "").trim() === cleanNodeId)
+            );
+            simCands.push({ ...c, linkedEntities: filteredLks });
+          } else {
+            simCands.push(c);
+          }
+        }
+
+        const unmitCtx = {
+          ...ctx,
+          candidates: simCands,
+          equivalenceClasses: simEqs,
+          stageAssignments: simSas,
+          circuitFlows: simFlows
+        };
+        const evals = evaluateAllCircuits(unmitCtx);
+        if (cleanNodeType === "idea" && evals[cleanNodeId]) {
+          evals[cleanNodeId] = { ...evals[cleanNodeId], verdict: "OPEN_NO_SUPPLY" };
+        }
+        return evals;
+      }
+
+      if (cleanShockType === "cost_spike") {
+        const mult = 1 + mag / 100;
+        const simEnts = rawEnts.map((e) => {
+          if (e && typeof e === "object" && cleanNodeType === "entity" && String(e.id || "") === cleanNodeId) {
+            const bp = Math.max(0, _p4Fget(e, "minUnitPrice", "min_unit_price", 0));
+            const np = bp > 0 ? pyRound(bp * mult, 2) : pyRound(mag, 2);
+            return { ...e, minUnitPrice: np, min_unit_price: np };
+          }
+          return e;
+        });
+
+        const simRess = rawRess.map((r) => {
+          if (r && typeof r === "object" && cleanNodeType === "resource" && String(r.id || "") === cleanNodeId) {
+            const buc = Math.max(0, _p4Fget(r, "unitCost", "unit_cost", 0));
+            const nuc = buc > 0 ? pyRound(buc * mult, 2) : pyRound(mag, 2);
+            return { ...r, unitCost: nuc, unit_cost: nuc };
+          }
+          return r;
+        });
+
+        const simCandsCs = rawCands.map((c) => {
+          if (c && typeof c === "object" && cleanNodeType === "idea" && String(c.id || "") === cleanNodeId) {
+            const rawOuc = c.outputUnitCost !== undefined && c.outputUnitCost !== null ? c.outputUnitCost : c.output_unit_cost;
+            if (isFiniteNum(rawOuc)) {
+              const bouc = Math.max(0, Number(rawOuc));
+              const nouc = bouc > 0 ? pyRound(bouc * mult, 2) : pyRound(mag, 2);
+              return { ...c, outputUnitCost: nouc, output_unit_cost: nouc };
+            }
+          }
+          return c;
+        });
+
+        const simSasCs = rawSas.filter((sa) => sa && typeof sa === "object").map((sa) => {
+          const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+          const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+          if (atype === cleanNodeType && aid === cleanNodeId && mag > 0) {
+            const ce = Math.max(0, _p4Fget(sa, "costEstimate", "cost_estimate", 0));
+            if (ce > 0) {
+              const nce = pyRound(ce * mult, 2);
+              return { ...sa, costEstimate: nce, cost_estimate: nce };
+            }
+          }
+          return sa;
+        });
+
+        const simFlowsCs = rawFlows.filter((cf) => cf && typeof cf === "object").map((cf) => {
+          const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+          const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+          const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+          const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+          const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+          const touches = (fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId);
+          if (touches && ft !== "revenue" && mag > 0) {
+            const uv = Math.max(0, _p4Fget(cf, "unitValueUsd", "unit_value_usd", 0));
+            if (uv > 0) {
+              const nuv = pyRound(uv * mult, 2);
+              return { ...cf, unitValueUsd: nuv, unit_value_usd: nuv };
+            }
+          }
+          return cf;
+        });
+
+        const unmitCtx = {
+          ...ctx,
+          candidates: simCandsCs,
+          entities: simEnts,
+          resources: simRess,
+          stageAssignments: simSasCs,
+          circuitFlows: simFlowsCs
+        };
+        const evals = evaluateAllCircuits(unmitCtx);
+        if (mag > 0) {
+          const simShared = _prepareCircuitSharedContext(unmitCtx);
+          for (const iid of affectedTopo) {
+            const cand = candById.get(iid);
+            if (!cand || !evals[iid]) continue;
+            const explicitFlows = flowsByIdea.get(iid) || [];
+            const hasPricedFlow = explicitFlows.some((cf) => {
+              const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+              if (!SUPPLY_FLOW_TYPES.has(ft) && ft !== "capital") return false;
+              if (_p4Fget(cf, "unitValueUsd", "unit_value_usd", 0) <= 0) return false;
+              const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+              const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+              const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+              const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+              return (fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId);
+            });
+
+            let bomDelta = 0;
+            let capexDelta = 0;
+            if (!hasPricedFlow) {
+              const touchingSasIid = (sasByIdea.get(iid) || []).filter((sa) => saTouchesTarget(sa));
+              if (cleanNodeType === "idea" && iid === cleanNodeId) {
+                const bVar = Math.max(0, Number(beforeEvalById[iid].circuitVariableCost || 0));
+                bomDelta += bVar > 0 ? pyRound(bVar * (mag / 100), 2) : pyRound(mag, 2);
+              } else if (cleanNodeType === "idea" && iid !== cleanNodeId) {
+                const subC = candById.get(cleanNodeId) || {};
+                const rawOuc = subC.outputUnitCost !== undefined && subC.outputUnitCost !== null ? subC.outputUnitCost : subC.output_unit_cost;
+                if (!isFiniteNum(rawOuc) && evals[cleanNodeId] && beforeEvalById[cleanNodeId]) {
+                  const subVarDiff = Math.max(
+                    0,
+                    Number(evals[cleanNodeId].circuitVariableCost) - Number(beforeEvalById[cleanNodeId].circuitVariableCost)
+                  );
+                  if (Number(evals[iid].circuitDirectBom) === Number(beforeEvalById[iid].circuitDirectBom)) {
+                    bomDelta += subVarDiff;
+                  }
+                }
+              } else if (touchingSasIid.length > 0) {
+                for (const sa of touchingSasIid) {
+                  const st = normalizeIdeaStage(sa.stage, "build");
+                  const resObj = cleanNodeType === "resource" ? resourcesById.get(cleanNodeId) : null;
+                  const rcat = resObj ? canonicalizeResourceCategory(resObj.category, "component") : "component";
+                  const isCapexSlot = st === "prototype" || st === "finance" || (cleanNodeType === "resource" && CAPEX_RESOURCE_CATEGORIES.has(rcat));
+                  const saEst = Math.max(0, _p4Fget(sa, "costEstimate", "cost_estimate", 0));
+                  if (isCapexSlot) {
+                    const alreadyCapexInc = Number(evals[iid].circuitCapex) - Number(beforeEvalById[iid].circuitCapex);
+                    if (alreadyCapexInc <= 0) {
+                      const baseC = saEst > 0 ? saEst : nodeUnitCost(cleanNodeType, cleanNodeId);
+                      capexDelta += baseC > 0 ? pyRound(baseC * (mag / 100), 2) : pyRound(mag, 2);
+                    }
+                  } else {
+                    const nodeUc = nonSubUnitCost(cleanNodeType, cleanNodeId);
+                    const baseU = nodeUc > 0 ? nodeUc : saEst;
+                    bomDelta += baseU > 0 ? pyRound(baseU * (mag / 100), 2) : pyRound(mag, 2);
+                  }
+                }
+              } else if (cleanNodeType === "entity" && (sasByIdea.get(iid) || []).length === 0) {
+                const baseU = nonSubUnitCost("entity", cleanNodeId);
+                bomDelta += baseU > 0 ? pyRound(baseU * (mag / 100), 2) : pyRound(mag, 2);
+              }
+            }
+
+            if (!directHitIds.has(iid)) {
+              for (const sid of evals[iid].subIdeaIds || []) {
+                if (affectedIdeaSet.has(sid) && evals[sid] && beforeEvalById[sid]) {
+                  const subC = candById.get(sid) || {};
+                  const rawOuc = subC.outputUnitCost !== undefined && subC.outputUnitCost !== null ? subC.outputUnitCost : subC.output_unit_cost;
+                  const hasSubPricedFlow = explicitFlows.some((cf) =>
+                    String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase() === "idea" &&
+                    String(cf.fromNodeId || cf.from_node_id || "").trim() === sid &&
+                    _p4Fget(cf, "unitValueUsd", "unit_value_usd", 0) > 0
+                  );
+                  if (!isFiniteNum(rawOuc) && !hasSubPricedFlow) {
+                    const subVarDiff = Math.max(
+                      0,
+                      Number(evals[sid].circuitVariableCost) - Number(beforeEvalById[sid].circuitVariableCost)
+                    );
+                    if (Number(evals[iid].circuitDirectBom) === Number(beforeEvalById[iid].circuitDirectBom)) {
+                      bomDelta += subVarDiff;
+                    }
+                  }
+                  const subCapDiff = Math.max(0, Number(evals[sid].circuitCapex) - Number(beforeEvalById[sid].circuitCapex));
+                  if (subCapDiff > 0 && Number(evals[iid].circuitCapex) === Number(beforeEvalById[iid].circuitCapex)) {
+                    const pCnt = Math.max(1, (simShared.parentsBySub.get(sid)?.size) || 0);
+                    capexDelta += subCapDiff / pCnt;
+                  }
+                }
+              }
+            }
+
+            if (bomDelta !== 0 || capexDelta !== 0) {
+              const subVs = (evals[iid].subIdeaIds || []).filter((sid) => Boolean(evals[sid])).map((sid) => evals[sid].verdict);
+              evals[iid] = _recomputeShockIdeaEval(evals[iid], cand, sg, profile, subVs, { capexDelta, bomDelta });
+            }
+          }
+        }
+        return evals;
+      }
+
+      // latency_shock
+      const simEntsLs = rawEnts.map((e) => {
+        if (e && typeof e === "object" && cleanNodeType === "entity" && String(e.id || "") === cleanNodeId) {
+          const blt = Math.max(0, _p4Fget(e, "leadTimeDays", "lead_time_days", 0));
+          const nlt = pyRound(blt + mag, 1);
+          return { ...e, leadTimeDays: nlt, lead_time_days: nlt };
+        }
+        return e;
+      });
+
+      const simFlowsLs = rawFlows.filter((cf) => cf && typeof cf === "object").map((cf) => {
+        const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+        const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+        const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+        const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+        const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+        const touches = (fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId);
+        if (touches && ft !== "revenue" && mag > 0) {
+          const lat = Math.max(0, _p4Fget(cf, "latencyDays", "latency_days", 0));
+          const nlat = pyRound(lat + mag, 1);
+          return { ...cf, latencyDays: nlat, latency_days: nlat };
+        }
+        return cf;
+      });
+
+      const unmitCtx = {
+        ...ctx,
+        entities: simEntsLs,
+        circuitFlows: simFlowsLs
+      };
+      const evals = evaluateAllCircuits(unmitCtx);
+      if (mag > 0) {
+        for (const iid of affectedTopo) {
+          const cand = candById.get(iid);
+          if (!cand || !evals[iid]) continue;
+          const explicitFlows = flowsByIdea.get(iid) || [];
+          const hasTouchingFlow = explicitFlows.some((cf) => {
+            const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+            if (ft === "revenue") return false;
+            const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+            const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+            const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+            const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+            return (fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId);
+          });
+          let leadDelta = 0;
+          if (cleanNodeType === "resource" && !hasTouchingFlow && (sasByIdea.get(iid) || []).some((sa) => saTouchesTarget(sa))) {
+            leadDelta = mag;
+          } else if (cleanNodeType === "idea" && iid === cleanNodeId) {
+            leadDelta = mag;
+          } else {
+            for (const sid of evals[iid].subIdeaIds || []) {
+              if (affectedIdeaSet.has(sid) && evals[sid] && beforeEvalById[sid]) {
+                const subLtInc = Math.max(0, Number(evals[sid].circuitLeadTimeDays) - Number(beforeEvalById[sid].circuitLeadTimeDays));
+                const alreadyInc = Math.max(0, Number(evals[iid].circuitLeadTimeDays) - Number(beforeEvalById[iid].circuitLeadTimeDays));
+                if (subLtInc > alreadyInc) leadDelta = Math.max(leadDelta, subLtInc - alreadyInc);
+              }
+            }
+          }
+          if (leadDelta > 0) {
+            const subVs = (evals[iid].subIdeaIds || []).filter((sid) => Boolean(evals[sid])).map((sid) => evals[sid].verdict);
+            evals[iid] = _recomputeShockIdeaEval(evals[iid], cand, sg, profile, subVs, { leadDelta });
+          }
+        }
+      }
+      return evals;
+    };
+
+    const unmitigatedEvalById = buildUnmitigatedEvals();
+
+    const failoverPlan = [];
+    if (useAutoFailover) {
+      for (const slot of touchingSlots) {
+        if (slot.failoverAvailable && slot.recommendedBackupId) {
+          failoverPlan.push({
+            assignmentId: slot.assignmentId,
+            ideaId: slot.ideaId,
+            stage: slot.stage,
+            poolId: slot.poolId,
+            oldAssigneeType: slot.oldAssigneeType,
+            oldAssigneeId: slot.oldAssigneeId,
+            newAssigneeType: slot.recommendedBackupType,
+            newAssigneeId: slot.recommendedBackupId,
+            newAssigneeName: slot.recommendedBackupName,
+            failoverCostDeltaUsd: slot.failoverCostDeltaUsd,
+            failoverLeadDaysDelta: slot.failoverLeadDaysDelta
+          });
+        }
+      }
+    }
+
+    let mitigatedEvalById;
+    if (!useAutoFailover || failoverPlan.length === 0) {
+      mitigatedEvalById = unmitigatedEvalById;
+    } else {
+      const planBySaId = new Map(failoverPlan.filter((fp) => fp.assignmentId).map((fp) => [fp.assignmentId, fp]));
+      const swappedIdeaIds = new Set(failoverPlan.filter((fp) => fp.ideaId).map((fp) => fp.ideaId));
+      const hasUnswappedSlotForTarget = touchingSlots.some((s) => !s.failoverAvailable);
+
+      const mitSas = [];
+      for (const sa of rawSas) {
+        if (!sa || typeof sa !== "object") continue;
+        const saId = String(sa.id || "");
+        if (planBySaId.has(saId)) {
+          const fp = planBySaId.get(saId);
+          mitSas.push({ ...sa, assigneeType: fp.newAssigneeType, assigneeId: fp.newAssigneeId });
+        } else {
+          const saIid = String(sa.ideaId || sa.idea_id || "").trim();
+          const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+          const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+          if (cleanShockType === "offline") {
+            if (cleanNodeType === "idea" && saIid === cleanNodeId) continue;
+            if (cleanNodeType !== "idea" && atype === cleanNodeType && aid === cleanNodeId) continue;
+          }
+          mitSas.push(sa);
+        }
+      }
+
+      const swapByIdeaOld = new Map();
+      for (const fp of failoverPlan) {
+        swapByIdeaOld.set(`${fp.ideaId}||${fp.oldAssigneeType}||${fp.oldAssigneeId}`, [fp.newAssigneeType, fp.newAssigneeId]);
+      }
+
+      const mitFlows = [];
+      for (const cf of rawFlows) {
+        if (!cf || typeof cf !== "object") continue;
+        const cfIid = String(cf.ideaId || cf.idea_id || "").trim();
+        const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+        const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+        const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+        const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+        const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+        if (swappedIdeaIds.has(cfIid)) {
+          const [nfnt, nfni] = swapByIdeaOld.get(`${cfIid}||${fnt}||${fni}`) || [fnt, fni];
+          const [ntnt, ntni] = swapByIdeaOld.get(`${cfIid}||${tnt}||${tni}`) || [tnt, tni];
+          if (nfnt === ntnt && nfni === ntni) continue;
+          if (
+            cleanShockType === "offline" &&
+            ((nfnt === cleanNodeType && nfni === cleanNodeId) || (ntnt === cleanNodeType && ntni === cleanNodeId))
+          ) {
+            if (!(cleanNodeType === "idea" && fnt === "idea" && fni === cleanNodeId && cfIid !== cleanNodeId && ft !== "revenue")) {
+              continue;
+            }
+          }
+          mitFlows.push({ ...cf, fromNodeType: nfnt, fromNodeId: nfni, toNodeType: ntnt, toNodeId: ntni });
+        } else {
+          if (cleanShockType === "offline") {
+            if (cleanNodeType === "idea" && cfIid === cleanNodeId) continue;
+            if (
+              ((fnt === cleanNodeType && fni === cleanNodeId) || (tnt === cleanNodeType && tni === cleanNodeId)) &&
+              !(cleanNodeType === "idea" && fnt === "idea" && fni === cleanNodeId && cfIid !== cleanNodeId && ft !== "revenue")
+            ) {
+              continue;
+            }
+          }
+          mitFlows.push(cf);
+        }
+      }
+
+      let mitCands = rawCands;
+      if (cleanShockType === "offline") {
+        mitCands = [];
+        for (const c of rawCands) {
+          if (!c || typeof c !== "object") continue;
+          const cid = String(c.id || "");
+          if (cleanNodeType === "idea" && cid === cleanNodeId) {
+            mitCands.push({ ...c, linkedEntities: [] });
+          } else if (cleanNodeType === "entity" && nonKilledIds.has(cid) && !swappedIdeaIds.has(cid)) {
+            const filteredLks = (Array.isArray(c.linkedEntities) ? c.linkedEntities : []).filter(
+              (lk) => !(lk && typeof lk === "object" && String(lk.entityId || "").trim() === cleanNodeId)
+            );
+            mitCands.push({ ...c, linkedEntities: filteredLks });
+          } else {
+            mitCands.push(c);
+          }
+        }
+      }
+
+      const mitCtx = {
+        ...ctx,
+        candidates: mitCands,
+        stageAssignments: mitSas,
+        circuitFlows: mitFlows
+      };
+      mitigatedEvalById = evaluateAllCircuits(mitCtx);
+      if (cleanShockType === "offline" && cleanNodeType === "idea" && mitigatedEvalById[cleanNodeId]) {
+        mitigatedEvalById[cleanNodeId] = { ...mitigatedEvalById[cleanNodeId], verdict: "OPEN_NO_SUPPLY" };
+      }
+
+      for (const iid of Array.from(swappedIdeaIds).sort(_cmpStr)) {
+        const cand = candById.get(iid);
+        if (!cand || !mitigatedEvalById[iid]) continue;
+        const explicitFlows = flowsByIdea.get(iid) || [];
+        const ideaFps = failoverPlan.filter((fp) => fp.ideaId === iid);
+        let swapUnitDelta = 0;
+        for (const fp of ideaFps) {
+          const hasExplicitPricedFlow = explicitFlows.some((cf) => {
+            if (_p4Fget(cf, "unitValueUsd", "unit_value_usd", 0) <= 0) return false;
+            const ft = String(cf.flowType || cf.flow_type || "").trim().toLowerCase();
+            if (!SUPPLY_FLOW_TYPES.has(ft)) return false;
+            const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+            const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+            const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+            const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+            return (
+              (fnt === fp.oldAssigneeType && fni === fp.oldAssigneeId) ||
+              (tnt === fp.oldAssigneeType && tni === fp.oldAssigneeId)
+            );
+          });
+          if (!hasExplicitPricedFlow) {
+            swapUnitDelta += nonSubUnitCost(fp.newAssigneeType, fp.newAssigneeId) - nonSubUnitCost(fp.oldAssigneeType, fp.oldAssigneeId);
+          }
+        }
+        if (swapUnitDelta !== 0) {
+          const subVs = (mitigatedEvalById[iid].subIdeaIds || [])
+            .filter((sid) => Boolean(mitigatedEvalById[sid]))
+            .map((sid) => mitigatedEvalById[sid].verdict);
+          mitigatedEvalById[iid] = _recomputeShockIdeaEval(mitigatedEvalById[iid], cand, sg, profile, subVs, { bomDelta: swapUnitDelta });
+        }
+      }
+
+      if (hasUnswappedSlotForTarget && (cleanShockType === "cost_spike" || cleanShockType === "latency_shock")) {
+        for (const iid of affectedTopo) {
+          if (!swappedIdeaIds.has(iid) && unmitigatedEvalById[iid]) {
+            mitigatedEvalById[iid] = JSON.parse(JSON.stringify(unmitigatedEvalById[iid]));
+          }
+        }
+      }
+    }
+
+    const upstreamSubsById = new Map();
+    for (const iid of affectedIdeaIds) {
+      const ups = new Set();
+      const stackU = [...(beforeEvalById[iid]?.subIdeaIds || [])];
+      while (stackU.length > 0) {
+        const sid = stackU.pop();
+        if (!ups.has(sid)) {
+          ups.add(sid);
+          for (const nxtSid of beforeEvalById[sid]?.subIdeaIds || []) {
+            if (!ups.has(nxtSid)) stackU.push(nxtSid);
+          }
+        }
+      }
+      upstreamSubsById.set(iid, ups);
+    }
+
+    const failoverIdeaIds = new Set(failoverPlan.map((fp) => fp.ideaId));
+    const isBroken = (v) => v === "OPEN_NO_SUPPLY" || v === "OPEN_NO_DEMAND" || v === "CASH_STALLED";
+    const revAtRisk = (evAfter, evBefore, failoverUsed, monthlyGrossRev, monthlyUnits) => {
+      const va = String(evAfter?.verdict || "");
+      const vb = String(evBefore?.verdict || "");
+      if (failoverUsed && va === vb && isBroken(va)) return 0;
+      if (isBroken(va)) return monthlyGrossRev;
+      if (va === "CLOSED_FRAGILE" && vb === "CLOSED_PROFITABLE") return 0.25 * monthlyGrossRev;
+      if (cleanShockType === "cost_spike") {
+        return Math.max(0, (Number(evAfter.circuitVariableCost) - Number(evBefore.circuitVariableCost)) * monthlyUnits);
+      }
+      return 0;
+    };
+
+    const affectedIdeasOut = [];
+    let totalUnmitRev = 0;
+    let totalMitRev = 0;
+    let totalMarginDelta = 0;
+    let trippedCount = 0;
+    let degradedCount = 0;
+
+    for (const iid of affectedIdeaIds) {
+      const cand = candById.get(iid) || {};
+      const econ = (cand.econ && typeof cand.econ === "object") ? cand.econ : {};
+      const monthlyUnits = Math.max(0, Number(econ.targetMonthlyUnits || 0));
+      const sellPrice = Math.max(0, Number(econ.sellPrice || 0));
+      const monthlyGrossRev = monthlyUnits * sellPrice;
+
+      const evBefore = beforeEvalById[iid];
+      const evUnmit = unmitigatedEvalById[iid];
+      const evMit = mitigatedEvalById[iid];
+      const evActive = useAutoFailover ? evMit : evUnmit;
+
+      const beforeV = String(evBefore.verdict);
+      const unmitV = String(evUnmit.verdict);
+      const mitV = String(evMit.verdict);
+      const afterV = useAutoFailover ? mitV : unmitV;
+
+      let upHit = false;
+      for (const sid of upstreamSubsById.get(iid) || []) {
+        if (failoverIdeaIds.has(sid)) {
+          upHit = true;
+          break;
+        }
+      }
+      const failoverUsed = Boolean(useAutoFailover && (failoverIdeaIds.has(iid) || upHit));
+
+      const unmitRar = revAtRisk(evUnmit, evBefore, false, monthlyGrossRev, monthlyUnits);
+      const mitRar = revAtRisk(evMit, evBefore, failoverUsed, monthlyGrossRev, monthlyUnits);
+      const rawMarginDelta = (Number(evActive.impliedContributionMargin) - Number(evBefore.impliedContributionMargin)) * monthlyUnits;
+
+      let mitStatus;
+      if (isBroken(afterV) && (!failoverUsed || afterV !== beforeV)) {
+        mitStatus = "tripped";
+        trippedCount += 1;
+      } else if ((afterV === "CLOSED_FRAGILE" && beforeV === "CLOSED_PROFITABLE") || rawMarginDelta < 0) {
+        mitStatus = "degraded";
+        if (afterV === "CLOSED_FRAGILE" && beforeV === "CLOSED_PROFITABLE") degradedCount += 1;
+      } else if (failoverUsed) {
+        mitStatus = "mitigated";
+      } else {
+        mitStatus = "unaffected";
+      }
+
+      const ideaMarginDelta = mitStatus === "tripped"
+        ? -Math.max(0, Number(evBefore.impliedContributionMargin) * monthlyUnits)
+        : rawMarginDelta;
+
+      totalUnmitRev += unmitRar;
+      totalMitRev += mitRar;
+      totalMarginDelta += ideaMarginDelta;
+
+      affectedIdeasOut.push({
+        ideaId: iid,
+        ideaTitle: String(cand.name || cand.title || iid),
+        isDirectHit: directHitIds.has(iid),
+        hopDepth: Math.trunc(hopDepthById.get(iid)),
+        beforeVerdict: beforeV,
+        afterVerdict: afterV,
+        afterUnmitigatedVerdict: unmitV,
+        afterMitigatedVerdict: mitV,
+        mitigationStatus: mitStatus,
+        unmitigatedRevenueAtRiskUsd: pyRound(unmitRar, 2),
+        mitigatedRevenueAtRiskUsd: pyRound(mitRar, 2),
+        monthlyMarginDeltaUsd: pyRound(ideaMarginDelta, 2)
+      });
+    }
+
+    const evalByIid = new Map(affectedIdeasOut.map((r) => [r.ideaId, r]));
+    const affectedSlotsOut = touchingSlots.map((slot) => {
+      const ir = evalByIid.get(slot.ideaId);
+      return {
+        assignmentId: slot.assignmentId,
+        ideaId: slot.ideaId,
+        stage: slot.stage,
+        poolId: slot.poolId,
+        beforeVerdict: ir ? ir.beforeVerdict : String(beforeEvalById[slot.ideaId]?.verdict || ""),
+        afterVerdict: ir ? ir.afterVerdict : String(unmitigatedEvalById[slot.ideaId]?.verdict || ""),
+        failoverAvailable: slot.failoverAvailable,
+        recommendedBackupType: slot.recommendedBackupType,
+        recommendedBackupId: slot.recommendedBackupId,
+        recommendedBackupName: slot.recommendedBackupName,
+        failoverCostDeltaUsd: slot.failoverCostDeltaUsd,
+        failoverLeadDaysDelta: slot.failoverLeadDaysDelta
+      };
+    });
+
+    const unmitTotalClean = pyRound(totalUnmitRev, 2);
+    const mitTotalClean = pyRound(totalMitRev, 2);
+    const activeRevAtRisk = useAutoFailover ? mitTotalClean : unmitTotalClean;
+    const marginDeltaClean = pyRound(totalMarginDelta, 2);
+
+    let totalActivePortfolioRev = 0;
+    for (const cid of nonKilledIds) {
+      const ce = (candById.get(cid)?.econ && typeof candById.get(cid).econ === "object") ? candById.get(cid).econ : {};
+      totalActivePortfolioRev += Math.max(0, Number(ce.sellPrice || 0)) * Math.max(0, Number(ce.targetMonthlyUnits || 0));
+    }
+    const activeCount = Math.max(1, nonKilledIds.size);
+    const revShare = activeRevAtRisk > 0 ? Math.min(1, activeRevAtRisk / Math.max(1, totalActivePortfolioRev)) : 0;
+    const ideaShare = Math.min(1, affectedIdeaIds.length / activeCount);
+    const trippedShare = Math.min(1, trippedCount / activeCount);
+    const degradedShare = Math.min(1, degradedCount / activeCount);
+    const blastRadiusScore = pyRound(
+      Math.min(100, Math.max(0, (0.45 * revShare + 0.30 * trippedShare + 0.15 * ideaShare + 0.10 * degradedShare) * 100)),
+      1
+    );
+
+    const affectedNodeKeySet = new Set([targetInfo.nodeKey]);
+    for (const iid of affectedIdeaIds) affectedNodeKeySet.add(`idea:${iid}`);
+    for (const pid of impactedPoolIds) {
+      if (pid) affectedNodeKeySet.add(`equivalence_class:${pid}`);
+    }
+    const affectedNodeKeys = Array.from(affectedNodeKeySet).sort(_cmpStr);
+
+    return {
+      ok: true,
+      target: targetInfo,
+      shockType: cleanShockType,
+      magnitude: magClean,
+      autoFailover: useAutoFailover,
+      blastRadiusScore,
+      affectedIdeaIds,
+      affectedNodeKeys,
+      monthlyRevenueAtRiskUsd: activeRevAtRisk,
+      unmitigatedMonthlyRevenueAtRiskUsd: unmitTotalClean,
+      mitigatedMonthlyRevenueAtRiskUsd: mitTotalClean,
+      monthlyMarginDeltaUsd: marginDeltaClean,
+      affectedIdeas: affectedIdeasOut,
+      affectedSlots: affectedSlotsOut,
+      failoverPlan
+    };
+  }
+
+  function computePortfolioSequencePlan(context = null, options = null, meta = null) {
+    /** @type {Record<string, any>} */
+    const ctx = context && typeof context === "object" ? context : {};
+    /** @type {Record<string, any>} */
+    const opts = options && typeof options === "object" ? options : {};
+    const m = (meta && typeof meta === "object") ? meta : ((ctx.meta && typeof ctx.meta === "object") ? ctx.meta : loadedMeta);
+    const ctxWithMeta = (ctx.meta && typeof ctx.meta === "object") ? ctx : { ...ctx, meta: m };
+
+    const rawHorizon = opts.horizonMonths !== undefined && opts.horizonMonths !== null ? opts.horizonMonths : opts.horizon_months;
+    const horizonMonths = Math.max(1, Math.min(36, Math.trunc(_p4Num(rawHorizon, 12))));
+    const rawConc = opts.maxConcurrentIdeas !== undefined && opts.maxConcurrentIdeas !== null ? opts.maxConcurrentIdeas : opts.max_concurrent_ideas;
+    const maxConcurrent = Math.max(1, Math.min(10, Math.trunc(_p4Num(rawConc, 2))));
+    const rawReinvest = opts.reinvestSurplus !== undefined && opts.reinvestSurplus !== null ? opts.reinvestSurplus : opts.reinvest_surplus;
+    const reinvestSurplus = (rawReinvest === undefined || rawReinvest === null) ? true : Boolean(rawReinvest);
+
+    const rawInc = opts.includeIdeaIds !== undefined && opts.includeIdeaIds !== null ? opts.includeIdeaIds : opts.include_idea_ids;
+    let includeSet = null;
+    if (Array.isArray(rawInc) && rawInc.length > 0) {
+      const cleanedInc = new Set(rawInc.map((x) => String(x || "").trim()).filter(Boolean));
+      if (cleanedInc.size > 0) includeSet = cleanedInc;
+    }
+
+    const shared = _prepareCircuitSharedContext(ctxWithMeta);
+    const sg = shared.selfGraph;
+    const profile = shared.profile;
+    const candById = shared.candById;
+    const resourcesById = shared.resourcesById;
+    const sasByIdea = shared.sasByIdea;
+    const nonKilledIds = shared.nonKilledIds;
+
+    const capitalCeiling = Math.max(0, _p4Fget(sg, "capitalCeiling", "capital_ceiling", 25000));
+    const weeklyHoursAvail = Math.max(1, _p4Fget(sg, "weeklyHoursAvailable", "weekly_hours_available", 20));
+
+    const evalById = evaluateAllCircuits(ctxWithMeta);
+
+    const allPrereqs = new Map();
+    const adjSubToParent = new Map();
+    for (const iid of Array.from(nonKilledIds).sort(_cmpStr)) {
+      const subs = new Set((evalById[iid]?.subIdeaIds || []).filter((sid) => nonKilledIds.has(sid)));
+      allPrereqs.set(iid, subs);
+      for (const sid of subs) {
+        if (!adjSubToParent.has(sid)) adjSubToParent.set(sid, new Set());
+        adjSubToParent.get(sid).add(iid);
+      }
+    }
+
+    const cycleBlockedSet = new Set();
+    for (const start of Array.from(nonKilledIds).sort(_cmpStr)) {
+      const seenC = new Set();
+      const qC = adjSubToParent.get(start) ? Array.from(adjSubToParent.get(start)).sort(_cmpStr) : [];
+      for (const x of qC) seenC.add(x);
+      let qi = 0;
+      while (qi < qC.length) {
+        const cur = qC[qi++];
+        if (cur === start) {
+          cycleBlockedSet.add(start);
+          break;
+        }
+        const nxts = adjSubToParent.get(cur) ? Array.from(adjSubToParent.get(cur)).sort(_cmpStr) : [];
+        for (const nxt of nxts) {
+          if (!seenC.has(nxt)) {
+            seenC.add(nxt);
+            qC.push(nxt);
+          }
+        }
+      }
+    }
+
+    const propQ = Array.from(cycleBlockedSet).sort(_cmpStr);
+    let pi = 0;
+    while (pi < propQ.length) {
+      const cur = propQ[pi++];
+      const pids = adjSubToParent.get(cur) ? Array.from(adjSubToParent.get(cur)).sort(_cmpStr) : [];
+      for (const pid of pids) {
+        if (!cycleBlockedSet.has(pid)) {
+          cycleBlockedSet.add(pid);
+          propQ.push(pid);
+        }
+      }
+    }
+
+    const poolIds = Array.from(nonKilledIds).filter((iid) => includeSet === null || includeSet.has(iid)).sort(_cmpStr);
+    const poolSet = new Set(poolIds);
+
+    const staticExcluded = new Map();
+    for (const iid of poolIds) {
+      const ev = evalById[iid];
+      if (cycleBlockedSet.has(iid)) {
+        staticExcluded.set(iid, ["cycle_blocked", "Idea participates in or depends on a circular sub-idea dependency."]);
+        continue;
+      }
+      let extBlocked = null;
+      for (const sid of Array.from(allPrereqs.get(iid) || []).sort(_cmpStr)) {
+        if (!poolSet.has(sid)) {
+          const sev = evalById[sid];
+          if (cycleBlockedSet.has(sid)) {
+            extBlocked = ["cycle_blocked", `External sub-idea '${sid}' is blocked by a dependency cycle.`];
+            break;
+          }
+          if (sev.verdict === "OPEN_NO_SUPPLY" || sev.verdict === "OPEN_NO_DEMAND") {
+            extBlocked = ["unclosed_circuit", `External sub-idea '${sid}' has verdict ${sev.verdict}; close missing hops before sequencing.`];
+          }
+        }
+      }
+      if (extBlocked) {
+        staticExcluded.set(iid, extBlocked);
+      } else if (ev.verdict === "OPEN_NO_SUPPLY" || ev.verdict === "OPEN_NO_DEMAND") {
+        staticExcluded.set(iid, ["unclosed_circuit", `Circuit verdict is ${ev.verdict}; close missing hops before sequencing.`]);
+      }
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const iid of poolIds) {
+        if (staticExcluded.has(iid)) continue;
+        for (const sid of Array.from(allPrereqs.get(iid) || []).sort(_cmpStr)) {
+          if (poolSet.has(sid) && staticExcluded.has(sid)) {
+            const [sReason] = staticExcluded.get(sid);
+            staticExcluded.set(iid, [sReason, `Prerequisite sub-idea '${sid}' excluded (${sReason}).`]);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const eligibleIds = poolIds.filter((iid) => !staticExcluded.has(iid));
+    const eligibleSet = new Set(eligibleIds);
+
+    const ownedRkeys = new Set();
+    const ownedNamesNorm = new Set();
+    const ownedIds = new Set();
+    for (const oa of Array.isArray(sg.ownedAssets) ? sg.ownedAssets : (Array.isArray(sg.owned_assets) ? sg.owned_assets : [])) {
+      let oaName = "";
+      let oaCat = "equipment";
+      if (oa && typeof oa === "object") {
+        oaName = String(oa.name || oa.label || "").trim();
+        oaCat = String(oa.category || "equipment").trim();
+        const oaId = String(oa.resourceId || oa.id || "").trim();
+        if (oaId) ownedIds.add(oaId);
+      } else {
+        oaName = String(oa || "").trim();
+      }
+      if (oaName) {
+        const normN = oaName.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        if (normN) ownedNamesNorm.add(normN);
+        ownedRkeys.add(normalizeResourceKey(oaName, oaCat));
+        ownedRkeys.add(normalizeResourceKey(oaName, "equipment"));
+      }
+    }
+
+    const isOwnedAsset = (rk, rid = "") => {
+      if (rid && ownedIds.has(rid)) return true;
+      if (ownedRkeys.has(rk)) return true;
+      const idx = rk.indexOf("::");
+      if (idx >= 0 && ownedNamesNorm.has(rk.slice(idx + 2))) return true;
+      return false;
+    };
+
+    const canonResKeyFromId = (resId) => {
+      const res = resourcesById.get(resId);
+      if (res) {
+        const nk = String(res.normalizedKey || res.normalized_key || "").trim();
+        if (nk) return nk;
+        if (res.name) return normalizeResourceKey(res.name, res.category || "component");
+      }
+      return resId;
+    };
+
+    const canonResKeyFromItem = (item) => {
+      const nk = String(item.normalizedKey || "").trim();
+      if (nk) return nk;
+      const rid = String(item.resourceId || "").trim();
+      return rid ? canonResKeyFromId(rid) : "";
+    };
+
+    const evAtoms = Array.isArray(ctx.evidenceLedger) ? ctx.evidenceLedger : (Array.isArray(ctx.evidence) ? ctx.evidence : []);
+    const bets = Array.isArray(ctx.validationBets) ? ctx.validationBets : [];
+    const buyers = Array.isArray(ctx.buyers) ? ctx.buyers : [];
+    const experiments = Array.isArray(ctx.experiments) ? ctx.experiments : [];
+    const { evByOpp, betsByOpp } = _indexByOpportunity(evAtoms, bets);
+
+    const itemMap = new Map();
+    const prereqs = new Map();
+    const subCostMap = new Map();
+    for (const iid of eligibleIds) {
+      subCostMap.set(iid, Number(evalById[iid].circuitCapex));
+      const pSet = new Set();
+      for (const sid of allPrereqs.get(iid) || []) {
+        if (eligibleSet.has(sid)) pSet.add(sid);
+      }
+      prereqs.set(iid, pSet);
+    }
+
+    for (const iid of eligibleIds) {
+      const cand = candById.get(iid);
+      const ev = evalById[iid];
+      const econ = (cand.econ && typeof cand.econ === "object") ? cand.econ : {};
+      const bd = computeExpenseBreakdown(cand, profile);
+      const initialInv = Math.max(0, Number(econ.initialInventory || 0));
+
+      let rawHrs = cand.requiredWeeklyHours;
+      if (rawHrs === undefined || rawHrs === null) rawHrs = cand.weeklyHours;
+      if (rawHrs === undefined || rawHrs === null) rawHrs = cand.weekly_hours;
+      const weeklyHrs = isFiniteNum(rawHrs) ? Math.max(0, Number(rawHrs)) : 10;
+
+      const benchItems = new Map();
+      let ownedCapex = 0;
+      const matchedRks = new Set();
+      if (bd.oneTimeCapex.isItemized) {
+        for (const it of bd.oneTimeCapex.items) {
+          const rk = canonResKeyFromItem(it);
+          const rid = String(it.resourceId || "").trim();
+          const cost = Math.max(0, Number(it.lineTotal || 0));
+          if (rk) matchedRks.add(rk);
+          if (isOwnedAsset(rk, rid)) {
+            ownedCapex += cost;
+          } else if (rk && cost > 0) {
+            benchItems.set(rk, (benchItems.get(rk) || 0) + cost);
+          }
+        }
+      }
+
+      for (const sa of sasByIdea.get(iid) || []) {
+        const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+        const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+        if (atype !== "resource" || !aid) continue;
+        const res = resourcesById.get(aid);
+        const cat = res ? canonicalizeResourceCategory(res.category, "component") : "component";
+        const st = normalizeIdeaStage(sa.stage, "build");
+        if (!(CAPEX_RESOURCE_CATEGORIES.has(cat) || st === "prototype" || st === "finance")) continue;
+        const rk = canonResKeyFromId(aid);
+        if (rk && matchedRks.has(rk)) continue;
+        const est = _p4Fget(sa, "costEstimate", "cost_estimate", 0);
+        const unitC = _p4Fget(res, "unitCost", "unit_cost", 0);
+        const saCost = Math.max(0, est > 0 ? est : unitC);
+        if (isOwnedAsset(rk, aid)) {
+          ownedCapex += saCost;
+        } else if (rk && saCost > 0) {
+          benchItems.set(rk, (benchItems.get(rk) || 0) + saCost);
+        }
+      }
+
+      let unamortSubDelta = 0;
+      const eligibleSubsForIid = [];
+      for (const sid of ev.subIdeaIds || []) {
+        if (!nonKilledIds.has(sid)) continue;
+        const fullSubCap = Number(evalById[sid].circuitCapex);
+        const pCnt = Math.max(1, (shared.parentsBySub.get(sid)?.size) || 0);
+        const includedSubCap = fullSubCap / pCnt;
+        if (eligibleSet.has(sid)) {
+          unamortSubDelta += fullSubCap - includedSubCap;
+          eligibleSubsForIid.push(sid);
+        } else {
+          unamortSubDelta -= includedSubCap;
+        }
+      }
+
+      const rawCapex = Math.max(
+        0,
+        Number(ev.circuitCapex) + Number(ev.amortizedCapexSavings) - ownedCapex + unamortSubDelta + initialInv
+      );
+
+      const monthlyUnits = Math.max(0, Number(econ.targetMonthlyUnits || 0));
+      const monthlyNetContrib = pyRound(Number(ev.impliedContributionMargin) * monthlyUnits, 2);
+      const rampMonths = Math.max(0, Math.min(horizonMonths - 1, Math.floor(Number(ev.circuitLeadTimeDays) / 30)));
+
+      const mcda = computeOpportunityMcda(cand, sg, null, null, profile, buyers, experiments, {
+        linkedAtoms: evByOpp.get(iid) || [],
+        linkedBets: betsByOpp.get(iid) || []
+      });
+      const composite = pyRound(
+        0.45 * Number(mcda.market_pull) + 0.35 * Number(mcda.personal_edge) + 0.20 * Number(mcda.confidence),
+        2
+      );
+      const unlocksDownstream = eligibleIds.filter((pid) => prereqs.get(pid).has(iid));
+
+      itemMap.set(iid, {
+        ideaId: iid,
+        ideaTitle: String(cand.name || cand.title || iid),
+        weeklyHours: weeklyHrs,
+        rawCapex,
+        benchItems,
+        subIds: eligibleSubsForIid,
+        monthlyNetContributionUsd: monthlyNetContrib,
+        rampMonths,
+        compositeScore: composite,
+        unlocksDownstreamIds: unlocksDownstream,
+        unlocksCount: unlocksDownstream.length
+      });
+    }
+
+    let availableCash = capitalCeiling;
+    let cumulativeCash = 0;
+    let peakCapitalDraw = 0;
+    let peakWeeklyHours = 0;
+    let sharedCapexAvoided = 0;
+    const activatedBenchAssets = new Set();
+    const activatedSubIdeas = new Set();
+    const scheduled = new Map();
+    let waveCounter = 0;
+    const timeline = [];
+    let maxCashSeen = availableCash;
+    let minHoursUsedSeen = 0;
+    const sawHoursBlock = new Set();
+
+    const effectiveCapex = (iid) => {
+      const it = itemMap.get(iid);
+      let alreadyPaid = 0;
+      for (const [rk, cost] of it.benchItems.entries()) {
+        if (activatedBenchAssets.has(rk)) alreadyPaid += cost;
+      }
+      for (const sid of it.subIds) {
+        if (activatedSubIdeas.has(sid)) alreadyPaid += subCostMap.get(sid);
+      }
+      const eff = Math.max(0, pyRound(it.rawCapex - alreadyPaid, 2));
+      const sav = pyRound(it.rawCapex - eff, 2);
+      return [eff, sav];
+    };
+
+    for (let month = 1; month <= horizonMonths; month++) {
+      const activeBefore = Array.from(scheduled.values());
+      let hoursUsed = activeBefore.reduce((acc, rec) => acc + rec.weeklyHours, 0);
+      let inRampCount = activeBefore.filter((rec) => month < rec.startMonth + Math.max(1, rec.rampMonths)).length;
+      if (month === 1) minHoursUsedSeen = hoursUsed;
+      else minHoursUsedSeen = Math.min(minHoursUsedSeen, hoursUsed);
+      maxCashSeen = Math.max(maxCashSeen, availableCash);
+
+      const launchedThisMonth = [];
+      while (inRampCount < maxConcurrent) {
+        const qualifying = [];
+        for (const iid of eligibleIds) {
+          if (scheduled.has(iid)) continue;
+          let prereqsMet = true;
+          for (const sid of prereqs.get(iid)) {
+            if (!scheduled.has(sid)) {
+              prereqsMet = false;
+              break;
+            }
+          }
+          if (!prereqsMet) continue;
+          const it = itemMap.get(iid);
+          const [effCap, amortSav] = effectiveCapex(iid);
+          if (effCap <= availableCash + 1e-9 && hoursUsed + it.weeklyHours > weeklyHoursAvail + 1e-9) {
+            sawHoursBlock.add(iid);
+          }
+          if (hoursUsed + it.weeklyHours > weeklyHoursAvail + 1e-9) continue;
+          if (effCap > availableCash + 1e-9) continue;
+          qualifying.push([iid, effCap, amortSav]);
+        }
+
+        if (qualifying.length === 0) break;
+
+        qualifying.sort((a, b) => {
+          const itA = itemMap.get(a[0]);
+          const itB = itemMap.get(b[0]);
+          if (itB.unlocksCount !== itA.unlocksCount) return itB.unlocksCount - itA.unlocksCount;
+          if (itB.compositeScore !== itA.compositeScore) return itB.compositeScore - itA.compositeScore;
+          if (itB.monthlyNetContributionUsd !== itA.monthlyNetContributionUsd) {
+            return itB.monthlyNetContributionUsd - itA.monthlyNetContributionUsd;
+          }
+          if (a[1] !== b[1]) return a[1] - b[1];
+          return _cmpStr(a[0], b[0]);
+        });
+
+        const [bestId, effCap, amortSav] = qualifying[0];
+        const bestIt = itemMap.get(bestId);
+        if (launchedThisMonth.length === 0) waveCounter += 1;
+        let liveMonth = month + bestIt.rampMonths;
+        for (const sid of prereqs.get(bestId)) {
+          liveMonth = Math.max(liveMonth, scheduled.get(sid).liveMonth);
+        }
+
+        scheduled.set(bestId, {
+          waveIndex: waveCounter,
+          startMonth: month,
+          liveMonth,
+          ideaId: bestId,
+          ideaTitle: bestIt.ideaTitle,
+          effectiveCapexUsd: pyRound(effCap, 2),
+          amortizedSavingsUsd: pyRound(amortSav, 2),
+          weeklyHours: pyRound(bestIt.weeklyHours, 1),
+          monthlyNetContributionUsd: bestIt.monthlyNetContributionUsd,
+          unlocksDownstreamIds: bestIt.unlocksDownstreamIds,
+          rampMonths: bestIt.rampMonths
+        });
+        availableCash = Math.max(0, availableCash - effCap);
+        hoursUsed += bestIt.weeklyHours;
+        inRampCount += 1;
+        for (const rk of bestIt.benchItems.keys()) activatedBenchAssets.add(rk);
+        activatedSubIdeas.add(bestId);
+        sharedCapexAvoided += amortSav;
+        launchedThisMonth.push(bestId);
+      }
+
+      const activeNowIds = Array.from(scheduled.entries())
+        .filter(([, rec]) => rec.startMonth <= month)
+        .map(([iid]) => iid)
+        .sort(_cmpStr);
+      const launchingNowIds = [...launchedThisMonth].sort(_cmpStr);
+      const capexOutflow = launchingNowIds.reduce((acc, iid) => acc + Number(scheduled.get(iid).effectiveCapexUsd), 0);
+      const operatingInflow = activeNowIds.reduce(
+        (acc, iid) => acc + (month >= scheduled.get(iid).liveMonth ? Number(scheduled.get(iid).monthlyNetContributionUsd) : 0),
+        0
+      );
+      const netCashflow = pyRound(operatingInflow - capexOutflow, 2);
+      const drawAtLaunch = Math.max(0, -(cumulativeCash - capexOutflow));
+      cumulativeCash = pyRound(cumulativeCash + netCashflow, 2);
+      peakCapitalDraw = Math.max(peakCapitalDraw, drawAtLaunch, Math.max(0, -cumulativeCash));
+      peakWeeklyHours = Math.max(peakWeeklyHours, hoursUsed);
+      if (reinvestSurplus) {
+        availableCash = Math.max(0, availableCash + operatingInflow);
+        maxCashSeen = Math.max(maxCashSeen, availableCash);
+      }
+
+      timeline.push({
+        month,
+        activeIdeaIds: activeNowIds,
+        launchingIdeaIds: launchingNowIds,
+        hoursUsed: pyRound(hoursUsed, 1),
+        capexOutflowUsd: pyRound(capexOutflow, 2),
+        operatingInflowUsd: pyRound(operatingInflow, 2),
+        netCashflowUsd: netCashflow,
+        cumulativeCashUsd: cumulativeCash
+      });
+    }
+
+    const selectedSequence = Array.from(scheduled.values()).map((rec) => ({
+      waveIndex: rec.waveIndex,
+      startMonth: rec.startMonth,
+      liveMonth: rec.liveMonth,
+      ideaId: rec.ideaId,
+      ideaTitle: rec.ideaTitle,
+      effectiveCapexUsd: rec.effectiveCapexUsd,
+      amortizedSavingsUsd: rec.amortizedSavingsUsd,
+      weeklyHours: rec.weeklyHours,
+      monthlyNetContributionUsd: rec.monthlyNetContributionUsd,
+      unlocksDownstreamIds: rec.unlocksDownstreamIds
+    }));
+    selectedSequence.sort((a, b) => {
+      if (a.waveIndex !== b.waveIndex) return a.waveIndex - b.waveIndex;
+      if (a.startMonth !== b.startMonth) return a.startMonth - b.startMonth;
+      return _cmpStr(a.ideaId, b.ideaId);
+    });
+
+    const dynamicReason = new Map();
+    for (const iid of eligibleIds) {
+      if (scheduled.has(iid)) continue;
+      const it = itemMap.get(iid);
+      const [effEnd] = effectiveCapex(iid);
+      const hrsDisp = pyRound(it.weeklyHours, 1);
+      const hrsCapDisp = pyRound(weeklyHoursAvail, 1);
+      const capDisp = pyRound(effEnd, 2);
+      if (
+        it.weeklyHours > weeklyHoursAvail + 1e-9 ||
+        sawHoursBlock.has(iid) ||
+        (effEnd <= maxCashSeen + 1e-9 && minHoursUsedSeen + it.weeklyHours > weeklyHoursAvail + 1e-9)
+      ) {
+        dynamicReason.set(iid, [
+          "hours_cap",
+          `Requires ${hrsDisp}h/wk, exceeding remaining founder bandwidth (${hrsCapDisp}h/wk cap).`
+        ]);
+      } else {
+        dynamicReason.set(iid, [
+          "capital_cap",
+          `Effective CapEx ($${capDisp}) exceeds available capital within ${horizonMonths}-month horizon.`
+        ]);
+      }
+    }
+
+    for (const iid of eligibleIds) {
+      if (scheduled.has(iid) || sawHoursBlock.has(iid) || itemMap.get(iid).weeklyHours > weeklyHoursAvail + 1e-9) continue;
+      for (const sid of Array.from(prereqs.get(iid)).sort(_cmpStr)) {
+        if (dynamicReason.has(sid)) {
+          const [sReason] = dynamicReason.get(sid);
+          if (sReason === "hours_cap") {
+            dynamicReason.set(iid, [
+              "hours_cap",
+              `Blocked by prerequisite '${sid}' hitting founder weekly hours cap.`
+            ]);
+            break;
+          }
+        }
+      }
+    }
+
+    const excludedIdeas = [];
+    for (const iid of poolIds) {
+      if (scheduled.has(iid)) continue;
+      const cand = candById.get(iid);
+      const title = String(cand.name || cand.title || iid);
+      const [reason, detail] = staticExcluded.has(iid) ? staticExcluded.get(iid) : dynamicReason.get(iid);
+      excludedIdeas.push({
+        ideaId: iid,
+        ideaTitle: title,
+        reason,
+        detail
+      });
+    }
+    excludedIdeas.sort((a, b) => _cmpStr(a.ideaId, b.ideaId));
+
+    return {
+      ok: true,
+      horizonMonths,
+      maxConcurrentIdeas: maxConcurrent,
+      reinvestSurplus,
+      constraints: {
+        capitalCeilingUsd: pyRound(capitalCeiling, 2),
+        weeklyHoursAvailable: pyRound(weeklyHoursAvail, 1)
+      },
+      selectedSequence,
+      excludedIdeas,
+      monthByMonthTimeline: timeline,
+      totalHorizonNetProfitUsd: pyRound(cumulativeCash, 2),
+      peakCapitalDrawUsd: pyRound(peakCapitalDraw, 2),
+      peakWeeklyHours: pyRound(peakWeeklyHours, 1),
+      sharedCapexAvoidedUsd: pyRound(sharedCapexAvoided, 2)
+    };
+  }
+
   return {
     KNOCKOUTS,
     RUBRIC,
@@ -5995,6 +7642,8 @@
     evaluateIdeaCircuit,
     evaluateAllCircuits,
     simulateCircuitSwap,
+    simulateNodeShock,
+    computePortfolioSequencePlan,
     tokenizeCircuitText,
     scoreReverseCircuitMatch,
     synthesizeReverseCircuitsPure,

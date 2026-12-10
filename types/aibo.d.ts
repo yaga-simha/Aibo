@@ -204,6 +204,7 @@ interface MetaBundle {
   ecosystemRules?: Record<string, any>;
   taxonomy?: Record<string, any>;
   narrativePolicy?: Record<string, any>;
+  circuitTemplates?: { version?: string; templates?: CircuitTemplate[]; [key: string]: any };
   [key: string]: any;
 }
 
@@ -246,6 +247,15 @@ interface UiContext {
   fetchSalvageManifest?: (ideaId: string) => Promise<Record<string, any>>;
   onRestoreOpportunity?: (ideaId: string, targetStatus?: string) => Promise<Record<string, any>>;
   wireCircuitFlow?: (payload: Record<string, any>) => Promise<Record<string, any>>;
+  simulateNodeShock?: (payload: Record<string, any>) => Promise<NodeShockSimulation>;
+  applyShockFailover?: (payload: Record<string, any>) => Promise<Record<string, any>>;
+  planPortfolioSequence?: (options?: Record<string, any>) => Promise<PortfolioSequencePlan>;
+  recordStageActuals?: (assignmentId: string, payload: Record<string, any>) => Promise<Record<string, any>>;
+  getIdeaVariance?: (ideaId: string) => Promise<CircuitVarianceReport>;
+  listCircuitTemplates?: () => Promise<{ ok: boolean; templates: CircuitTemplate[]; count: number }>;
+  instantiateCircuitTemplate?: (payload: Record<string, any>) => Promise<Record<string, any>>;
+  exportCircuitPack?: (ideaId: string) => Promise<CircuitPack>;
+  importCircuitPack?: (payload: Record<string, any>) => Promise<Record<string, any>>;
   engine?: VentureEngine | Record<string, any>;
   escapeHtml?: (val: any) => string;
   fmtMoney?: (val: any) => string;
@@ -326,6 +336,10 @@ interface StageAssignment {
   upfrontDepositPct?: number;
   billingCadence?: "one_time" | "monthly" | "annual" | string;
   preSalvageStatus?: string;
+  actualUnitCost?: number | null;
+  actualLeadDays?: number | null;
+  actualSourceNote?: string;
+  actualVerifiedAt?: string;
   notes?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -434,6 +448,225 @@ interface SalvageManifest {
   freedCapitalUsd: number;
 }
 
+interface NodeShockTarget {
+  nodeType: "entity" | "resource" | "idea" | string;
+  nodeId: string;
+  nodeName: string;
+  nodeKey: string;
+}
+
+interface NodeShockIdeaImpact {
+  ideaId: string;
+  ideaTitle: string;
+  isDirectHit: boolean;
+  hopDepth: number;
+  beforeVerdict: string;
+  afterVerdict: string;
+  afterUnmitigatedVerdict: string;
+  afterMitigatedVerdict: string;
+  mitigationStatus: "tripped" | "degraded" | "mitigated" | "unaffected" | string;
+  unmitigatedRevenueAtRiskUsd: number;
+  mitigatedRevenueAtRiskUsd: number;
+  monthlyMarginDeltaUsd: number;
+}
+
+interface NodeShockAffectedSlot {
+  assignmentId: string;
+  ideaId: string;
+  stage: string;
+  poolId: string;
+  beforeVerdict: string;
+  afterVerdict: string;
+  failoverAvailable: boolean;
+  recommendedBackupType: string | null;
+  recommendedBackupId: string | null;
+  recommendedBackupName: string | null;
+  failoverCostDeltaUsd: number;
+  failoverLeadDaysDelta: number;
+}
+
+interface NodeShockFailoverStep {
+  assignmentId: string;
+  ideaId: string;
+  stage: string;
+  poolId: string;
+  oldAssigneeType: string;
+  oldAssigneeId: string;
+  newAssigneeType: string;
+  newAssigneeId: string;
+  newAssigneeName: string;
+  failoverCostDeltaUsd: number;
+  failoverLeadDaysDelta: number;
+}
+
+interface NodeShockSimulation {
+  ok: boolean;
+  target: NodeShockTarget;
+  shockType: "offline" | "cost_spike" | "latency_shock" | string;
+  magnitude: number;
+  autoFailover: boolean;
+  blastRadiusScore: number;
+  affectedIdeaIds: string[];
+  affectedNodeKeys: string[];
+  monthlyRevenueAtRiskUsd: number;
+  unmitigatedMonthlyRevenueAtRiskUsd: number;
+  mitigatedMonthlyRevenueAtRiskUsd: number;
+  monthlyMarginDeltaUsd: number;
+  affectedIdeas: NodeShockIdeaImpact[];
+  affectedSlots: NodeShockAffectedSlot[];
+  failoverPlan: NodeShockFailoverStep[];
+}
+
+interface PortfolioSequenceItem {
+  waveIndex: number;
+  startMonth: number;
+  liveMonth: number;
+  ideaId: string;
+  ideaTitle: string;
+  effectiveCapexUsd: number;
+  amortizedSavingsUsd: number;
+  weeklyHours: number;
+  monthlyNetContributionUsd: number;
+  unlocksDownstreamIds: string[];
+}
+
+interface PortfolioSequenceExcludedItem {
+  ideaId: string;
+  ideaTitle: string;
+  reason: "hours_cap" | "capital_cap" | "unclosed_circuit" | "cycle_blocked" | string;
+  detail: string;
+}
+
+interface PortfolioSequenceMonthPoint {
+  month: number;
+  activeIdeaIds: string[];
+  launchingIdeaIds: string[];
+  hoursUsed: number;
+  capexOutflowUsd: number;
+  operatingInflowUsd: number;
+  netCashflowUsd: number;
+  cumulativeCashUsd: number;
+}
+
+interface PortfolioSequencePlan {
+  ok: boolean;
+  horizonMonths: number;
+  maxConcurrentIdeas: number;
+  reinvestSurplus: boolean;
+  constraints: {
+    capitalCeilingUsd: number;
+    weeklyHoursAvailable: number;
+  };
+  selectedSequence: PortfolioSequenceItem[];
+  excludedIdeas: PortfolioSequenceExcludedItem[];
+  monthByMonthTimeline: PortfolioSequenceMonthPoint[];
+  totalHorizonNetProfitUsd: number;
+  peakCapitalDrawUsd: number;
+  peakWeeklyHours: number;
+  sharedCapexAvoidedUsd: number;
+}
+
+interface CircuitVarianceHop {
+  assignmentId: string;
+  stage: string;
+  assigneeType: string;
+  assigneeId: string;
+  assigneeName?: string;
+  modeledCostUsd: number;
+  actualUnitCost: number | null;
+  effectiveCostUsd: number;
+  costVarianceUsd: number;
+  costVariancePct: number;
+  modeledLeadDays: number;
+  actualLeadDays: number | null;
+  leadTimeVarianceDays: number;
+  hasActualCost: boolean;
+  hasActualLead: boolean;
+  calibrationStatus: "verified_on_track" | "cost_overrun" | "faster_cheaper" | "uncalibrated" | string;
+  actualSourceNote?: string;
+  actualVerifiedAt?: string;
+}
+
+interface CircuitVarianceReport {
+  ok: boolean;
+  ideaId: string;
+  calibrationPct: number;
+  totalModeledCostUsd: number;
+  totalActualOrEstCostUsd: number;
+  netCostDriftPct: number;
+  netLeadTimeDriftDays: number;
+  linkedLedgerOutflowUsd?: number;
+  linkedLedgerInflowUsd?: number;
+  linkedBeliefSignals?: Array<Record<string, any>>;
+  hops: CircuitVarianceHop[];
+}
+
+interface CircuitTemplateStage {
+  key: string;
+  stage: string;
+  sequenceStep: number;
+  roleInStage?: string;
+  assigneeKind: "entity" | "resource" | "equivalence_class" | string;
+  placeholderName?: string;
+  roleOrCategory?: string;
+  resourceDomain?: string;
+  costEstimate?: number;
+  leadTimeDays?: number;
+  paymentTermsDays?: number;
+  upfrontDepositPct?: number;
+  billingCadence?: string;
+  equivalencePoolKey?: string;
+}
+
+interface CircuitTemplateEquivalencePool {
+  key: string;
+  name: string;
+  domainKind: string;
+  switchingCost?: string;
+  substitutionCriteria?: string;
+  members: Array<Record<string, any>>;
+}
+
+interface CircuitTemplateFlow {
+  fromStageKey: string;
+  toStageKey: string;
+  flowType: string;
+  stage: string;
+  label?: string;
+  unitValueUsd?: number;
+  latencyDays?: number;
+  paymentTermsDays?: number;
+  upfrontDepositPct?: number;
+  billingCadence?: string;
+}
+
+interface CircuitTemplate {
+  id: string;
+  title: string;
+  description: string;
+  track: string;
+  outputCapability?: string;
+  outputDomain?: string;
+  outputUnitCost?: number;
+  defaults: Record<string, any>;
+  stages: CircuitTemplateStage[];
+  equivalencePools?: CircuitTemplateEquivalencePool[];
+  flows: CircuitTemplateFlow[];
+}
+
+interface CircuitPack {
+  ok?: boolean;
+  schemaVersion: "circuit_pack_1.0" | string;
+  exportedAt?: string;
+  rootIdeaId: string;
+  ideas: Candidate[];
+  entities: EntityRecord[];
+  resources: Array<Record<string, any>>;
+  equivalenceClasses: Array<Record<string, any>>;
+  stageAssignments: StageAssignment[];
+  circuitFlows: CircuitFlow[];
+}
+
 interface VentureEngine {
   tokenizeCircuitText?(text: any): string[];
   scoreReverseCircuitMatch?(supplyNode: any, demandNode: any, context?: any, meta?: any): Record<string, any>;
@@ -442,6 +675,8 @@ interface VentureEngine {
   evaluateIdeaCircuit?(idea: any, context?: any, opts?: any): IdeaCircuitEvaluation;
   evaluateAllCircuits?(context?: any): Record<string, IdeaCircuitEvaluation>;
   simulateCircuitSwap?(assignmentId: string, newAssigneeId: string, newAssigneeType?: string, cascadeScope?: string, context?: any): CircuitSwapPreview;
+  simulateNodeShock?(nodeType: string, nodeId: string, shockType?: string, magnitude?: number, autoFailover?: boolean, context?: Record<string, any> | null): NodeShockSimulation;
+  computePortfolioSequencePlan?(context?: Record<string, any> | null, options?: Record<string, any> | null, meta?: Record<string, any> | null): PortfolioSequencePlan;
   [key: string]: any;
 }
 
@@ -517,6 +752,7 @@ interface CanvasModel {
   quadrantBounds: Record<string, any>;
   circuitVerdictByIdea: Record<string, IdeaCircuitEvaluation>;
   metrics: Record<string, number>;
+  shockOverlay?: NodeShockSimulation | Record<string, any> | null;
 }
 
 interface VentureCircuitGraphApi {
