@@ -160,6 +160,13 @@
   --surface-sheen: linear-gradient(180deg, var(--surface-sheen-top), transparent 28%);
   --shimmer-color: light-dark(rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.18));
   --brand-glow-color: light-dark(rgba(29, 78, 216, 0.22), rgba(37, 99, 235, 0.36));
+  --logo-badge-bg: light-dark(#FFFFFF, linear-gradient(145deg, #1E253B 0%, #101423 100%));
+  --logo-badge-border: light-dark(rgba(15, 23, 42, 0.12), rgba(255, 255, 255, 0.14));
+  --logo-badge-shadow: light-dark(0 2px 8px rgba(15, 23, 42, 0.08), 0 4px 14px rgba(0, 0, 0, 0.45));
+  --logo-glow-color: light-dark(rgba(235, 92, 99, 0.24), rgba(124, 139, 255, 0.34));
+  --logo-arc-edge: light-dark(#2D3476, #6576E8);
+  --logo-arc-mid: light-dark(#171B4B, #8C9BFF);
+  --logo-arc-sheen: light-dark(#454E9B, #B4BFFF);
   --ai-glow-color: light-dark(rgba(91, 33, 182, 0.22), rgba(139, 92, 246, 0.34));
   --live-pulse-color: light-dark(rgba(6, 95, 70, 0.32), rgba(52, 211, 153, 0.42));
   --chart-bloom-color: light-dark(rgba(29, 78, 216, 0.35), rgba(96, 165, 250, 0.52));

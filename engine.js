@@ -2456,24 +2456,54 @@
     }
 
     const levRaw = Array.isArray(opp?.leverageTags) ? opp.leverageTags : (Array.isArray(opp?.leverage_tags) ? opp.leverage_tags : []);
+    const dossier = (opp && typeof opp.dossier === "object" && opp.dossier) || {};
+    const rawWhat = String(opp?.whatItIs || opp?.problem_statement || "");
+    const strippedWhat = _stripCustomerPainClauses(rawWhat);
     const oppHay = [
       String(opp?.name || opp?.title || ""),
       String(opp?.track || ""),
-      String(opp?.whatItIs || opp?.problem_statement || ""),
-      String(opp?.buyer || opp?.target_buyer || ""),
+      strippedWhat,
+      String(dossier.solutionDetail || ""),
+      String(dossier.physicalForm || ""),
       String(opp?.riskCatch || ""),
       String(opp?.blackbox || ""),
       String(opp?.moat || ""),
       levRaw.map((x) => String(x)).join(" "),
       (opp?.tags || []).map((x) => String(x)).join(" ")
     ].join(" ").toLowerCase();
+    const oppHayNorm = oppHay.replace(/[^a-z0-9]+/g, " ");
     const oppWords = new Set(oppHay.match(/[a-z0-9]{4,}/g) || []);
     const advisories = [];
     const antiGoals = sg.antiGoals || sg.anti_goals || [];
     for (const ag of antiGoals) {
-      const toks = _extractLeverageTokens(ag).filter((t) => t.length >= 4);
-      if (toks.length && toks.some((t) => oppWords.has(t))) {
-        const agLabel = (ag && typeof ag === "object") ? String(ag.name || ag.label || ag) : String(ag);
+      const agLabel = (ag && typeof ag === "object") ? String(ag.name || ag.label || ag) : String(ag);
+      const allToks = _extractLeverageTokens(ag).filter((t) => t.length >= 4);
+      const specToks = allToks.filter((t) => !_ANTI_GOAL_GENERIC_TOKENS.has(t));
+      const specSet = new Set(specToks);
+      const agNormWords = (agLabel.toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter((w) => !_STOP_LEV.has(w));
+      const bigrams = [];
+      for (let bi = 0; bi < agNormWords.length - 1; bi += 1) {
+        const w1 = agNormWords[bi];
+        const w2 = agNormWords[bi + 1];
+        if (specSet.has(w1) || specSet.has(w2)) {
+          bigrams.push(`${w1} ${w2}`);
+        }
+      }
+      let matched = false;
+      if (specToks.length === 1 && allToks.length <= 2) {
+        matched = oppWords.has(specToks[0]);
+      } else if (specToks.length >= 2) {
+        const specHits = specToks.filter((t) => oppWords.has(t)).length;
+        const phraseHit = bigrams.some((bg) => oppHayNorm.includes(` ${bg} `) || oppHayNorm.startsWith(`${bg} `) || oppHayNorm.endsWith(` ${bg}`) || oppHayNorm === bg);
+        matched = specHits >= 2 || phraseHit;
+      } else if (specToks.length === 1 && allToks.length > 2) {
+        const phraseHit = bigrams.some((bg) => oppHayNorm.includes(` ${bg} `) || oppHayNorm.startsWith(`${bg} `) || oppHayNorm.endsWith(` ${bg}`) || oppHayNorm === bg);
+        matched = phraseHit;
+      } else if (agNormWords.length >= 2) {
+        const rawBg = `${agNormWords[0]} ${agNormWords[1]}`;
+        matched = oppHayNorm.includes(rawBg);
+      }
+      if (matched) {
         advisories.push({
           code: "ANTI_GOAL_CONFLICT",
           label: "Conflicts with Anti-Goal",
@@ -2496,6 +2526,17 @@
   }
 
   const _STOP_LEV = new Set(["and", "the", "for", "with"]);
+  const _ANTI_GOAL_GENERIC_TOKENS = new Set([
+    "margin", "margins", "manual", "manually", "multi", "month", "months", "commercial",
+    "high", "low", "cost", "costs", "heavy", "long", "slow", "small", "large", "scale",
+    "team", "teams", "work", "ops", "operations", "process", "data", "tool", "tools",
+    "system", "systems", "model", "service", "services", "business", "customer", "customers",
+    "client", "clients", "product", "products"
+  ]);
+  const _PAIN_CLAUSE_RE = /\b(?:replaces?|eliminates?|automates?|removes?|ends?|solves?|stops?|catches?|prevents?|avoids?|without|instead\s+of|tired\s+of|pain\s+of|customers?\s+(?:currently\s+)?(?:suffer|face|do|waste|spend|struggle|handle|endure))\b[^.;,\n]{0,75}/gi;
+  function _stripCustomerPainClauses(text) {
+    return String(text || "").replace(_PAIN_CLAUSE_RE, " ");
+  }
   const _COMMITMENT_TIER_WEIGHTS = {
     opinion: 0.25,
     desk: 0.45,

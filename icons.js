@@ -137,6 +137,54 @@
     );
   }
 
+  var _brandUid = 0;
+
+  function brandMark(size, extraClass) {
+    var px = Number(size) || 24;
+    var uid = "abm" + (++_brandUid);
+    var cls = extraClass ? ("aibo-brand-svg " + String(extraClass).trim()) : "aibo-brand-svg";
+    return (
+      '<svg class="' + cls + '" viewBox="52 24 408 468" width="' + px + '" height="' + px + '" fill="none" aria-hidden="true">' +
+        '<defs>' +
+          '<linearGradient id="' + uid + 'Star" x1="115" y1="455" x2="385" y2="150" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#E63C6D"/><stop offset="28%" stop-color="#F25B63"/><stop offset="58%" stop-color="#FB844F"/><stop offset="84%" stop-color="#FFAE3E"/><stop offset="100%" stop-color="#FFC754"/>' +
+          '</linearGradient>' +
+          '<radialGradient id="' + uid + 'Glow" cx="288" cy="252" r="195" fx="312" fy="228" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#FFD46E" stop-opacity="0.52"/><stop offset="45%" stop-color="#FF974D" stop-opacity="0.22"/><stop offset="100%" stop-color="#D93262" stop-opacity="0"/>' +
+          '</radialGradient>' +
+          '<linearGradient id="' + uid + 'Arc" x1="65" y1="455" x2="447" y2="455" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" style="stop-color:var(--logo-arc-edge)"/><stop offset="50%" style="stop-color:var(--logo-arc-mid)"/><stop offset="100%" style="stop-color:var(--logo-arc-edge)"/>' +
+          '</linearGradient>' +
+          '<radialGradient id="' + uid + 'Sheen" cx="256" cy="432" r="165" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" style="stop-color:var(--logo-arc-sheen)" stop-opacity="0.38"/><stop offset="100%" style="stop-color:var(--logo-arc-mid)" stop-opacity="0"/>' +
+          '</radialGradient>' +
+          '<linearGradient id="' + uid + 'Gem" x1="322" y1="124" x2="452" y2="54" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#4E6DE6"/><stop offset="30%" stop-color="#6F76DF"/><stop offset="54%" stop-color="#A87BC8"/><stop offset="76%" stop-color="#E89E82"/><stop offset="100%" stop-color="#FDC766"/>' +
+          '</linearGradient>' +
+          '<linearGradient id="' + uid + 'Spk" x1="274" y1="218" x2="368" y2="112" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#6B65C7"/><stop offset="50%" stop-color="#B982B3"/><stop offset="100%" stop-color="#FAC163"/>' +
+          '</linearGradient>' +
+        '</defs>' +
+        '<path d="M 76 471 C 146 426, 366 426, 436 471 C 439.5 473.2, 437.2 477.8, 433.2 476.3 C 360 448.5, 152 448.5, 78.8 476.3 C 74.8 477.8, 72.5 473.2, 76 471 Z" fill="url(#' + uid + 'Arc)"/>' +
+        '<path d="M 76 471 C 146 426, 366 426, 436 471 C 439.5 473.2, 437.2 477.8, 433.2 476.3 C 360 448.5, 152 448.5, 78.8 476.3 C 74.8 477.8, 72.5 473.2, 76 471 Z" fill="url(#' + uid + 'Sheen)"/>' +
+        '<path d="M 229.5 186 C 231.2 182.6, 235.4 182.5, 237.6 185.6 C 251.5 204.5, 265 227.5, 275.8 247.2 C 302.5 234.5, 328.2 213.5, 349.6 190.2 C 352.6 186.9, 357.8 189.6, 356.2 193.8 C 343.2 228.5, 323.5 266.2, 298.8 296.5 C 303.8 338.2, 303.6 391.5, 297.2 436.2 L 289.2 436.2 C 282.5 408.5, 271.2 380.2, 260.4 366.8 C 257.6 363.4, 253.2 363.4, 250.2 366.7 C 232.8 386.2, 211.5 412.8, 190.2 438.4 L 178.4 439.4 C 192.6 403.5, 207.2 359.8, 214.2 323.2 C 194.2 311.6, 171.2 300.8, 150.2 291.6 C 146.4 289.9, 146.6 284.4, 150.6 283.0 C 174.5 274.8, 199.8 268.2, 223.2 263.8 C 225.4 238.5, 226.8 210.2, 229.5 186 Z" fill="url(#' + uid + 'Star)"/>' +
+        '<path d="M 229.5 186 C 231.2 182.6, 235.4 182.5, 237.6 185.6 C 251.5 204.5, 265 227.5, 275.8 247.2 C 302.5 234.5, 328.2 213.5, 349.6 190.2 C 352.6 186.9, 357.8 189.6, 356.2 193.8 C 343.2 228.5, 323.5 266.2, 298.8 296.5 C 303.8 338.2, 303.6 391.5, 297.2 436.2 L 289.2 436.2 C 282.5 408.5, 271.2 380.2, 260.4 366.8 C 257.6 363.4, 253.2 363.4, 250.2 366.7 C 232.8 386.2, 211.5 412.8, 190.2 438.4 L 178.4 439.4 C 192.6 403.5, 207.2 359.8, 214.2 323.2 C 194.2 311.6, 171.2 300.8, 150.2 291.6 C 146.4 289.9, 146.6 284.4, 150.6 283.0 C 174.5 274.8, 199.8 268.2, 223.2 263.8 C 225.4 238.5, 226.8 210.2, 229.5 186 Z" fill="url(#' + uid + 'Glow)"/>' +
+        '<path d="M 288 200.2 Q 288.6 206.4, 294.8 207 Q 288.6 207.6, 288 213.8 Q 287.4 207.6, 281.2 207 Q 287.4 206.4, 288 200.2 Z" fill="url(#' + uid + 'Spk)"/>' +
+        '<path d="M 310 163.2 C 311.4 171.8, 314.2 174.6, 322.8 176 C 314.2 177.4, 311.4 180.2, 310 188.8 C 308.6 180.2, 305.8 177.4, 297.2 176 C 305.8 174.6, 308.6 171.8, 310 163.2 Z" fill="url(#' + uid + 'Spk)"/>' +
+        '<path d="M 354 148 C 355.1 154.6, 357.4 156.9, 364 158 C 357.4 159.1, 355.1 161.4, 354 168 C 352.9 161.4, 350.6 159.1, 344 158 C 350.6 156.9, 352.9 154.6, 354 148 Z" fill="url(#' + uid + 'Spk)"/>' +
+        '<path d="M 322 112.5 C 323.8 123.6, 327.4 127.2, 338.5 129 C 327.4 130.8, 323.8 134.4, 322 145.5 C 320.2 134.4, 316.6 130.8, 305.5 129 C 316.6 127.2, 320.2 123.6, 322 112.5 Z" fill="url(#' + uid + 'Spk)"/>' +
+        '<path class="aibo-gemini-star" d="M 388 37.5 C 389.6 37.5, 390.8 39.0, 391.4 41.2 C 396.8 65.8, 408.2 77.2, 432.8 82.6 C 435.0 83.2, 436.5 84.4, 436.5 86 C 436.5 87.6, 435.0 88.8, 432.8 89.4 C 408.2 94.8, 396.8 106.2, 391.4 130.8 C 390.8 133.0, 389.6 134.5, 388 134.5 C 386.4 134.5, 385.2 133.0, 384.6 130.8 C 379.2 106.2, 367.8 94.8, 343.2 89.4 C 341.0 88.8, 339.5 87.6, 339.5 86 C 339.5 84.4, 341.0 83.2, 343.2 82.6 C 367.8 77.2, 379.2 65.8, 384.6 41.2 C 385.2 39.0, 386.4 37.5, 388 37.5 Z" fill="url(#' + uid + 'Gem)"/>' +
+      '</svg>'
+    );
+  }
+
+  function brandBadge(size, extraClass) {
+    var box = Number(size) || 36;
+    var inner = Math.round(box * 0.72);
+    var cls = extraClass ? ("brand-emblem-badge " + String(extraClass).trim()) : "brand-emblem-badge";
+    return '<span class="' + cls + '" aria-hidden="true">' + brandMark(inner) + '</span>';
+  }
+
   function names() {
     return Object.keys(ICONS);
   }
@@ -147,6 +195,8 @@
 
   return Object.freeze({
     svg: svg,
+    brandMark: brandMark,
+    brandBadge: brandBadge,
     names: names,
     has: has
   });

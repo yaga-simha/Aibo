@@ -207,6 +207,145 @@
     if (!dlg.open) dlg.showModal();
   }
 
+  async function openTweakJobModal(ctx, jobId, callbacks) {
+    const dlg = document.getElementById("tweakResearchJobDialog");
+    const form = document.getElementById("tweakResearchJobForm");
+    if (!dlg || !form) return;
+
+    const jobs = (queueUiState.lastData && queueUiState.lastData.jobs) || [];
+    let job = jobs.find((x) => x.id === jobId) || null;
+    if (!job) {
+      try {
+        const res = await fetch(`/api/research/queue/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        const out = await res.json();
+        if (res.ok && out.ok) job = out.job;
+      } catch (_) {}
+    }
+    if (!job) {
+      _toast(`Could not load job ${jobId}.`, "err");
+      return;
+    }
+
+    const cfg = (queueUiState.lastData && queueUiState.lastData.autopilotConfig) || ctx?.state?.autopilotConfig || {};
+    const wData = queueUiState.lastWorkers || {};
+    const recModel = String(wData.recommendedAgyModel || "").trim();
+    const p = (job.params && typeof job.params === "object") ? job.params : {};
+    const isFailed = ["failed", "dead_letter", "cancelled"].includes(job.status);
+
+    const sumEl = document.getElementById("trjJobSummary");
+    if (sumEl) {
+      sumEl.textContent = `${job.id} · ${_humanizeToken(job.status)} · ${job.title || _humanizeToken(job.jobType)}`;
+    }
+    const errEl = document.getElementById("trjErrorBanner");
+    if (errEl) {
+      if (job.errorMessage) {
+        errEl.textContent = `Last error: ${job.errorMessage}`;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    }
+
+    const laneSel = document.getElementById("trjLaneSelect");
+    const cliSel = document.getElementById("trjCliRunnerSelect");
+    const modelIn = document.getElementById("trjModelInput");
+    const modelHint = document.getElementById("trjModelHint");
+    const effortSel = document.getElementById("trjEffortSelect");
+    const modeSel = document.getElementById("trjModeSelect");
+    const timeoutIn = document.getElementById("trjTimeoutInput");
+    const slashChk = document.getElementById("trjDisableSlashCheck");
+    const briefField = document.getElementById("trjBriefField");
+    const briefIn = document.getElementById("trjBriefInput");
+    const saveOnlyBtn = document.getElementById("trjSaveOnlyBtn");
+
+    if (laneSel) laneSel.value = job.targetRunner || "antigravity";
+    if (cliSel) cliSel.value = p.cliRunner || cfg.cliRunner || "agy";
+    if (modelIn) {
+      modelIn.value = p.model !== undefined ? String(p.model) : String(cfg.model || "");
+      modelIn.placeholder = recModel ? `Auto (${recModel})` : "Auto (auto-detect via agy models)";
+    }
+    if (modelHint) {
+      modelHint.textContent = recModel
+        ? `Leave blank to auto-resolve (${recModel}), or pick any valid model from agy models.`
+        : "Leave blank to auto-detect from `agy models`, or enter an explicit model ID.";
+    }
+    if (effortSel) effortSel.value = p.effort !== undefined ? String(p.effort) : String(cfg.effort || "");
+    if (modeSel) modeSel.value = p.mode !== undefined ? String(p.mode) : String(cfg.mode || "");
+    if (timeoutIn) timeoutIn.value = String(p.timeoutSec || cfg.timeoutSec || 420);
+    if (slashChk) slashChk.checked = p.disableSlashCommands !== false;
+
+    if (briefField && briefIn) {
+      if (job.jobType === "custom") {
+        briefField.classList.remove("hidden");
+        briefIn.value = String(p.customBrief || "");
+      } else {
+        briefField.classList.add("hidden");
+        briefIn.value = "";
+      }
+    }
+    if (saveOnlyBtn) {
+      saveOnlyBtn.textContent = isFailed ? "Save & Requeue" : "Save Params";
+    }
+
+    const submitTweaks = async (runNow) => {
+      const paramsPatch = {
+        cliRunner: cliSel?.value || "agy",
+        model: (modelIn?.value || "").trim(),
+        effort: effortSel?.value || "",
+        mode: modeSel?.value || "",
+        timeoutSec: Number(timeoutIn?.value || 420),
+        disableSlashCommands: Boolean(slashChk?.checked),
+      };
+      const payload = {
+        targetRunner: runNow ? "antigravity" : (laneSel?.value || job.targetRunner || "antigravity"),
+        params: paramsPatch,
+        runNow: Boolean(runNow),
+      };
+      if (job.jobType === "custom" && briefIn && briefIn.value.trim()) {
+        payload.customBrief = briefIn.value.trim();
+      }
+      const endpoint = isFailed || runNow
+        ? `/api/research/queue/${encodeURIComponent(job.id)}/retry`
+        : `/api/research/queue/${encodeURIComponent(job.id)}/params`;
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+          body: JSON.stringify(payload),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) {
+          _toast(out.error || "Failed to update job parameters.", "err");
+          return;
+        }
+        dlg.close();
+        _toast(
+          runNow
+            ? `Updated ${job.id} (${paramsPatch.model || recModel || "auto"}) & launched Antigravity runner.`
+            : `Saved updated CLI parameters for ${job.id}.`,
+          "ok"
+        );
+        if (callbacks?.onReloadDecisionState) await callbacks.onReloadDecisionState();
+        renderQueueView(ctx, callbacks);
+      } catch (err) {
+        _toast(`Update failed: ${err.message}`, "err");
+      }
+    };
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      await submitTweaks(true);
+    };
+    if (saveOnlyBtn) {
+      saveOnlyBtn.onclick = async () => {
+        await submitTweaks(false);
+      };
+    }
+
+    if (typeof dlg.showModal === "function") dlg.showModal();
+  }
+
   async function openJobTraceModal(ctx, jobId, callbacks) {
     const dlg = document.getElementById("researchJobTraceDialog");
     const titleEl = document.getElementById("rjtTitle");
@@ -248,7 +387,11 @@
           ${j.claimedBy ? `<span class="mono-tag">Worker: ${_esc(ctx, j.claimedBy)}</span>` : ""}
         </div>
 
-        ${j.errorMessage ? `<div class="kt-conflict-box mono mt-12">${_ico("x", 12)} ${_esc(ctx, j.errorMessage)}</div>` : ""}
+        ${j.errorMessage ? `
+          <div class="kt-conflict-box mono mt-12">
+            <div>${_ico("x", 12)} ${_esc(ctx, j.errorMessage)}</div>
+            <div class="mt-8"><button type="button" class="btn btn-sm btn-ai mono" id="rjtTweakRetryBtn">${_ico("sliders", 12)} Tweak CLI Params &amp; Retry</button></div>
+          </div>` : ""}
 
         ${alerts.length ? `
           <div class="mt-12">
@@ -294,6 +437,10 @@
             <pre class="help-code-block mt-8" style="max-height:240px;overflow:auto">${_esc(ctx, j.promptText)}</pre>
           </details>` : ""}
       `;
+      document.getElementById("rjtTweakRetryBtn")?.addEventListener("click", () => {
+        dlg.close();
+        openTweakJobModal(ctx, j.id, callbacks);
+      });
     } catch (err) {
       bodyEl.innerHTML = `<div class="kt-conflict-box mono">Failed to load job trace: ${_esc(ctx, err.message)}</div>`;
     }
@@ -341,6 +488,13 @@
     const mcpReady = Boolean(auto.mcpRegistered);
     const sidecarReady = Boolean(auto.sidecar?.installed);
     const agyReady = Boolean(auto.binaries?.agy);
+    const agyModels = Array.isArray(wData?.agyModels) ? wData.agyModels : [];
+    const recAgyModel = String(wData?.recommendedAgyModel || "").trim();
+    const agyDatalistHtml = `
+      <datalist id="agyModelsDatalist">
+        ${agyModels.map((m) => `<option value="${_esc(ctx, m.id)}">${_esc(ctx, m.label || m.id)}</option>`).join("")}
+      </datalist>
+    `;
 
     const launchpadHtml = `
       <section class="rq-launchpad ${filtered.length ? "mt-16" : ""}" aria-label="Dual-Lane Research Launchpad">
@@ -397,6 +551,7 @@
     `;
 
     host.innerHTML = `
+      ${agyDatalistHtml}
       <div class="section-head section-head-compact">
         <div>
           <h1 id="queueViewHeading" tabindex="-1">Research Queue &amp; Auto-Pilot</h1>
@@ -460,7 +615,11 @@
             <div class="form-grid-3 mt-8">
               <div class="field"><label for="apMaxChain">Max Follow-Up Chain Depth</label><input type="number" id="apMaxChain" min="0" max="5" value="${cfg.maxChainDepth ?? 2}" /></div>
               <div class="field"><label for="apVoiMin">Min VoI Score (Top Gaps)</label><input type="number" id="apVoiMin" min="0" step="1" value="${cfg.topVoiMinScore ?? 15}" /></div>
-              <div class="field"><label for="apModel">Optional Model Override</label><input type="text" id="apModel" placeholder="Leave blank for default" value="${_esc(ctx, cfg.model || "")}" /></div>
+              <div class="field">
+                <label for="apModel">AGY Model Override</label>
+                <input type="text" id="apModel" list="agyModelsDatalist" placeholder="${_esc(ctx, recAgyModel ? `Auto (${recAgyModel})` : "Auto (auto-detect via agy models)")}" value="${_esc(ctx, cfg.model || "")}" />
+                <div class="micro-meta mt-4">${recAgyModel ? `Auto-resolves to <code>${_esc(ctx, recAgyModel)}</code> when blank.` : "Auto-detects from <code>agy models</code> when blank."}</div>
+              </div>
             </div>
             <div class="chip-grid mt-12">
               <label class="toggle-pill mono"><input type="checkbox" id="apRuleVoi" ${cfg.autoEnqueueTopVoiGaps !== false ? "checked" : ""} /><span>Auto-queue top VoI desk gaps</span></label>
@@ -531,8 +690,15 @@
           const oppMap = new Map((ctx?.state?.candidates || []).map((c) => [c.id, c.name || c.title || c.id]));
           const oppLabel = j.opportunityId ? (oppMap.get(j.opportunityId) || j.opportunityId) : "";
           const cs = j.commitSummary || {};
+          const jp = (j.params && typeof j.params === "object") ? j.params : {};
           const isActive = ["queued", "leased", "running"].includes(j.status);
           const isFailed = ["failed", "dead_letter", "cancelled"].includes(j.status);
+          const cliParamChips = [
+            jp.model ? `<span class="mono-tag">model: ${_esc(ctx, jp.model)}</span>` : "",
+            jp.effort ? `<span class="mono-tag">effort: ${_esc(ctx, jp.effort)}</span>` : "",
+            jp.mode ? `<span class="mono-tag">mode: ${_esc(ctx, jp.mode)}</span>` : "",
+            jp.timeoutSec && Number(jp.timeoutSec) !== 420 ? `<span class="mono-tag">${Number(jp.timeoutSec)}s</span>` : "",
+          ].filter(Boolean).join("");
           return `
             <article class="panel rq-job-card">
               <div class="rq-job-head">
@@ -542,6 +708,7 @@
                   <span class="mono-tag ${j.targetRunner === "antigravity" ? "tag-cyan" : "tag-emerald"}">${_esc(ctx, _laneLabel(j.targetRunner))}</span>
                   <span class="mono-tag">Priority ${Number(j.priority || 0).toFixed(0)}</span>
                   <span class="mono-tag">${_esc(ctx, _humanizeToken(j.source || "manual"))}${j.chainDepth ? ` ↳ d${j.chainDepth}` : ""}</span>
+                  ${cliParamChips}
                   ${j.unreadAlertsCount ? `<span class="mono-tag tag-crimson">${_ico("alert", 12)} ${j.unreadAlertsCount} Alert${j.unreadAlertsCount === 1 ? "" : "s"}</span>` : ""}
                 </div>
                 <div class="head-actions">
@@ -549,10 +716,14 @@
                     <button type="button" class="btn btn-sm btn-ghost mono" data-rq-toggle-lane="${_esc(ctx, j.id)}" data-rq-next-lane="${j.targetRunner === "gemini_app" ? "antigravity" : "gemini_app"}">
                       ${_ico("refresh", 12)} ${j.targetRunner === "gemini_app" ? "Move to Antigravity" : "Move to Gemini App"}
                     </button>
+                    <button type="button" class="btn btn-sm btn-ghost mono" data-rq-tweak="${_esc(ctx, j.id)}" title="Edit CLI model, effort, mode &amp; timeout">${_ico("sliders", 12)} Params</button>
                     <button type="button" class="btn btn-sm btn-ai mono" data-rq-run-job="${_esc(ctx, j.id)}" title="Run this job immediately with Antigravity (agy)">${_ico("play", 12)} Run w/ AGY</button>
                   ` : ""}
                   ${isActive ? `<button type="button" class="btn btn-sm btn-ghost mono" data-rq-cancel="${_esc(ctx, j.id)}">Cancel</button>` : ""}
-                  ${isFailed ? `<button type="button" class="btn btn-sm btn-primary mono" data-rq-retry="${_esc(ctx, j.id)}">${_ico("refresh", 12)} Retry</button>` : ""}
+                  ${isFailed ? `
+                    <button type="button" class="btn btn-sm btn-ai mono" data-rq-tweak="${_esc(ctx, j.id)}" title="Adjust AGY model, effort, mode or timeout before retrying">${_ico("sliders", 12)} Tweak &amp; Retry</button>
+                    <button type="button" class="btn btn-sm btn-primary mono" data-rq-retry="${_esc(ctx, j.id)}">${_ico("refresh", 12)} Retry</button>
+                  ` : ""}
                   <button type="button" class="btn btn-sm btn-ghost mono" data-rq-trace="${_esc(ctx, j.id)}">Trace</button>
                 </div>
               </div>
@@ -672,6 +843,9 @@
     });
     host.querySelectorAll("[data-rq-trace]").forEach((btn) => {
       btn.addEventListener("click", () => openJobTraceModal(ctx, btn.dataset.rqTrace, callbacks));
+    });
+    host.querySelectorAll("[data-rq-tweak]").forEach((btn) => {
+      btn.addEventListener("click", () => openTweakJobModal(ctx, btn.dataset.rqTweak, callbacks));
     });
     host.querySelectorAll("[data-rq-cancel]").forEach((btn) => {
       btn.addEventListener("click", async () => {

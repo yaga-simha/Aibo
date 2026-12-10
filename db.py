@@ -402,6 +402,9 @@ DEFAULT_AUTOPILOT_CONFIG: dict[str, Any] = {
     "defaultTargetRunner": "gemini_app",
     "cliRunner": "agy",
     "model": "",
+    "effort": "",
+    "mode": "",
+    "timeoutSec": 420,
     "maxJobsPerDay": 12,
     "maxAntigravityJobsPerDay": 3,
     "maxJobsPerRun": 1,
@@ -4192,7 +4195,14 @@ def _normalize_autopilot_config(raw: Any) -> dict[str, Any]:
         cfg["cliRunner"] = cr if cr in VALID_CLI_RUNNERS else "agy"
     if "model" in raw:
         cfg["model"] = str(raw["model"] or "").strip()[:120]
+    if "effort" in raw:
+        ef = str(raw["effort"] or "").strip().lower()
+        cfg["effort"] = ef if ef in ("", "none", "low", "medium", "high", "xhigh", "max") else ""
+    if "mode" in raw:
+        md = str(raw["mode"] or "").strip().lower()
+        cfg["mode"] = md if md in ("", "auto", "accept-edits", "plan") else ""
     for int_k, lo, hi in (
+        ("timeoutSec", 30, 1800),
         ("maxJobsPerDay", 1, 200),
         ("maxAntigravityJobsPerDay", 0, 100),
         ("maxJobsPerRun", 1, 10),

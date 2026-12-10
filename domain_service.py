@@ -56,6 +56,90 @@ def _norm_opp_status(raw: Any, fallback_review: str = "inbox") -> str:
     return "exploring"
 
 
+def _load_cached_anti_goal_verdicts() -> list[dict[str, Any]]:
+    """Read cached Gemma semantic anti-goal verdicts from data/hygiene_report.json if present."""
+    try:
+        report_path = db.DB_PATH.parent / "hygiene_report.json"
+        if not report_path.exists():
+            return []
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+        verdicts = ((data.get("antiGoalAudit") or {}).get("verdicts")) or []
+        return [v for v in verdicts if isinstance(v, dict)]
+    except Exception:
+        return []
+
+
+def _reconcile_anti_goal_advisories(
+    constraint_eval: dict[str, Any],
+    opp_id: str,
+    verdicts: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Reconcile deterministic ANTI_GOAL_CONFLICT advisories with Gemma semantic verdicts."""
+    if not opp_id or not verdicts:
+        return constraint_eval
+    opp_verdicts = [
+        v for v in verdicts
+        if str(v.get("ideaId") or v.get("opportunityId") or "") == opp_id
+    ]
+    if not opp_verdicts:
+        return constraint_eval
+
+    by_ag: dict[str, dict[str, Any]] = {}
+    for v in opp_verdicts:
+        ag_key = str(v.get("antiGoalName") or v.get("antiGoal") or "").strip().lower()
+        if ag_key:
+            by_ag[ag_key] = v
+
+    advisories = list(constraint_eval.get("advisories") or [])
+    reconciled: list[dict[str, Any]] = []
+    seen_ags: set[str] = set()
+
+    for adv in advisories:
+        if adv.get("code") != "ANTI_GOAL_CONFLICT":
+            reconciled.append(adv)
+            continue
+        ag_text = str(adv.get("detail") or adv.get("antiGoal") or "").strip()
+        ag_key = ag_text.lower()
+        seen_ags.add(ag_key)
+        v = by_ag.get(ag_key)
+        if not v:
+            reconciled.append(adv)
+            continue
+        conf = float(v.get("confidence") or 0.0)
+        if v.get("conflicts") is False and conf >= 0.65:
+            # Gemma cleared this deterministic false positive
+            continue
+        enriched = dict(adv)
+        if v.get("conflicts") is True:
+            enriched["gemmaVerified"] = True
+            enriched["gemmaConfidence"] = round(conf, 2)
+            if v.get("reason"):
+                enriched["gemmaReason"] = str(v["reason"])
+        reconciled.append(enriched)
+
+    for ag_key, v in by_ag.items():
+        if ag_key in seen_ags:
+            continue
+        conf = float(v.get("confidence") or 0.0)
+        if v.get("conflicts") is True and conf >= 0.65:
+            ag_raw = str(v.get("antiGoalName") or v.get("antiGoal") or "").strip()
+            reason = str(v.get("reason") or "").strip()
+            reconciled.append({
+                "code": "ANTI_GOAL_CONFLICT",
+                "severity": "advisory",
+                "detail": ag_raw,
+                "label": f"Anti-Goal: {ag_raw}",
+                "message": f"Gemma flagged a semantic conflict with your anti-goal '{ag_raw}': {reason}" if reason else f"Gemma flagged a semantic conflict with your anti-goal '{ag_raw}'.",
+                "gemmaVerified": True,
+                "gemmaConfidence": round(conf, 2),
+                "gemmaReason": reason,
+            })
+
+    out = dict(constraint_eval)
+    out["advisories"] = reconciled
+    return out
+
+
 def project_opportunity(
     cand: dict[str, Any],
     self_graph: dict[str, Any],
@@ -65,6 +149,7 @@ def project_opportunity(
     buyers: list[dict[str, Any]] | None = None,
     experiments: list[dict[str, Any]] | None = None,
     meta: dict[str, Any] | None = None,
+    anti_goal_verdicts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Project a candidate row + linked evidence/bets into a full OpportunityNode view."""
     m = meta or meta_loader.load_meta_bundle()
@@ -82,6 +167,7 @@ def project_opportunity(
         meta=m,
     )
     constraint_eval = meta_loader.evaluate_self_graph_constraints(c, self_graph=self_graph, profile=profile, meta=m)
+    constraint_eval = _reconcile_anti_goal_advisories(constraint_eval, oid, anti_goal_verdicts)
     econ = c.get("econ") if isinstance(c.get("econ"), dict) else {}
 
     linked_atoms = [
@@ -144,6 +230,8 @@ def get_decision_state(constraint_overrides: dict[str, Any] | None = None) -> di
     experiments = state.get("experiments") or []
     profile = state.get("profile")
 
+    anti_goal_verdicts = _load_cached_anti_goal_verdicts()
+
     opportunities = [
         project_opportunity(
             c,
@@ -154,6 +242,7 @@ def get_decision_state(constraint_overrides: dict[str, Any] | None = None) -> di
             buyers=buyers,
             experiments=experiments,
             meta=meta,
+            anti_goal_verdicts=anti_goal_verdicts,
         )
         for c in candidates
     ]

@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="assets/aibo-logo.svg" alt="Aibo — Partner #1" height="48" />
+  <img src="assets/aibo-logo.svg" alt="Aibo — Partner #1" height="56" />
 </p>
 
 # Aibo (相棒) — Partner #1 · Entrepreneur Brain-to-Business OS

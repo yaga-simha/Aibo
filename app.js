@@ -4002,6 +4002,9 @@ Regards,
       resourceRepo: getCachedResourceRepo(),
       meta: activeMeta,
       hygieneReport,
+      mergeAntiGoalAudit: (audit) => {
+        if (audit) hygieneReport = { ...(hygieneReport || {}), antiGoalAudit: audit };
+      },
       hygieneIndex,
       getHygieneSuspect,
       resolveTargetBuyer,
@@ -6136,8 +6139,8 @@ Regards,
           },
           {
             title: "Anti-Goal Conflict Advisory",
-            badge: "Whole-Word >=4-Char Match",
-            desc: "Extracts lowercase tokens >=4 chars from selfGraph.antiGoals[] and matches exact word boundaries against opportunity text. Flags non-blocking dealbreaker warnings without false substring hits."
+            badge: "Specific-Token + Gemma Semantic Audit",
+            desc: "Deterministic pre-filter strips customer-pain clauses (e.g. 'customers currently suffer manual ops') and requires >=2 specific non-generic tokens (or an exact 2-word phrase) for multi-word selfGraph.antiGoals[]. Local Ollama Gemma (Verify w/ Gemma in Kill Tree or POST /api/gemma/audit-anti-goals) semantically distinguishes founder operational burdens from customer pain automated away."
           },
           {
             title: "Value-of-Information Priority Queue (VoI)",

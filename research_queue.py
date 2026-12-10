@@ -1170,10 +1170,66 @@ def cancel_job(job_id: str, actor: str = "founder") -> dict[str, Any]:
     return {"ok": True, "job": updated}
 
 
-def retry_job(job_id: str, target_runner: str | None = None, actor: str = "founder") -> dict[str, Any]:
+_VALID_CLI_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max")
+_VALID_CLI_MODES = ("", "auto", "accept-edits", "plan")
+
+
+def _sanitize_cli_params_patch(patch: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(patch, dict):
+        return {}
+    out: dict[str, Any] = {}
+    if "cliRunner" in patch:
+        cr = str(patch.get("cliRunner") or "").strip().lower()
+        if cr in ("", "agy", "gemini", "mock"):
+            out["cliRunner"] = cr
+    if "model" in patch:
+        out["model"] = str(patch.get("model") or "").strip()[:120]
+    if "effort" in patch:
+        ef = str(patch.get("effort") or "").strip().lower()
+        if ef in _VALID_CLI_EFFORTS:
+            out["effort"] = ef
+    if "mode" in patch:
+        md = str(patch.get("mode") or "").strip().lower()
+        if md in _VALID_CLI_MODES:
+            out["mode"] = md
+    if "timeoutSec" in patch and patch.get("timeoutSec") not in (None, ""):
+        try:
+            out["timeoutSec"] = max(30, min(1800, int(round(float(patch["timeoutSec"])))))
+        except (TypeError, ValueError):
+            pass
+    if "disableSlashCommands" in patch:
+        out["disableSlashCommands"] = bool(patch.get("disableSlashCommands"))
+    return out
+
+
+def retry_job(
+    job_id: str,
+    target_runner: str | None = None,
+    params_patch: dict[str, Any] | None = None,
+    custom_brief: str | None = None,
+    actor: str = "founder",
+) -> dict[str, Any]:
     jid = str(job_id or "").strip()
     now = db.utc_now_iso()
     act = db.normalize_actor(actor, default="founder")
+    clean_patch = _sanitize_cli_params_patch(params_patch)
+    brief_override = str(custom_brief or "").strip() if custom_brief is not None else ""
+
+    # Pre-compile custom brief OUTSIDE _DB_LOCK so read_state_readonly() never deadlocks
+    compiled_prompt: str | None = None
+    compiled_title: str | None = None
+    if brief_override:
+        existing_job = db.get_research_job(jid, include_events=False, include_prompt=False)
+        if existing_job is None:
+            raise KeyError(f"Research job '{jid}' not found.")
+        if str(existing_job.get("jobType") or "") == "custom":
+            compiled = gemini_bridge.compile_custom_research_prompt(
+                brief_override,
+                opportunity_id=str(existing_job.get("opportunityId") or "") or None,
+            )
+            compiled_prompt = str(compiled.get("promptText") or "")
+            compiled_title = f"Custom Research: {brief_override.splitlines()[0][:64]}"
+
     with db._DB_LOCK:
         db.init_db()
         with db.get_connection() as conn:
@@ -1183,15 +1239,127 @@ def retry_job(job_id: str, target_runner: str | None = None, actor: str = "found
                 conn.rollback()
                 raise KeyError(f"Research job '{jid}' not found.")
             runner = _normalize_target_runner(target_runner, default=row["target_runner"] or "gemini_app")
+            cur_params = {}
+            try:
+                parsed = json.loads(row["params_json"] or "{}")
+                if isinstance(parsed, dict):
+                    cur_params = parsed
+            except (TypeError, json.JSONDecodeError):
+                cur_params = {}
+            merged_params = {**cur_params, **clean_patch}
+            new_prompt = row["prompt_text"] or ""
+            new_title = row["title"] or ""
+            if brief_override and str(row["job_type"] or "") == "custom":
+                merged_params["customBrief"] = brief_override
+                if compiled_prompt:
+                    new_prompt = compiled_prompt
+                if compiled_title:
+                    new_title = compiled_title
             conn.execute(
                 """UPDATE research_jobs
                    SET status = 'queued', target_runner = ?, attempts = 0,
                        lease_token = '', lease_expires_at = '', next_eligible_at = '',
-                       error_message = '', updated_at = ?
+                       error_message = '', params_json = ?, prompt_text = ?, title = ?,
+                       updated_at = ?
                    WHERE id = ?""",
-                (runner, now, jid),
+                (runner, json.dumps(merged_params, ensure_ascii=False), new_prompt, new_title, now, jid),
             )
-            db.append_job_event(jid, "retried", actor=act, message=f"Requeued manually (lane={runner}).", conn=conn)
+            param_bits = [f"lane={runner}"]
+            if merged_params.get("model"):
+                param_bits.append(f"model={merged_params['model']}")
+            if merged_params.get("effort"):
+                param_bits.append(f"effort={merged_params['effort']}")
+            if merged_params.get("mode"):
+                param_bits.append(f"mode={merged_params['mode']}")
+            if merged_params.get("timeoutSec"):
+                param_bits.append(f"timeout={merged_params['timeoutSec']}s")
+            db.append_job_event(
+                jid,
+                "retried",
+                actor=act,
+                message=f"Requeued manually ({', '.join(param_bits)}).",
+                details={"params": clean_patch, "targetRunner": runner},
+                conn=conn,
+            )
+            conn.commit()
+            db.export_snapshot(conn)
+    updated = db.get_research_job(jid, include_events=True, include_prompt=True)
+    if updated:
+        _sync_job_outbox_file(updated)
+    _refresh_queue_index()
+    return {"ok": True, "job": updated}
+
+
+def update_job_params(
+    job_id: str,
+    params_patch: dict[str, Any] | None = None,
+    target_runner: str | None = None,
+    custom_brief: str | None = None,
+    actor: str = "founder",
+) -> dict[str, Any]:
+    jid = str(job_id or "").strip()
+    now = db.utc_now_iso()
+    act = db.normalize_actor(actor, default="founder")
+    clean_patch = _sanitize_cli_params_patch(params_patch)
+    brief_override = str(custom_brief or "").strip() if custom_brief is not None else ""
+
+    # Pre-compile custom brief OUTSIDE _DB_LOCK so read_state_readonly() never deadlocks
+    compiled_prompt: str | None = None
+    compiled_title: str | None = None
+    if brief_override:
+        existing_job = db.get_research_job(jid, include_events=False, include_prompt=False)
+        if existing_job is None:
+            raise KeyError(f"Research job '{jid}' not found.")
+        if str(existing_job.get("jobType") or "") == "custom":
+            compiled = gemini_bridge.compile_custom_research_prompt(
+                brief_override,
+                opportunity_id=str(existing_job.get("opportunityId") or "") or None,
+            )
+            compiled_prompt = str(compiled.get("promptText") or "")
+            compiled_title = f"Custom Research: {brief_override.splitlines()[0][:64]}"
+
+    with db._DB_LOCK:
+        db.init_db()
+        with db.get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            row = conn.execute("SELECT * FROM research_jobs WHERE id = ?", (jid,)).fetchone()
+            if row is None:
+                conn.rollback()
+                raise KeyError(f"Research job '{jid}' not found.")
+            if row["status"] in ("completed", "running", "leased"):
+                conn.rollback()
+                raise ValueError(f"Cannot edit parameters while job is '{row['status']}'.")
+            runner = _normalize_target_runner(target_runner, default=row["target_runner"] or "gemini_app")
+            cur_params = {}
+            try:
+                parsed = json.loads(row["params_json"] or "{}")
+                if isinstance(parsed, dict):
+                    cur_params = parsed
+            except (TypeError, json.JSONDecodeError):
+                cur_params = {}
+            merged_params = {**cur_params, **clean_patch}
+            new_prompt = row["prompt_text"] or ""
+            new_title = row["title"] or ""
+            if brief_override and str(row["job_type"] or "") == "custom":
+                merged_params["customBrief"] = brief_override
+                if compiled_prompt:
+                    new_prompt = compiled_prompt
+                if compiled_title:
+                    new_title = compiled_title
+            conn.execute(
+                """UPDATE research_jobs
+                   SET target_runner = ?, params_json = ?, prompt_text = ?, title = ?, updated_at = ?
+                   WHERE id = ?""",
+                (runner, json.dumps(merged_params, ensure_ascii=False), new_prompt, new_title, now, jid),
+            )
+            db.append_job_event(
+                jid,
+                "progress",
+                actor=act,
+                message=f"Updated CLI driver parameters (lane={runner}, model={merged_params.get('model') or 'auto'}).",
+                details={"params": clean_patch, "targetRunner": runner},
+                conn=conn,
+            )
             conn.commit()
             db.export_snapshot(conn)
     updated = db.get_research_job(jid, include_events=True, include_prompt=True)

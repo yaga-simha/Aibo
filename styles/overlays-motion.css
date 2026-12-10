@@ -542,6 +542,7 @@ dialog::backdrop {
   .phase-node:hover,
   .status-toggle-btn:hover,
   .codename-home-link:hover .codename-mark,
+  .codename-home-link:hover .aibo-gemini-star,
   .kpi-tile:hover,
   .nba-card:hover,
   .atlas-card:hover,

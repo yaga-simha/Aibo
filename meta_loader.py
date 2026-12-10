@@ -3029,24 +3029,57 @@ def evaluate_self_graph_constraints(
         })
 
     lev_raw = opp.get("leverageTags") if isinstance(opp.get("leverageTags"), list) else (opp.get("leverage_tags") if isinstance(opp.get("leverage_tags"), list) else [])
+    dossier = opp.get("dossier") if isinstance(opp.get("dossier"), dict) else {}
+    raw_what = str(opp.get("whatItIs") or opp.get("problem_statement") or "")
+    stripped_what = _strip_customer_pain_clauses(raw_what)
     opp_hay = " ".join([
         str(opp.get("name") or opp.get("title") or ""),
         str(opp.get("track") or ""),
-        str(opp.get("whatItIs") or opp.get("problem_statement") or ""),
-        str(opp.get("buyer") or opp.get("target_buyer") or ""),
+        stripped_what,
+        str(dossier.get("solutionDetail") or ""),
+        str(dossier.get("physicalForm") or ""),
         str(opp.get("riskCatch") or ""),
         str(opp.get("blackbox") or ""),
         str(opp.get("moat") or ""),
         " ".join(str(x) for x in lev_raw),
         " ".join(str(x) for x in (opp.get("tags") or [])),
     ]).lower()
+    opp_hay_norm = re.sub(r"[^a-z0-9]+", " ", opp_hay)
     opp_words = set(re.findall(r"[a-z0-9]{4,}", opp_hay))
     advisories: list[dict[str, Any]] = []
     anti_goals = sg.get("antiGoals") or sg.get("anti_goals") or []
     for ag in anti_goals:
-        toks = [tok for tok in _extract_leverage_tokens(ag) if len(tok) >= 4]
-        if toks and any(tok in opp_words for tok in toks):
-            ag_label = str(ag.get("name") or ag.get("label") or ag) if isinstance(ag, dict) else str(ag)
+        ag_label = str(ag.get("name") or ag.get("label") or ag) if isinstance(ag, dict) else str(ag)
+        all_toks = [tok for tok in _extract_leverage_tokens(ag) if len(tok) >= 4]
+        spec_toks = [tok for tok in all_toks if tok not in _ANTI_GOAL_GENERIC_TOKENS]
+        spec_set = set(spec_toks)
+        ag_norm_words = [w for w in re.findall(r"[a-z0-9]{3,}", ag_label.lower()) if w not in _STOP_LEV]
+        bigrams = [
+            f"{ag_norm_words[i]} {ag_norm_words[i + 1]}"
+            for i in range(len(ag_norm_words) - 1)
+            if ag_norm_words[i] in spec_set or ag_norm_words[i + 1] in spec_set
+        ]
+
+        def _has_bg(bg: str) -> bool:
+            return (
+                f" {bg} " in opp_hay_norm
+                or opp_hay_norm.startswith(f"{bg} ")
+                or opp_hay_norm.endswith(f" {bg}")
+                or opp_hay_norm == bg
+            )
+
+        matched = False
+        if len(spec_toks) == 1 and len(all_toks) <= 2:
+            matched = spec_toks[0] in opp_words
+        elif len(spec_toks) >= 2:
+            spec_hits = sum(1 for tok in spec_toks if tok in opp_words)
+            matched = spec_hits >= 2 or any(_has_bg(bg) for bg in bigrams)
+        elif len(spec_toks) == 1 and len(all_toks) > 2:
+            matched = any(_has_bg(bg) for bg in bigrams)
+        elif len(ag_norm_words) >= 2:
+            matched = f"{ag_norm_words[0]} {ag_norm_words[1]}" in opp_hay_norm
+
+        if matched:
             advisories.append({
                 "code": "ANTI_GOAL_CONFLICT",
                 "label": "Conflicts with Anti-Goal",
@@ -3067,6 +3100,21 @@ def evaluate_self_graph_constraints(
 
 
 _STOP_LEV = {"and", "the", "for", "with"}
+_ANTI_GOAL_GENERIC_TOKENS = {
+    "margin", "margins", "manual", "manually", "multi", "month", "months", "commercial",
+    "high", "low", "cost", "costs", "heavy", "long", "slow", "small", "large", "scale",
+    "team", "teams", "work", "ops", "operations", "process", "data", "tool", "tools",
+    "system", "systems", "model", "service", "services", "business", "customer", "customers",
+    "client", "clients", "product", "products",
+}
+_PAIN_CLAUSE_RE = re.compile(
+    r"\b(?:replaces?|eliminates?|automates?|removes?|ends?|solves?|stops?|catches?|prevents?|avoids?|without|instead\s+of|tired\s+of|pain\s+of|customers?\s+(?:currently\s+)?(?:suffer|face|do|waste|spend|struggle|handle|endure))\b[^.;,\n]{0,75}",
+    re.IGNORECASE,
+)
+
+
+def _strip_customer_pain_clauses(text: str) -> str:
+    return _PAIN_CLAUSE_RE.sub(" ", str(text or ""))
 _COMMITMENT_TIER_WEIGHTS = {
     "opinion": 0.25,
     "desk": 0.45,

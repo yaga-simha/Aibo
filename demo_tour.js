@@ -630,7 +630,10 @@
       card.style.padding = "8px 12px";
       card.innerHTML = `
         <div class="demo-tour-head">
-          <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+          <div style="display:flex;gap:6px;align-items:center;min-width:0">
+            ${root.AiboIcons?.brandBadge?.(22, "is-sm") || ""}
+            <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+          </div>
           <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px">${_esc(uiCtx, copy.title)}</span>
           <div style="display:flex;gap:4px;align-items:center;flex-shrink:0">
             <button type="button" class="btn btn-sm btn-primary mono" id="demoMinimizeBtn" title="Expand Tour Card">Expand</button>
@@ -653,7 +656,10 @@
     if (copy.isChooser) {
       card.innerHTML = `
         <div class="demo-tour-head">
-          <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+          <div style="display:flex;gap:6px;align-items:center;min-width:0">
+            ${root.AiboIcons?.brandBadge?.(22, "is-sm") || ""}
+            <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+          </div>
           <div style="display:flex;gap:6px;align-items:center">
             <button type="button" class="btn btn-sm btn-ghost mono" id="demoMinimizeBtn" title="Minimize Tour Card">—</button>
             <button type="button" class="btn btn-sm btn-ghost mono" id="demoCloseBtn" title="Exit Demo Tour">${_ico("x", 13)} Exit</button>
@@ -707,7 +713,10 @@
 
     card.innerHTML = `
       <div class="demo-tour-head">
-        <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+        <div style="display:flex;gap:6px;align-items:center;min-width:0">
+          ${root.AiboIcons?.brandBadge?.(22, "is-sm") || ""}
+          <span class="mono-tag tag-cyan">${_esc(uiCtx, copy.badge)}</span>
+        </div>
         <div style="display:flex;gap:6px;align-items:center">
           <button type="button" class="btn btn-sm btn-ghost mono" id="demoSwitchTrackBtn" title="Choose another tour track">Tracks</button>
           <button type="button" class="btn btn-sm btn-ghost mono" id="demoMinimizeBtn" title="Minimize Tour Card">—</button>

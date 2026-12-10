@@ -627,6 +627,43 @@ print(json.dumps({
   assert.equal(fromVm(Engine.getTrackEconomicsSchema("saas")).bomShort, "Infra/API");
   assert.match(fromVm(Engine.describeParametricCell("L01-A3-G1")).shortLabel, /B2B Workflow Ops/i);
 
+  // Anti-Goal false-positive suppression parity (JS <-> Python):
+  // Customer pain clause ("customers currently suffer manual ops fire drills") on a software sidecar must NOT trigger
+  // "Low-margin manual labor fulfillment", while a manual labor fulfillment agency MUST trigger.
+  const agPy = `
+import json, meta_loader
+meta = meta_loader.load_meta_bundle()
+sg = {"capitalCeiling": 15000, "runwayMonths": 9, "weeklyHoursAvailable": 18, "paybackHorizonDays": 45, "antiGoals": [{"id": "ag1", "name": "Low-margin manual labor fulfillment"}]}
+sidecar = {
+  "id": "opp-sidecar",
+  "name": "Self-Hosted Drift Sidecar",
+  "track": "Developer & Data Tools",
+  "whatItIs": "Automated self-hosted software sidecar for DevOps teams. Customers currently suffer manual ops fire drills during deployments.",
+  "buyer": "Platform Leads",
+  "econ": {"sellPrice": 600, "capex": 500, "targetMonthlyUnits": 10},
+}
+agency = {
+  "id": "opp-agency",
+  "name": "Manual Labor Fulfillment Depot",
+  "track": "Services",
+  "whatItIs": "Hands-on manual labor fulfillment and physical packing service.",
+  "buyer": "DTC Brands",
+  "econ": {"sellPrice": 600, "capex": 500, "targetMonthlyUnits": 10},
+}
+print(json.dumps({
+  "sg": sg, "sidecar": sidecar, "agency": agency,
+  "pySidecar": meta_loader.evaluate_self_graph_constraints(sidecar, self_graph=sg, meta=meta),
+  "pyAgency": meta_loader.evaluate_self_graph_constraints(agency, self_graph=sg, meta=meta),
+}, ensure_ascii=False))
+`;
+  const ag = JSON.parse(execFileSync("python3", ["-c", agPy], { cwd: APP_DIR, encoding: "utf8" }));
+  const jsSidecar = fromVm(Engine.evaluateSelfGraphConstraints(ag.sidecar, ag.sg));
+  const jsAgency = fromVm(Engine.evaluateSelfGraphConstraints(ag.agency, ag.sg));
+  assert.deepEqual(jsSidecar.advisories, ag.pySidecar.advisories, "Anti-Goal software sidecar advisories parity");
+  assert.equal(jsSidecar.advisories.length, 0, "Software sidecar mentioning customer manual ops pain must have 0 Anti-Goal advisories");
+  assert.deepEqual(jsAgency.advisories, ag.pyAgency.advisories, "Anti-Goal manual labor agency advisories parity");
+  assert.equal(jsAgency.advisories.length, 1, "Manual labor fulfillment agency must trigger 1 Anti-Goal advisory");
+
   console.log(JSON.stringify({
     ok: true,
     jsFilesChecked: JS_FILES.length,

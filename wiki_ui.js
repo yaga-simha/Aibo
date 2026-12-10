@@ -494,10 +494,13 @@
 
     host.innerHTML = `
       <div class="section-head section-head-compact">
-        <div>
-          <div class="eyebrow mono">Documentation // In-App Reference Wiki</div>
-          <h1 id="wikiViewHeading" tabindex="-1">${_esc(doc ? doc.title : "Aibo Documentation Wiki")}</h1>
-          <p class="panel-sub">${doc ? `Source: <code>${_esc(doc.path)}</code> · ${(doc.sizeBytes / 1024).toFixed(1)} KB · Always synced with workspace docs.` : "Browse the complete Aibo reference manual, API, 20 MCP tools, Local Gemma & playbooks."}</p>
+        <div class="dialog-title-brand">
+          ${root.AiboIcons?.brandBadge?.(38) || ""}
+          <div>
+            <div class="eyebrow mono">Documentation // In-App Reference Wiki</div>
+            <h1 id="wikiViewHeading" tabindex="-1">${_esc(doc ? doc.title : "Aibo Documentation Wiki")}</h1>
+            <p class="panel-sub">${doc ? `Source: <code>${_esc(doc.path)}</code> · ${(doc.sizeBytes / 1024).toFixed(1)} KB · Always synced with workspace docs.` : "Browse the complete Aibo reference manual, API, 20 MCP tools, Local Gemma & playbooks."}</p>
+          </div>
         </div>
         <div class="head-actions">
           <button type="button" class="btn btn-sm btn-ghost mono" id="wikiCopyRawBtn" title="Copy raw Markdown of this page">${_ico("copy", 13)} Copy Markdown</button>

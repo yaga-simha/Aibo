@@ -620,6 +620,125 @@ class GemmaCorrelationAndApiTests(unittest.TestCase):
             mv_srv.shutdown()
             mv_srv.server_close()
 
+    def test_anti_goal_semantic_audit_clears_false_positive_and_confirms_true_conflict(self) -> None:
+        import domain_service
+
+        # Seed a Self-Graph with the exact user-reported anti-goal
+        domain_service.update_self_graph(
+            {"antiGoals": [{"id": "ag-manual", "name": "Low-margin manual labor fulfillment"}]},
+            actor="founder",
+        )
+        # Seed two opportunities:
+        # 1) Software sidecar mentioning customer pain ("manual ops fire drills") -> NOT a conflict
+        # 2) Manual labor fulfillment agency -> TRUE conflict
+        opp_soft = domain_service.upsert_opportunity(
+            {
+                "name": "Self-Hosted Kubernetes Drift Sidecar",
+                "track": "Developer & Data Tools",
+                "whatItIs": "Automated self-hosted software sidecar eliminating manual ops fire drills for DevOps teams.",
+                "problem_statement": "Customers currently suffer manual ops fire drills whenever cluster configs drift.",
+                "target_buyer": "Platform Engineering Leads ($600/mo)",
+            },
+            actor="founder",
+        )
+        opp_manual = domain_service.upsert_opportunity(
+            {
+                "name": "Done-For-You Manual Labor Fulfillment Agency",
+                "track": "Services",
+                "whatItIs": "Hands-on manual labor fulfillment and physical kitting service staffed by hourly contractors.",
+                "problem_statement": "Ecommerce brands need low-margin manual labor fulfillment.",
+                "target_buyer": "DTC Brands",
+            },
+            actor="founder",
+        )
+        soft_id = opp_soft["opportunity"]["id"]
+        manual_id = opp_manual["opportunity"]["id"]
+
+        # Layer A (deterministic) must already NOT flag the software sidecar, while flagging the manual fulfillment agency
+        dec0 = domain_service.get_decision_state()
+        by_id0 = {o["id"]: o for o in dec0["opportunities"]}
+        soft_ag0 = [a for a in by_id0[soft_id]["constraints"]["advisories"] if a.get("code") == "ANTI_GOAL_CONFLICT"]
+        manual_ag0 = [a for a in by_id0[manual_id]["constraints"]["advisories"] if a.get("code") == "ANTI_GOAL_CONFLICT"]
+        self.assertEqual(len(soft_ag0), 0, f"Deterministic filter must not false-positive on customer pain: {soft_ag0}")
+        self.assertEqual(len(manual_ag0), 1, f"Deterministic filter must flag true manual labor fulfillment conflict: {manual_ag0}")
+
+        # Layer B (Gemma semantic audit via POST /api/gemma/audit-anti-goals against a dedicated mock Ollama)
+        class _AntiGoalMockHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, obj: Any, status: int = 200) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/api/tags":
+                    self._send_json({"models": [{"name": "gemma4:e4b", "size": 4 * 1024 ** 3}]})
+                    return
+                self._send_json({"error": "not found"}, status=404)
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                if self.path == "/api/chat":
+                    verdicts_payload = {
+                        "verdicts": [
+                            {
+                                "ideaId": soft_id,
+                                "antiGoalId": "ag-manual",
+                                "antiGoalName": "Low-margin manual labor fulfillment",
+                                "conflicts": False,
+                                "confidence": 0.94,
+                                "reason": "Software sidecar automates away customer manual ops pain rather than requiring founder manual labor.",
+                            },
+                            {
+                                "ideaId": manual_id,
+                                "antiGoalId": "ag-manual",
+                                "antiGoalName": "Low-margin manual labor fulfillment",
+                                "conflicts": True,
+                                "confidence": 0.91,
+                                "reason": "Business model directly relies on founder-managed manual labor fulfillment.",
+                            },
+                        ]
+                    }
+                    self._send_json({"message": {"role": "assistant", "content": json.dumps(verdicts_payload)}})
+                    return
+                self._send_json({"error": "not found"}, status=404)
+
+        ag_srv = _ReusableMockOllamaServer(("127.0.0.1", 0), _AntiGoalMockHandler)
+        ag_url = f"http://127.0.0.1:{ag_srv.server_address[1]}"
+        ag_thread = threading.Thread(target=ag_srv.serve_forever, daemon=True)
+        ag_thread.start()
+        try:
+            code, _, res = _http_json(
+                f"{self.app_url}/api/gemma/audit-anti-goals",
+                method="POST",
+                body={"ollamaUrl": ag_url, "llmModel": "gemma4:e4b"},
+            )
+            self.assertEqual(code, 200, msg=str(res))
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["engine"], "local_gemma")
+            verdicts = {v["ideaId"]: v for v in res["antiGoalAudit"]["verdicts"]}
+            self.assertFalse(verdicts[soft_id]["conflicts"])
+            self.assertTrue(verdicts[manual_id]["conflicts"])
+
+            # /api/decision/state reconciles cached Gemma verdicts cleanly
+            dec1 = domain_service.get_decision_state()
+            by_id1 = {o["id"]: o for o in dec1["opportunities"]}
+            soft_ag1 = [a for a in by_id1[soft_id]["constraints"]["advisories"] if a.get("code") == "ANTI_GOAL_CONFLICT"]
+            manual_ag1 = [a for a in by_id1[manual_id]["constraints"]["advisories"] if a.get("code") == "ANTI_GOAL_CONFLICT"]
+            self.assertEqual(len(soft_ag1), 0)
+            self.assertEqual(len(manual_ag1), 1)
+            self.assertTrue(manual_ag1[0].get("gemmaVerified"))
+            self.assertIn("manual labor fulfillment", manual_ag1[0].get("gemmaReason", "").lower())
+        finally:
+            ag_srv.shutdown()
+            ag_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

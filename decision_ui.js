@@ -2199,7 +2199,44 @@
       return { cls: "kt-amber", label: a.confidence === "Assumed" ? "Assumed" : (a.confidence || "Assumed"), pill: "tag-amber" };
     };
 
-    const advisories = cEval.advisories || [];
+    const rawAdvisories = cEval.advisories || [];
+    const gemmaVerdicts = (ctx?.hygieneReport?.antiGoalAudit?.verdicts || []).filter(
+      (v) => v && String(v.ideaId || "") === String(oppId)
+    );
+    const verdictByName = new Map(
+      gemmaVerdicts.map((v) => [String(v.antiGoalName || "").trim().toLowerCase(), v])
+    );
+    const advisories = [];
+    const seenAg = new Set();
+    for (const ad of rawAdvisories) {
+      const k = String(ad.detail || "").trim().toLowerCase();
+      const gv = verdictByName.get(k);
+      if (gv && gv.conflicts === false && Number(gv.confidence || 0) >= 0.65) {
+        continue; // Cleared as false positive by local Gemma semantic audit
+      }
+      seenAg.add(k);
+      advisories.push({
+        ...ad,
+        source: gv ? "local_gemma" : "deterministic",
+        reason: gv && gv.reason ? gv.reason : ""
+      });
+    }
+    for (const gv of gemmaVerdicts) {
+      if (gv.conflicts && Number(gv.confidence || 0) >= 0.65) {
+        const k = String(gv.antiGoalName || "").trim().toLowerCase();
+        if (!seenAg.has(k)) {
+          seenAg.add(k);
+          advisories.push({
+            code: "ANTI_GOAL_CONFLICT",
+            label: "Conflicts with Anti-Goal",
+            detail: gv.antiGoalName,
+            source: "local_gemma",
+            reason: gv.reason || ""
+          });
+        }
+      }
+    }
+    const hasUnverifiedAg = advisories.some((ad) => ad.source !== "local_gemma");
     const allCands = state.candidates || [];
     const allThoughts = state.thoughts || [];
     const allLinks = (state.ideaLinks || []).filter(
@@ -2228,7 +2265,8 @@
               ${cEval.passes
                 ? `<span class="mono-tag tag-emerald">Fits Limits</span>`
                 : `<span class="mono-tag tag-crimson">Over Limits: ${_esc(ctx, _formatViolations(ctx, cEval.violations))}</span>`}
-              ${advisories.map((ad) => `<span class="mono-tag tag-amber">${_ico("alert", 12)} Anti-Goal: ${_esc(ctx, ad.detail)}</span>`).join("")}
+              ${advisories.map((ad) => `<span class="mono-tag tag-amber" title="${_esc(ctx, ad.reason || "Matched against Self-Graph Anti-Goal")}">${_ico("alert", 12)} Anti-Goal${ad.source === "local_gemma" ? " (Gemma)" : ""}: ${_esc(ctx, ad.detail)}</span>`).join("")}
+              ${hasUnverifiedAg ? `<button type="button" class="btn btn-sm btn-ghost mono" data-kt-audit-ag="${_esc(ctx, oppId)}" title="Ask local Ollama Gemma to semantically verify whether this Anti-Goal is a real operational conflict or customer pain being automated">${_ico("sparkle", 12)} Verify w/ Gemma</button>` : ""}
             </div>
             <h2 class="mt-8">${_esc(ctx, c.name)}</h2>
             <p class="panel-sub">${_esc(ctx, (c.dossier && c.dossier.problemSolved) || c.whatItIs || "No problem statement yet.")}</p>
@@ -2439,6 +2477,48 @@
     });
     rootEl.querySelectorAll("[data-kt-inspect]").forEach((btn) => {
       btn.addEventListener("click", () => openGeminiPromptModal(ctx, btn.dataset.ktInspect, btn.dataset.ktEv || null, callbacks));
+    });
+    rootEl.querySelectorAll("[data-kt-audit-ag]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const oid = btn.dataset.ktAuditAg;
+        if (!oid) return;
+        btn.disabled = true;
+        const origTxt = btn.textContent;
+        btn.textContent = "Verifying…";
+        try {
+          const res = await fetch("/api/gemma/audit-anti-goals", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ opportunityId: oid })
+          });
+          const out = await res.json();
+          if (res.ok && out.ok) {
+            if (ctx && out.antiGoalAudit) {
+              if (typeof ctx.mergeAntiGoalAudit === "function") ctx.mergeAntiGoalAudit(out.antiGoalAudit);
+              ctx.hygieneReport = { ...(ctx.hygieneReport || {}), antiGoalAudit: out.antiGoalAudit };
+            }
+            const clearedN = (out.antiGoalAudit?.cleared || []).filter((v) => v.ideaId === oid).length;
+            if (typeof root.showVentureToast === "function") {
+              root.showVentureToast(
+                out.ollamaReachable
+                  ? (clearedN > 0 ? `Gemma cleared ${clearedN} false-positive Anti-Goal warning(s).` : "Gemma semantic Anti-Goal check complete.")
+                  : (out.note || "Local Ollama offline — deterministic filter applied."),
+                out.ollamaReachable ? "ok" : "info"
+              );
+            }
+            if (callbacks && typeof callbacks.onReloadDecisionState === "function") {
+              await callbacks.onReloadDecisionState();
+            }
+            if (document.getElementById("opportunityDrawerDialog")?.open && activeDrawerOppId) {
+              const freshCtx = root.VentureAppHooks?.().buildUiCtx?.() || ctx;
+              openOpportunityDrawer(freshCtx, activeDrawerOppId, callbacks);
+            }
+          }
+        } catch (_) {
+          btn.disabled = false;
+          btn.textContent = origTxt;
+        }
+      });
     });
     rootEl.querySelectorAll("[data-kt-ack-alert]").forEach((btn) => {
       btn.addEventListener("click", async () => {

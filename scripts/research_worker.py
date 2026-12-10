@@ -20,6 +20,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -40,6 +41,234 @@ import domain_service  # noqa: E402
 import research_queue  # noqa: E402
 
 LOCK_FILE_NAME = ".research_worker.lock"
+
+_AGY_MODELS_LOCK = threading.Lock()
+_AGY_MODELS_CACHE: dict[str, Any] = {"ts": 0.0, "models": []}
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_AGY_MODEL_LINE_RE = re.compile(r"^\s*([a-zA-Z0-9][a-zA-Z0-9._-]{2,})(?:\t+|\s{2,})(.+?)\s*$")
+_PREFERRED_AGY_MODELS = (
+    "gemini-4-neon-medium",
+    "gemini-4-carbon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-carbon-high",
+    "gemini-4-neon-low",
+)
+_VALID_AGY_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max")
+_VALID_AGY_MODES = ("", "auto", "accept-edits", "plan")
+_NON_RETRYABLE_ERROR_MARKERS = (
+    "plan model not specified",
+    "must specify a valid model",
+    "invalid model",
+    "unknown model",
+    "model not found",
+    "unauthorized",
+    "unauthenticated",
+    "authentication failed",
+)
+
+
+def parse_agy_models_output(raw_text: str) -> list[dict[str, str]]:
+    """Parse `agy models` stdout into clean [{id, label}] records, stripping ANSI/spinner frames."""
+    if not raw_text:
+        return []
+    cleaned = _ANSI_RE.sub("", str(raw_text))
+    models: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw_line in cleaned.splitlines():
+        # Strip carriage-return spinner updates keeping the final segment
+        seg = raw_line.split("\r")[-1].strip()
+        if not seg:
+            continue
+        m = _AGY_MODEL_LINE_RE.match(seg)
+        if not m:
+            continue
+        mid, lbl = m.group(1).strip(), m.group(2).strip()
+        if mid.lower() in ("usage:", "flags:", "available") or mid in seen:
+            continue
+        seen.add(mid)
+        models.append({"id": mid, "label": lbl})
+    return models
+
+
+def list_agy_models(
+    cli_bin: str | None = None,
+    use_cache: bool = True,
+    timeout_sec: int = 8,
+) -> list[dict[str, str]]:
+    """Return available models from `agy models` (pure metadata lookup, cached 10 min)."""
+    now = time.monotonic()
+    with _AGY_MODELS_LOCK:
+        if use_cache and _AGY_MODELS_CACHE["models"] and (now - float(_AGY_MODELS_CACHE["ts"])) < 600.0:
+            return list(_AGY_MODELS_CACHE["models"])
+
+    bin_path = cli_bin or resolve_cli_binary("agy")
+    if not bin_path or bin_path == "mock":
+        return []
+    try:
+        proc = subprocess.run(
+            [bin_path, "models"],
+            cwd=str(APP_DIR),
+            capture_output=True,
+            text=True,
+            timeout=max(2, int(timeout_sec)),
+            check=False,
+        )
+        parsed = parse_agy_models_output((proc.stdout or "") + "\n" + (proc.stderr or ""))
+    except Exception:
+        return []
+
+    if parsed:
+        with _AGY_MODELS_LOCK:
+            _AGY_MODELS_CACHE["ts"] = time.monotonic()
+            _AGY_MODELS_CACHE["models"] = list(parsed)
+    return parsed
+
+
+def resolve_default_agy_model(
+    configured_model: str = "",
+    job_params: dict[str, Any] | None = None,
+    cli_bin: str | None = None,
+    available_models: list[dict[str, str]] | None = None,
+) -> str:
+    """Resolve effective AGY model: job param -> autopilot config -> env -> auto-detected `agy models`."""
+    p = job_params if isinstance(job_params, dict) else {}
+    for candidate in (p.get("model"), configured_model, os.environ.get("AIBO_AGY_MODEL")):
+        val = str(candidate or "").strip()
+        if val:
+            return val
+    models = available_models if available_models is not None else list_agy_models(cli_bin=cli_bin, use_cache=True)
+    if not models:
+        return ""
+    by_id = {m["id"]: m for m in models if isinstance(m, dict) and m.get("id")}
+    for pref in _PREFERRED_AGY_MODELS:
+        if pref in by_id:
+            return pref
+    for m in models:
+        mid = str(m.get("id") or "")
+        if mid and "orchestrator" not in mid.lower():
+            return mid
+    return str(models[0].get("id") or "")
+
+
+def extract_job_cli_params(
+    job: dict[str, Any] | None,
+    *,
+    default_runner: str = "agy",
+    default_model: str = "",
+    default_timeout: int = 420,
+    default_effort: str = "",
+    default_mode: str = "",
+) -> dict[str, Any]:
+    """Merge per-job CLI driver params (`job.params`) over autopilot/worker defaults."""
+    p = (job or {}).get("params") if isinstance((job or {}).get("params"), dict) else {}
+    raw_runner = str(p.get("cliRunner") or default_runner or "agy").strip().lower()
+    runner = raw_runner if raw_runner in ("agy", "gemini", "mock") else str(default_runner or "agy")
+    model = str(p.get("model") if p.get("model") is not None else default_model).strip()[:120]
+    raw_effort = str(p.get("effort") if p.get("effort") is not None else default_effort).strip().lower()
+    effort = raw_effort if raw_effort in _VALID_AGY_EFFORTS else ""
+    raw_mode = str(p.get("mode") if p.get("mode") is not None else default_mode).strip().lower()
+    mode = raw_mode if raw_mode in _VALID_AGY_MODES else ""
+    try:
+        raw_t = p.get("timeoutSec") if p.get("timeoutSec") not in (None, "") else default_timeout
+        timeout_sec = max(30, min(1800, int(round(float(raw_t)))))
+    except (TypeError, ValueError):
+        timeout_sec = max(30, min(1800, int(default_timeout or 420)))
+    disable_slash = bool(p.get("disableSlashCommands", True))
+    return {
+        "runner": runner,
+        "model": model,
+        "effort": effort,
+        "mode": mode,
+        "timeoutSec": timeout_sec,
+        "disableSlashCommands": disable_slash,
+    }
+
+
+def build_cli_command(
+    cli_bin: str,
+    runner: str,
+    mcp_prompt: str,
+    *,
+    model: str = "",
+    effort: str = "",
+    mode: str = "",
+    timeout_sec: int = 420,
+    disable_slash_commands: bool = True,
+) -> list[str]:
+    """Construct exact CLI argv for `agy` or `gemini` runners."""
+    r_name = str(runner or "agy").strip().lower()
+    if r_name == "agy":
+        cmd = [
+            cli_bin,
+            "-p", mcp_prompt,
+            "--dangerously-skip-permissions",
+            "--output-format", "json",
+            "--print-timeout", f"{max(30, int(timeout_sec))}s",
+        ]
+        if disable_slash_commands:
+            cmd.append("--disable-slash-commands")
+        if model:
+            cmd.extend(["--model", model])
+        if effort and effort in _VALID_AGY_EFFORTS:
+            cmd.extend(["--effort", effort])
+        if mode and mode in _VALID_AGY_MODES:
+            cmd.extend(["--mode", mode])
+        return cmd
+    cmd = [
+        cli_bin,
+        "-p", mcp_prompt,
+        "--approval-mode", "yolo",
+        "--skip-trust",
+        "--allowed-mcp-server-names", "aibo",
+        "--output-format", "json",
+    ]
+    if model:
+        cmd.extend(["-m", model])
+    return cmd
+
+
+def parse_cli_error(err_txt: str, out_txt: str, rc: int, runner_name: str = "agy") -> tuple[str, bool]:
+    """Extract clean diagnostic message and retryable flag from CLI stderr/stdout (including AGY_ERROR JSON)."""
+    combined_raw = f"{err_txt or ''}\n{out_txt or ''}"
+    retryable = True
+    short_err = ""
+
+    m = re.search(r"AGY_ERROR:\s*(\{[^\n]+\})", combined_raw)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            if isinstance(obj, dict):
+                if "retryable" in obj and obj["retryable"] is False:
+                    retryable = False
+                short_err = str(obj.get("short_error") or obj.get("error") or "").strip()
+        except json.JSONDecodeError:
+            pass
+
+    if not short_err and out_txt:
+        try:
+            parsed_out = json.loads(out_txt.strip())
+            if isinstance(parsed_out, dict) and parsed_out.get("error"):
+                short_err = str(parsed_out["error"]).strip()
+        except json.JSONDecodeError:
+            pass
+
+    if not short_err:
+        err_clean = "\n".join(ln.rstrip() for ln in (err_txt or "").strip().splitlines() if ln.strip())
+        out_clean = "\n".join(ln.rstrip() for ln in (out_txt or "").strip().splitlines() if ln.strip())
+        combined = err_clean if err_clean else out_clean
+        if err_clean and out_clean and err_clean != out_clean:
+            combined = f"{err_clean}\n--- stdout ---\n{out_clean[-300:]}"
+        short_err = (combined or f"{runner_name} exited with code {rc}")[:700]
+
+    low = (short_err + " " + combined_raw).lower()
+    if any(marker in low for marker in _NON_RETRYABLE_ERROR_MARKERS):
+        retryable = False
+    if "model" in low and ("not specified" in low or "valid model" in low or "invalid model" in low or "unknown model" in low):
+        if "Tweak & Retry" not in short_err:
+            short_err = f"{short_err} — Hint: Click 'Tweak & Retry' on this job (or Queue → Rules) to pick a valid AGY model."
+
+    return short_err[:800], retryable
 
 
 def resolve_cli_binary(runner: str) -> str | None:
@@ -117,6 +346,8 @@ def execute_single_job(
     job_id: str | None = None,
     allowed_targets: tuple[str, ...] | list[str] | None = None,
     model: str = "",
+    effort: str = "",
+    mode: str = "",
     timeout_sec: int = 420,
     run_autopilot_if_empty: bool = False,
     allow_personal_oauth: bool = False,
@@ -153,6 +384,24 @@ def execute_single_job(
     lease_token = claim["leaseToken"]
     mcp_prompt = claim["mcpPrompt"]
 
+    eff_params = extract_job_cli_params(
+        job,
+        default_runner=r_name,
+        default_model=model,
+        default_timeout=timeout_sec,
+        default_effort=effort,
+        default_mode=mode,
+    )
+    eff_timeout = eff_params["timeoutSec"]
+    eff_effort = eff_params["effort"]
+    eff_mode = eff_params["mode"]
+    eff_disable_slash = eff_params["disableSlashCommands"]
+    eff_model = (
+        resolve_default_agy_model(configured_model=eff_params["model"], job_params=job.get("params"), cli_bin=cli_bin)
+        if r_name == "agy"
+        else eff_params["model"]
+    )
+
     stop_hb = threading.Event()
 
     def _hb_loop() -> None:
@@ -173,52 +422,45 @@ def execute_single_job(
     hb_thread.start()
 
     try:
+        param_summary = f"model={eff_model or 'auto'}, timeout={eff_timeout}s"
+        if eff_effort:
+            param_summary += f", effort={eff_effort}"
+        if eff_mode:
+            param_summary += f", mode={eff_mode}"
         research_queue.heartbeat_job(
             jid,
             lease_token,
             status="running",
-            progress_message=f"Launched {r_name} runner",
+            progress_message=f"Launched {r_name} runner ({param_summary})",
             actor=actor,
         )
 
         if r_name == "mock":
             rc, out_txt, err_txt = _run_mock_runner(job, lease_token, actor)
         else:
-            if r_name == "agy":
-                cmd = [
-                    cli_bin,
-                    "-p", mcp_prompt,
-                    "--dangerously-skip-permissions",
-                    "--disable-slash-commands",
-                    "--output-format", "json",
-                    "--print-timeout", f"{max(30, int(timeout_sec))}s",
-                ]
-                if model:
-                    cmd.extend(["--model", model])
-            else:
-                cmd = [
-                    cli_bin,
-                    "-p", mcp_prompt,
-                    "--approval-mode", "yolo",
-                    "--skip-trust",
-                    "--allowed-mcp-server-names", "aibo",
-                    "--output-format", "json",
-                ]
-                if model:
-                    cmd.extend(["-m", model])
+            cmd = build_cli_command(
+                cli_bin,
+                r_name,
+                mcp_prompt,
+                model=eff_model,
+                effort=eff_effort,
+                mode=eff_mode,
+                timeout_sec=eff_timeout,
+                disable_slash_commands=eff_disable_slash,
+            )
 
             proc = subprocess.run(
                 cmd,
                 cwd=str(APP_DIR),
                 capture_output=True,
                 text=True,
-                timeout=max(30, int(timeout_sec)) + 30,
+                timeout=max(30, int(eff_timeout)) + 30,
                 check=False,
             )
             rc, out_txt, err_txt = proc.returncode, proc.stdout or "", proc.stderr or ""
     except subprocess.TimeoutExpired:
         stop_hb.set()
-        res_fail = research_queue.fail_job(jid, f"{r_name} timed out after {timeout_sec}s", lease_token=lease_token, retryable=True, actor=actor)
+        res_fail = research_queue.fail_job(jid, f"{r_name} timed out after {eff_timeout}s", lease_token=lease_token, retryable=True, actor=actor)
         return {"ok": False, "claimed": True, "jobId": jid, "status": res_fail["status"], "error": "timeout"}
     except Exception as exc:
         stop_hb.set()
@@ -233,6 +475,7 @@ def execute_single_job(
         return {"ok": True, "claimed": True, "jobId": jid, "status": "completed", "commitPath": "mcp"}
 
     # Stdout fallback safety net when subprocess succeeded but skipped MCP submit
+    is_retryable = True
     if rc == 0:
         extracted = _extract_cli_text(out_txt)
         if extracted:
@@ -252,15 +495,10 @@ def execute_single_job(
         else:
             err_msg = f"{r_name} exited 0 without calling aibo_submit_research_result or returning JSON output."
     else:
-        err_clean = "\n".join(ln.rstrip() for ln in err_txt.strip().splitlines() if ln.strip())
-        out_clean = "\n".join(ln.rstrip() for ln in out_txt.strip().splitlines() if ln.strip())
-        combined = err_clean if err_clean else out_clean
-        if err_clean and out_clean and err_clean != out_clean:
-            combined = f"{err_clean}\n--- stdout ---\n{out_clean[-300:]}"
-        err_msg = (combined or f"{r_name} exited with code {rc}")[:800]
+        err_msg, is_retryable = parse_cli_error(err_txt, out_txt, rc, r_name)
 
-    res_fail = research_queue.fail_job(jid, err_msg, lease_token=lease_token, retryable=True, actor=actor)
-    return {"ok": False, "claimed": True, "jobId": jid, "status": res_fail["status"], "error": err_msg}
+    res_fail = research_queue.fail_job(jid, err_msg, lease_token=lease_token, retryable=is_retryable, actor=actor)
+    return {"ok": False, "claimed": True, "jobId": jid, "status": res_fail["status"], "error": err_msg, "retryable": is_retryable}
 
 
 def drain_queue_once(
@@ -271,6 +509,8 @@ def drain_queue_once(
     job_id: str | None = None,
     allowed_targets: tuple[str, ...] | list[str] | None = None,
     model: str = "",
+    effort: str = "",
+    mode: str = "",
     timeout_sec: int = 420,
     run_autopilot: bool = False,
     allow_personal_oauth: bool = False,
@@ -294,6 +534,8 @@ def drain_queue_once(
                 job_id=job_id if idx == 0 else None,
                 allowed_targets=allowed_targets,
                 model=model,
+                effort=effort,
+                mode=mode,
                 timeout_sec=timeout_sec,
                 run_autopilot_if_empty=(run_autopilot and idx == 0 and not job_id),
                 allow_personal_oauth=allow_personal_oauth,

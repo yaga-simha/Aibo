@@ -630,6 +630,164 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_09_agy_model_resolution_non_retryable_fail_fast_and_tweak_retry(self):
+        # 1) parse_agy_models_output strips ANSI/spinner frames and extracts [{id, label}] for both tab-delimited and space-aligned rows
+        sample_out = (
+            "Fetching available models...\n"
+            "\r\x1b[2K\x1b[36m⠋\x1b[0m Fetching available models...\r\x1b[2K"
+            "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
+            "  gemini-4-carbon-medium  Gemini 4 Carbon (Medium)\n"
+            "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n"
+            "orchestrator-internal\tOrchestrator\n"
+        )
+        models = research_worker.parse_agy_models_output(sample_out)
+        model_ids = [m["id"] for m in models]
+        self.assertIn("gemini-4-neon-medium", model_ids)
+        self.assertIn("gemini-4-carbon-medium", model_ids)
+        self.assertIn("claude-sonnet-5-5-medium", model_ids)
+        self.assertNotIn("Fetching", model_ids)
+
+        # 2) resolve_default_agy_model respects priority: job param > autopilot > recommended available
+        avail = [
+            {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon"},
+            {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon"},
+        ]
+        self.assertEqual(
+            research_worker.resolve_default_agy_model(
+                configured_model="gemini-4-carbon-medium",
+                job_params={"model": "claude-sonnet-5-5-medium"},
+                available_models=avail,
+            ),
+            "claude-sonnet-5-5-medium",
+        )
+        self.assertEqual(
+            research_worker.resolve_default_agy_model(
+                configured_model="gemini-4-carbon-medium",
+                job_params={},
+                available_models=avail,
+            ),
+            "gemini-4-carbon-medium",
+        )
+        self.assertEqual(
+            research_worker.resolve_default_agy_model(
+                configured_model="",
+                job_params={},
+                available_models=avail,
+            ),
+            "gemini-4-neon-medium",
+        )
+
+        # 3) build_cli_command wires model, effort, mode, timeout, and disableSlashCommands cleanly
+        cmd = research_worker.build_cli_command(
+            "/usr/local/bin/agy",
+            "agy",
+            "Investigate pricing",
+            model="gemini-4-neon-medium",
+            effort="high",
+            mode="plan",
+            timeout_sec=300,
+            disable_slash_commands=True,
+        )
+        self.assertIn("--model", cmd)
+        self.assertIn("gemini-4-neon-medium", cmd)
+        self.assertIn("--effort", cmd)
+        self.assertIn("high", cmd)
+        self.assertIn("--mode", cmd)
+        self.assertIn("plan", cmd)
+        self.assertIn("--print-timeout", cmd)
+        self.assertIn("300s", cmd)
+        self.assertIn("--disable-slash-commands", cmd)
+
+        # 4) parse_cli_error parses exact user-reported AGY_ERROR JSON and sets retryable=False
+        exact_stderr = (
+            'error: failed to construct executor: plan model not specified; you must specify a valid model '
+            'AGY_ERROR: {"short_error":"failed to construct executor: plan model not specified; you must specify a valid model",'
+            '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false,'
+            '"error_id":"00dde5a8-8ba2-4c69-be8b-4944a8ddd0b7-1"}'
+        )
+        err_msg, is_retryable = research_worker.parse_cli_error(exact_stderr, "", 1, runner_name="agy")
+        self.assertFalse(is_retryable, "AGY_ERROR with retryable:false must not enter silent retry loop")
+        self.assertIn("plan model not specified", err_msg)
+        self.assertIn("Tweak & Retry", err_msg)
+
+        # 5) Failing a job with retryable=False transitions directly to 'failed' (attempt 1, no re-queue loop)
+        enq = research_queue.enqueue_job(
+            job_type="custom",
+            opportunity_id="opp-alpha",
+            custom_brief="Model failure fail-fast test",
+            target_runner="antigravity",
+            actor="founder",
+        )
+        jid = enq["job"]["id"]
+        claimed = research_queue.claim_next_job("antigravity", "worker-test")
+        self.assertIsNotNone(claimed)
+        fail_res = research_queue.fail_job(jid, err_msg, retryable=False, actor="worker-test")
+        self.assertEqual(fail_res["job"]["status"], "failed", "Non-retryable error must fail-fast instead of re-queuing")
+
+        # 6) HTTP POST /api/research/queue/<id>/retry with params patch + /params + /workers
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            import urllib.request
+            # Retry failed job with tweaked CLI driver params (without firing live agy)
+            req_retry = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/research/queue/{jid}/retry",
+                data=json.dumps({
+                    "runNow": False,
+                    "customBrief": "Updated brief with explicit model",
+                    "params": {
+                        "model": "gemini-4-neon-medium",
+                        "effort": "high",
+                        "mode": "plan",
+                        "timeoutSec": 480,
+                        "cliRunner": "mock",
+                        "disableSlashCommands": True,
+                    },
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Aibo-Actor": "founder"},
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_retry, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                out = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(out["ok"])
+                self.assertEqual(out["job"]["status"], "queued")
+                self.assertEqual(out["job"]["params"]["model"], "gemini-4-neon-medium")
+                self.assertEqual(out["job"]["params"]["effort"], "high")
+                self.assertEqual(out["job"]["params"]["mode"], "plan")
+                self.assertEqual(out["job"]["params"]["timeoutSec"], 480)
+                self.assertEqual(out["job"]["params"]["cliRunner"], "mock")
+                self.assertTrue(out["job"]["params"]["disableSlashCommands"])
+                self.assertEqual(out["job"]["params"]["customBrief"], "Updated brief with explicit model")
+
+            # Update params on queued job via POST /api/research/queue/<id>/params
+            req_params = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/research/queue/{jid}/params",
+                data=json.dumps({"params": {"effort": "low", "timeoutSec": 240}}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Aibo-Actor": "founder"},
+                method="POST",
+            )
+            with NO_PROXY_OPENER.open(req_params, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                pout = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(pout["ok"])
+                self.assertEqual(pout["job"]["params"]["effort"], "low")
+                self.assertEqual(pout["job"]["params"]["timeoutSec"], 240)
+                self.assertEqual(pout["job"]["params"]["model"], "gemini-4-neon-medium")
+
+            # GET /api/research/workers exposes agyModels list + recommendedAgyModel string
+            with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/research/workers", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                wout = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(wout["ok"])
+                self.assertIsInstance(wout.get("agyModels"), list)
+                self.assertIn("recommendedAgyModel", wout)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

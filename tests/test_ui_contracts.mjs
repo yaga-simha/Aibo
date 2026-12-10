@@ -4333,6 +4333,80 @@ async function main() {
     assert.match(cssWiki, /\.wiki-layout[\s\S]*margin-inline:\s*auto/, ".wiki-layout must center on wide screens");
   });
 
+  await runTest("33. AGY CLI tweak-and-retry modal, live model picker & Gemma Anti-Goal verification contracts", () => {
+    const html = readAppFile("index.html");
+    const queueJs = readAppFile("queue_ui.js");
+    const decJs = readAppFile("decision_ui.js");
+    const serverPy = readAppFile("server.py");
+    const workerPy = readAppFile("scripts/research_worker.py");
+
+    assert.match(html, /id="tweakResearchJobDialog"/, "index.html must define #tweakResearchJobDialog");
+    assert.match(html, /id="trjModelInput"/, "index.html must define #trjModelInput input");
+    assert.match(html, /id="trjEffortSelect"/, "index.html must define #trjEffortSelect select");
+    assert.match(html, /id="trjModeSelect"/, "index.html must define #trjModeSelect select");
+    assert.match(html, /id="trjTimeoutInput"/, "index.html must define #trjTimeoutInput input");
+    assert.match(html, /id="trjCliRunnerSelect"/, "index.html must define #trjCliRunnerSelect select");
+    assert.match(html, /id="trjDisableSlashCheck"/, "index.html must define #trjDisableSlashCheck checkbox");
+
+    assert.match(queueJs, /agyModelsDatalist/, "queue_ui.js must render #agyModelsDatalist for live AGY model selection");
+    assert.match(queueJs, /data-rq-tweak=/, "queue_ui.js must render Tweak & Retry / Params buttons on jobs");
+    assert.match(queueJs, /openTweakJobModal/, "queue_ui.js must expose openTweakJobModal handler");
+
+    assert.match(decJs, /data-kt-audit-ag=/, "decision_ui.js must render Verify w/ Gemma action in Kill Tree");
+    assert.match(decJs, /\/api\/gemma\/audit-anti-goals/, "decision_ui.js must call POST /api/gemma/audit-anti-goals");
+    assert.match(decJs, /antiGoalAudit/, "decision_ui.js must reconcile Kill Tree advisories with hygieneReport.antiGoalAudit");
+
+    assert.match(serverPy, /\/api\/gemma\/audit-anti-goals/, "server.py must expose POST /api/gemma/audit-anti-goals");
+    assert.match(serverPy, /\/params"\)/, "server.py must expose POST /api/research/queue/<id>/params");
+    assert.match(workerPy, /def resolve_default_agy_model/, "research_worker.py must auto-resolve AGY model when override is blank");
+    assert.match(workerPy, /def parse_cli_error/, "research_worker.py must parse AGY_ERROR JSON and respect retryable:false");
+  });
+
+  await runTest("34. New Star-Child & Gemini-Star brand identity, theme-adaptive favicons & zero legacy A-mark", () => {
+    const requiredAssets = [
+      "favicon.svg",
+      "favicon.ico",
+      "assets/favicon-32.png",
+      "assets/apple-touch-icon.png",
+      "assets/aibo-logo.svg",
+      "assets/aibo-mark.svg",
+      "assets/aibo_logo.svg",
+    ];
+    for (const rel of requiredAssets) {
+      const fp = path.join(APP_DIR, rel);
+      assert.ok(fs.existsSync(fp) && fs.statSync(fp).size > 0, `${rel} must exist and be non-empty`);
+    }
+
+    const legacyPaths = [/M32 13L15 49/, /M16 7L7\.5 24\.5/, /M26 16\.5L15\.5 39/];
+    for (const rel of ["index.html", "favicon.svg", "assets/aibo-logo.svg", "assets/aibo-mark.svg"]) {
+      const txt = readAppFile(rel);
+      for (const rx of legacyPaths) {
+        assert.doesNotMatch(txt, rx, `${rel} must not contain legacy geometric A-mark path ${rx}`);
+      }
+    }
+
+    const indexHtml = readAppFile("index.html");
+    assert.match(indexHtml, /rel="icon"[^>]+href="favicon\.svg/, "index.html must link favicon.svg");
+    assert.match(indexHtml, /rel="icon"[^>]+href="assets\/favicon-32\.png"/, "index.html must link assets/favicon-32.png");
+    assert.match(indexHtml, /rel="apple-touch-icon"[^>]+href="assets\/apple-touch-icon\.png"/, "index.html must link assets/apple-touch-icon.png");
+    assert.match(indexHtml, /id="brandHomeLink"[\s\S]*aibo-brand-svg/, "#brandHomeLink must render .aibo-brand-svg");
+
+    const tokensCss = readAppFile("styles/tokens.css");
+    for (const tok of ["--logo-badge-bg", "--logo-arc-edge", "--logo-arc-mid", "--logo-glow-color"]) {
+      assert.ok(tokensCss.includes(tok), `styles/tokens.css must define ${tok}`);
+    }
+
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js"]);
+    const m1 = sb.AiboIcons.brandMark(24);
+    const m2 = sb.AiboIcons.brandMark(24);
+    const id1 = (m1.match(/id="(abm\d+Star)"/) || [])[1];
+    const id2 = (m2.match(/id="(abm\d+Star)"/) || [])[1];
+    assert.ok(id1 && id2 && id1 !== id2, "AiboIcons.brandMark must generate unique gradient IDs per call");
+    assert.match(m1, /var\(--logo-arc-mid\)/, "AiboIcons.brandMark must use theme-adaptive --logo-arc-mid token");
+    assert.match(sb.AiboIcons.brandBadge(36), /brand-emblem-badge/, "AiboIcons.brandBadge must wrap mark in .brand-emblem-badge");
+  });
+
   console.log(JSON.stringify({
     ok: true,
     testsPassed: results.length,

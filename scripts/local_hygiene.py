@@ -1029,6 +1029,224 @@ def run_leak_prescreener(
     }
 
 
+def run_anti_goal_semantic_audit(
+    *,
+    ideas: list[dict[str, Any]],
+    self_graph: dict[str, Any] | None,
+    ollama_url: str,
+    llm_model: str,
+    batch_size: int = 4,
+    num_ctx: int = 8192,
+    max_scan: int | None = None,
+) -> dict[str, Any]:
+    """
+    Use local Ollama Gemma to semantically verify Anti-Goal conflicts.
+    Explicitly distinguishes operational burdens the founder's business must perform
+    (TRUE conflict) from customer pain points the product automates or eliminates (FALSE positive).
+    """
+    sg = self_graph if isinstance(self_graph, dict) else {}
+    raw_ags = sg.get("antiGoals") or sg.get("anti_goals") or []
+    anti_goals: list[dict[str, str]] = []
+    for idx, ag in enumerate(raw_ags):
+        if isinstance(ag, dict):
+            lbl = str(ag.get("name") or ag.get("label") or "").strip()
+            aid = str(ag.get("id") or f"ag-{idx + 1}").strip()
+        else:
+            lbl = str(ag or "").strip()
+            aid = f"ag-{idx + 1}"
+        if lbl:
+            anti_goals.append({"id": aid, "name": lbl})
+
+    active_ideas = [
+        c for c in (ideas or [])
+        if str(c.get("oppStatus") or ("killed" if c.get("reviewStatus") == "dismissed" else "exploring")).lower() != "killed"
+    ]
+    if max_scan and max_scan > 0:
+        active_ideas = active_ideas[:max_scan]
+
+    if not anti_goals or not active_ideas:
+        return {
+            "scannedCount": 0,
+            "antiGoalsCount": len(anti_goals),
+            "verdicts": [],
+            "conflicts": [],
+            "cleared": [],
+            "model": llm_model,
+            "generatedAt": utc_now_iso(),
+        }
+
+    ag_block = "\n".join(f"- [{ag['id']}] {ag['name']}" for ag in anti_goals)
+    ag_by_id = {ag["id"]: ag["name"] for ag in anti_goals}
+    verdicts: list[dict[str, Any]] = []
+    step = max(1, int(batch_size or 4))
+
+    for i in range(0, len(active_ideas), step):
+        chunk = active_ideas[i : i + step]
+        items_txt = []
+        for c in chunk:
+            dos = c.get("dossier") if isinstance(c.get("dossier"), dict) else {}
+            items_txt.append(
+                f"ID: {c.get('id')}\n"
+                f"Name: {c.get('name')}\n"
+                f"Track: {c.get('track')}\n"
+                f"WhatItIs / Solution: {str(dos.get('solutionDetail') or c.get('whatItIs') or '')[:320]}\n"
+                f"CustomerProblemBeingEliminated: {str(dos.get('problemSolved') or '')[:220]}\n"
+                f"PhysicalForm: {str(dos.get('physicalForm') or '')[:140]}\n"
+                f"RiskCatch: {str(c.get('riskCatch') or '')[:180]}"
+            )
+        prompt = (
+            "Audit each venture idea against the founder's Anti-Goals below.\n"
+            "CRITICAL RULE: Distinguish carefully between:\n"
+            "  (A) Operational burdens THE FOUNDER'S BUSINESS ITSELF must perform (TRUE conflict: conflicts=true).\n"
+            "  (B) Customer pain points that the software/product AUTOMATES or ELIMINATES (NOT a conflict: conflicts=false).\n"
+            "Example: A self-hosted software tool whose problem statement says customers currently suffer 'manual ops fire drills' "
+            "does NOT conflict with 'Low-margin manual labor fulfillment' (conflicts=false).\n\n"
+            f"Founder Anti-Goals:\n{ag_block}\n\n"
+            "Return strict JSON: "
+            "{\"verdicts\": [{\"ideaId\": \"...\", \"antiGoalId\": \"...\", \"antiGoalName\": \"...\", "
+            "\"conflicts\": true|false, \"confidence\": 0.0-1.0, \"reason\": \"concise 1-sentence explanation\"}]}.\n"
+            "Include a verdict for every (idea, antiGoal) pair that has any plausible topical or keyword overlap.\n\n"
+            "Ideas:\n" + "\n---\n".join(items_txt)
+        )
+        try:
+            res = chat_json(prompt, ollama_url=ollama_url, model=llm_model, temperature=0.1, num_ctx=num_ctx)
+            for v in res.get("verdicts") or []:
+                if not isinstance(v, dict):
+                    continue
+                iid = str(v.get("ideaId") or "").strip()
+                aid = str(v.get("antiGoalId") or "").strip()
+                aname = str(v.get("antiGoalName") or ag_by_id.get(aid) or "").strip()
+                if not iid or not aname:
+                    continue
+                try:
+                    conf = max(0.0, min(1.0, float(v.get("confidence", 0.85))))
+                except (TypeError, ValueError):
+                    conf = 0.85
+                verdicts.append({
+                    "ideaId": iid,
+                    "antiGoalId": aid,
+                    "antiGoalName": aname,
+                    "conflicts": bool(v.get("conflicts")),
+                    "confidence": round(conf, 3),
+                    "reason": str(v.get("reason") or "").strip()[:280],
+                    "source": "local_gemma",
+                })
+        except Exception:
+            continue
+
+    conflicts = [v for v in verdicts if v["conflicts"] and v["confidence"] >= 0.65]
+    cleared = [v for v in verdicts if not v["conflicts"] and v["confidence"] >= 0.65]
+    return {
+        "scannedCount": len(active_ideas),
+        "antiGoalsCount": len(anti_goals),
+        "verdicts": verdicts,
+        "conflicts": conflicts,
+        "cleared": cleared,
+        "model": llm_model,
+        "generatedAt": utc_now_iso(),
+    }
+
+
+def audit_anti_goals_standalone(
+    *,
+    opportunity_id: str | None = None,
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    llm_model: str | None = None,
+    memory_profile: str = "auto",
+    report_path: Path = DEFAULT_REPORT_PATH,
+) -> dict[str, Any]:
+    """Run semantic Anti-Goal verification via local Ollama Gemma (with deterministic fallback if offline)."""
+    state = db.read_state_readonly()
+    meta = meta_loader.load_meta_bundle()
+    sg = db.get_self_graph()
+    ideas = state.get("candidates") or []
+    if opportunity_id:
+        ideas = [c for c in ideas if str(c.get("id") or "") == str(opportunity_id).strip()]
+
+    try:
+        preflight = check_ollama_status(
+            ollama_url=ollama_url,
+            llm_model=llm_model,
+            memory_profile=memory_profile,
+        )
+        if not preflight.get("reachable"):
+            raise OllamaSetupError(str(preflight.get("error") or "Ollama unreachable"))
+        resolved_llm = str(preflight.get("llmModel") or llm_model or "").strip()
+        if not resolved_llm:
+            raise OllamaSetupError("No local Gemma chat model installed in Ollama.")
+        active_profile = preflight.get("activeProfile") or resolve_memory_profile(memory_profile)
+        eff_ctx = int(active_profile.get("numCtx") or 8192)
+        audit = run_anti_goal_semantic_audit(
+            ideas=ideas,
+            self_graph=sg,
+            ollama_url=ollama_url,
+            llm_model=resolved_llm,
+            batch_size=int(active_profile.get("leakBatchSize") or 4),
+            num_ctx=eff_ctx,
+        )
+        # Merge into existing hygiene_report.json without clobbering wedge/resource sections
+        existing: dict[str, Any] = {}
+        if report_path.is_file():
+            try:
+                existing = json.loads(report_path.read_text(encoding="utf-8"))
+                if not isinstance(existing, dict):
+                    existing = {}
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+        prev_verdicts = ((existing.get("antiGoalAudit") or {}).get("verdicts") or []) if isinstance(existing.get("antiGoalAudit"), dict) else []
+        by_key = {(str(v.get("ideaId") or ""), str(v.get("antiGoalName") or "").lower()): v for v in prev_verdicts if isinstance(v, dict)}
+        for v in audit["verdicts"]:
+            by_key[(str(v.get("ideaId") or ""), str(v.get("antiGoalName") or "").lower())] = v
+        merged_verdicts = list(by_key.values())
+        merged_audit = {
+            **audit,
+            "verdicts": merged_verdicts,
+            "conflicts": [v for v in merged_verdicts if v.get("conflicts") and float(v.get("confidence", 0)) >= 0.65],
+            "cleared": [v for v in merged_verdicts if not v.get("conflicts") and float(v.get("confidence", 0)) >= 0.65],
+        }
+        existing["antiGoalAudit"] = merged_audit
+        if "ok" not in existing:
+            existing["ok"] = True
+        _atomic_write_json(report_path, existing)
+        return {
+            "ok": True,
+            "engine": "local_gemma",
+            "ollamaReachable": True,
+            "llmModel": resolved_llm,
+            "antiGoalAudit": merged_audit,
+        }
+    except Exception as exc:
+        # Offline fallback: evaluate deterministically with Layer A pain-context matcher
+        verdicts = []
+        for c in ideas:
+            chk = meta_loader.evaluate_self_graph_constraints(c, self_graph=sg, meta=meta)
+            for ad in chk.get("advisories") or []:
+                verdicts.append({
+                    "ideaId": c.get("id"),
+                    "antiGoalId": "",
+                    "antiGoalName": ad.get("detail"),
+                    "conflicts": True,
+                    "confidence": 0.75,
+                    "reason": "Matched by deterministic multi-token pain-context filter (Ollama offline).",
+                    "source": "deterministic_fallback",
+                })
+        return {
+            "ok": True,
+            "engine": "deterministic_fallback",
+            "ollamaReachable": False,
+            "error": str(exc)[:240],
+            "antiGoalAudit": {
+                "scannedCount": len(ideas),
+                "antiGoalsCount": len(sg.get("antiGoals") or []),
+                "verdicts": verdicts,
+                "conflicts": verdicts,
+                "cleared": [],
+                "generatedAt": utc_now_iso(),
+            },
+            "note": "Local Ollama offline — evaluated with deterministic pain-context filter.",
+        }
+
+
 def build_wedge_champions(
     *,
     wedges: list[dict[str, Any]],
@@ -1175,6 +1393,18 @@ def run_correlation_pipeline(
     )
     leak_ms = round((time.monotonic() - t3) * 1000, 1)
 
+    t4 = time.monotonic()
+    anti_goal_res = run_anti_goal_semantic_audit(
+        ideas=all_ideas,
+        self_graph=db.get_self_graph(),
+        ollama_url=ollama_url,
+        llm_model=resolved_llm,
+        batch_size=eff_leak_batch,
+        num_ctx=eff_num_ctx,
+        max_scan=limit if (limit and limit > 0) else None,
+    )
+    anti_goal_ms = round((time.monotonic() - t4) * 1000, 1)
+
     suspect_id_set = {s["ideaId"] for s in (leak_res.get("suspects") or [])}
     wedge_champions = build_wedge_champions(
         wedges=wedge_res["wedges"],
@@ -1214,12 +1444,14 @@ def run_correlation_pipeline(
             "wedgeDiscovery": wedge_ms,
             "resourceCanonicalization": res_ms,
             "leakPrescreen": leak_ms,
+            "antiGoalAudit": anti_goal_ms,
             "total": round((time.monotonic() - t_start) * 1000, 1),
         },
         "wedgeDiscovery": wedge_res,
         "wedgeChampions": wedge_champions,
         "resourceCanonicalization": res_canon,
         "leakPrescreen": leak_res,
+        "antiGoalAudit": anti_goal_res,
         "knockoutSuspects": leak_res["suspects"],
         "correlatedPairs": wedge_res["correlatedPairs"],
         "nearDuplicates": wedge_res["nearDuplicates"],

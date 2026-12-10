@@ -67,11 +67,25 @@ def _trigger_background_worker(
             return {"ok": True, "started": False, "alreadyRunning": True, "message": "Research worker is already running."}
         _LAST_WORKER_ERROR = None
         cfg = db.get_autopilot_config()
-        chosen_runner = str(runner or cfg.get("cliRunner") or "agy").strip().lower()
+        job_params: dict[str, Any] = {}
+        if job_id:
+            try:
+                j_row = db.get_research_job(job_id, include_events=False, include_prompt=False)
+                if j_row and isinstance(j_row.get("params"), dict):
+                    job_params = j_row["params"]
+            except Exception:
+                job_params = {}
+        chosen_runner = str(runner or job_params.get("cliRunner") or cfg.get("cliRunner") or "agy").strip().lower()
         if chosen_runner not in ("agy", "gemini", "mock"):
             chosen_runner = "agy"
         lim = int(max_jobs or cfg.get("maxJobsPerRun") or 1)
-        model_str = str(cfg.get("model") or "")
+        model_str = str(job_params.get("model") or cfg.get("model") or "")
+        effort_str = str(job_params.get("effort") or cfg.get("effort") or "")
+        mode_str = str(job_params.get("mode") or cfg.get("mode") or "")
+        try:
+            timeout_val = max(30, min(1800, int(job_params.get("timeoutSec") or cfg.get("timeoutSec") or 420)))
+        except (TypeError, ValueError):
+            timeout_val = 420
 
         def _run() -> None:
             global _LAST_WORKER_ERROR
@@ -83,6 +97,9 @@ def _trigger_background_worker(
                     job_id=job_id,
                     allowed_targets=("antigravity", "any") if not job_id else None,
                     model=model_str,
+                    effort=effort_str,
+                    mode=mode_str,
+                    timeout_sec=timeout_val,
                     run_autopilot=run_autopilot,
                 )
             except Exception as exc:
@@ -526,6 +543,12 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
             if path == "/api/research/workers":
+                agy_models = research_worker.list_agy_models(use_cache=True)
+                ap_cfg = db.get_autopilot_config()
+                rec_model = research_worker.resolve_default_agy_model(
+                    configured_model=str(ap_cfg.get("model") or ""),
+                    available_models=agy_models,
+                )
                 self._send_json(
                     {
                         "ok": True,
@@ -533,6 +556,8 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         "automation": setup_automation.get_automation_status(),
                         "workerRunning": bool(_ACTIVE_WORKER_THREAD and _ACTIVE_WORKER_THREAD.is_alive()),
                         "lastError": _LAST_WORKER_ERROR,
+                        "agyModels": agy_models,
+                        "recommendedAgyModel": rec_model,
                     },
                     cache_control="no-cache",
                 )
@@ -561,7 +586,7 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
             else:
                 self.path = path
             clean_static = self.path.split("?", 1)[0].lower()
-            self._static_no_cache = clean_static.endswith((".html", ".js", ".css"))
+            self._static_no_cache = clean_static.endswith((".html", ".js", ".css", ".svg", ".ico"))
             super().do_GET()
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=500)
@@ -919,6 +944,21 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(out)
                 return
 
+            if path == "/api/gemma/audit-anti-goals":
+                opp_id = str(body.get("opportunityId") or body.get("opportunity_id") or "").strip() or None
+                ollama_url = str(body.get("ollamaUrl") or local_hygiene.DEFAULT_OLLAMA_URL)
+                mem_prof = str(body.get("profile") or body.get("memoryProfile") or "auto").strip()
+                llm_m = str(body.get("llmModel") or "").strip() or None
+                out = local_hygiene.audit_anti_goals_standalone(
+                    opportunity_id=opp_id,
+                    ollama_url=ollama_url,
+                    llm_model=llm_m,
+                    memory_profile=mem_prof,
+                    report_path=HYGIENE_REPORT_PATH,
+                )
+                self._send_json(out)
+                return
+
             if path == "/api/ingest/research":
                 payload = body.get("rawText") if "rawText" in body else (body.get("payload") if "payload" in body else body)
                 dry_run = bool(body.get("dryRun", False))
@@ -990,15 +1030,45 @@ class AiboHTTPHandler(http.server.SimpleHTTPRequestHandler):
             if path.startswith("/api/research/queue/") and path.endswith("/retry"):
                 jid = urllib.parse.unquote(path[len("/api/research/queue/") : -len("/retry")]).strip("/")
                 try:
-                    self._send_json(
-                        research_queue.retry_job(
-                            jid,
-                            target_runner=body.get("targetRunner") or body.get("target_runner"),
-                            actor=actor,
-                        )
+                    params_patch = body.get("params") if isinstance(body.get("params"), dict) else None
+                    res_retry = research_queue.retry_job(
+                        jid,
+                        target_runner=body.get("targetRunner") or body.get("target_runner"),
+                        params_patch=params_patch,
+                        custom_brief=body.get("customBrief") if "customBrief" in body else body.get("custom_brief"),
+                        actor=actor,
                     )
+                    if body.get("runNow") and res_retry.get("ok"):
+                        res_retry["workerTrigger"] = _trigger_background_worker(
+                            job_id=jid,
+                            runner=(params_patch or {}).get("cliRunner") or body.get("cliRunner") or None,
+                        )
+                    self._send_json(res_retry)
                 except KeyError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return
+
+            if path.startswith("/api/research/queue/") and path.endswith("/params"):
+                jid = urllib.parse.unquote(path[len("/api/research/queue/") : -len("/params")]).strip("/")
+                try:
+                    params_patch = body.get("params") if isinstance(body.get("params"), dict) else body
+                    res_upd = research_queue.update_job_params(
+                        jid,
+                        params_patch=params_patch,
+                        target_runner=body.get("targetRunner") or body.get("target_runner"),
+                        custom_brief=body.get("customBrief") if "customBrief" in body else body.get("custom_brief"),
+                        actor=actor,
+                    )
+                    if body.get("runNow") and res_upd.get("ok"):
+                        res_upd["workerTrigger"] = _trigger_background_worker(
+                            job_id=jid,
+                            runner=(params_patch or {}).get("cliRunner") or body.get("cliRunner") or None,
+                        )
+                    self._send_json(res_upd)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
 
             if path.startswith("/api/research/queue/") and path.endswith("/lane"):
