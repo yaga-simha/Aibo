@@ -24,6 +24,7 @@
   const SCORING_HEURISTICS = {};
   const VERDICT_POLICIES = {};
   const TAXONOMY = {};
+  const ECOSYSTEM_RULES = {};
   const NARRATIVE_POLICY = {};
   const CURRENCY_CONFIG = {
     symbol: "$",
@@ -105,6 +106,7 @@
       ...(fc.resourcePolicy && typeof fc.resourcePolicy === "object" ? fc.resourcePolicy : {})
     });
     replaceObjectInPlace(TAXONOMY, tax || {});
+    replaceObjectInPlace(ECOSYSTEM_RULES, meta.ecosystemRules || {});
     replaceObjectInPlace(NARRATIVE_POLICY, meta.narrativePolicy || {});
   }
 
@@ -1022,6 +1024,24 @@
 
     const econCapex = Math.max(0, Number(econ.capex || 0));
     const econBom = Math.max(0, Number(econ.landedBom || 0));
+    const lastSyncedCapex = econ.lastSyncedCircuitCapex;
+    const preSyncCapex = econ.lastSyncedPreSyncCapex;
+    const reconcileCapex = (
+      isFiniteNum(lastSyncedCapex) &&
+      isFiniteNum(preSyncCapex) &&
+      Number(econCapex) === Number(lastSyncedCapex)
+    )
+      ? Math.max(0, Number(preSyncCapex))
+      : econCapex;
+    const lastSyncedBom = econ.lastSyncedCircuitDirectBom;
+    const preSyncBom = econ.lastSyncedPreSyncBom;
+    const reconcileBom = (
+      isFiniteNum(lastSyncedBom) &&
+      isFiniteNum(preSyncBom) &&
+      Number(econBom) === Number(lastSyncedBom)
+    )
+      ? Math.max(0, Number(preSyncBom))
+      : econBom;
     const econMfg = Math.max(0, Number(econ.outsourcedMfg || 0));
     const econPkg = Math.max(0, Number(econ.pkgShip || 0));
     const scrapPct = clamp(econ.scrapPct ?? defaultScrap, 0, 50);
@@ -1037,7 +1057,7 @@
     const capexItemized = capexItems.length > 0;
     const capexItemizedTotal = pyRound(capexItems.reduce((acc, it) => acc + Number(it.lineTotal || 0), 0));
     const capexEffectiveTotal = capexItemized ? capexItemizedTotal : pyRound(econCapex);
-    const capexDelta = capexItemized ? pyRound(capexItemizedTotal - econCapex) : 0;
+    const capexDelta = capexItemized ? pyRound(capexItemizedTotal - reconcileCapex) : 0;
     const capexSalvageable = capexItemized
       ? pyRound(capexItems.reduce((acc, it) => acc + (Number(it.lineTotal || 0) * Number(it.salvagePct || 0)) / 100.0, 0))
       : pyRound((econCapex * liqPct) / 100.0);
@@ -1050,7 +1070,7 @@
     const componentTotal = pyRound(
       bomItems.filter((it) => it.category !== "raw_material").reduce((acc, it) => acc + Number(it.lineTotal || 0), 0)
     );
-    const bomDelta = bomItemized ? pyRound(itemizedBomTotal - econBom) : 0;
+    const bomDelta = bomItemized ? pyRound(itemizedBomTotal - reconcileBom) : 0;
     const directCost = econBom + econMfg + econPkg;
     const scrapWarranty = pyRound((directCost * scrapPct) / 100.0, 2);
     const monthlyBomRunRate = pyRound((bomItemized ? itemizedBomTotal : econBom) * targetUnits);
@@ -1061,8 +1081,8 @@
     const wcDelta = wcItemized ? pyRound(wcItemizedTotal - econInv) : 0;
 
     const missingGroups = [];
-    if (capexItems.length === 0 && econCapex > 0) missingGroups.push("capexItems");
-    if (bomItems.length === 0 && econBom > 0) missingGroups.push("bomItems");
+    if (capexItems.length === 0 && reconcileCapex > 0) missingGroups.push("capexItems");
+    if (bomItems.length === 0 && reconcileBom > 0) missingGroups.push("bomItems");
     if (wcItems.length === 0 && econInv > 0) missingGroups.push("workingCapitalItems");
 
     const hasAny = capexItemized || bomItemized || wcItemized;
@@ -1072,8 +1092,8 @@
     const warnMinCapex = Number(policy.coherenceWarnMinTolerance ?? 50);
     const warnMinBom = Number(policy.coherenceWarnBomMinTolerance ?? 25);
 
-    const capexExceedsWarn = capexItemized && Math.abs(capexDelta) > Math.max(warnMinCapex, warnRatio * Math.max(1, econCapex));
-    const bomExceedsWarn = bomItemized && Math.abs(bomDelta) > Math.max(warnMinBom, warnRatio * Math.max(1, econBom));
+    const capexExceedsWarn = capexItemized && Math.abs(capexDelta) > Math.max(warnMinCapex, warnRatio * Math.max(1, reconcileCapex));
+    const bomExceedsWarn = bomItemized && Math.abs(bomDelta) > Math.max(warnMinBom, warnRatio * Math.max(1, reconcileBom));
     const wcExceedsWarn = wcItemized && Math.abs(wcDelta) > Math.max(warnMinCapex, warnRatio * Math.max(1, econInv));
     const hasDeltaWarn = capexExceedsWarn || bomExceedsWarn || wcExceedsWarn;
 
@@ -3032,6 +3052,1465 @@
     return ranked;
   }
 
+  // ---------- COMPOSABLE REVENUE CIRCUITS: STAGES, DAG CYCLES, CONTINUITY & SWAP SIMULATOR ----------
+
+  const CANONICAL_IDEA_STAGES = [
+    "discovery",
+    "sourcing",
+    "prototype",
+    "build",
+    "pilot",
+    "fulfillment",
+    "distribution",
+    "finance",
+    "support"
+  ];
+  const CANONICAL_STAGE_ORDER = Object.fromEntries(CANONICAL_IDEA_STAGES.map((s, idx) => [s, idx + 1]));
+  const DEFAULT_STAGE_ALIASES = {
+    validation: "pilot",
+    sales: "distribution"
+  };
+  const CAPEX_RESOURCE_CATEGORIES = new Set(["equipment", "facility", "capital_facility"]);
+  const DEMAND_ENTITY_ROLES = new Set(["Buyer", "Customer", "Client", "Integrator"]);
+  const SUPPLY_ROLE_GROUPS = new Set(["supply", "supply_chain", "enabling"]);
+  const SUPPLY_EQ_DOMAINS = new Set(["provider", "supply_chain", "physical_resource", "capability"]);
+  const DEMAND_EQ_DOMAINS = new Set(["buyer_segment", "procurer"]);
+  const SUPPLY_FLOW_TYPES = new Set(["material", "agency", "data"]);
+
+  function _cmpStr(a, b) {
+    return a < b ? -1 : (a > b ? 1 : 0);
+  }
+
+  function _mapLookup(mapOrObj, key) {
+    if (!mapOrObj || !key) return undefined;
+    if (mapOrObj instanceof Map) return mapOrObj.get(key);
+    if (typeof mapOrObj === "object") return mapOrObj[key];
+    return undefined;
+  }
+
+  function normalizeIdeaStage(stage, defaultStage = "build") {
+    const eco = ECOSYSTEM_RULES || {};
+    const rawStages = Array.isArray(eco.ideaStages) ? eco.ideaStages : [];
+    const valid = new Set(
+      rawStages
+        .map((st) => (st && typeof st === "object" && st.key ? String(st.key).trim().toLowerCase() : ""))
+        .filter(Boolean)
+    );
+    if (valid.size === 0) {
+      for (const s of CANONICAL_IDEA_STAGES) valid.add(s);
+    }
+    const aliases = { ...DEFAULT_STAGE_ALIASES };
+    if (eco.stageAliases && typeof eco.stageAliases === "object") {
+      for (const [k, v] of Object.entries(eco.stageAliases)) {
+        aliases[String(k).trim().toLowerCase()] = String(v).trim().toLowerCase();
+      }
+    }
+    const norm = String(stage || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const mapped = aliases[norm] || norm;
+    if (valid.has(mapped)) return mapped;
+    const defNorm = String(defaultStage || "build").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    const defMapped = aliases[defNorm] || defNorm;
+    return valid.has(defMapped) ? defMapped : "build";
+  }
+
+  function _extractEdgePair(edge) {
+    if (Array.isArray(edge) && edge.length >= 2) {
+      const u = String(edge[0] || "").trim();
+      const v = String(edge[1] || "").trim();
+      return (u && v) ? [u, v] : null;
+    }
+    if (edge && typeof edge === "object") {
+      const u = String(edge.from || edge.source || edge.fromId || edge.from_id || edge.upstream || "").trim();
+      const v = String(edge.to || edge.target || edge.toId || edge.to_id || edge.downstream || "").trim();
+      return (u && v) ? [u, v] : null;
+    }
+    return null;
+  }
+
+  function findIdeaCyclePath(edges, candidateEdge = null) {
+    const adjSets = new Map();
+    const allNodes = new Set();
+    for (const rawE of edges || []) {
+      const pair = _extractEdgePair(rawE);
+      if (!pair) continue;
+      const [u, v] = pair;
+      allNodes.add(u);
+      allNodes.add(v);
+      if (!adjSets.has(u)) adjSets.set(u, new Set());
+      adjSets.get(u).add(v);
+    }
+    const adj = new Map();
+    for (const [k, vs] of adjSets.entries()) {
+      adj.set(k, Array.from(vs).sort(_cmpStr));
+    }
+
+    if (candidateEdge !== null && candidateEdge !== undefined) {
+      const candPair = _extractEdgePair(candidateEdge);
+      if (!candPair) return [];
+      const [cu, cv] = candPair;
+      if (cu === cv) return [cu, cv];
+      const queue = [cv];
+      const parent = new Map([[cv, null]]);
+      let qIdx = 0;
+      while (qIdx < queue.length) {
+        const cur = queue[qIdx++];
+        if (cur === cu) {
+          const revPath = [];
+          let node = cu;
+          while (node !== null && node !== undefined) {
+            revPath.push(node);
+            node = parent.get(node);
+          }
+          revPath.reverse();
+          return [cu, ...revPath];
+        }
+        for (const nxt of adj.get(cur) || []) {
+          if (!parent.has(nxt)) {
+            parent.set(nxt, cur);
+            queue.push(nxt);
+          }
+        }
+      }
+      return [];
+    }
+
+    const color = new Map();
+    const stack = [];
+    const posInStack = new Map();
+
+    const dfs = (node) => {
+      color.set(node, 1);
+      posInStack.set(node, stack.length);
+      stack.push(node);
+      for (const nxt of adj.get(node) || []) {
+        const st = color.get(nxt) || 0;
+        if (st === 1) {
+          const idx = posInStack.get(nxt);
+          return [...stack.slice(idx), nxt];
+        }
+        if (st === 0) {
+          const found = dfs(nxt);
+          if (found) return found;
+        }
+      }
+      stack.pop();
+      posInStack.delete(node);
+      color.set(node, 2);
+      return null;
+    };
+
+    for (const start of Array.from(allNodes).sort(_cmpStr)) {
+      if ((color.get(start) || 0) === 0) {
+        const found = dfs(start);
+        if (found) return found;
+      }
+    }
+    return [];
+  }
+
+  function wouldCreateIdeaCycle(edges, candidateEdge = null) {
+    return findIdeaCyclePath(edges, candidateEdge).length > 0;
+  }
+
+  function inferSequentialFallbackFlows(ideaId, stageAssignments, entitiesById = null, resourcesById = null, ideasById = null) {
+    const iid = String(ideaId || "").trim();
+    if (!iid) return [];
+
+    const filtered = (stageAssignments || []).filter((sa) => {
+      if (!sa || typeof sa !== "object") return false;
+      return String(sa.ideaId || sa.idea_id || "").trim() === iid;
+    });
+
+    const saStage = (sa) => normalizeIdeaStage(sa.stage, "build");
+    const saStep = (sa) => {
+      const raw = sa.sequenceStep !== undefined && sa.sequenceStep !== null ? sa.sequenceStep : sa.sequence_step;
+      const n = Number(raw);
+      return Number.isFinite(n) && raw !== null && raw !== "" ? Math.trunc(n) : 1;
+    };
+
+    filtered.sort((a, b) => {
+      const sd = saStep(a) - saStep(b);
+      if (sd !== 0) return sd;
+      const od = (CANONICAL_STAGE_ORDER[saStage(a)] || 99) - (CANONICAL_STAGE_ORDER[saStage(b)] || 99);
+      if (od !== 0) return od;
+      return _cmpStr(String(a.id || ""), String(b.id || ""));
+    });
+
+    const flows = [];
+    for (let i = 0; i < filtered.length - 1; i++) {
+      const saA = filtered[i];
+      const saB = filtered[i + 1];
+      const aType = String(saA.assigneeType || saA.assignee_type || "entity").trim().toLowerCase();
+      const aId = String(saA.assigneeId || saA.assignee_id || "").trim();
+      const bType = String(saB.assigneeType || saB.assignee_type || "entity").trim().toLowerCase();
+      const bId = String(saB.assigneeId || saB.assignee_id || "").trim();
+      if (!aId || !bId || (aType === bType && aId === bId)) continue;
+      const aStage = saStage(saA);
+      const bStage = saStage(saB);
+
+      let flowType = "material";
+      let latency = 0;
+      if (aType === "entity") {
+        const ent = _mapLookup(entitiesById, aId);
+        if (ent && typeof ent === "object") {
+          const rawLt = ent.leadTimeDays !== undefined && ent.leadTimeDays !== null ? ent.leadTimeDays : ent.lead_time_days;
+          latency = Math.max(0, Number(rawLt || 0));
+        }
+      }
+      if (aStage === "finance") {
+        flowType = "capital";
+      } else if (aType === "entity") {
+        const ent = _mapLookup(entitiesById, aId);
+        const rg = ent && typeof ent === "object" ? classifyEntityRoleGroup(ent.role) : "supply";
+        if (rg === "enabling" || rg === "supply_chain") flowType = "agency";
+      } else if (aType === "resource") {
+        const res = _mapLookup(resourcesById, aId);
+        const rdom = res && typeof res === "object"
+          ? inferResourceDomain(res.category, res.resourceDomain || res.resource_domain || "")
+          : "physical";
+        if (rdom === "digital") flowType = "data";
+      } else if (aType === "idea") {
+        const sub = _mapLookup(ideasById, aId);
+        const odom = String((sub && (sub.outputDomain || sub.output_domain)) || "").trim().toLowerCase();
+        if (odom === "digital") flowType = "data";
+      }
+
+      flows.push({
+        id: `cf-inf-${saA.id}-${saB.id}`,
+        ideaId: iid,
+        fromNodeType: aType,
+        fromNodeId: aId,
+        toNodeType: bType,
+        toNodeId: bId,
+        flowType,
+        stage: bStage,
+        label: "",
+        unitValueUsd: 0,
+        latencyDays: latency,
+        notes: "",
+        isInferred: true
+      });
+    }
+
+    for (const sa of filtered) {
+      const aType = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aId = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (aType !== "entity" || !aId) continue;
+      const ent = _mapLookup(entitiesById, aId);
+      if (!ent || typeof ent !== "object") continue;
+      const role = String(ent.role || "").trim();
+      const rg = classifyEntityRoleGroup(role);
+      const st = saStage(sa);
+      if (DEMAND_ENTITY_ROLES.has(role) || rg === "demand") {
+        flows.push({
+          id: `cf-inf-rev-${sa.id}`,
+          ideaId: iid,
+          fromNodeType: "entity",
+          fromNodeId: aId,
+          toNodeType: "idea",
+          toNodeId: iid,
+          flowType: "revenue",
+          stage: st,
+          label: "",
+          unitValueUsd: 0,
+          latencyDays: 0,
+          notes: "",
+          isInferred: true
+        });
+      }
+    }
+    return flows;
+  }
+
+  function _candOppStatus(cand) {
+    const rev = String(cand?.reviewStatus || "inbox").trim().toLowerCase();
+    const raw = cand?.oppStatus !== undefined && cand?.oppStatus !== null ? cand.oppStatus : cand?.status;
+    if (raw !== undefined && raw !== null && String(raw).trim()) {
+      return String(raw).trim().toLowerCase();
+    }
+    return rev === "dismissed" ? "killed" : "exploring";
+  }
+
+  function _normalizeEqMembers(ec) {
+    if (Array.isArray(ec?.members) && ec.members.length) {
+      const out = [];
+      for (const mItem of ec.members) {
+        if (!mItem || typeof mItem !== "object") continue;
+        const mt = String(mItem.memberType || mItem.member_type || "entity").trim().toLowerCase();
+        const mid = String(mItem.memberId || mItem.member_id || "").trim();
+        if (mid) out.push({ memberType: mt, memberId: mid });
+      }
+      return out;
+    }
+    const outFb = [];
+    for (const eid of ec?.memberEntityIds || ec?.member_entity_ids || []) {
+      if (String(eid || "").trim()) outFb.push({ memberType: "entity", memberId: String(eid).trim() });
+    }
+    for (const rid of ec?.memberResourceIds || ec?.member_resource_ids || []) {
+      if (String(rid || "").trim()) outFb.push({ memberType: "resource", memberId: String(rid).trim() });
+    }
+    for (const iid of ec?.memberIdeaIds || ec?.member_idea_ids || []) {
+      if (String(iid || "").trim()) outFb.push({ memberType: "idea", memberId: String(iid).trim() });
+    }
+    return outFb;
+  }
+
+  function _prepareCircuitSharedContext(context) {
+    const ctx = context && typeof context === "object" ? context : {};
+    const profile = ctx.profile && typeof ctx.profile === "object" ? ctx.profile : null;
+    const sg = (ctx.selfGraph && typeof ctx.selfGraph === "object")
+      ? ctx.selfGraph
+      : ((ctx.self_graph && typeof ctx.self_graph === "object") ? ctx.self_graph : getDefaultSelfGraph());
+
+    const rawCands = Array.isArray(ctx.candidates) ? ctx.candidates : (Array.isArray(ctx.opportunities) ? ctx.opportunities : (Array.isArray(ctx.ideas) ? ctx.ideas : []));
+    const rawEnts = Array.isArray(ctx.entities) ? ctx.entities : [];
+    const rawRess = Array.isArray(ctx.resources) ? ctx.resources : [];
+    const rawEqs = Array.isArray(ctx.equivalenceClasses) ? ctx.equivalenceClasses : (Array.isArray(ctx.equivalence_classes) ? ctx.equivalence_classes : []);
+    const rawSas = Array.isArray(ctx.stageAssignments) ? ctx.stageAssignments : (Array.isArray(ctx.stage_assignments) ? ctx.stage_assignments : []);
+    const rawFlows = Array.isArray(ctx.circuitFlows) ? ctx.circuitFlows : (Array.isArray(ctx.circuit_flows) ? ctx.circuit_flows : []);
+
+    const candById = new Map();
+    for (const c of rawCands) {
+      if (c && typeof c === "object" && c.id) candById.set(String(c.id), c);
+    }
+
+    const entitiesById = new Map();
+    for (const e of rawEnts) {
+      if (e && typeof e === "object" && e.id) entitiesById.set(String(e.id), e);
+    }
+
+    const resourcesById = new Map();
+    const resourcesByNkey = new Map();
+    for (const r of rawRess) {
+      if (r && typeof r === "object" && r.id) {
+        const rid = String(r.id);
+        resourcesById.set(rid, r);
+        let nkey = String(r.normalizedKey || r.normalized_key || "").trim();
+        if (!nkey && r.name) nkey = normalizeResourceKey(r.name, r.category || "component");
+        if (nkey) resourcesByNkey.set(nkey, r);
+      }
+    }
+
+    const eqById = new Map();
+    const eqMembersById = new Map();
+    for (const ec of rawEqs) {
+      if (ec && typeof ec === "object" && ec.id) {
+        const cid = String(ec.id);
+        eqById.set(cid, ec);
+        eqMembersById.set(cid, _normalizeEqMembers(ec));
+      }
+    }
+
+    const sasByIdea = new Map();
+    for (const sa of rawSas) {
+      if (!sa || typeof sa !== "object") continue;
+      const iid = String(sa.ideaId || sa.idea_id || "").trim();
+      if (!iid) continue;
+      if (!sasByIdea.has(iid)) sasByIdea.set(iid, []);
+      sasByIdea.get(iid).push(sa);
+    }
+
+    const flowsByIdea = new Map();
+    for (const cf of rawFlows) {
+      if (!cf || typeof cf !== "object") continue;
+      const iid = String(cf.ideaId || cf.idea_id || "").trim();
+      if (!iid) continue;
+      if (!flowsByIdea.has(iid)) flowsByIdea.set(iid, []);
+      flowsByIdea.get(iid).push(cf);
+    }
+
+    const nonKilledIds = new Set();
+    for (const [cid, c] of candById.entries()) {
+      if (_candOppStatus(c) !== "killed") nonKilledIds.add(cid);
+    }
+
+    const canonResKeyFromId = (resId) => {
+      const res = resourcesById.get(resId);
+      if (res) {
+        const nk = String(res.normalizedKey || res.normalized_key || "").trim();
+        if (nk) return nk;
+        if (res.name) return normalizeResourceKey(res.name, res.category || "component");
+      }
+      return resId;
+    };
+
+    const canonResKeyFromItem = (item) => {
+      const nk = String(item.normalizedKey || "").trim();
+      if (nk) return nk;
+      const rid = String(item.resourceId || "").trim();
+      return rid ? canonResKeyFromId(rid) : "";
+    };
+
+    const resIdeas = new Map();
+    for (const cid of nonKilledIds) {
+      const c = candById.get(cid);
+      const normRes = normalizeIdeaResources(c);
+      for (const it of normRes.capexItems) {
+        const rk = canonResKeyFromItem(it);
+        if (rk) {
+          if (!resIdeas.has(rk)) resIdeas.set(rk, new Set());
+          resIdeas.get(rk).add(cid);
+        }
+      }
+      for (const sa of sasByIdea.get(cid) || []) {
+        const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+        const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+        if (atype !== "resource" || !aid) continue;
+        const res = resourcesById.get(aid);
+        const cat = res ? canonicalizeResourceCategory(res.category, "component") : "component";
+        const st = normalizeIdeaStage(sa.stage, "build");
+        if (CAPEX_RESOURCE_CATEGORIES.has(cat) || st === "prototype" || st === "finance") {
+          const rk = canonResKeyFromId(aid);
+          if (rk) {
+            if (!resIdeas.has(rk)) resIdeas.set(rk, new Set());
+            resIdeas.get(rk).add(cid);
+          }
+        }
+      }
+    }
+    const resourceUsageCount = new Map();
+    for (const [rk, s] of resIdeas.entries()) {
+      resourceUsageCount.set(rk, s.size);
+    }
+
+    const parentsBySub = new Map();
+    const addParent = (subId, pid) => {
+      if (!parentsBySub.has(subId)) parentsBySub.set(subId, new Set());
+      parentsBySub.get(subId).add(pid);
+    };
+    for (const pid of nonKilledIds) {
+      for (const sa of sasByIdea.get(pid) || []) {
+        const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+        const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+        const eqId = String(sa.equivalenceClassId || sa.equivalence_class_id || "").trim();
+        if (atype === "idea" && aid && aid !== pid) addParent(aid, pid);
+        const poolIds = [];
+        if (atype === "equivalence_class" && aid) poolIds.push(aid);
+        if (eqId) poolIds.push(eqId);
+        for (const pEq of poolIds) {
+          for (const mem of eqMembersById.get(pEq) || []) {
+            if (mem.memberType === "idea" && mem.memberId !== pid) addParent(mem.memberId, pid);
+          }
+        }
+      }
+      for (const cf of flowsByIdea.get(pid) || []) {
+        const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+        const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+        const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+        if (fnt === "idea" && fni && fni !== pid && ft !== "revenue") addParent(fni, pid);
+      }
+    }
+
+    return {
+      profile,
+      selfGraph: sg,
+      candById,
+      entitiesById,
+      resourcesById,
+      resourcesByNkey,
+      eqById,
+      eqMembersById,
+      sasByIdea,
+      flowsByIdea,
+      nonKilledIds,
+      resourceUsageCount,
+      parentsBySub
+    };
+  }
+
+  function evaluateIdeaCircuit(idea, context, _opts = null) {
+    const opts = _opts && typeof _opts === "object" ? _opts : {};
+    const shared = opts.shared || _prepareCircuitSharedContext(context);
+    const profile = shared.profile;
+    const sg = shared.selfGraph;
+    let candById = shared.candById;
+    const entitiesById = shared.entitiesById;
+    const resourcesById = shared.resourcesById;
+    const eqById = shared.eqById;
+    const eqMembersById = shared.eqMembersById;
+    const sasByIdea = shared.sasByIdea;
+    const flowsByIdea = shared.flowsByIdea;
+    const resourceUsageCount = shared.resourceUsageCount;
+    const parentsBySub = shared.parentsBySub;
+
+    let ideaObj;
+    if (typeof idea === "string") {
+      ideaObj = candById.get(idea) || { id: idea, econ: {} };
+    } else if (idea && typeof idea === "object") {
+      ideaObj = idea;
+    } else {
+      ideaObj = { id: "", econ: {} };
+    }
+
+    const iid = String(ideaObj.id || "").trim();
+    if (iid && !candById.has(iid)) {
+      candById = new Map(candById);
+      candById.set(iid, ideaObj);
+    }
+
+    const visited = opts.visited || new Set();
+    const memo = opts.memo || new Map();
+    const depth = Number(opts.depth || 0);
+
+    if (iid && memo.has(iid)) return memo.get(iid);
+
+    const defaultScrap = Number(UNIT_ECON_DEFAULTS.scrapPct ?? 5);
+    const econ = (ideaObj.econ && typeof ideaObj.econ === "object") ? ideaObj.econ : {};
+    const sellPrice = Math.max(0, Number(econ.sellPrice || 0));
+    const econMfg = Math.max(0, Number(econ.outsourcedMfg || 0));
+    const econPkg = Math.max(0, Number(econ.pkgShip || 0));
+    const scrapPct = clamp(econ.scrapPct ?? defaultScrap, 0, 50);
+    const initialInv = Math.max(0, Number(econ.initialInventory || 0));
+
+    const rawSyncedCapex = econ.lastSyncedCircuitCapex;
+    const rawPreCapex = econ.lastSyncedPreSyncCapex;
+    const rawEconCapex = Math.max(0, Number(econ.capex || 0));
+    const effBaselineCapex = (
+      isFiniteNum(rawSyncedCapex) &&
+      isFiniteNum(rawPreCapex) &&
+      Number(rawEconCapex) === Number(rawSyncedCapex)
+    )
+      ? Math.max(0, Number(rawPreCapex))
+      : rawEconCapex;
+
+    const rawSyncedBom = econ.lastSyncedCircuitDirectBom;
+    const rawPreBom = econ.lastSyncedPreSyncBom;
+    const rawEconBom = Math.max(0, Number(econ.landedBom || 0));
+    const effBaselineBom = (
+      isFiniteNum(rawSyncedBom) &&
+      isFiniteNum(rawPreBom) &&
+      Number(rawEconBom) === Number(rawSyncedBom)
+    )
+      ? Math.max(0, Number(rawPreBom))
+      : rawEconBom;
+
+    const baselineEcon = { ...econ, capex: effBaselineCapex, landedBom: effBaselineBom };
+    const baseUe = computeUnitEconomics(baselineEcon, profile);
+    const bd = computeExpenseBreakdown(ideaObj, profile);
+    const baselineLeadTimeDays = parseTimeToCashDays(ideaObj.timeToCash);
+
+    if ((iid && visited.has(iid)) || depth >= 16) {
+      return {
+        ideaId: iid,
+        verdict: "OPEN_NO_SUPPLY",
+        circuitDefects: { missingHops: [], spofFuses: [], highResistanceHops: [] },
+        circuitCapex: pyRound(effBaselineCapex),
+        circuitDirectBom: pyRound(effBaselineBom),
+        circuitVariableCost: baseUe.variableCost,
+        circuitLeadTimeDays: baselineLeadTimeDays,
+        amortizedCapexSavings: 0,
+        impliedContributionMargin: baseUe.contributionMargin,
+        impliedGrossMarginPct: baseUe.grossMarginPct,
+        impliedBreakEvenUnitsMo: baseUe.breakEvenUnitsMo,
+        circuitTotalCapitalAtRisk: pyRound(effBaselineCapex + initialInv),
+        baselineCapex: pyRound(effBaselineCapex),
+        baselineVariableCost: baseUe.variableCost,
+        baselineLeadTimeDays,
+        baselineGrossMarginPct: baseUe.grossMarginPct,
+        baselineBreakEvenUnitsMo: baseUe.breakEvenUnitsMo,
+        subIdeaIds: [],
+        hasExplicitFlows: false,
+        flowCount: 0,
+        stageAssignmentCount: 0
+      };
+    }
+
+    const nextVisited = new Set(visited);
+    if (iid) nextVisited.add(iid);
+
+    const ideaAssignments = [...(sasByIdea.get(iid) || [])];
+    const explicitFlows = [...(flowsByIdea.get(iid) || [])];
+    const hasExplicitFlows = explicitFlows.length > 0;
+    const activeFlows = hasExplicitFlows
+      ? explicitFlows
+      : inferSequentialFallbackFlows(iid, ideaAssignments, entitiesById, resourcesById, candById);
+
+    const canonResKeyFromId = (resId) => {
+      const res = resourcesById.get(resId);
+      if (res) {
+        const nk = String(res.normalizedKey || res.normalized_key || "").trim();
+        if (nk) return nk;
+        if (res.name) return normalizeResourceKey(res.name, res.category || "component");
+      }
+      return resId;
+    };
+
+    const canonResKeyFromItem = (item) => {
+      const nk = String(item.normalizedKey || "").trim();
+      if (nk) return nk;
+      const rid = String(item.resourceId || "").trim();
+      return rid ? canonResKeyFromId(rid) : "";
+    };
+
+    const referencedNodes = [];
+    const seenRef = new Set();
+    const linkedRelByEnt = new Map();
+    const addRef = (ntype, nid) => {
+      const nt = String(ntype || "").trim().toLowerCase();
+      const ni = String(nid || "").trim();
+      const k = `${nt}:${ni}`;
+      if (nt && ni && !seenRef.has(k)) {
+        seenRef.add(k);
+        referencedNodes.push([nt, ni]);
+      }
+    };
+
+    for (const sa of ideaAssignments) {
+      addRef(sa.assigneeType || sa.assignee_type || "entity", sa.assigneeId || sa.assignee_id || "");
+    }
+    for (const cf of activeFlows) {
+      addRef(cf.fromNodeType || cf.from_node_type || "", cf.fromNodeId || cf.from_node_id || "");
+      addRef(cf.toNodeType || cf.to_node_type || "", cf.toNodeId || cf.to_node_id || "");
+    }
+    if (ideaAssignments.length === 0) {
+      for (const lk of Array.isArray(ideaObj.linkedEntities) ? ideaObj.linkedEntities : []) {
+        if (lk && typeof lk === "object" && lk.entityId) {
+          const eid = String(lk.entityId).trim();
+          linkedRelByEnt.set(eid, String(lk.relation || "").trim().toLowerCase());
+          addRef("entity", eid);
+        }
+      }
+    }
+
+    const supplyNodes = new Set();
+    const demandNodes = new Set();
+    const composedSubIdsSet = new Set();
+
+    for (const [nt, ni] of referencedNodes) {
+      const nkey = `${nt}:${ni}`;
+      if (nt === "entity") {
+        const ent = entitiesById.get(ni);
+        if (ent) {
+          const role = String(ent.role || "").trim();
+          const rg = classifyEntityRoleGroup(role);
+          if (SUPPLY_ROLE_GROUPS.has(rg)) supplyNodes.add(nkey);
+          if (DEMAND_ENTITY_ROLES.has(role) || rg === "demand") demandNodes.add(nkey);
+        } else {
+          const rel = linkedRelByEnt.get(ni) || "";
+          if (["buyer", "customer", "client", "integrator"].includes(rel)) {
+            demandNodes.add(nkey);
+          } else if (["supplier", "vendor", "seller", "distributor", "supply_chain_manager", "manufacturer", "service_provider", "partner"].includes(rel)) {
+            supplyNodes.add(nkey);
+          }
+        }
+      } else if (nt === "resource") {
+        const res = resourcesById.get(ni);
+        const rdom = res ? inferResourceDomain(res.category, res.resourceDomain || res.resource_domain || "") : "physical";
+        if (rdom !== "financial") supplyNodes.add(nkey);
+      } else if (nt === "equivalence_class") {
+        const ec = eqById.get(ni);
+        const dk = String((ec && (ec.domainKind || ec.domain_kind)) || "").trim().toLowerCase();
+        if (SUPPLY_EQ_DOMAINS.has(dk)) {
+          supplyNodes.add(nkey);
+        } else if (DEMAND_EQ_DOMAINS.has(dk)) {
+          demandNodes.add(nkey);
+        } else if (dk !== "financial_resource") {
+          for (const mem of eqMembersById.get(ni) || []) {
+            if (mem.memberType === "entity") {
+              const me = entitiesById.get(mem.memberId);
+              if (me) {
+                const mRole = String(me.role || "").trim();
+                const mRg = classifyEntityRoleGroup(mRole);
+                if (SUPPLY_ROLE_GROUPS.has(mRg)) supplyNodes.add(nkey);
+                if (DEMAND_ENTITY_ROLES.has(mRole) || mRg === "demand") demandNodes.add(nkey);
+              }
+            } else if (mem.memberType === "idea") {
+              supplyNodes.add(nkey);
+            } else if (mem.memberType === "resource") {
+              const mr = resourcesById.get(mem.memberId);
+              const mDom = mr ? inferResourceDomain(mr.category, mr.resourceDomain || "") : "physical";
+              if (mDom !== "financial") supplyNodes.add(nkey);
+            }
+          }
+        }
+      }
+    }
+
+    for (const sa of ideaAssignments) {
+      const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype === "idea" && aid && aid !== iid) {
+        composedSubIdsSet.add(aid);
+        supplyNodes.add(`idea:${aid}`);
+      }
+    }
+
+    const ideaSelfKey = `idea:${iid}`;
+
+    for (const cf of explicitFlows) {
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      const fromKey = fnt && fni ? `${fnt}:${fni}` : "";
+      const toKey = tnt && tni ? `${tnt}:${tni}` : "";
+      if (fnt === "idea" && fni && fni !== iid && ft !== "revenue") {
+        composedSubIdsSet.add(fni);
+        supplyNodes.add(fromKey);
+      }
+      if (SUPPLY_FLOW_TYPES.has(ft) && fromKey && toKey === ideaSelfKey && !demandNodes.has(fromKey)) {
+        supplyNodes.add(fromKey);
+      }
+      if (ft === "revenue") {
+        if (fnt === "idea" && fni === iid && toKey) demandNodes.add(toKey);
+        else if (tnt === "idea" && tni === iid && fromKey) demandNodes.add(fromKey);
+        else if (fromKey) demandNodes.add(fromKey);
+      }
+    }
+
+    const composedSubIds = Array.from(composedSubIdsSet).sort(_cmpStr);
+
+    const adj = new Map();
+    const addAdj = (u, v) => {
+      if (!adj.has(u)) adj.set(u, new Set());
+      adj.get(u).add(v);
+    };
+    const eqInCircuit = new Set();
+    for (const cf of activeFlows) {
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      if (fnt && fni && tnt && tni) {
+        addAdj(`${fnt}:${fni}`, `${tnt}:${tni}`);
+        if (fnt === "equivalence_class") eqInCircuit.add(fni);
+        if (tnt === "equivalence_class") eqInCircuit.add(tni);
+      }
+    }
+    for (const sa of ideaAssignments) {
+      const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype === "equivalence_class" && aid) eqInCircuit.add(aid);
+    }
+    for (const eqId of eqInCircuit) {
+      const eqKey = `equivalence_class:${eqId}`;
+      for (const mem of eqMembersById.get(eqId) || []) {
+        const mKey = `${mem.memberType}:${mem.memberId}`;
+        addAdj(eqKey, mKey);
+        addAdj(mKey, eqKey);
+      }
+    }
+
+    const reachable = new Set();
+    const bfsQueue = Array.from(supplyNodes).sort(_cmpStr);
+    for (const sk of bfsQueue) reachable.add(sk);
+    let qI = 0;
+    while (qI < bfsQueue.length) {
+      const cur = bfsQueue[qI++];
+      const nbrs = adj.get(cur) ? Array.from(adj.get(cur)).sort(_cmpStr) : [];
+      for (const nxt of nbrs) {
+        if (!reachable.has(nxt)) {
+          reachable.add(nxt);
+          bfsQueue.push(nxt);
+        }
+      }
+    }
+
+    const ideaReachedBySupply = reachable.has(ideaSelfKey);
+    let demandReached = false;
+    for (const dk of demandNodes) {
+      if (reachable.has(dk)) {
+        demandReached = true;
+        break;
+      }
+    }
+    let demandClosesWithIdea = false;
+    for (const cf of activeFlows) {
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      const fk = `${fnt}:${fni}`;
+      const tk = `${tnt}:${tni}`;
+      if ((demandNodes.has(fk) && tk === ideaSelfKey && ft === "revenue") || (fk === ideaSelfKey && demandNodes.has(tk))) {
+        demandClosesWithIdea = true;
+        break;
+      }
+    }
+    const hasDirectedSupplyToDemandPath = demandReached || (ideaReachedBySupply && demandClosesWithIdea);
+
+    const subEvalMap = new Map();
+    for (const subId of composedSubIds) {
+      const subObj = candById.get(subId);
+      if (subObj) {
+        subEvalMap.set(
+          subId,
+          evaluateIdeaCircuit(subObj, context, { visited: nextVisited, memo, shared, depth: depth + 1 })
+        );
+      }
+    }
+
+    const matchedResKeys = new Set();
+    for (const it of bd.oneTimeCapex.items) {
+      const rk = canonResKeyFromItem(it);
+      if (rk) matchedResKeys.add(rk);
+    }
+
+    const untrackedCapexSas = [];
+    for (const sa of ideaAssignments) {
+      const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype !== "resource" || !aid) continue;
+      const res = resourcesById.get(aid);
+      const cat = res ? canonicalizeResourceCategory(res.category, "component") : "component";
+      const st = normalizeIdeaStage(sa.stage, "build");
+      if (!(CAPEX_RESOURCE_CATEGORIES.has(cat) || st === "prototype" || st === "finance")) continue;
+      const rk = canonResKeyFromId(aid);
+      if (rk && matchedResKeys.has(rk)) continue;
+      const rawEst = sa.costEstimate !== undefined && sa.costEstimate !== null ? sa.costEstimate : sa.cost_estimate;
+      const est = Number(rawEst || 0);
+      const rawUc = res ? (res.unitCost !== undefined && res.unitCost !== null ? res.unitCost : res.unit_cost) : 0;
+      const unitC = Number(rawUc || 0);
+      const saCost = est > 0 ? est : unitC;
+      untrackedCapexSas.push({ sa, rk, saCost: Math.max(0, saCost) });
+    }
+
+    const baseCapex = (bd.oneTimeCapex.isItemized ? Number(bd.oneTimeCapex.itemizedTotal) : effBaselineCapex) +
+      untrackedCapexSas.reduce((acc, row) => acc + row.saCost, 0);
+
+    let savings = 0;
+    if (bd.oneTimeCapex.isItemized) {
+      for (const it of bd.oneTimeCapex.items) {
+        const rk = canonResKeyFromItem(it);
+        const cnt = resourceUsageCount.get(rk) || 1;
+        if (cnt >= 2) savings += Number(it.lineTotal || 0) * (1 - 1 / cnt);
+      }
+    }
+    for (const row of untrackedCapexSas) {
+      const cnt = resourceUsageCount.get(row.rk) || 1;
+      if (cnt >= 2 && row.saCost > 0) savings += row.saCost * (1 - 1 / cnt);
+    }
+    const amortizedCapexSavings = pyRound(savings);
+
+    let flowCapex = 0;
+    for (const cf of explicitFlows) {
+      const ft = String(cf.flowType || cf.flow_type || "").trim().toLowerCase();
+      if (ft === "capital") {
+        const uv = cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd;
+        flowCapex += Math.max(0, Number(uv || 0));
+      }
+    }
+    let subCapex = 0;
+    for (const subId of composedSubIds) {
+      const sev = subEvalMap.get(subId);
+      if (sev) {
+        const pCnt = Math.max(1, (parentsBySub.get(subId)?.size) || 0);
+        subCapex += Number(sev.circuitCapex) / pCnt;
+      }
+    }
+    const circuitCapex = Math.max(0, pyRound(baseCapex - amortizedCapexSavings + flowCapex + subCapex));
+
+    const baseBom = bd.recurringPerUnit.isItemized ? Number(bd.recurringPerUnit.itemizedBomTotal) : effBaselineBom;
+    let flowVar = 0;
+    const pricedSubIds = new Set();
+    for (const cf of explicitFlows) {
+      const ft = String(cf.flowType || cf.flow_type || "").trim().toLowerCase();
+      const uv = Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0);
+      if (SUPPLY_FLOW_TYPES.has(ft)) flowVar += Math.max(0, uv);
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      if (fnt === "idea" && uv > 0 && fni) pricedSubIds.add(fni);
+    }
+
+    let subVar = 0;
+    for (const subId of composedSubIds) {
+      if (pricedSubIds.has(subId)) continue;
+      const subObj = candById.get(subId);
+      const sev = subEvalMap.get(subId);
+      const rawOuc = subObj
+        ? (subObj.outputUnitCost !== undefined && subObj.outputUnitCost !== null ? subObj.outputUnitCost : subObj.output_unit_cost)
+        : null;
+      if (isFiniteNum(rawOuc)) {
+        subVar += Math.max(0, Number(rawOuc));
+      } else if (sev) {
+        subVar += Math.max(0, Number(sev.circuitVariableCost));
+      }
+    }
+
+    const circuitDirectBom = pyRound(baseBom + flowVar + subVar);
+    const circuitDirect = baseBom + flowVar + subVar + econMfg + econPkg;
+    const circuitVariableCost = pyRound(circuitDirect * (1 + scrapPct / 100));
+
+    const impliedContributionMargin = pyRound(sellPrice - circuitVariableCost);
+    const impliedGrossMarginPct = sellPrice > 0 ? pyRound((impliedContributionMargin / sellPrice) * 100, 1) : 0;
+    const monthlyFixedBurn = Number(baseUe.monthlyFixedBurn);
+    const impliedBreakEvenUnitsMo = impliedContributionMargin > 0 ? Math.ceil(monthlyFixedBurn / impliedContributionMargin) : null;
+    const circuitTotalCapitalAtRisk = pyRound(circuitCapex + initialInv);
+
+    const stageLatencies = new Map();
+    const addStageLat = (st, lat) => {
+      if (!stageLatencies.has(st)) stageLatencies.set(st, []);
+      stageLatencies.get(st).push(lat);
+    };
+    for (const cf of explicitFlows) {
+      const st = normalizeIdeaStage(cf.stage, "build");
+      const rawLat = cf.latencyDays !== undefined && cf.latencyDays !== null ? cf.latencyDays : cf.latency_days;
+      let lat = Math.max(0, Number(rawLat || 0));
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      if (fnt === "idea" && fni && fni !== iid && subEvalMap.has(fni)) {
+        lat = Math.max(lat, Number(subEvalMap.get(fni).circuitLeadTimeDays));
+      }
+      addStageLat(st, lat);
+    }
+    for (const sa of ideaAssignments) {
+      const st = normalizeIdeaStage(sa.stage, "build");
+      const atype = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (atype === "entity") {
+        const ent = entitiesById.get(aid);
+        if (ent) {
+          const rawLt = ent.leadTimeDays !== undefined && ent.leadTimeDays !== null ? ent.leadTimeDays : ent.lead_time_days;
+          addStageLat(st, Math.max(0, Number(rawLt || 0)));
+        }
+      } else if (atype === "idea" && aid && aid !== iid && subEvalMap.has(aid)) {
+        addStageLat(st, Number(subEvalMap.get(aid).circuitLeadTimeDays));
+      } else if (atype === "equivalence_class") {
+        const mems = eqMembersById.get(aid) || [];
+        const memLats = [];
+        for (const mem of mems) {
+          if (mem.memberType === "entity") {
+            const me = entitiesById.get(mem.memberId);
+            if (me) {
+              const rawLt = me.leadTimeDays !== undefined && me.leadTimeDays !== null ? me.leadTimeDays : me.lead_time_days;
+              memLats.push(Math.max(0, Number(rawLt || 0)));
+            }
+          } else if (mem.memberType === "idea") {
+            const mid = mem.memberId;
+            if (subEvalMap.has(mid)) {
+              memLats.push(Number(subEvalMap.get(mid).circuitLeadTimeDays));
+            } else if (candById.has(mid) && !nextVisited.has(mid) && depth + 1 < 16) {
+              const mev = evaluateIdeaCircuit(candById.get(mid), context, {
+                visited: nextVisited,
+                memo,
+                shared,
+                depth: depth + 1
+              });
+              memLats.push(Number(mev.circuitLeadTimeDays));
+            }
+          } else {
+            memLats.push(0);
+          }
+        }
+        if (memLats.length) addStageLat(st, Math.max(...memLats));
+      }
+    }
+
+    let totalStageLat = 0;
+    for (const lats of stageLatencies.values()) {
+      if (lats.length) {
+        const mLat = Math.max(...lats);
+        if (mLat > 0) totalStageLat += mLat;
+      }
+    }
+    const circuitLeadTimeDays = totalStageLat > 0 ? pyRound(totalStageLat, 1) : baselineLeadTimeDays;
+
+    const missingHops = [];
+    if (supplyNodes.size === 0) {
+      missingHops.push({
+        code: "NO_SUPPLY_NODE",
+        ideaId: iid,
+        message: "No supply, capability, or sub-idea input node wired into circuit."
+      });
+    }
+    if (demandNodes.size === 0) {
+      missingHops.push({
+        code: "NO_DEMAND_NODE",
+        ideaId: iid,
+        message: "No buyer, client, integrator, or revenue closing node wired into circuit."
+      });
+    }
+    if (hasExplicitFlows && supplyNodes.size > 0 && demandNodes.size > 0 && !hasDirectedSupplyToDemandPath) {
+      missingHops.push({
+        code: "DISCONNECTED_FLOW",
+        ideaId: iid,
+        message: "Explicit circuit flows do not connect supply to demand through this idea."
+      });
+    }
+    for (const subId of composedSubIds) {
+      const sev = subEvalMap.get(subId);
+      if (sev && (sev.verdict.startsWith("OPEN_") || sev.verdict === "CASH_STALLED")) {
+        missingHops.push({
+          code: "UNBACKED_SUB_IDEA",
+          ideaId: iid,
+          subIdeaId: subId,
+          message: `Composed sub-idea '${subId}' has verdict ${sev.verdict}.`
+        });
+      }
+    }
+
+    const spofFuses = [];
+    const seenSpofPools = new Set();
+    for (const sa of ideaAssignments) {
+      const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      const eqId = String(sa.equivalenceClassId || sa.equivalence_class_id || "").trim();
+      const checkPoolId = eqId || (atype === "equivalence_class" ? aid : "");
+      if (!checkPoolId || seenSpofPools.has(checkPoolId)) continue;
+      const ec = eqById.get(checkPoolId);
+      if (!ec) continue;
+      const mCnt = (eqMembersById.get(checkPoolId) || []).length;
+      if (mCnt <= 1) {
+        seenSpofPools.add(checkPoolId);
+        spofFuses.push({
+          poolId: checkPoolId,
+          poolName: String(ec.name || checkPoolId),
+          memberCount: mCnt,
+          assignmentId: String(sa.id || ""),
+          stage: normalizeIdeaStage(sa.stage, "build"),
+          switchingCost: String(ec.switchingCost || ec.switching_cost || "medium").trim().toLowerCase(),
+          fromIdeaId: iid
+        });
+      }
+    }
+    for (const subId of composedSubIds) {
+      const sev = subEvalMap.get(subId);
+      if (!sev) continue;
+      for (const sf of sev.circuitDefects.spofFuses) {
+        const pid = String(sf.poolId || "");
+        if (pid && !seenSpofPools.has(pid)) {
+          seenSpofPools.add(pid);
+          spofFuses.push({ ...sf });
+        }
+      }
+    }
+
+    const highResistanceHops = [];
+    const seenHr = new Set();
+    const addHr = (item) => {
+      const k = `${item.code || ""}||${item.target || ""}`;
+      if (!seenHr.has(k)) {
+        seenHr.add(k);
+        highResistanceHops.push(item);
+      }
+    };
+
+    for (const cf of explicitFlows) {
+      const cfId = String(cf.id || "");
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      const lat = Math.max(0, Number((cf.latencyDays !== undefined && cf.latencyDays !== null ? cf.latencyDays : cf.latency_days) || 0));
+      const uval = Math.max(0, Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0));
+      if (lat > 14) {
+        addHr({
+          code: "HIGH_LATENCY_FLOW",
+          target: cfId,
+          metric: "latencyDays",
+          value: lat,
+          threshold: 14,
+          message: `Flow '${cfId}' latency ${lat}d exceeds 14d.`,
+          fromIdeaId: iid
+        });
+      }
+      if (ft !== "revenue" && sellPrice > 0 && uval > 0.7 * sellPrice) {
+        addHr({
+          code: "HIGH_COST_FLOW",
+          target: cfId,
+          metric: "unitValueUsd",
+          value: uval,
+          threshold: pyRound(0.7 * sellPrice, 2),
+          message: `Flow '${cfId}' cost $${uval} exceeds 70% of sell price.`,
+          fromIdeaId: iid
+        });
+      }
+    }
+
+    for (const [nt, ni] of referencedNodes) {
+      if (nt === "entity") {
+        const ent = entitiesById.get(ni);
+        if (ent) {
+          const lt = Math.max(0, Number((ent.leadTimeDays !== undefined && ent.leadTimeDays !== null ? ent.leadTimeDays : ent.lead_time_days) || 0));
+          if (lt > 14) {
+            addHr({
+              code: "HIGH_LATENCY_ENTITY",
+              target: ni,
+              metric: "leadTimeDays",
+              value: lt,
+              threshold: 14,
+              message: `Participant '${ent.name || ni}' lead time ${lt}d exceeds 14d.`,
+              fromIdeaId: iid
+            });
+          }
+        }
+      }
+    }
+
+    for (const sf of spofFuses) {
+      if (String(sf.switchingCost || "").toLowerCase() === "high" && sf.fromIdeaId === iid) {
+        addHr({
+          code: "HIGH_SWITCHING_COST",
+          target: String(sf.poolId || ""),
+          metric: "switchingCost",
+          value: "high",
+          threshold: "medium",
+          message: `SPOF pool '${sf.poolName}' has high switching cost.`,
+          fromIdeaId: iid
+        });
+      }
+    }
+
+    for (const subId of composedSubIds) {
+      const sev = subEvalMap.get(subId);
+      if (!sev) continue;
+      for (const hr of sev.circuitDefects.highResistanceHops) {
+        addHr({ ...hr });
+      }
+    }
+
+    const capCeiling = Math.max(0, Number(sg.capitalCeiling ?? sg.capital_ceiling ?? 25000) || 0);
+    const pbHorizon = Math.max(0, Number(sg.paybackHorizonDays ?? sg.payback_horizon_days ?? 60) || 0);
+    const subVerdicts = composedSubIds.map((sid) => subEvalMap.get(sid)?.verdict).filter(Boolean);
+    const hasDisconnected = missingHops.some((mh) => mh.code === "DISCONNECTED_FLOW");
+
+    let verdict;
+    if (supplyNodes.size === 0 || subVerdicts.includes("OPEN_NO_SUPPLY")) {
+      verdict = "OPEN_NO_SUPPLY";
+    } else if (demandNodes.size === 0 || subVerdicts.includes("OPEN_NO_DEMAND")) {
+      verdict = "OPEN_NO_DEMAND";
+    } else if (hasDisconnected) {
+      verdict = ideaReachedBySupply ? "OPEN_NO_DEMAND" : "OPEN_NO_SUPPLY";
+    } else if (
+      impliedContributionMargin <= 0 ||
+      impliedGrossMarginPct < 15.0 ||
+      (capCeiling > 0 && circuitTotalCapitalAtRisk > capCeiling) ||
+      (pbHorizon > 0 && Number(circuitLeadTimeDays) > pbHorizon) ||
+      subVerdicts.includes("CASH_STALLED")
+    ) {
+      verdict = "CASH_STALLED";
+    } else if (spofFuses.length > 0 || highResistanceHops.length > 0 || subVerdicts.includes("CLOSED_FRAGILE")) {
+      verdict = "CLOSED_FRAGILE";
+    } else {
+      verdict = "CLOSED_PROFITABLE";
+    }
+
+    const result = {
+      ideaId: iid,
+      verdict,
+      circuitDefects: {
+        missingHops,
+        spofFuses,
+        highResistanceHops
+      },
+      circuitCapex,
+      circuitDirectBom,
+      circuitVariableCost,
+      circuitLeadTimeDays,
+      amortizedCapexSavings,
+      impliedContributionMargin,
+      impliedGrossMarginPct,
+      impliedBreakEvenUnitsMo,
+      circuitTotalCapitalAtRisk,
+      baselineCapex: pyRound(effBaselineCapex),
+      baselineVariableCost: baseUe.variableCost,
+      baselineLeadTimeDays,
+      baselineGrossMarginPct: baseUe.grossMarginPct,
+      baselineBreakEvenUnitsMo: baseUe.breakEvenUnitsMo,
+      subIdeaIds: composedSubIds,
+      hasExplicitFlows,
+      flowCount: activeFlows.length,
+      stageAssignmentCount: ideaAssignments.length
+    };
+    if (iid) memo.set(iid, result);
+    return result;
+  }
+
+  function evaluateAllCircuits(context) {
+    const shared = _prepareCircuitSharedContext(context);
+    const memo = new Map();
+    const out = {};
+    for (const [cid, cand] of shared.candById.entries()) {
+      out[cid] = evaluateIdeaCircuit(cand, context, { memo, shared });
+    }
+    return out;
+  }
+
+  function simulateCircuitSwap(assignmentId, newAssigneeId, newAssigneeType = "entity", cascadeScope = "single", context = null) {
+    /** @type {Record<string, any>} */
+    const ctx = context && typeof context === "object" ? context : {};
+    const sg = (ctx.selfGraph && typeof ctx.selfGraph === "object")
+      ? ctx.selfGraph
+      : ((ctx.self_graph && typeof ctx.self_graph === "object") ? ctx.self_graph : getDefaultSelfGraph());
+    const defaultScrap = Number(UNIT_ECON_DEFAULTS.scrapPct ?? 5);
+
+    const cleanNewType = String(newAssigneeType || "entity").trim().toLowerCase();
+    if (!["entity", "resource", "idea"].includes(cleanNewType)) {
+      throw new Error(`Unsupported newAssigneeType: ${cleanNewType}`);
+    }
+    const cleanScope = String(cascadeScope || "single").trim().toLowerCase();
+    if (!["single", "idea", "workspace"].includes(cleanScope)) {
+      throw new Error(`Unsupported cascadeScope: ${cleanScope}`);
+    }
+
+    const rawSas = Array.isArray(ctx.stageAssignments) ? ctx.stageAssignments : (Array.isArray(ctx.stage_assignments) ? ctx.stage_assignments : []);
+    const rawFlows = Array.isArray(ctx.circuitFlows) ? ctx.circuitFlows : (Array.isArray(ctx.circuit_flows) ? ctx.circuit_flows : []);
+    const rawEqs = Array.isArray(ctx.equivalenceClasses) ? ctx.equivalenceClasses : (Array.isArray(ctx.equivalence_classes) ? ctx.equivalence_classes : []);
+    const rawCands = Array.isArray(ctx.candidates) ? ctx.candidates : (Array.isArray(ctx.opportunities) ? ctx.opportunities : (Array.isArray(ctx.ideas) ? ctx.ideas : []));
+    const rawEnts = Array.isArray(ctx.entities) ? ctx.entities : [];
+    const rawRess = Array.isArray(ctx.resources) ? ctx.resources : [];
+
+    const targetSa = rawSas.find((sa) => sa && typeof sa === "object" && String(sa.id || "") === String(assignmentId));
+    if (!targetSa) {
+      return {
+        ok: false,
+        error: `Stage assignment not found: ${assignmentId}`,
+        assignmentId: String(assignmentId),
+        cascadeScope: cleanScope,
+        oldAssignee: null,
+        newAssignee: { type: cleanNewType, id: String(newAssigneeId) },
+        wouldCreateCycle: false,
+        cycleError: "",
+        affectedAssignmentIds: [],
+        affectedIdeaIds: [],
+        before: null,
+        after: null,
+        deltas: null
+      };
+    }
+
+    const primaryIdeaId = String(targetSa.ideaId || targetSa.idea_id || "").trim();
+    const oldType = String(targetSa.assigneeType || targetSa.assignee_type || "entity").trim().toLowerCase();
+    const oldId = String(targetSa.assigneeId || targetSa.assignee_id || "").trim();
+    const cleanNewId = String(newAssigneeId || "").trim();
+
+    const candById = new Map(rawCands.filter((c) => c && c.id).map((c) => [String(c.id), c]));
+    const entitiesById = new Map(rawEnts.filter((e) => e && e.id).map((e) => [String(e.id), e]));
+    const resourcesById = new Map(rawRess.filter((r) => r && r.id).map((r) => [String(r.id), r]));
+
+    const affectedSas = [];
+    for (const sa of rawSas) {
+      if (!sa || typeof sa !== "object") continue;
+      const saId = String(sa.id || "");
+      const saIid = String(sa.ideaId || sa.idea_id || "").trim();
+      const saType = String(sa.assigneeType || sa.assignee_type || "entity").trim().toLowerCase();
+      const saAid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      if (cleanScope === "single") {
+        if (saId === String(assignmentId)) affectedSas.push(sa);
+      } else if (cleanScope === "idea") {
+        if (saIid === primaryIdeaId && saType === oldType && saAid === oldId) affectedSas.push(sa);
+      } else if (saType === oldType && saAid === oldId) {
+        affectedSas.push(sa);
+      }
+    }
+
+    const affectedAssignmentIds = affectedSas.map((sa) => String(sa.id || "")).filter(Boolean).sort(_cmpStr);
+    const affectedSaIdSet = new Set(affectedAssignmentIds);
+    const affectedIdeaIds = Array.from(
+      new Set(affectedSas.map((sa) => String(sa.ideaId || sa.idea_id || "").trim()).filter(Boolean))
+    ).sort(_cmpStr);
+    const affectedIdeaIdSet = new Set(affectedIdeaIds);
+
+    const primaryIdea = candById.get(primaryIdeaId) || { id: primaryIdeaId, econ: {} };
+    const before = evaluateIdeaCircuit(primaryIdea, ctx);
+
+    const simSas = rawSas
+      .filter((sa) => sa && typeof sa === "object")
+      .map((sa) => (affectedSaIdSet.has(String(sa.id || ""))
+        ? { ...sa, assigneeType: cleanNewType, assigneeId: cleanNewId }
+        : sa));
+
+    const simFlows = [];
+    for (const cf of rawFlows) {
+      if (!cf || typeof cf !== "object") continue;
+      const cfIid = String(cf.ideaId || cf.idea_id || "").trim();
+      if (!affectedIdeaIdSet.has(cfIid)) {
+        simFlows.push(cf);
+        continue;
+      }
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      const [nfnt, nfni] = (fnt === oldType && fni === oldId) ? [cleanNewType, cleanNewId] : [fnt, fni];
+      const [ntnt, ntni] = (tnt === oldType && tni === oldId) ? [cleanNewType, cleanNewId] : [tnt, tni];
+      if (nfnt === ntnt && nfni === ntni) continue;
+      simFlows.push({
+        ...cf,
+        fromNodeType: nfnt,
+        fromNodeId: nfni,
+        toNodeType: ntnt,
+        toNodeId: ntni
+      });
+    }
+
+    const eqMembersById = new Map();
+    for (const ec of rawEqs) {
+      if (ec && typeof ec === "object" && ec.id) eqMembersById.set(String(ec.id), _normalizeEqMembers(ec));
+    }
+
+    const gEdges = [];
+    for (const sa of simSas) {
+      const saIid = String(sa.ideaId || sa.idea_id || "").trim();
+      const atype = String(sa.assigneeType || sa.assignee_type || "").trim().toLowerCase();
+      const aid = String(sa.assigneeId || sa.assignee_id || "").trim();
+      const eqId = String(sa.equivalenceClassId || sa.equivalence_class_id || "").trim();
+      if (atype === "idea" && aid && saIid) gEdges.push([aid, saIid]);
+      const poolIds = [];
+      if (atype === "equivalence_class" && aid) poolIds.push(aid);
+      if (eqId) poolIds.push(eqId);
+      for (const pEq of poolIds) {
+        for (const mem of eqMembersById.get(pEq) || []) {
+          if (mem.memberType === "idea" && saIid) gEdges.push([mem.memberId, saIid]);
+        }
+      }
+    }
+    for (const cf of simFlows) {
+      const cfIid = String(cf.ideaId || cf.idea_id || "").trim();
+      const ft = String(cf.flowType || cf.flow_type || "material").trim().toLowerCase();
+      const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+      const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+      const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+      const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+      if (fnt === "idea" && tnt === "idea" && fni && tni) gEdges.push([fni, tni]);
+      else if (fnt === "idea" && fni && cfIid && fni !== cfIid && ft !== "revenue") gEdges.push([fni, cfIid]);
+    }
+
+    const cyclePath = findIdeaCyclePath(gEdges, null);
+    if (cyclePath.length > 0) {
+      return {
+        ok: false,
+        assignmentId: String(assignmentId),
+        cascadeScope: cleanScope,
+        oldAssignee: { type: oldType, id: oldId },
+        newAssignee: { type: cleanNewType, id: cleanNewId },
+        wouldCreateCycle: true,
+        cycleError: `Circular idea composition rejected: ${cyclePath.join(" -> ")}`,
+        affectedAssignmentIds,
+        affectedIdeaIds,
+        before,
+        after: JSON.parse(JSON.stringify(before)),
+        deltas: {
+          capexDelta: 0,
+          directBomDelta: 0,
+          variableCostDelta: 0,
+          leadTimeDelta: 0,
+          grossMarginPctDelta: 0,
+          breakEvenUnitsDelta: 0,
+          verdictChanged: false
+        }
+      };
+    }
+
+    const simCtx = { ...ctx, stageAssignments: simSas, circuitFlows: simFlows };
+    const after = evaluateIdeaCircuit(primaryIdea, simCtx);
+
+    const nonSubUnitCost = (ntype, nid) => {
+      if (ntype === "entity") {
+        const ent = entitiesById.get(nid);
+        if (!ent) return 0;
+        const rawP = ent.minUnitPrice !== undefined && ent.minUnitPrice !== null ? ent.minUnitPrice : ent.min_unit_price;
+        return Math.max(0, Number(rawP || 0));
+      }
+      if (ntype === "resource") {
+        const res = resourcesById.get(nid);
+        if (!res) return 0;
+        const cat = canonicalizeResourceCategory(res.category, "component");
+        if (CAPEX_RESOURCE_CATEGORIES.has(cat)) return 0;
+        const rawUc = res.unitCost !== undefined && res.unitCost !== null ? res.unitCost : res.unit_cost;
+        return Math.max(0, Number(rawUc || 0));
+      }
+      return 0;
+    };
+
+    const primaryExplicitFlows = rawFlows.filter(
+      (cf) => cf && typeof cf === "object" && String(cf.ideaId || cf.idea_id || "").trim() === primaryIdeaId
+    );
+    let swapUnitDelta = 0;
+    const perSlotDelta = nonSubUnitCost(cleanNewType, cleanNewId) - nonSubUnitCost(oldType, oldId);
+    if (perSlotDelta !== 0) {
+      const primarySwappedCount = affectedSas.filter(
+        (sa) => String(sa.ideaId || sa.idea_id || "").trim() === primaryIdeaId
+      ).length;
+      const hasExplicitPricedFlow = primaryExplicitFlows.some((cf) => {
+        const uv = Number((cf.unitValueUsd !== undefined && cf.unitValueUsd !== null ? cf.unitValueUsd : cf.unit_value_usd) || 0);
+        const ft = String(cf.flowType || cf.flow_type || "").trim().toLowerCase();
+        const fnt = String(cf.fromNodeType || cf.from_node_type || "").trim().toLowerCase();
+        const fni = String(cf.fromNodeId || cf.from_node_id || "").trim();
+        const tnt = String(cf.toNodeType || cf.to_node_type || "").trim().toLowerCase();
+        const tni = String(cf.toNodeId || cf.to_node_id || "").trim();
+        return uv > 0 && SUPPLY_FLOW_TYPES.has(ft) && ((fnt === oldType && fni === oldId) || (tnt === oldType && tni === oldId));
+      });
+      if (!hasExplicitPricedFlow && primarySwappedCount > 0) {
+        swapUnitDelta = perSlotDelta * primarySwappedCount;
+      }
+    }
+
+    if (swapUnitDelta !== 0) {
+      const econ = (primaryIdea.econ && typeof primaryIdea.econ === "object") ? primaryIdea.econ : {};
+      const sellPrice = Math.max(0, Number(econ.sellPrice || 0));
+      const econMfg = Math.max(0, Number(econ.outsourcedMfg || 0));
+      const econPkg = Math.max(0, Number(econ.pkgShip || 0));
+      const scrapPct = clamp(econ.scrapPct ?? defaultScrap, 0, 50);
+      const baseUe = computeUnitEconomics(econ, ctx.profile && typeof ctx.profile === "object" ? ctx.profile : null);
+      const monthlyFixedBurn = Number(baseUe.monthlyFixedBurn);
+
+      after.circuitDirectBom = Math.max(0, pyRound(Number(after.circuitDirectBom) + swapUnitDelta));
+      const circuitDirect = Number(after.circuitDirectBom) + econMfg + econPkg;
+      after.circuitVariableCost = pyRound(circuitDirect * (1 + scrapPct / 100));
+      after.impliedContributionMargin = pyRound(sellPrice - Number(after.circuitVariableCost));
+      after.impliedGrossMarginPct = sellPrice > 0 ? pyRound((Number(after.impliedContributionMargin) / sellPrice) * 100, 1) : 0;
+      after.impliedBreakEvenUnitsMo = after.impliedContributionMargin > 0
+        ? Math.ceil(monthlyFixedBurn / Number(after.impliedContributionMargin))
+        : null;
+
+      if (!String(after.verdict).startsWith("OPEN_")) {
+        const capCeiling = Math.max(0, Number(sg.capitalCeiling ?? sg.capital_ceiling ?? 25000) || 0);
+        const pbHorizon = Math.max(0, Number(sg.paybackHorizonDays ?? sg.payback_horizon_days ?? 60) || 0);
+        const simShared = _prepareCircuitSharedContext(simCtx);
+        const subVerdicts = after.subIdeaIds
+          .filter((sid) => candById.has(sid))
+          .map((sid) => evaluateIdeaCircuit(candById.get(sid), simCtx, { shared: simShared }).verdict);
+        const isStalled = (
+          after.impliedContributionMargin <= 0 ||
+          after.impliedGrossMarginPct < 15.0 ||
+          (capCeiling > 0 && after.circuitTotalCapitalAtRisk > capCeiling) ||
+          (pbHorizon > 0 && Number(after.circuitLeadTimeDays) > pbHorizon) ||
+          subVerdicts.includes("CASH_STALLED")
+        );
+        if (isStalled) {
+          after.verdict = "CASH_STALLED";
+        } else if (
+          after.circuitDefects.spofFuses.length > 0 ||
+          after.circuitDefects.highResistanceHops.length > 0 ||
+          subVerdicts.includes("CLOSED_FRAGILE")
+        ) {
+          after.verdict = "CLOSED_FRAGILE";
+        } else {
+          after.verdict = "CLOSED_PROFITABLE";
+        }
+      }
+    }
+
+    const beDelta = (after.impliedBreakEvenUnitsMo !== null && before.impliedBreakEvenUnitsMo !== null)
+      ? (Number(after.impliedBreakEvenUnitsMo) - Number(before.impliedBreakEvenUnitsMo))
+      : null;
+
+    const deltas = {
+      capexDelta: pyRound(Number(after.circuitCapex) - Number(before.circuitCapex)),
+      directBomDelta: pyRound(Number(after.circuitDirectBom) - Number(before.circuitDirectBom)),
+      variableCostDelta: pyRound(Number(after.circuitVariableCost) - Number(before.circuitVariableCost)),
+      leadTimeDelta: pyRound(Number(after.circuitLeadTimeDays) - Number(before.circuitLeadTimeDays), 1),
+      grossMarginPctDelta: pyRound(Number(after.impliedGrossMarginPct) - Number(before.impliedGrossMarginPct), 1),
+      breakEvenUnitsDelta: beDelta,
+      verdictChanged: after.verdict !== before.verdict
+    };
+
+    return {
+      ok: true,
+      assignmentId: String(assignmentId),
+      cascadeScope: cleanScope,
+      oldAssignee: { type: oldType, id: oldId },
+      newAssignee: { type: cleanNewType, id: cleanNewId },
+      wouldCreateCycle: false,
+      cycleError: "",
+      affectedAssignmentIds,
+      affectedIdeaIds,
+      before,
+      after,
+      deltas
+    };
+  }
+
   return {
     KNOCKOUTS,
     RUBRIC,
@@ -3050,12 +4529,23 @@
     VERDICT_POLICIES,
     VOLUME_SANITY_POLICY,
     TAXONOMY,
+    ECOSYSTEM_RULES,
     NARRATIVE_POLICY,
     RESOURCE_POLICY,
     CURRENCY_CONFIG,
+    CANONICAL_IDEA_STAGES,
+    CANONICAL_STAGE_ORDER,
+    DEFAULT_STAGE_ALIASES,
     configureMeta,
     getMeta,
     getCurrencyConfig,
+    normalizeIdeaStage,
+    findIdeaCyclePath,
+    wouldCreateIdeaCycle,
+    inferSequentialFallbackFlows,
+    evaluateIdeaCircuit,
+    evaluateAllCircuits,
+    simulateCircuitSwap,
     canonicalizeResourceCategory,
     inferResourceDomain,
     classifyEntityRoleGroup,
