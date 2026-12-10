@@ -402,6 +402,10 @@ CREATE TABLE IF NOT EXISTS idea_stage_assignments (
     upfront_deposit_pct REAL DEFAULT 0,
     billing_cadence TEXT DEFAULT 'one_time',
     pre_salvage_status TEXT DEFAULT '',
+    actual_unit_cost REAL DEFAULT NULL,
+    actual_lead_days REAL DEFAULT NULL,
+    actual_source_note TEXT NOT NULL DEFAULT '',
+    actual_verified_at TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -1045,6 +1049,10 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
             ("upfront_deposit_pct REAL DEFAULT 0", "upfront_deposit_pct"),
             ("billing_cadence TEXT DEFAULT 'one_time'", "billing_cadence"),
             ("pre_salvage_status TEXT DEFAULT ''", "pre_salvage_status"),
+            ("actual_unit_cost REAL DEFAULT NULL", "actual_unit_cost"),
+            ("actual_lead_days REAL DEFAULT NULL", "actual_lead_days"),
+            ("actual_source_note TEXT NOT NULL DEFAULT ''", "actual_source_note"),
+            ("actual_verified_at TEXT NOT NULL DEFAULT ''", "actual_verified_at"),
         ):
             if col_name not in sa_cols:
                 conn.execute(f"ALTER TABLE idea_stage_assignments ADD COLUMN {col_def}")
@@ -1630,6 +1638,7 @@ def _upsert_resource_row(
     now: str | None = None,
     *,
     replace_tags: bool = False,
+    preserve_id: bool = False,
 ) -> str:
     ts = now or utc_now_iso()
     name = str(res_obj.get("name") or "Unnamed Resource").strip() or "Unnamed Resource"
@@ -1640,16 +1649,19 @@ def _upsert_resource_row(
         "SELECT id FROM resources WHERE normalized_key = ?",
         (norm_key,),
     ).fetchone()
-    if existing_by_key:
+    raw_id = str(res_obj.get("resourceId") or res_obj.get("id") or "").strip()
+    if existing_by_key and not (preserve_id and raw_id and str(existing_by_key["id"]) != raw_id):
         res_id = str(existing_by_key["id"])
     else:
-        raw_id = str(res_obj.get("resourceId") or res_obj.get("id") or "").strip()
-        cand_id = raw_id if re.match(r"^res-[a-z0-9-]+$", raw_id) else meta_loader.slugify_resource_id(name, category)
+        if preserve_id and raw_id:
+            cand_id = raw_id
+        else:
+            cand_id = raw_id if re.match(r"^res-[a-z0-9-]+$", raw_id) else meta_loader.slugify_resource_id(name, category)
         coll = conn.execute(
             "SELECT id, normalized_key FROM resources WHERE id = ?",
             (cand_id,),
         ).fetchone()
-        if coll and coll["normalized_key"] != norm_key:
+        if coll and coll["normalized_key"] != norm_key and not preserve_id:
             res_id = meta_loader.slugify_resource_id(name, category)
             coll2 = conn.execute("SELECT id, normalized_key FROM resources WHERE id = ?", (res_id,)).fetchone()
             if coll2 and coll2["normalized_key"] != norm_key:
@@ -6305,6 +6317,18 @@ def remove_equivalence_member(class_id: str, member_type: str, member_id: str) -
             return cur.rowcount > 0
 
 
+def _validate_non_negative_actual(val: Any, field_name: str) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"{field_name} must be a non-negative finite number, not bool.")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be a valid non-negative number.") from exc
+    if not math.isfinite(num) or num < 0.0:
+        raise ValueError(f"{field_name} must be a finite non-negative number.")
+    return float(num)
+
+
 def _row_to_stage_assignment(row: sqlite3.Row) -> dict[str, Any]:
     r_keys = set(row.keys())
     return {
@@ -6326,6 +6350,10 @@ def _row_to_stage_assignment(row: sqlite3.Row) -> dict[str, Any]:
         "upfrontDepositPct": _norm_upfront_deposit_pct(row["upfront_deposit_pct"]) if "upfront_deposit_pct" in r_keys else 0.0,
         "billingCadence": _norm_billing_cadence(row["billing_cadence"]) if "billing_cadence" in r_keys else "one_time",
         "preSalvageStatus": _norm_pre_salvage_status(row["pre_salvage_status"]) if "pre_salvage_status" in r_keys else "",
+        "actualUnitCost": float(row["actual_unit_cost"]) if ("actual_unit_cost" in r_keys and row["actual_unit_cost"] is not None) else None,
+        "actualLeadDays": float(row["actual_lead_days"]) if ("actual_lead_days" in r_keys and row["actual_lead_days"] is not None) else None,
+        "actualSourceNote": str(row["actual_source_note"] or "") if "actual_source_note" in r_keys else "",
+        "actualVerifiedAt": str(row["actual_verified_at"] or "") if "actual_verified_at" in r_keys else "",
         "notes": str(row["notes"] or ""),
         "createdAt": str(row["created_at"] or ""),
         "updatedAt": str(row["updated_at"] or ""),
@@ -6410,6 +6438,30 @@ def _upsert_stage_assignment_row(
     raw_ps = sa["preSalvageStatus"] if "preSalvageStatus" in sa else sa.get("pre_salvage_status")
     pre_salvage_status = _norm_pre_salvage_status(raw_ps)
 
+    has_actual_cost = ("actualUnitCost" in sa) or ("actual_unit_cost" in sa)
+    has_actual_lead = ("actualLeadDays" in sa) or ("actual_lead_days" in sa)
+    has_actual_note = ("actualSourceNote" in sa) or ("actual_source_note" in sa)
+    has_actual_ver = ("actualVerifiedAt" in sa) or ("actual_verified_at" in sa)
+
+    raw_ac = sa["actualUnitCost"] if "actualUnitCost" in sa else sa.get("actual_unit_cost")
+    actual_unit_cost: float | None = (
+        _validate_non_negative_actual(raw_ac, "actualUnitCost")
+        if (has_actual_cost and raw_ac is not None and str(raw_ac).strip() != "")
+        else None
+    )
+    raw_al = sa["actualLeadDays"] if "actualLeadDays" in sa else sa.get("actual_lead_days")
+    actual_lead_days: float | None = (
+        _validate_non_negative_actual(raw_al, "actualLeadDays")
+        if (has_actual_lead and raw_al is not None and str(raw_al).strip() != "")
+        else None
+    )
+    actual_source_note = str(
+        (sa["actualSourceNote"] if "actualSourceNote" in sa else sa.get("actual_source_note")) or ""
+    ).strip() if has_actual_note else ""
+    actual_verified_at = str(
+        (sa["actualVerifiedAt"] if "actualVerifiedAt" in sa else sa.get("actual_verified_at")) or ""
+    ).strip() if has_actual_ver else ""
+
     if a_type == "idea":
         exists_sub = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (a_id,)).fetchone()
         if not exists_sub:
@@ -6434,33 +6486,46 @@ def _upsert_stage_assignment_row(
         if eq_edges:
             detect_idea_dag_cycle(conn, candidate_edges=eq_edges, ignore_assignment_ids={sid})
 
+    conflict_sets = [
+        "stage=excluded.stage",
+        "sequence_step=excluded.sequence_step",
+        "assignee_type=excluded.assignee_type",
+        "assignee_id=excluded.assignee_id",
+        "role_in_stage=excluded.role_in_stage",
+        "capability_id=excluded.capability_id",
+        "equivalence_class_id=excluded.equivalence_class_id",
+        "is_swappable=excluded.is_swappable",
+        "is_primary=excluded.is_primary",
+        "quantity_or_scope=excluded.quantity_or_scope",
+        "cost_estimate=excluded.cost_estimate",
+        "status=excluded.status",
+        "payment_terms_days=excluded.payment_terms_days",
+        "upfront_deposit_pct=excluded.upfront_deposit_pct",
+        "billing_cadence=excluded.billing_cadence",
+        "pre_salvage_status=excluded.pre_salvage_status",
+        "notes=excluded.notes",
+        "updated_at=excluded.updated_at",
+    ]
+    if has_actual_cost:
+        conflict_sets.append("actual_unit_cost=excluded.actual_unit_cost")
+    if has_actual_lead:
+        conflict_sets.append("actual_lead_days=excluded.actual_lead_days")
+    if has_actual_note:
+        conflict_sets.append("actual_source_note=excluded.actual_source_note")
+    if has_actual_ver:
+        conflict_sets.append("actual_verified_at=excluded.actual_verified_at")
+
     conn.execute(
-        """INSERT INTO idea_stage_assignments (
+        f"""INSERT INTO idea_stage_assignments (
             id, idea_id, stage, sequence_step, assignee_type, assignee_id,
             role_in_stage, capability_id, equivalence_class_id, is_swappable,
             is_primary, quantity_or_scope, cost_estimate, status,
             payment_terms_days, upfront_deposit_pct, billing_cadence, pre_salvage_status,
+            actual_unit_cost, actual_lead_days, actual_source_note, actual_verified_at,
             notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            stage=excluded.stage,
-            sequence_step=excluded.sequence_step,
-            assignee_type=excluded.assignee_type,
-            assignee_id=excluded.assignee_id,
-            role_in_stage=excluded.role_in_stage,
-            capability_id=excluded.capability_id,
-            equivalence_class_id=excluded.equivalence_class_id,
-            is_swappable=excluded.is_swappable,
-            is_primary=excluded.is_primary,
-            quantity_or_scope=excluded.quantity_or_scope,
-            cost_estimate=excluded.cost_estimate,
-            status=excluded.status,
-            payment_terms_days=excluded.payment_terms_days,
-            upfront_deposit_pct=excluded.upfront_deposit_pct,
-            billing_cadence=excluded.billing_cadence,
-            pre_salvage_status=excluded.pre_salvage_status,
-            notes=excluded.notes,
-            updated_at=excluded.updated_at""",
+            {', '.join(conflict_sets)}""",
         (
             sid,
             idea_id,
@@ -6480,6 +6545,10 @@ def _upsert_stage_assignment_row(
             upfront_deposit_pct,
             billing_cadence,
             pre_salvage_status,
+            actual_unit_cost,
+            actual_lead_days,
+            actual_source_note,
+            actual_verified_at,
             str(sa.get("notes") or "").strip(),
             str(sa.get("createdAt") or ts),
             ts,
@@ -6664,6 +6733,337 @@ def swap_stage_assignment(
                     "newAssigneeType": clean_new_type,
                     "equivalenceClassId": eq_id,
                     "assignments": updated_rows,
+                }
+            except Exception:
+                conn.rollback()
+                raise
+
+
+def record_stage_actuals(
+    assignment_id: str,
+    actual_unit_cost: float | None = None,
+    actual_lead_days: float | None = None,
+    actual_source_note: str | None = None,
+    actual_verified_at: str | None = None,
+) -> dict[str, Any]:
+    """Partially update empirical actual cost/lead/note on a stage assignment atomically."""
+    clean_id = str(assignment_id or "").strip()
+    if not clean_id:
+        raise KeyError("Stage assignment ID is required.")
+    clean_cost: float | None = (
+        _validate_non_negative_actual(actual_unit_cost, "actual_unit_cost")
+        if actual_unit_cost is not None
+        else None
+    )
+    clean_lead: float | None = (
+        _validate_non_negative_actual(actual_lead_days, "actual_lead_days")
+        if actual_lead_days is not None
+        else None
+    )
+    clean_note: str | None = str(actual_source_note).strip() if actual_source_note is not None else None
+    clean_ver: str | None = str(actual_verified_at).strip() if actual_verified_at is not None else None
+
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM idea_stage_assignments WHERE id = ?", (clean_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Stage assignment '{clean_id}' not found.")
+                set_clauses: list[str] = ["updated_at = ?"]
+                params: list[Any] = [now]
+                if clean_cost is not None:
+                    set_clauses.append("actual_unit_cost = ?")
+                    params.append(clean_cost)
+                if clean_lead is not None:
+                    set_clauses.append("actual_lead_days = ?")
+                    params.append(clean_lead)
+                if clean_note is not None:
+                    set_clauses.append("actual_source_note = ?")
+                    params.append(clean_note)
+                if clean_cost is not None or clean_lead is not None:
+                    set_clauses.append("actual_verified_at = ?")
+                    params.append(clean_ver or now)
+                elif clean_ver:
+                    set_clauses.append("actual_verified_at = ?")
+                    params.append(clean_ver)
+                params.append(clean_id)
+                conn.execute(
+                    f"UPDATE idea_stage_assignments SET {', '.join(set_clauses)} WHERE id = ?",
+                    tuple(params),
+                )
+                conn.commit()
+                export_snapshot(conn)
+                updated_row = conn.execute("SELECT * FROM idea_stage_assignments WHERE id = ?", (clean_id,)).fetchone()
+                return _row_to_stage_assignment(updated_row)
+            except Exception:
+                conn.rollback()
+                raise
+
+
+def swap_stage_assignments_batch(
+    swaps: list[dict[str, Any]],
+    note: str = "",
+) -> dict[str, Any]:
+    """Atomically execute multiple Swap Pool failovers in one transaction with cycle check and full rollback."""
+    if not isinstance(swaps, list):
+        raise ValueError("swaps must be a list of swap objects.")
+    if not swaps:
+        return {
+            "ok": True,
+            "swappedCount": 0,
+            "swappedIds": [],
+            "affectedIdeaIds": [],
+            "assignments": [],
+            "swaps": [],
+        }
+    normalized_swaps: list[tuple[str, str, str, str]] = []
+    for item in swaps:
+        if not isinstance(item, dict):
+            raise ValueError("Each swap entry must be an object.")
+        aid = str(item.get("assignmentId") or item.get("assignment_id") or "").strip()
+        new_id = str(item.get("newAssigneeId") or item.get("new_assignee_id") or "").strip()
+        new_type = str(item.get("newAssigneeType") or item.get("new_assignee_type") or "entity").strip().lower()
+        item_note = str(item.get("note") if item.get("note") is not None else note).strip()
+        if not aid or not new_id:
+            raise ValueError("Each swap entry requires assignmentId and newAssigneeId.")
+        if new_type not in ("entity", "resource", "idea"):
+            raise ValueError(f"Invalid newAssigneeType '{new_type}' (expected entity|resource|idea).")
+        normalized_swaps.append((aid, new_id, new_type, item_note))
+
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        _, valid_rels = _valid_roles_and_relations()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                swapped_ids: list[str] = []
+                affected_idea_ids: set[str] = set()
+                applied_details: list[dict[str, Any]] = []
+                for aid, clean_new_id, clean_new_type, item_note in normalized_swaps:
+                    if clean_new_type == "entity":
+                        if not conn.execute("SELECT 1 FROM entities WHERE id = ?", (clean_new_id,)).fetchone():
+                            raise KeyError(f"Target entity '{clean_new_id}' not found.")
+                    elif clean_new_type == "resource":
+                        if not conn.execute("SELECT 1 FROM resources WHERE id = ?", (clean_new_id,)).fetchone():
+                            raise KeyError(f"Target resource '{clean_new_id}' not found.")
+                    elif clean_new_type == "idea":
+                        if not conn.execute("SELECT 1 FROM ideas WHERE id = ?", (clean_new_id,)).fetchone():
+                            raise KeyError(f"Target idea '{clean_new_id}' not found.")
+
+                    row = conn.execute("SELECT * FROM idea_stage_assignments WHERE id = ?", (aid,)).fetchone()
+                    if not row:
+                        raise KeyError(f"Stage assignment '{aid}' not found.")
+
+                    old_id = str(row["assignee_id"])
+                    old_type = str(row["assignee_type"])
+                    idea_id = str(row["idea_id"])
+                    affected_idea_ids.add(idea_id)
+
+                    prev_notes = str(row["notes"] or "").strip()
+                    swap_note = f"[Swapped from {old_id}] {item_note}".strip() if item_note else f"[Swapped from {old_id}]"
+                    merged_note = f"{prev_notes} | {swap_note}".strip(" |") if prev_notes else swap_note
+                    conn.execute(
+                        """UPDATE idea_stage_assignments
+                           SET assignee_type = ?, assignee_id = ?, notes = ?, updated_at = ?
+                           WHERE id = ?""",
+                        (clean_new_type, clean_new_id, merged_note, now, aid),
+                    )
+                    if aid not in swapped_ids:
+                        swapped_ids.append(aid)
+
+                    if clean_new_type == "entity":
+                        ent_row = conn.execute("SELECT role FROM entities WHERE id = ?", (clean_new_id,)).fetchone()
+                        if ent_row:
+                            rel = str(ent_row["role"] or "supplier").strip().lower().replace(" ", "_")
+                            if rel not in valid_rels:
+                                rel = "supplier"
+                            _upsert_link_row(
+                                conn,
+                                idea_id,
+                                clean_new_id,
+                                rel,
+                                sequence_step=int(row["sequence_step"] or 1),
+                                role_note=str(row["role_in_stage"] or ""),
+                                overwrite=False,
+                            )
+
+                    conn.execute(
+                        """UPDATE circuit_flows
+                           SET from_node_type = ?, from_node_id = ?, updated_at = ?
+                           WHERE idea_id = ?
+                             AND from_node_type = ? AND from_node_id = ?""",
+                        (clean_new_type, clean_new_id, now, idea_id, old_type, old_id),
+                    )
+                    conn.execute(
+                        """UPDATE circuit_flows
+                           SET to_node_type = ?, to_node_id = ?, updated_at = ?
+                           WHERE idea_id = ?
+                             AND to_node_type = ? AND to_node_id = ?""",
+                        (clean_new_type, clean_new_id, now, idea_id, old_type, old_id),
+                    )
+                    conn.execute(
+                        """DELETE FROM circuit_flows
+                           WHERE idea_id = ?
+                             AND from_node_type = to_node_type
+                             AND from_node_id = to_node_id""",
+                        (idea_id,),
+                    )
+                    applied_details.append({
+                        "assignmentId": aid,
+                        "ideaId": idea_id,
+                        "oldAssigneeType": old_type,
+                        "oldAssigneeId": old_id,
+                        "newAssigneeType": clean_new_type,
+                        "newAssigneeId": clean_new_id,
+                    })
+
+                detect_idea_dag_cycle(conn)
+                conn.commit()
+                export_snapshot(conn)
+                updated_rows = [
+                    _row_to_stage_assignment(r)
+                    for r in conn.execute(
+                        f"SELECT * FROM idea_stage_assignments WHERE id IN ({','.join('?' for _ in swapped_ids)})",
+                        swapped_ids,
+                    ).fetchall()
+                ]
+                return {
+                    "ok": True,
+                    "swappedCount": len(swapped_ids),
+                    "swappedIds": swapped_ids,
+                    "affectedIdeaIds": sorted(affected_idea_ids),
+                    "assignments": updated_rows,
+                    "swaps": applied_details,
+                }
+            except Exception:
+                conn.rollback()
+                raise
+
+
+def import_circuit_pack_atomic(resolved_pack: dict[str, Any]) -> dict[str, Any]:
+    """Atomically commit a validated & ID-resolved circuit pack under _DB_LOCK with cycle check & rollback."""
+    if not isinstance(resolved_pack, dict):
+        raise ValueError("resolved_pack must be a dict.")
+    meta = meta_loader.load_meta_bundle()
+    valid_roles, valid_relations = _valid_roles_and_relations(meta)
+
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                active_profile = _get_active_profile_from_conn(conn, meta)
+                max_sort_row = conn.execute("SELECT COALESCE(MAX(sort_order), -1) AS mx FROM ideas").fetchone()
+                next_sort = int(max_sort_row["mx"] or -1) + 1
+
+                imported_res_ids: list[str] = []
+                for res_item in resolved_pack.get("resources") or []:
+                    if not isinstance(res_item, dict):
+                        continue
+                    rid = _upsert_resource_row(conn, res_item, now=now, preserve_id=True)
+                    imported_res_ids.append(rid)
+
+                imported_ent_ids: list[str] = []
+                for ent in resolved_pack.get("entities") or []:
+                    if not isinstance(ent, dict):
+                        continue
+                    eid = str(ent.get("id") or "").strip()
+                    if not eid:
+                        raise ValueError("Entity id is required in circuit pack.")
+                    _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+                    imported_ent_ids.append(eid)
+
+                imported_idea_ids: list[str] = []
+                for idx, cand in enumerate(resolved_pack.get("ideas") or []):
+                    if not isinstance(cand, dict):
+                        continue
+                    cid = str(cand.get("id") or "").strip()
+                    if not cid:
+                        raise ValueError("Idea id is required in circuit pack.")
+                    _upsert_idea_row(conn, cand, sort_order=next_sort + idx, now=now, profile=active_profile, meta=meta)
+                    if isinstance(cand.get("resources"), dict):
+                        _sync_candidate_resources_in_conn(conn, cid, cand["resources"], now=now, meta=meta)
+                    for lk in cand.get("linkedEntities") or []:
+                        if not isinstance(lk, dict):
+                            continue
+                        eid = str(lk.get("entityId") or "").strip()
+                        rel = str(lk.get("relation") or "supplier").lower()
+                        if rel not in valid_relations:
+                            rel = "supplier"
+                        if eid:
+                            conn.execute(
+                                """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
+                                   SELECT ?, ?, ?, ?, ?
+                                   WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)
+                                     AND EXISTS (SELECT 1 FROM entities WHERE id = ?)""",
+                                (cid, eid, rel, int(lk.get("sequenceStep") or 1), str(lk.get("roleNote") or ""), cid, eid),
+                            )
+                    imported_idea_ids.append(cid)
+
+                imported_eq_ids: list[str] = []
+                for eqc in resolved_pack.get("equivalenceClasses") or []:
+                    if not isinstance(eqc, dict):
+                        continue
+                    eq_payload = {**eqc, "_replaceMembers": True}
+                    eq_id = _upsert_equivalence_class_row(conn, eq_payload, now=now, skip_cycle_check=True)
+                    imported_eq_ids.append(eq_id)
+
+                for ent in resolved_pack.get("entities") or []:
+                    if not isinstance(ent, dict):
+                        continue
+                    eid = str(ent.get("id") or "").strip()
+                    if not eid:
+                        continue
+                    for cap in ent.get("capabilities") or []:
+                        if isinstance(cap, dict) and str(cap.get("name") or "").strip():
+                            _upsert_entity_capability_row(conn, {**cap, "entityId": eid, "direction": "provides"}, now=now)
+                    for nd in ent.get("needs") or []:
+                        if isinstance(nd, dict) and str(nd.get("name") or "").strip():
+                            _upsert_entity_capability_row(conn, {**nd, "entityId": eid, "direction": "needs"}, now=now)
+                    for eq_id in ent.get("equivalenceClassIds") or []:
+                        clean_eq = str(eq_id or "").strip()
+                        if clean_eq:
+                            _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now, skip_cycle_check=True)
+
+                for res_item in resolved_pack.get("resources") or []:
+                    if not isinstance(res_item, dict):
+                        continue
+                    rid = str(res_item.get("id") or "").strip()
+                    eq_id = str(res_item.get("equivalenceClassId") or res_item.get("equivalence_class_id") or "").strip()
+                    if rid and eq_id:
+                        _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now, skip_cycle_check=True)
+
+                imported_sa_ids: list[str] = []
+                for sa in resolved_pack.get("stageAssignments") or []:
+                    if not isinstance(sa, dict):
+                        continue
+                    sid = _upsert_stage_assignment_row(conn, sa, now=now, skip_cycle_check=True)
+                    imported_sa_ids.append(sid)
+
+                imported_flow_ids: list[str] = []
+                for cf in resolved_pack.get("circuitFlows") or []:
+                    if not isinstance(cf, dict):
+                        continue
+                    fid = _upsert_circuit_flow_row(conn, cf, now=now, skip_cycle_check=True)
+                    imported_flow_ids.append(fid)
+
+                detect_idea_dag_cycle(conn)
+                conn.commit()
+                export_snapshot(conn)
+                return {
+                    "ok": True,
+                    "importedIdeas": len(imported_idea_ids),
+                    "importedEntities": len(imported_ent_ids),
+                    "importedResources": len(imported_res_ids),
+                    "importedEquivalenceClasses": len(imported_eq_ids),
+                    "importedStageAssignments": len(imported_sa_ids),
+                    "importedCircuitFlows": len(imported_flow_ids),
+                    "ideaIds": imported_idea_ids,
                 }
             except Exception:
                 conn.rollback()

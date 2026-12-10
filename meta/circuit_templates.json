@@ -1,0 +1,871 @@
+{
+  "version": "1.0.0",
+  "description": "Declarative USD starter circuit blueprint templates for rapid composable revenue circuit instantiation.",
+  "templates": [
+    {
+      "id": "micro_saas_zero_egress",
+      "title": "B2B Micro-SaaS Zero-Egress",
+      "description": "Zero-egress read-only software collector with partner referral distribution and annual prepay B2B pilot buyers.",
+      "track": "SaaS & Workflow",
+      "outputCapability": "",
+      "outputDomain": "digital",
+      "outputUnitCost": 25,
+      "defaults": {
+        "sellPrice": 500,
+        "landedBom": 25,
+        "capex": 1200,
+        "targetMonthlyUnits": 12,
+        "timeToCash": "21 days",
+        "requiredWeeklyHours": 12,
+        "paybackDays": 30,
+        "buyer": "Seed & Series A B2B Operations / Engineering Leads ($500/mo)",
+        "whatItIs": "Zero-egress containerized collector that runs inside the customer boundary, exports signed operational evidence packets, and bills via annual prepay."
+      },
+      "stages": [
+        {
+          "key": "sourcing",
+          "stage": "sourcing",
+          "sequenceStep": 1,
+          "roleInStage": "Read-Only Cloud Telemetry & Auth SDK",
+          "assigneeKind": "resource",
+          "placeholderName": "Zero-Egress Collector SDK & Signing Module",
+          "roleOrCategory": "software_api",
+          "resourceDomain": "digital",
+          "costEstimate": 25,
+          "leadTimeDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "monthly"
+        },
+        {
+          "key": "build",
+          "stage": "build",
+          "sequenceStep": 2,
+          "roleInStage": "Containerized Collector Runtime & Artifact Host",
+          "assigneeKind": "entity",
+          "placeholderName": "Managed Container Registry & Signing Infra",
+          "roleOrCategory": "Service Provider",
+          "resourceDomain": "digital",
+          "costEstimate": 0,
+          "leadTimeDays": 3,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly",
+          "equivalencePoolKey": "infra_provider_pool"
+        },
+        {
+          "key": "distribution",
+          "stage": "distribution",
+          "sequenceStep": 3,
+          "roleInStage": "Warm Referral & Advisory Channel Partner",
+          "assigneeKind": "entity",
+          "placeholderName": "Independent Advisory Channel Partner",
+          "roleOrCategory": "Partner",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 5,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "key": "pilot",
+          "stage": "pilot",
+          "sequenceStep": 4,
+          "roleInStage": "Annual Prepay B2B Design Partner",
+          "assigneeKind": "entity",
+          "placeholderName": "B2B SaaS Design Partner Buyer",
+          "roleOrCategory": "Buyer",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "annual"
+        }
+      ],
+      "equivalencePools": [
+        {
+          "key": "infra_provider_pool",
+          "name": "Zero-Egress Artifact & Registry Providers",
+          "domainKind": "provider",
+          "switchingCost": "low",
+          "substitutionCriteria": "OCI-compliant container registry with deterministic KMS artifact signing.",
+          "members": [
+            {
+              "memberType": "entity",
+              "stageKey": "build",
+              "placeholderName": "Managed Container Registry & Signing Infra",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "digital",
+              "costEstimate": 0,
+              "leadTimeDays": 3
+            },
+            {
+              "memberType": "entity",
+              "placeholderName": "Self-Hosted OCI Registry Fallback",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "digital",
+              "costEstimate": 0,
+              "leadTimeDays": 4
+            }
+          ]
+        }
+      ],
+      "flows": [
+        {
+          "fromStageKey": "sourcing",
+          "toStageKey": "build",
+          "flowType": "data",
+          "stage": "sourcing",
+          "label": "Telemetry Collector Modules",
+          "unitValueUsd": 25,
+          "latencyDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "build",
+          "toStageKey": "_idea",
+          "flowType": "data",
+          "stage": "build",
+          "label": "Signed Zero-Egress Package",
+          "unitValueUsd": 0,
+          "latencyDays": 3,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "distribution",
+          "toStageKey": "_idea",
+          "flowType": "agency",
+          "stage": "distribution",
+          "label": "Partner Buyer Referrals",
+          "unitValueUsd": 0,
+          "latencyDays": 5,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "_idea",
+          "toStageKey": "pilot",
+          "flowType": "data",
+          "stage": "pilot",
+          "label": "VPC Collector Deployment",
+          "unitValueUsd": 0,
+          "latencyDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "annual"
+        },
+        {
+          "fromStageKey": "pilot",
+          "toStageKey": "_idea",
+          "flowType": "revenue",
+          "stage": "pilot",
+          "label": "Annual Prepay SaaS Subscription ($500/mo)",
+          "unitValueUsd": 500,
+          "latencyDays": 1,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "annual"
+        }
+      ]
+    },
+    {
+      "id": "hardware_3pl_subscription",
+      "title": "Hardware-as-a-Service + 3PL Fulfillment",
+      "description": "Modular COTS hardware + CNC enclosure circuit backed by 3PL kitting, working-capital facility, and commercial subscription buyers.",
+      "track": "Connected Hardware & IoT",
+      "outputCapability": "",
+      "outputDomain": "physical",
+      "outputUnitCost": 420,
+      "defaults": {
+        "sellPrice": 1400,
+        "landedBom": 420,
+        "capex": 6500,
+        "targetMonthlyUnits": 8,
+        "timeToCash": "35 days",
+        "requiredWeeklyHours": 16,
+        "paybackDays": 45,
+        "buyer": "Commercial Industrial & Lab Facilities ($1,400/unit)",
+        "whatItIs": "Modular COTS sensor appliance with CNC-machined enclosure, 3PL serialized dispatch, and PO-backed pilot inventory financing."
+      },
+      "stages": [
+        {
+          "key": "sourcing",
+          "stage": "sourcing",
+          "sequenceStep": 1,
+          "roleInStage": "COTS Sensor & Compute BOM Kit",
+          "assigneeKind": "resource",
+          "placeholderName": "Modular Industrial Sensor & Gateway Kit",
+          "roleOrCategory": "component",
+          "resourceDomain": "physical",
+          "costEstimate": 260,
+          "leadTimeDays": 7,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "one_time"
+        },
+        {
+          "key": "prototype",
+          "stage": "prototype",
+          "sequenceStep": 2,
+          "roleInStage": "CNC Enclosure & Anodized Housing Vendor",
+          "assigneeKind": "entity",
+          "placeholderName": "Precision CNC Machining Vendor",
+          "roleOrCategory": "Manufacturer",
+          "resourceDomain": "physical",
+          "costEstimate": 110,
+          "leadTimeDays": 8,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 25,
+          "billingCadence": "one_time",
+          "equivalencePoolKey": "cnc_enclosure_pool"
+        },
+        {
+          "key": "finance",
+          "stage": "finance",
+          "sequenceStep": 3,
+          "roleInStage": "Working Capital & Pilot Tooling Line",
+          "assigneeKind": "entity",
+          "placeholderName": "PO-Backed Working Capital Facility",
+          "roleOrCategory": "Financial Provider",
+          "resourceDomain": "financial",
+          "costEstimate": 1500,
+          "leadTimeDays": 2,
+          "paymentTermsDays": 60,
+          "upfrontDepositPct": 0,
+          "billingCadence": "one_time"
+        },
+        {
+          "key": "fulfillment",
+          "stage": "fulfillment",
+          "sequenceStep": 4,
+          "roleInStage": "Serialized Kitting & 3PL Dispatch",
+          "assigneeKind": "entity",
+          "placeholderName": "3PL Hardware Kitting & Fulfillment Partner",
+          "roleOrCategory": "Supply Chain Manager",
+          "resourceDomain": "operational",
+          "costEstimate": 50,
+          "leadTimeDays": 4,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly",
+          "equivalencePoolKey": "fulfillment_3pl_pool"
+        },
+        {
+          "key": "distribution",
+          "stage": "distribution",
+          "sequenceStep": 5,
+          "roleInStage": "Commercial Facility Subscription Buyer",
+          "assigneeKind": "entity",
+          "placeholderName": "Commercial Operations Buyer",
+          "roleOrCategory": "Buyer",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 5,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        }
+      ],
+      "equivalencePools": [
+        {
+          "key": "cnc_enclosure_pool",
+          "name": "CNC Enclosure Manufacturing Pool",
+          "domainKind": "provider",
+          "switchingCost": "medium",
+          "substitutionCriteria": "ISO-9001 CNC aluminum machining, +/-0.05mm tolerance, <= 10d lead time.",
+          "members": [
+            {
+              "memberType": "entity",
+              "stageKey": "prototype",
+              "placeholderName": "Precision CNC Machining Vendor",
+              "roleOrCategory": "Manufacturer",
+              "resourceDomain": "physical",
+              "costEstimate": 110,
+              "leadTimeDays": 8
+            },
+            {
+              "memberType": "entity",
+              "placeholderName": "Rapid-Turn CNC Backup Shop",
+              "roleOrCategory": "Manufacturer",
+              "resourceDomain": "physical",
+              "costEstimate": 125,
+              "leadTimeDays": 5
+            }
+          ]
+        },
+        {
+          "key": "fulfillment_3pl_pool",
+          "name": "3PL Hardware Kitting Pool",
+          "domainKind": "supply_chain",
+          "switchingCost": "low",
+          "substitutionCriteria": "Serialized barcode kitting, no mandatory 12-month lease, 48h dispatch SLA.",
+          "members": [
+            {
+              "memberType": "entity",
+              "stageKey": "fulfillment",
+              "placeholderName": "3PL Hardware Kitting & Fulfillment Partner",
+              "roleOrCategory": "Supply Chain Manager",
+              "resourceDomain": "operational",
+              "costEstimate": 50,
+              "leadTimeDays": 4
+            },
+            {
+              "memberType": "entity",
+              "placeholderName": "Regional On-Demand Kitting Hub",
+              "roleOrCategory": "Supply Chain Manager",
+              "resourceDomain": "operational",
+              "costEstimate": 60,
+              "leadTimeDays": 4
+            }
+          ]
+        }
+      ],
+      "flows": [
+        {
+          "fromStageKey": "sourcing",
+          "toStageKey": "prototype",
+          "flowType": "material",
+          "stage": "sourcing",
+          "label": "COTS Sensor & Gateway Components",
+          "unitValueUsd": 260,
+          "latencyDays": 7,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "one_time"
+        },
+        {
+          "fromStageKey": "prototype",
+          "toStageKey": "fulfillment",
+          "flowType": "material",
+          "stage": "prototype",
+          "label": "Machined Enclosure Assembly",
+          "unitValueUsd": 110,
+          "latencyDays": 8,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 25,
+          "billingCadence": "one_time"
+        },
+        {
+          "fromStageKey": "finance",
+          "toStageKey": "_idea",
+          "flowType": "capital",
+          "stage": "finance",
+          "label": "Working Capital Draw Facility",
+          "unitValueUsd": 1500,
+          "latencyDays": 2,
+          "paymentTermsDays": 60,
+          "upfrontDepositPct": 0,
+          "billingCadence": "one_time"
+        },
+        {
+          "fromStageKey": "fulfillment",
+          "toStageKey": "_idea",
+          "flowType": "agency",
+          "stage": "fulfillment",
+          "label": "Serialized 3PL Kitting & Dispatch",
+          "unitValueUsd": 50,
+          "latencyDays": 4,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "_idea",
+          "toStageKey": "distribution",
+          "flowType": "material",
+          "stage": "distribution",
+          "label": "Deployed HaaS Sensor Kit",
+          "unitValueUsd": 0,
+          "latencyDays": 3,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "distribution",
+          "toStageKey": "_idea",
+          "flowType": "revenue",
+          "stage": "distribution",
+          "label": "HaaS Subscription & Pilot Fee ($1,400)",
+          "unitValueUsd": 1400,
+          "latencyDays": 2,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        }
+      ]
+    },
+    {
+      "id": "concierge_to_software_swap",
+      "title": "Concierge Agency -> Internal Software Build-vs.-Buy Swap",
+      "description": "Launch fast via an external concierge agency in the build Equivalence Swap Pool, then swap cleanly to an internal AI automation module as volume scales.",
+      "track": "AI & Automation",
+      "outputCapability": "",
+      "outputDomain": "operational",
+      "outputUnitCost": 90,
+      "defaults": {
+        "sellPrice": 850,
+        "landedBom": 90,
+        "capex": 2200,
+        "targetMonthlyUnits": 10,
+        "timeToCash": "21 days",
+        "requiredWeeklyHours": 14,
+        "paybackDays": 30,
+        "buyer": "Mid-Market Back-Office Operations Managers ($850/mo)",
+        "whatItIs": "Starts by fulfilling document triage via an external concierge partner while validating buyer willingness to pay, with an equivalence swap path to an internal automation pipeline."
+      },
+      "stages": [
+        {
+          "key": "discovery",
+          "stage": "discovery",
+          "sequenceStep": 1,
+          "roleInStage": "Intake Schema & Document Feed",
+          "assigneeKind": "resource",
+          "placeholderName": "Structured Document Ingestion Connector",
+          "roleOrCategory": "software_api",
+          "resourceDomain": "digital",
+          "costEstimate": 20,
+          "leadTimeDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "monthly"
+        },
+        {
+          "key": "build",
+          "stage": "build",
+          "sequenceStep": 2,
+          "roleInStage": "Fulfillment Execution (Concierge vs. Automation Swap)",
+          "assigneeKind": "entity",
+          "placeholderName": "External Concierge Operations Agency",
+          "roleOrCategory": "Service Provider",
+          "resourceDomain": "operational",
+          "costEstimate": 70,
+          "leadTimeDays": 5,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly",
+          "equivalencePoolKey": "concierge_vs_automation_pool"
+        },
+        {
+          "key": "pilot",
+          "stage": "pilot",
+          "sequenceStep": 3,
+          "roleInStage": "Anchor B2B Operations Pilot Client",
+          "assigneeKind": "entity",
+          "placeholderName": "Mid-Market Operations Client",
+          "roleOrCategory": "Client",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 3,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        }
+      ],
+      "equivalencePools": [
+        {
+          "key": "concierge_vs_automation_pool",
+          "name": "Build-vs.-Buy Fulfillment Swap Pool (Concierge <-> Internal Automation)",
+          "domainKind": "capability",
+          "switchingCost": "low",
+          "substitutionCriteria": "Same structured JSON/PDF output SLA with <= 24h turnaround and >= 98% accuracy.",
+          "members": [
+            {
+              "memberType": "entity",
+              "stageKey": "build",
+              "placeholderName": "External Concierge Operations Agency",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "operational",
+              "costEstimate": 70,
+              "leadTimeDays": 5
+            },
+            {
+              "memberType": "resource",
+              "placeholderName": "Internal AI Extraction & Triage Module",
+              "roleOrCategory": "software_api",
+              "resourceDomain": "digital",
+              "costEstimate": 15,
+              "leadTimeDays": 1
+            }
+          ]
+        }
+      ],
+      "flows": [
+        {
+          "fromStageKey": "discovery",
+          "toStageKey": "build",
+          "flowType": "data",
+          "stage": "discovery",
+          "label": "Normalized Client Batch Feed",
+          "unitValueUsd": 20,
+          "latencyDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "build",
+          "toStageKey": "_idea",
+          "flowType": "agency",
+          "stage": "build",
+          "label": "Processed Output Bundle (Swappable)",
+          "unitValueUsd": 70,
+          "latencyDays": 5,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "_idea",
+          "toStageKey": "pilot",
+          "flowType": "data",
+          "stage": "pilot",
+          "label": "Verified Daily Deliverable",
+          "unitValueUsd": 0,
+          "latencyDays": 2,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "pilot",
+          "toStageKey": "_idea",
+          "flowType": "revenue",
+          "stage": "pilot",
+          "label": "Monthly Operations Retainer ($850/mo)",
+          "unitValueUsd": 850,
+          "latencyDays": 2,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        }
+      ]
+    },
+    {
+      "id": "agency_arbitrage_channel",
+      "title": "Partner Referral & Service Arbitrage",
+      "description": "Low-CapEx channel arbitrage wiring a referral partner, a specialist fulfillment provider, and mid-market B2B buyers.",
+      "track": "Marketplace & Distribution",
+      "outputCapability": "",
+      "outputDomain": "operational",
+      "outputUnitCost": 180,
+      "defaults": {
+        "sellPrice": 950,
+        "landedBom": 180,
+        "capex": 800,
+        "targetMonthlyUnits": 10,
+        "timeToCash": "18 days",
+        "requiredWeeklyHours": 10,
+        "paybackDays": 21,
+        "buyer": "Mid-Market B2B Procurement & Ops Teams ($950/engagement)",
+        "whatItIs": "Connects warm partner referrals to standardized specialist fulfillment with repeatable QA packaging and zero upfront inventory."
+      },
+      "stages": [
+        {
+          "key": "discovery",
+          "stage": "discovery",
+          "sequenceStep": 1,
+          "roleInStage": "Channel Lead & Referral Originator",
+          "assigneeKind": "entity",
+          "placeholderName": "Channel Referral Partner Network",
+          "roleOrCategory": "Partner",
+          "resourceDomain": "operational",
+          "costEstimate": 45,
+          "leadTimeDays": 4,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "key": "build",
+          "stage": "build",
+          "sequenceStep": 2,
+          "roleInStage": "Standardized Fulfillment Service Provider",
+          "assigneeKind": "entity",
+          "placeholderName": "Specialist Delivery Provider",
+          "roleOrCategory": "Service Provider",
+          "resourceDomain": "operational",
+          "costEstimate": 135,
+          "leadTimeDays": 6,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly",
+          "equivalencePoolKey": "delivery_partner_pool"
+        },
+        {
+          "key": "distribution",
+          "stage": "distribution",
+          "sequenceStep": 3,
+          "roleInStage": "Mid-Market B2B Buyer Account",
+          "assigneeKind": "entity",
+          "placeholderName": "Mid-Market Commercial Buyer",
+          "roleOrCategory": "Buyer",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 3,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        }
+      ],
+      "equivalencePools": [
+        {
+          "key": "delivery_partner_pool",
+          "name": "Standardized Delivery Provider Pool",
+          "domainKind": "provider",
+          "switchingCost": "low",
+          "substitutionCriteria": "Fixed-rate standardized deliverable SLA <= 7 business days.",
+          "members": [
+            {
+              "memberType": "entity",
+              "stageKey": "build",
+              "placeholderName": "Specialist Delivery Provider",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "operational",
+              "costEstimate": 135,
+              "leadTimeDays": 6
+            },
+            {
+              "memberType": "entity",
+              "placeholderName": "Backup Specialist Fulfillment Studio",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "operational",
+              "costEstimate": 150,
+              "leadTimeDays": 5
+            }
+          ]
+        }
+      ],
+      "flows": [
+        {
+          "fromStageKey": "discovery",
+          "toStageKey": "_idea",
+          "flowType": "agency",
+          "stage": "discovery",
+          "label": "Qualified Channel Introductions",
+          "unitValueUsd": 45,
+          "latencyDays": 4,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "build",
+          "toStageKey": "_idea",
+          "flowType": "agency",
+          "stage": "build",
+          "label": "Turnkey Service Fulfillment",
+          "unitValueUsd": 135,
+          "latencyDays": 6,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "_idea",
+          "toStageKey": "distribution",
+          "flowType": "agency",
+          "stage": "distribution",
+          "label": "QA-Reviewed Client Deliverable",
+          "unitValueUsd": 0,
+          "latencyDays": 2,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "distribution",
+          "toStageKey": "_idea",
+          "flowType": "revenue",
+          "stage": "distribution",
+          "label": "Mid-Market Package Fee ($950/mo)",
+          "unitValueUsd": 950,
+          "latencyDays": 2,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "monthly"
+        }
+      ]
+    },
+    {
+      "id": "platform_enabler_vertical",
+      "title": "Reusable Enabler Sub-Idea -> Vertical Stack",
+      "description": "Builds a reusable digital enabler platform with declared outputCapability ready to compose into multiple downstream vertical ideas.",
+      "track": "SaaS & Workflow",
+      "outputCapability": "Reusable Vertical Telemetry, Audit & Billing Engine",
+      "outputDomain": "digital",
+      "outputUnitCost": 60,
+      "defaults": {
+        "sellPrice": 1200,
+        "landedBom": 60,
+        "capex": 3000,
+        "targetMonthlyUnits": 10,
+        "timeToCash": "30 days",
+        "requiredWeeklyHours": 14,
+        "paybackDays": 35,
+        "buyer": "Vertical Software & Compliance Product Teams ($1,200/mo)",
+        "whatItIs": "Modular core platform exposing a deterministic API/SDK output capability that monetizes directly and amortizes CapEx across downstream vertical offerings."
+      },
+      "stages": [
+        {
+          "key": "sourcing",
+          "stage": "sourcing",
+          "sequenceStep": 1,
+          "roleInStage": "Core Data & Event Stream Connector",
+          "assigneeKind": "resource",
+          "placeholderName": "Core Telemetry & Schema Engine SDK",
+          "roleOrCategory": "software_api",
+          "resourceDomain": "digital",
+          "costEstimate": 35,
+          "leadTimeDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "monthly"
+        },
+        {
+          "key": "build",
+          "stage": "build",
+          "sequenceStep": 2,
+          "roleInStage": "Enabler Runtime & Multi-Tenant Control Plane",
+          "assigneeKind": "entity",
+          "placeholderName": "Dedicated Cloud VPC & Control Plane Host",
+          "roleOrCategory": "Service Provider",
+          "resourceDomain": "digital",
+          "costEstimate": 25,
+          "leadTimeDays": 4,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly",
+          "equivalencePoolKey": "enabler_host_pool"
+        },
+        {
+          "key": "pilot",
+          "stage": "pilot",
+          "sequenceStep": 3,
+          "roleInStage": "Anchor Vertical Design Partner",
+          "assigneeKind": "entity",
+          "placeholderName": "Vertical Design Partner Buyer",
+          "roleOrCategory": "Integrator",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 4,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "annual"
+        },
+        {
+          "key": "distribution",
+          "stage": "distribution",
+          "sequenceStep": 4,
+          "roleInStage": "Vertical Commercial License Buyer",
+          "assigneeKind": "entity",
+          "placeholderName": "Vertical Enterprise Buyer",
+          "roleOrCategory": "Buyer",
+          "resourceDomain": "operational",
+          "costEstimate": 0,
+          "leadTimeDays": 3,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 50,
+          "billingCadence": "annual"
+        }
+      ],
+      "equivalencePools": [
+        {
+          "key": "enabler_host_pool",
+          "name": "Enabler Control Plane Hosting Pool",
+          "domainKind": "provider",
+          "switchingCost": "low",
+          "substitutionCriteria": "Kubernetes/container hosting with deterministic VPC isolation.",
+          "members": [
+            {
+              "memberType": "entity",
+              "stageKey": "build",
+              "placeholderName": "Dedicated Cloud VPC & Control Plane Host",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "digital",
+              "costEstimate": 25,
+              "leadTimeDays": 4
+            },
+            {
+              "memberType": "entity",
+              "placeholderName": "Secondary Multi-Region Cloud Host",
+              "roleOrCategory": "Service Provider",
+              "resourceDomain": "digital",
+              "costEstimate": 30,
+              "leadTimeDays": 4
+            }
+          ]
+        }
+      ],
+      "flows": [
+        {
+          "fromStageKey": "sourcing",
+          "toStageKey": "build",
+          "flowType": "data",
+          "stage": "sourcing",
+          "label": "Core Telemetry SDK & Schemas",
+          "unitValueUsd": 35,
+          "latencyDays": 2,
+          "paymentTermsDays": 0,
+          "upfrontDepositPct": 100,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "build",
+          "toStageKey": "_idea",
+          "flowType": "data",
+          "stage": "build",
+          "label": "Enabler Platform Output API",
+          "unitValueUsd": 25,
+          "latencyDays": 4,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 0,
+          "billingCadence": "monthly"
+        },
+        {
+          "fromStageKey": "_idea",
+          "toStageKey": "pilot",
+          "flowType": "data",
+          "stage": "pilot",
+          "label": "Vertical SDK Integration Feed",
+          "unitValueUsd": 0,
+          "latencyDays": 3,
+          "paymentTermsDays": 15,
+          "upfrontDepositPct": 50,
+          "billingCadence": "annual"
+        },
+        {
+          "fromStageKey": "_idea",
+          "toStageKey": "distribution",
+          "flowType": "data",
+          "stage": "distribution",
+          "label": "Production Vertical Platform License",
+          "unitValueUsd": 0,
+          "latencyDays": 2,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 50,
+          "billingCadence": "annual"
+        },
+        {
+          "fromStageKey": "distribution",
+          "toStageKey": "_idea",
+          "flowType": "revenue",
+          "stage": "distribution",
+          "label": "Vertical Platform License ($1,200/mo)",
+          "unitValueUsd": 1200,
+          "latencyDays": 1,
+          "paymentTermsDays": 30,
+          "upfrontDepositPct": 50,
+          "billingCadence": "annual"
+        }
+      ]
+    }
+  ]
+}
