@@ -26,7 +26,11 @@ Analyze active opportunities, existing cross-links, recurring themes, and Gravey
 ### Graveyard Lessons (Never Repeat):
 {{graveyard_block}}
 
-## 4. Required Output (End with ONE Fenced JSON Block)
+### Known Workspace Participants, Capabilities & Equivalence Swap Pools:
+{{known_resources_block}}
+
+## 4. Required Output (End with ONE Fenced JSON Block — `1.4`)
+Include cross-idea `suggested_links[]` AND any newly identified `equivalence_classes[]`, reusable `discovered_entities[]`, or `discovered_resources[]`.
 ```json
 {{schema_block}}
 ```

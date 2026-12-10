@@ -696,5 +696,295 @@
       "strength": 4,
       "origin": "manual"
     }
+  ],
+  "entities": [
+    {
+      "id": "ent-cnc-precision",
+      "name": "Apex 5-Axis CNC Works",
+      "role": "Vendor",
+      "entityKind": "organization",
+      "location": "Midwest Hub",
+      "corridor": "North America Direct",
+      "productOrReq": "Low-volume 5-axis CNC aluminum sensor housings, fixtures, and surface anodizing.",
+      "moqQty": "5-50 pcs",
+      "priceBand": "$85 - $190 / enclosure",
+      "minUnitPrice": 85,
+      "leadTimeDays": 8,
+      "status": "Quoted",
+      "tags": ["cnc", "machining", "enclosure", "anodizing", "hardware"],
+      "linkedIdeaIds": ["opp-cnc-spindle"],
+      "capabilities": [
+        { "id": "cap-apex-cnc", "direction": "provides", "category": "manufacturing", "resourceDomain": "physical", "name": "5-Axis CNC Aluminum Machining", "specs": "+/-0.025mm tolerance, 6061/7075 billet", "unitPrice": 120, "leadTimeDays": 8 },
+        { "id": "cap-apex-anodize", "direction": "provides", "category": "surface_finishing", "resourceDomain": "physical", "name": "Type-III Hard Anodizing & Laser Etch", "specs": "IP67 corrosion-resistant coating for telemetry housings", "unitPrice": 28, "leadTimeDays": 3 }
+      ],
+      "needs": []
+    },
+    {
+      "id": "ent-cnc-backup",
+      "name": "Northstar Rapid Machining",
+      "role": "Supplier",
+      "entityKind": "organization",
+      "location": "Great Lakes",
+      "corridor": "North America Direct",
+      "productOrReq": "Backup CNC milling and rapid aluminum prototype enclosures.",
+      "moqQty": "1-25 pcs",
+      "priceBand": "$105 - $210 / enclosure",
+      "minUnitPrice": 105,
+      "leadTimeDays": 6,
+      "status": "Active",
+      "tags": ["cnc", "machining", "prototype", "hardware"],
+      "linkedIdeaIds": [],
+      "capabilities": [
+        { "id": "cap-northstar-cnc", "direction": "provides", "category": "manufacturing", "resourceDomain": "physical", "name": "5-Axis CNC Aluminum Machining", "specs": "Rapid prototype turnaround, ISO-9001 certified", "unitPrice": 140, "leadTimeDays": 6 }
+      ],
+      "needs": []
+    },
+    {
+      "id": "ent-3pl-coldchain",
+      "name": "MetroFlex 3PL Fulfillment",
+      "role": "Supply Chain Manager",
+      "entityKind": "organization",
+      "location": "Central Logistics Corridor",
+      "corridor": "Regional 3PL",
+      "productOrReq": "Hardware kitting, serialized calibration intake, and parcel fulfillment.",
+      "moqQty": "10+ units/mo",
+      "priceBand": "$18 - $32 / shipment",
+      "minUnitPrice": 18,
+      "leadTimeDays": 2,
+      "status": "Active",
+      "tags": ["3pl", "logistics", "fulfillment", "kitting"],
+      "linkedIdeaIds": ["opp-cnc-spindle"],
+      "capabilities": [
+        { "id": "cap-3pl-kit", "direction": "provides", "category": "logistics", "resourceDomain": "operational", "name": "Hardware Kitting & Serialized Fulfillment", "specs": "Barcode intake + parcel dispatch", "unitPrice": 24, "leadTimeDays": 2 }
+      ],
+      "needs": []
+    },
+    {
+      "id": "ent-buyer-saas-cto",
+      "name": "Meridian Cloud Systems (Seed CTO)",
+      "role": "Buyer",
+      "entityKind": "organization",
+      "location": "Remote / US",
+      "corridor": "B2B SaaS Direct",
+      "productOrReq": "Needs continuous SOC2 Type II cloud drift alerts without paying $15k/yr enterprise GRC lock-in.",
+      "priceBand": "$500 - $750 / mo",
+      "budgetSignal": 650,
+      "status": "Pain Confirmed",
+      "painQuote": "We spend 14 engineering hours before every audit chasing drifted IAM roles and S3 policies.",
+      "momTest": { "pastBehavior": true, "spendConfirmed": true, "concreteCommitment": false },
+      "tags": ["compliance", "soc2", "cloud", "saas"],
+      "linkedIdeaIds": ["opp-soc2-drift"],
+      "capabilities": [],
+      "needs": [
+        { "id": "need-meridian-soc2", "direction": "needs", "category": "compliance", "resourceDomain": "digital", "name": "Continuous SOC2 Drift Evidence Export", "specs": "Read-only AWS/GitHub/Okta audit snapshots under $700/mo" }
+      ]
+    },
+    {
+      "id": "ent-client-dental-ops",
+      "name": "Harborview Multi-Site Dental Group",
+      "role": "Client",
+      "entityKind": "organization",
+      "location": "Northeast Region",
+      "corridor": "Healthcare Clinics",
+      "productOrReq": "Multi-location practice seeking automated insurance claim denial recovery and HIPAA-safe billing workflows.",
+      "priceBand": "$800 - $1,500 / mo",
+      "budgetSignal": 1200,
+      "status": "Call Done",
+      "painQuote": "Denied claims older than 30 days sit in spreadsheets until write-off.",
+      "momTest": { "pastBehavior": true, "spendConfirmed": false, "concreteCommitment": false },
+      "tags": ["dental", "billing", "compliance", "automation"],
+      "linkedIdeaIds": ["opp-dental-denials"],
+      "capabilities": [],
+      "needs": [
+        { "id": "need-dental-edi", "direction": "needs", "category": "automation", "resourceDomain": "digital", "name": "Automated EDI 835 Denial Appeal Packets", "specs": "Zero-egress HIPAA local processing" },
+        { "id": "need-dental-soc2", "direction": "needs", "category": "compliance", "resourceDomain": "digital", "name": "Continuous SOC2 & Cloud Audit Posture", "specs": "Vendor security attestation for clinic portal" }
+      ]
+    },
+    {
+      "id": "ent-fin-cap-line",
+      "name": "Foundry Equipment Capital",
+      "role": "Financial Provider",
+      "entityKind": "organization",
+      "location": "National / Remote",
+      "corridor": "SMB Hardware Credit",
+      "productOrReq": "Non-dilutive hardware inventory & equipment revolving credit line for verified POs.",
+      "priceBand": "8.5% APR / Net-60",
+      "status": "Active",
+      "tags": ["finance", "credit", "working_capital"],
+      "linkedIdeaIds": ["opp-cnc-spindle"],
+      "capabilities": [
+        { "id": "cap-fin-po", "direction": "provides", "category": "capital_facility", "resourceDomain": "financial", "name": "PO-Backed Working Capital Facility", "specs": "Up to $25,000 revolving draw against signed customer POs", "unitPrice": 0, "leadTimeDays": 5 }
+      ],
+      "needs": []
+    },
+    {
+      "id": "ent-partner-cpa",
+      "name": "LedgerGuard Independent CPA Auditors",
+      "role": "Partner",
+      "entityKind": "organization",
+      "location": "Remote / US",
+      "corridor": "Audit Referral Channel",
+      "productOrReq": "Independent SOC2 Type I/II audit firm referring early-stage SaaS founders to lightweight evidence tools.",
+      "priceBand": "15% channel rev-share",
+      "status": "Active",
+      "tags": ["compliance", "soc2", "audit", "distribution"],
+      "linkedIdeaIds": ["opp-soc2-drift"],
+      "capabilities": [
+        { "id": "cap-cpa-audit", "direction": "provides", "category": "compliance", "resourceDomain": "operational", "name": "SOC2 Type II Attestation & Referral Channel", "specs": "Co-branded readiness checklist for Seed startups", "unitPrice": 0, "leadTimeDays": 14 }
+      ],
+      "needs": []
+    }
+  ],
+  "resources": [
+    {
+      "id": "res-standalone-credit-line",
+      "name": "Revolving PO Working Capital Line ($25k)",
+      "category": "capital_facility",
+      "resourceDomain": "financial",
+      "unitCost": 25000,
+      "unit": "facility",
+      "spec": "Pre-qualified non-dilutive inventory & hardware pilot draw facility (Net-60).",
+      "isStandalone": true,
+      "tags": ["finance", "credit", "reusable"]
+    },
+    {
+      "id": "res-standalone-cal-bench",
+      "name": "High-Frequency Vibration Calibration Test Bench",
+      "category": "equipment",
+      "resourceDomain": "physical",
+      "unitCost": 2800,
+      "unit": "bench",
+      "spec": "Portable electrodynamic shaker + DAQ calibration rig reusable across industrial sensor pilots.",
+      "isStandalone": true,
+      "tags": ["hardware", "calibration", "reusable"]
+    }
+  ],
+  "equivalenceClasses": [
+    {
+      "id": "eq-cnc-machining",
+      "name": "5-Axis CNC Machining Vendors",
+      "domainKind": "provider",
+      "description": "Interchangeable low-volume precision aluminum CNC shops for sensor enclosures and jigs.",
+      "switchingCriteria": "ISO-9001, +/-0.05mm tolerance, <= 10 day lead time, MOQ <= 10.",
+      "members": [
+        { "memberType": "entity", "memberId": "ent-cnc-precision", "rankOrder": 1, "fitNote": "Primary vendor with in-house anodizing" },
+        { "memberType": "entity", "memberId": "ent-cnc-backup", "rankOrder": 2, "fitNote": "Faster 6-day backup for urgent pilot batches" }
+      ]
+    },
+    {
+      "id": "eq-3pl-fulfillment",
+      "name": "Hardware Kitting & 3PL Managers",
+      "domainKind": "supply_chain",
+      "description": "Fulfillment and serialized hardware kitting partners.",
+      "switchingCriteria": "Serialized barcode intake, 48h SLA, no mandatory 12-month lease.",
+      "members": [
+        { "memberType": "entity", "memberId": "ent-3pl-coldchain", "rankOrder": 1, "fitNote": "Currently single-source (SPOF) — qualify 2nd backup" }
+      ]
+    }
+  ],
+  "stageAssignments": [
+    {
+      "id": "sa-cnc-proto",
+      "ideaId": "opp-cnc-spindle",
+      "stage": "prototype",
+      "sequenceStep": 2,
+      "assigneeType": "entity",
+      "assigneeId": "ent-cnc-precision",
+      "roleInStage": "Prototype IP67 Sensor Housing",
+      "capabilityId": "cap-apex-cnc",
+      "equivalenceClassId": "eq-cnc-machining",
+      "isSwappable": true,
+      "costEstimate": 600,
+      "status": "active",
+      "notes": "First 5 prototype pucks"
+    },
+    {
+      "id": "sa-cnc-build",
+      "ideaId": "opp-cnc-spindle",
+      "stage": "build",
+      "sequenceStep": 4,
+      "assigneeType": "entity",
+      "assigneeId": "ent-cnc-precision",
+      "roleInStage": "Pilot Production Batch (25 housings + anodizing)",
+      "capabilityId": "cap-apex-anodize",
+      "equivalenceClassId": "eq-cnc-machining",
+      "isSwappable": true,
+      "costEstimate": 3200,
+      "status": "planned",
+      "notes": "Repeats same vendor from prototype into build stage"
+    },
+    {
+      "id": "sa-cnc-3pl",
+      "ideaId": "opp-cnc-spindle",
+      "stage": "fulfillment",
+      "sequenceStep": 6,
+      "assigneeType": "entity",
+      "assigneeId": "ent-3pl-coldchain",
+      "roleInStage": "Serialized Kitting & Dispatch",
+      "capabilityId": "cap-3pl-kit",
+      "equivalenceClassId": "eq-3pl-fulfillment",
+      "isSwappable": true,
+      "costEstimate": 480,
+      "status": "planned",
+      "notes": "SPOF slot until 2nd 3PL is qualified"
+    },
+    {
+      "id": "sa-cnc-fin",
+      "ideaId": "opp-cnc-spindle",
+      "stage": "finance",
+      "sequenceStep": 3,
+      "assigneeType": "entity",
+      "assigneeId": "ent-fin-cap-line",
+      "roleInStage": "PO-Backed Pilot Inventory Financing",
+      "capabilityId": "cap-fin-po",
+      "equivalenceClassId": "",
+      "isSwappable": true,
+      "costEstimate": 0,
+      "status": "planned",
+      "notes": "Buffers $6k working capital draw"
+    },
+    {
+      "id": "sa-soc2-buyer",
+      "ideaId": "opp-soc2-drift",
+      "stage": "validation",
+      "sequenceStep": 1,
+      "assigneeType": "entity",
+      "assigneeId": "ent-buyer-saas-cto",
+      "roleInStage": "Design Partner Buyer Validation",
+      "equivalenceClassId": "",
+      "isSwappable": false,
+      "costEstimate": 0,
+      "status": "verified",
+      "notes": "Confirmed pain & $650/mo budget ceiling"
+    },
+    {
+      "id": "sa-soc2-cpa",
+      "ideaId": "opp-soc2-drift",
+      "stage": "sales",
+      "sequenceStep": 5,
+      "assigneeType": "entity",
+      "assigneeId": "ent-partner-cpa",
+      "roleInStage": "CPA Auditor Referral Channel",
+      "capabilityId": "cap-cpa-audit",
+      "equivalenceClassId": "",
+      "isSwappable": true,
+      "costEstimate": 0,
+      "status": "planned",
+      "notes": "15% rev-share channel test"
+    },
+    {
+      "id": "sa-dental-client",
+      "ideaId": "opp-dental-denials",
+      "stage": "validation",
+      "sequenceStep": 1,
+      "assigneeType": "entity",
+      "assigneeId": "ent-client-dental-ops",
+      "roleInStage": "Anchor Multi-Site Clinic Pilot",
+      "equivalenceClassId": "",
+      "isSwappable": false,
+      "costEstimate": 0,
+      "status": "active",
+      "notes": "Needs EDI 835 denial automation + SOC2 vendor attestation"
+    }
   ]
 }

@@ -196,9 +196,65 @@
     {
       "method": "GET",
       "path": "/api/resources",
-      "purpose": "Query normalized cross-project resource repository.",
+      "purpose": "Query normalized cross-project and standalone physical/financial/digital resource repository.",
       "mutates_db": false,
       "payload_schema": { "query": { "category": "optional", "expenseGroup": "optional", "minProjects": "optional", "q": "optional" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/resources/graph",
+      "purpose": "Return unified Resources Hub graph: standalone units (participants + physical/financial/digital assets), equivalence swap pools, multi-stage assignments, encoded reuse correlations, and 6-category clusters.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "domain": "optional", "roleGroup": "optional", "clusterBy": "optional", "ideaId": "optional", "q": "optional" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/resources/units/<unitType>/<id>",
+      "purpose": "Return full standalone Unit Dossier (capabilities provided, buyer needs, equivalence peers, multi-stage idea timeline, and correlations).",
+      "mutates_db": false,
+      "payload_schema": { "path": { "unitType": "entity|resource", "id": "unit id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/resources",
+      "purpose": "Create or update a standalone physical, financial, or digital resource asset.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "name": "string", "category": "string", "resourceDomain": "physical|financial|digital|operational", "unitCost": "number" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/resources/reuse",
+      "purpose": "1-click Pick Up & Reuse an existing participant, capability, or resource into a target idea and lifecycle stage.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "unitType": "entity|resource", "unitId": "string", "targetIdeaId": "string", "stage": "string" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/entities/<id>/capabilities",
+      "purpose": "Add or update an exhaustive capability provided or need required on a participant entity.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "direction": "provides|needs", "name": "string", "equivalenceClassId": "optional" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/equivalence-classes",
+      "purpose": "List all Equivalence Swap Pools with members, redundancy counts, and SPOF status.",
+      "mutates_db": false,
+      "payload_schema": { "query": {} }
+    },
+    {
+      "method": "POST",
+      "path": "/api/equivalence-classes",
+      "purpose": "Create or update an Equivalence Swap Pool and its swappable members.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "name": "string", "domainKind": "string", "substitutionCriteria": "string" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/stage-assignments/<id>/swap",
+      "purpose": "Atomically swap a stage assignment to an equivalent member from its Equivalence Swap Pool (single, idea, or workspace scope).",
+      "mutates_db": true,
+      "payload_schema": { "body": { "newAssigneeId": "string", "newAssigneeType": "entity|resource", "cascadeScope": "single|idea|workspace" } }
     },
     {
       "method": "GET",
@@ -385,7 +441,7 @@
     {
       "method": "POST",
       "path": "/mcp",
-      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 20 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
+      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 23 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
       "mutates_db": true,
       "payload_schema": { "body": { "jsonrpc": "2.0", "id": "number|string", "method": "initialize|ping|tools/list|tools/call", "params": "object" } }
     }

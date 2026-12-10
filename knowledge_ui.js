@@ -31,7 +31,9 @@
     sizeBy: "degree",            // "degree" | "convergence" | "confidence" | "market_pull"
     minStrength: 1,              // 1 | 3 | 4
     showThemes: true,
+    showResources: true,
     showKilled: true,
+    resourceClusterCat: "role_group",
     optionsOpen: false,
     legendOpen: false,
     openSections: {
@@ -39,6 +41,7 @@
       themes: false,
       leverage: false,
       blindSpots: false,
+      resourceClusters: true,
       linksLedger: false
     },
     zoom: 1,
@@ -63,7 +66,12 @@
     shared_buyer: "var(--cyan)",
     shared_tech: "var(--emerald)",
     conflicts_with: "var(--crimson)",
-    inspired_by: "var(--amber)"
+    inspired_by: "var(--amber)",
+    provides_to: "var(--cyan)",
+    repeats_in_stage: "var(--violet)",
+    equivalent_to: "var(--emerald)",
+    needs_from: "var(--amber)",
+    capability_match: "var(--cyan)"
   };
 
   function _makeKgLabelBox(x, y, w, h, anchor) {
@@ -901,6 +909,14 @@
     }
     // Default: type & status
     if (isDead) return "var(--crimson)";
+    if (n.type === "entity") {
+      if (n.roleGroup === "demand") return "var(--emerald)";
+      if (n.roleGroup === "finance") return "var(--amber)";
+      return "var(--violet)";
+    }
+    if (n.type === "resource") {
+      return n.resourceDomain === "financial" ? "var(--amber)" : "var(--cyan)";
+    }
     if (n.type === "theme") return "var(--emerald)";
     if (n.type === "thought") return "var(--amber)";
     return n.passesConstraints ? "var(--cyan)" : "var(--muted)";
@@ -939,8 +955,11 @@
     const nodeFilter = patternUiState.nodeFilter || "all";
     const filteredNodes = nodes.filter((n) => {
       if (!patternUiState.showKilled && n.status === "killed") return false;
+      if (patternUiState.showResources === false && (n.type === "entity" || n.type === "resource")) return false;
       if (nodeFilter === "ideas" && n.type !== "idea") return false;
       if (nodeFilter === "thoughts" && n.type !== "thought") return false;
+      if (nodeFilter === "ideas_thoughts" && n.type !== "idea" && n.type !== "thought") return false;
+      if (nodeFilter === "resources" && n.type !== "entity" && n.type !== "resource") return false;
       return true;
     });
 
@@ -1233,6 +1252,37 @@
               else if (linked) addToGroup("feas:ok", "Feasible", n);
               else addToGroup("feas:sparks", "Unlinked Sparks", n);
             }
+          } else if (clusterBy === "resource_role") {
+            if (n.type === "entity" || n.type === "resource") {
+              const rg = n.roleGroup || (n.type === "resource" ? n.resourceDomain || "physical" : "supply");
+              const lblMap = { supply: "Supply & Fulfillment", demand: "Demand & Buyers", finance: "Finance & Capital", ops: "Ops & Partners", physical: "Physical Assets", digital: "Digital Assets" };
+              addToGroup(`rr:${rg}`, lblMap[rg] || _humanizeLabel(rg), n, n.type === "entity");
+            } else {
+              const linkedRes = (adj.get(n.nodeKey) || []).map((k) => nodeMap.get(k)).find((p) => p?.type === "entity" || p?.type === "resource");
+              const rg = linkedRes?.roleGroup || "ideas";
+              addToGroup(`rr:${rg}`, linkedRes ? _humanizeLabel(rg) : "Ideas & Sparks", n);
+            }
+          } else if (clusterBy === "equivalence_class") {
+            const ecs = n.equivalenceClassIds || [];
+            if (ecs.length) {
+              const firstEq = ecs[0];
+              const pool = (pat?.resourceIntelligence?.correlations?.equivalenceSwapPools || []).find((p) => p.id === firstEq);
+              addToGroup(`eq:${firstEq}`, pool ? pool.name : firstEq, n, n.type === "entity");
+            } else {
+              addToGroup("eq:__unassigned", "No Swap Pool", n);
+            }
+          } else if (clusterBy === "capability_need") {
+            const caps = n.capabilityCategories || [];
+            if (caps.length) addToGroup(`cap:${caps[0]}`, _humanizeLabel(caps[0]), n, n.type === "entity");
+            else if (n.type === "resource") addToGroup(`cap:${n.roleOrCategory || "asset"}`, _humanizeLabel(n.roleOrCategory || "Asset"), n);
+            else addToGroup("cap:__general", "General Ideas & Sparks", n);
+          } else if (clusterBy === "idea_stage") {
+            const st = (n.stages && n.stages[0]) || (n.type === "idea" ? "validation" : "discovery");
+            addToGroup(`st:${st}`, _humanizeLabel(st), n);
+          } else if (clusterBy === "reuse_tier") {
+            const rt = n.reuseTier || (n.degree >= 3 ? "hub" : (n.degree >= 2 ? "shared" : "single"));
+            const rtLabels = { hub: "Core Hub (3+)", shared: "Shared (2)", single: "Single-Idea", bench: "Ready on Bench" };
+            addToGroup(`rt:${rt}`, rtLabels[rt] || _humanizeLabel(rt), n);
           }
         });
 
@@ -2035,6 +2085,18 @@
           [x, y + R], [x - rIn, y + rIn], [x - R, y], [x - rIn, y - rIn]
         ].map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
         shape = `<polygon points="${ptsStar}" fill="${fill}" fill-opacity="0.88" stroke="var(--bg)" stroke-width="1.5" />`;
+      } else if (n.type === "entity") {
+        // First-party Participant node: Hexagon
+        const R = Math.max(7.5, rNode * 0.96);
+        const hexPts = Array.from({ length: 6 }, (_, idx) => {
+          const ang = (Math.PI / 3) * idx - Math.PI / 6;
+          return `${(x + R * Math.cos(ang)).toFixed(1)},${(y + R * Math.sin(ang)).toFixed(1)}`;
+        }).join(" ");
+        shape = `<polygon points="${hexPts}" fill="${fill}" fill-opacity="0.92" stroke="var(--bg)" stroke-width="1.8" />`;
+      } else if (n.type === "resource") {
+        // First-party Physical/Financial/Digital Asset node: Rounded Square
+        const sz = Math.max(12, rNode * 1.55);
+        shape = `<rect x="${(x - sz / 2).toFixed(1)}" y="${(y - sz / 2).toFixed(1)}" width="${sz.toFixed(1)}" height="${sz.toFixed(1)}" rx="3.2" fill="${fill}" fill-opacity="0.90" stroke="var(--bg)" stroke-width="1.8" />`;
       } else if (isThought) {
         shape = `<polygon points="${x.toFixed(1)},${(y - rNode).toFixed(1)} ${(x + rNode).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + rNode).toFixed(1)} ${(x - rNode).toFixed(1)},${y.toFixed(1)}" fill="${fill}" stroke="var(--bg)" stroke-width="2" />`;
       } else {
@@ -2407,12 +2469,55 @@
         });
       });
 
+      const resGraph = ctx.resourceGraph || null;
+      const entNodes = (resGraph?.units || []).filter((u) => u.unitType === "entity").slice(0, 12).map((u) => ({
+        nodeKey: `entity:${u.id}`,
+        type: "entity",
+        id: u.id,
+        label: u.name,
+        status: u.status || "Active",
+        roleGroup: u.roleGroup,
+        roleOrCategory: u.roleOrCategory,
+        resourceDomain: u.resourceDomain,
+        reuseTier: u.reuseTier,
+        equivalenceClassIds: (u.equivalenceClasses || []).map((ec) => ec.id),
+        capabilityCategories: [...(u.capabilities || []).map((c) => c.category), ...(u.needs || []).map((n) => n.category)],
+        stages: [...new Set((u.associatedIdeas || []).flatMap((ai) => (ai.stages || []).map((s) => s.stage)))],
+        passesConstraints: true
+      }));
+      const resNodes = (resGraph?.units || []).filter((u) => u.unitType === "resource" && (u.isStandalone || u.ideaCount >= 2)).slice(0, 8).map((u) => ({
+        nodeKey: `resource:${u.id}`,
+        type: "resource",
+        id: u.id,
+        label: u.name,
+        status: u.status || "Standalone",
+        roleGroup: u.roleGroup,
+        roleOrCategory: u.roleOrCategory,
+        resourceDomain: u.resourceDomain,
+        reuseTier: u.reuseTier,
+        equivalenceClassIds: (u.equivalenceClasses || []).map((ec) => ec.id),
+        passesConstraints: true
+      }));
       const nodes = [
         ...cands.map((c) => ({ nodeKey: `idea:${c.id}`, type: "idea", id: c.id, label: c.name, status: c.oppStatus || (c.reviewStatus === "dismissed" ? "killed" : "exploring"), passesConstraints: true })),
-        ...thoughts.filter((t) => t.status !== "archived").map((t) => ({ nodeKey: `thought:${t.id}`, type: "thought", id: t.id, label: t.title, status: t.status, passesConstraints: true }))
+        ...thoughts.filter((t) => t.status !== "archived").map((t) => ({ nodeKey: `thought:${t.id}`, type: "thought", id: t.id, label: t.title, status: t.status, passesConstraints: true })),
+        ...entNodes,
+        ...resNodes
       ];
       const edges = links.map((l) => ({ id: l.id, sourceKey: `${l.sourceType}:${l.sourceId}`, targetKey: `${l.targetType}:${l.targetId}`, relation: l.relation, note: l.note, strength: l.strength }));
-      return { recurringThemes, convergenceSweetSpots, sharedLeverage, blindSpotPatterns: [...catMap.values()], graph: { nodes, edges } };
+      (resGraph?.units || []).forEach((u) => {
+        (u.associatedIdeas || []).forEach((ai) => {
+          edges.push({
+            id: `res-edge-${u.unitKey}-${ai.ideaId}`,
+            sourceKey: u.unitKey,
+            targetKey: `idea:${ai.ideaId}`,
+            relation: ai.repeatCount >= 2 ? "repeats_in_stage" : (u.roleGroup === "demand" ? "needs_from" : "provides_to"),
+            note: ai.repeatCount >= 2 ? `${ai.repeatCount} stages` : u.roleOrCategory,
+            strength: Math.min(5, 2 + ai.repeatCount)
+          });
+        });
+      });
+      return { recurringThemes, convergenceSweetSpots, sharedLeverage, blindSpotPatterns: [...catMap.values()], resourceIntelligence: resGraph, graph: { nodes, edges } };
     })();
 
     const links = state.ideaLinks || [];
@@ -2484,6 +2589,11 @@
                   <option value="thought" ${patternUiState.clusterBy === "thought" ? "selected" : ""}>Thought (sparks)</option>
                   <option value="track" ${patternUiState.clusterBy === "track" ? "selected" : ""}>Track</option>
                   <option value="feasibility" ${patternUiState.clusterBy === "feasibility" ? "selected" : ""}>Feasibility</option>
+                  <option value="resource_role" ${patternUiState.clusterBy === "resource_role" ? "selected" : ""}>Resource Role Group</option>
+                  <option value="equivalence_class" ${patternUiState.clusterBy === "equivalence_class" ? "selected" : ""}>Equivalence Swap Pool</option>
+                  <option value="capability_need" ${patternUiState.clusterBy === "capability_need" ? "selected" : ""}>Capability &amp; Need</option>
+                  <option value="idea_stage" ${patternUiState.clusterBy === "idea_stage" ? "selected" : ""}>Idea Stage</option>
+                  <option value="reuse_tier" ${patternUiState.clusterBy === "reuse_tier" ? "selected" : ""}>Reuse Tier</option>
                 </select>
               </label>
             </div>
@@ -2500,6 +2610,7 @@
                     <option value="ideas" ${patternUiState.nodeFilter === "ideas" ? "selected" : ""}>Ideas</option>
                     <option value="thoughts" ${patternUiState.nodeFilter === "thoughts" ? "selected" : ""}>Thoughts</option>
                     <option value="ideas_thoughts" ${patternUiState.nodeFilter === "ideas_thoughts" ? "selected" : ""}>Ideas + Thoughts</option>
+                    <option value="resources" ${patternUiState.nodeFilter === "resources" ? "selected" : ""}>Resources &amp; Participants</option>
                   </select>
                 </label>
                 <label class="kg-ctrl-select"><span>Color</span>
@@ -2526,6 +2637,7 @@
                   </select>
                 </label>
                 <div class="kg-ctrl-group">
+                  <button type="button" class="btn btn-sm ${patternUiState.showResources !== false ? "btn-primary" : "btn-ghost"} mono" id="kgToggleResourcesBtn" title="Toggle first-party Participants &amp; Resource Assets">Resources</button>
                   <button type="button" class="btn btn-sm ${patternUiState.showThemes ? "btn-primary" : "btn-ghost"} mono" id="kgToggleThemesBtn" title="Toggle shared theme star hubs">#Themes</button>
                   <button type="button" class="btn btn-sm ${patternUiState.showKilled ? "btn-primary" : "btn-ghost"} mono" id="kgToggleKilledBtn" title="Toggle killed graveyard ideas">Graveyard</button>
                 </div>
@@ -2542,6 +2654,8 @@
               <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--cyan)" /></svg>Idea</span>
               <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 11,6 6,11 1,6" fill="var(--amber)" /></svg>Thought</span>
               <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 7.6,4.4 11,6 7.6,7.6 6,11 4.4,7.6 1,6 4.4,4.4" fill="var(--emerald)" /></svg>Theme</span>
+              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><polygon points="6,1 10.5,3.5 10.5,8.5 6,11 1.5,8.5 1.5,3.5" fill="var(--violet)" /></svg>Participant</span>
+              <span class="kg-leg-item"><svg width="10" height="10" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="2" fill="var(--cyan)" /></svg>Asset</span>
               <span class="mono-tag">Legend</span>
             </summary>
             ${_renderConstellationLegendHtml()}
@@ -2648,6 +2762,64 @@
           </div>
         </details>
       </div>
+
+      ${(() => {
+        const ri = pat.resourceIntelligence || ctx.resourceGraph || null;
+        const clustersByCat = ri?.clustersByCategory || {};
+        const activeCat = patternUiState.resourceClusterCat || "role_group";
+        const buckets = clustersByCat[activeCat] || [];
+        const unitMap = new Map(((ri?.units || []).map((u) => [u.unitKey, u])));
+        const spofList = ri?.spofAlerts || [];
+        const catTabs = [
+          ["role_group", "Role Group"],
+          ["equivalence_class", "Swap Pools"],
+          ["capability_need", "Capabilities & Needs"],
+          ["idea_stage", "Idea Stage"],
+          ["reuse_tier", "Reuse Tier"],
+          ["asset_domain", "Asset Domain"]
+        ];
+        return `
+      <details class="accordion-panel patterns-drawer mt-16" id="patResourceClusterStudio" data-pat-section="resourceClusters"${patternUiState.openSections.resourceClusters ? " open" : ""}>
+        <summary class="accordion-head">
+          <div>
+            <strong>Resource &amp; Ecosystem Clustering Studio</strong>
+            <span class="mono-dim"> · Group participants, physical/financial assets &amp; swap pools across 6 categories</span>
+          </div>
+          <div class="chip-grid">
+            <span class="mono-tag tag-cyan">${(ri?.units || []).length} Units</span>
+            ${spofList.length ? `<span class="mono-tag tag-crimson">${spofList.length} SPOF Alert${spofList.length === 1 ? "" : "s"}</span>` : ""}
+          </div>
+        </summary>
+        <div class="accordion-body">
+          <div class="res-subfilter-bar" role="tablist" aria-label="Resource clustering categories">
+            ${catTabs.map(([cid, clbl]) => `<button type="button" class="filter-pill mono ${activeCat === cid ? "active" : ""}" data-pat-res-cat="${cid}">${clbl}</button>`).join("")}
+            <a class="btn btn-xs btn-ghost mono" href="#/resources" style="margin-left:auto">Open Resources Hub &rarr;</a>
+          </div>
+          ${spofList.length ? `
+            <div class="alert-banner alert-amber mt-8">
+              <strong>Single Point of Failure Alert:</strong> ${spofList.map((s) => `${_esc(ctx, s.name)} (${s.memberCount} member)`).join(" · ")} — add backup equivalents in Resources &rarr; Swap Pools.
+            </div>
+          ` : ""}
+          <div class="res-cluster-grid mt-12">
+            ${buckets.length ? buckets.map((b) => `
+              <div class="kv-box res-pat-cluster-box">
+                <div class="res-cluster-head">
+                  <strong>${_esc(ctx, b.label)}</strong>
+                  <span class="mono-tag">${b.unitCount} unit${b.unitCount === 1 ? "" : "s"} · ${b.ideaCount || 0} idea${(b.ideaCount || 0) === 1 ? "" : "s"}</span>
+                </div>
+                <div class="chip-grid mt-8">
+                  ${(b.unitKeys || []).slice(0, 8).map((uk) => {
+                    const u = unitMap.get(uk);
+                    if (!u) return "";
+                    return `<a class="btn btn-xs btn-ghost mono" href="#/resources/${u.unitType}/${encodeURIComponent(u.id)}">${_ico(u.unitType === "entity" ? "users" : "box", 12)} ${_esc(ctx, u.name)}</a>`;
+                  }).join("")}
+                </div>
+              </div>
+            `).join("") : `<div class="mono-dim">Add participants, capabilities, or assets in the Resources tab to inspect clusters here.</div>`}
+          </div>
+        </div>
+      </details>`;
+      })()}
 
       <details class="accordion-panel patterns-drawer mt-16" data-pat-section="linksLedger"${patternUiState.openSections.linksLedger ? " open" : ""}>
         <summary class="accordion-head">
@@ -2769,9 +2941,19 @@
       patternUiState.minStrength = Number(ev.target.value) || 1;
       renderPatternsView(ctx, callbacks);
     });
+    document.getElementById("kgToggleResourcesBtn")?.addEventListener("click", () => {
+      patternUiState.showResources = patternUiState.showResources === false;
+      renderPatternsView(ctx, callbacks);
+    });
     document.getElementById("kgToggleThemesBtn")?.addEventListener("click", () => {
       patternUiState.showThemes = !patternUiState.showThemes;
       renderPatternsView(ctx, callbacks);
+    });
+    host.querySelectorAll("[data-pat-res-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        patternUiState.resourceClusterCat = btn.dataset.patResCat || "role_group";
+        renderPatternsView(ctx, callbacks);
+      });
     });
     document.getElementById("kgToggleKilledBtn")?.addEventListener("click", () => {
       patternUiState.showKilled = !patternUiState.showKilled;
@@ -2802,6 +2984,16 @@
         root.VentureAppHooks?.().switchTab("thoughts");
       });
     });
+    host.querySelectorAll("[data-kg-type='entity'], [data-kg-type='resource']").forEach((el) => {
+      el.addEventListener("click", () => {
+        if (el.dataset.kgJustDragged) return;
+        const tp = el.dataset.kgType;
+        const id = el.dataset.kgId;
+        if (tp && id && typeof window !== "undefined") {
+          window.location.hash = `#/resources/${tp}/${encodeURIComponent(id)}`;
+        }
+      });
+    });
     host.querySelectorAll("[data-lk-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const res = await fetch(`/api/links/${encodeURIComponent(btn.dataset.lkDel)}`, { method: "DELETE" });
@@ -2820,7 +3012,10 @@
     const state = ctx.state || {};
     const options = [
       ...(state.candidates || []).map((c) => ({ key: `idea:${c.id}`, label: `Idea: ${c.name}` })),
-      ...(state.thoughts || []).map((t) => ({ key: `thought:${t.id}`, label: `Thought: ${t.title}` }))
+      ...(state.thoughts || []).map((t) => ({ key: `thought:${t.id}`, label: `Thought: ${t.title}` })),
+      ...(state.entities || []).map((e) => ({ key: `entity:${e.id}`, label: `Participant (${e.role || "Entity"}): ${e.name}` })),
+      ...(state.resources || []).map((r) => ({ key: `resource:${r.id}`, label: `Asset: ${r.name}` })),
+      ...(state.equivalenceClasses || []).map((ec) => ({ key: `equivalence_class:${ec.id}`, label: `Swap Pool: ${ec.name}` }))
     ];
     const srcSel = document.getElementById("lkSourceSelect");
     const tgtSel = document.getElementById("lkTargetSelect");
@@ -2931,11 +3126,27 @@
       return;
     }
     if (item.type === "resource") {
-      hooks?.switchTab("resources");
+      if (item.id && typeof window !== "undefined") {
+        window.location.hash = `#/resources/resource/${encodeURIComponent(item.id)}`;
+      } else {
+        hooks?.switchTab("resources");
+      }
       return;
     }
     if (item.type === "entity") {
-      hooks?.switchTab("ecosystem");
+      if (item.id && typeof window !== "undefined") {
+        window.location.hash = `#/resources/entity/${encodeURIComponent(item.id)}`;
+      } else {
+        hooks?.switchTab("resources");
+      }
+      return;
+    }
+    if (item.type === "equivalence_class") {
+      if (typeof window !== "undefined") {
+        window.location.hash = "#/resources/pools";
+      } else {
+        hooks?.switchTab("resources");
+      }
     }
   }
 

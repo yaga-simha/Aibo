@@ -203,3 +203,27 @@ python3 scripts/aibo_mcp.py --self-test
 4. **Zero-Leakage & USD Blank-Slate:** [data/seed_data.json](../data/seed_data.json) stays `0`-record empty; [tests/test_blank_slate_and_sanitization.py](../tests/test_blank_slate_and_sanitization.py) rejects any personal/regional/legacy terms across all project files and SQLite dumps.
 5. **Deterministic Parity (`maxDiff: 0`):** Every scoring or constraint rule added to `meta_loader.py` MUST be mirrored identically in `engine.js` and pass `node tests/test_engine_parity.mjs` (15 JS files including `icons.js`).
 6. **Modern-Only Frontend & Visual Regression Gates:** `style.css` + `styles/*.css` maintain zero hardcoded colors outside `styles/tokens.css`, zero legacy browser fallbacks/shims, WCAG 2.1 AA contrast (`>=4.5:1` text/accents, `>=3.0:1` `--border-control`), `>=11px` `--text-2xs` floor, zero raw OS emojis (use `icons.js`), and non-overlapping Constellation Graph labels — enforced by Tests 22–31 (31 total contracts) in `tests/test_ui_contracts.mjs`.
+
+
+---
+
+## Resources & Ecosystem Graph Extension (Schema v1.4 · 23 MCP Tools)
+
+### New SQLite Tables
+- `equivalence_classes` & `equivalence_members` — Interchangeable swap pools across providers, procurers, supply chain managers, financial facilities, and physical/digital assets.
+- `entity_capabilities` — Exhaustive `provides` capabilities and `needs` requirements per participant.
+- `idea_stage_assignments` — Per-stage assignments across 9 stages (`discovery`, `validation`, `sourcing`, `prototype`, `build`, `fulfillment`, `sales`, `support`, `finance`), enabling intra-idea multi-stage repetition and atomic equivalence swaps.
+
+### New REST Endpoints
+- `GET /api/resources/graph` — Full units, 6 correlation families, SPOF alerts, and 6-category `clustersByCategory`.
+- `GET /api/resources/units/<unitType>/<unitId>` — Standalone unit dossier (`entity` or `resource`).
+- `POST /api/resources`, `PUT/DELETE /api/resources/<id>` — Standalone physical/financial/digital resource CRUD.
+- `POST /api/resources/reuse` — 1-click Pick Up & Reuse into a target idea & stage.
+- `GET/POST /api/equivalence-classes`, `PUT/DELETE /api/equivalence-classes/<id>`, `POST/DELETE /api/equivalence-classes/<id>/members`.
+- `GET/POST /api/stage-assignments`, `PUT/DELETE /api/stage-assignments/<id>`, `POST /api/stage-assignments/<id>/swap`.
+- `POST /api/entities/<id>/capabilities`, `PUT/DELETE /api/entities/<id>/capabilities/<capId>`.
+
+### New MCP Tools (20 → 23)
+- `aibo_query_resources_and_entities` — Query unified resource graph, dossiers, correlations, and 6-category clusters.
+- `aibo_upsert_resource_or_entity` — Upsert `entity`, `resource`, `capability`, `equivalence_class`, or `stage_assignment`.
+- `aibo_swap_or_reuse_resource` — Execute `action="reuse"` or atomic `action="swap"` (`single` | `idea` | `workspace`).

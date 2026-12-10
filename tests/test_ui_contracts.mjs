@@ -4425,6 +4425,120 @@ async function main() {
     assert.match(sb.AiboIcons.brandBadge(36), /brand-emblem-badge/, "AiboIcons.brandBadge must wrap mark in .brand-emblem-badge");
   });
 
+  await runTest("35. First-Class Resources Hub, Swap Pools & Patterns Constellation Resource Integration", () => {
+    const doc = new MockDocument(html);
+    const navList = doc.getElementById("navList");
+    assert.ok(navList, "#navList must exist");
+    const resNavBtn = navList.querySelector('button[data-tab="resources"]');
+    assert.ok(resNavBtn, "Top-level Resources tab must be promoted into #navList");
+    assert.ok(doc.getElementById("navResTabCount"), "#navResTabCount must exist");
+
+    for (const dlgId of ["resourceAssetDialog", "equivalenceClassDialog", "stageReuseDialog"]) {
+      const dlg = doc.getElementById(dlgId);
+      assert.ok(dlg, `#${dlgId} must exist in index.html`);
+      assert.equal(dlg.getAttribute("closedby"), "any", `#${dlgId} must declare closedby="any"`);
+      assert.ok(dlg.querySelector(".dialog-close-x[data-close-dialog]"), `#${dlgId} must include .dialog-close-x[data-close-dialog]`);
+    }
+
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "resources.js", "decision_ui.js", "knowledge_ui.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const sampleGraph = {
+      ok: true,
+      units: [
+        {
+          unitKey: "entity:ent-cnc-1",
+          unitType: "entity",
+          id: "ent-cnc-1",
+          name: "Apex 5-Axis CNC Works",
+          roleOrCategory: "Vendor",
+          roleGroup: "supply",
+          resourceDomain: "operational",
+          capabilities: [{ id: "cap-1", direction: "provides", category: "manufacturing", name: "5-Axis CNC Machining" }],
+          needs: [],
+          equivalenceClasses: [{ id: "eq-cnc", name: "CNC Vendors", domainKind: "provider", memberCount: 2, swappablePeerCount: 1, isSpof: false }],
+          associatedIdeas: [{ ideaId: "opp-1", ideaTitle: "Spindle Monitor", stages: [{ assignmentId: "sa-1", stage: "prototype", sequenceStep: 2, equivalenceClassId: "eq-cnc" }, { assignmentId: "sa-2", stage: "build", sequenceStep: 4, equivalenceClassId: "eq-cnc" }], repeatCount: 2 }],
+          ideaCount: 1,
+          totalStageUsages: 2,
+          multiStageIdeaCount: 1,
+          reuseTier: "single",
+        },
+        {
+          unitKey: "resource:res-fin-1",
+          unitType: "resource",
+          id: "res-fin-1",
+          name: "Working Capital Line",
+          roleOrCategory: "capital_facility",
+          roleGroup: "finance",
+          resourceDomain: "financial",
+          unitCost: 25000,
+          isStandalone: true,
+          capabilities: [],
+          needs: [],
+          equivalenceClasses: [],
+          associatedIdeas: [{ ideaId: "opp-1", ideaTitle: "Spindle Monitor", stages: [{ assignmentId: "", stage: "finance", sequenceStep: 3 }], repeatCount: 1 }],
+          ideaCount: 1,
+          totalStageUsages: 1,
+          multiStageIdeaCount: 0,
+          reuseTier: "single",
+        },
+      ],
+      entities: [{ id: "ent-cnc-1", name: "Apex 5-Axis CNC Works", role: "Vendor" }],
+      resources: [{ id: "res-fin-1", name: "Working Capital Line", category: "capital_facility", resourceDomain: "financial", isStandalone: true }],
+      equivalenceClasses: [{ id: "eq-cnc", name: "CNC Vendors", domainKind: "provider", members: [{ memberType: "entity", memberId: "ent-cnc-1" }, { memberType: "entity", memberId: "ent-cnc-2" }] }],
+      stageAssignments: [],
+      correlations: {
+        reusableCapabilityMatches: [{ entityId: "ent-cnc-1", entityName: "Apex 5-Axis CNC Works", capabilityId: "cap-1", capabilityName: "5-Axis CNC Machining", targetIdeaId: "opp-2", targetIdeaTitle: "Calibration Rig", reason: "Capability overlap" }],
+        buyerNeedMatches: [],
+        supplyDemandMatches: [],
+        coOccurrencePairs: [],
+        multiStageAnchors: [{ unitKey: "entity:ent-cnc-1", unitName: "Apex 5-Axis CNC Works", ideaId: "opp-1", ideaTitle: "Spindle Monitor", repeatCount: 2, stages: ["prototype", "build"] }],
+        equivalenceSwapPools: [{ id: "eq-cnc", name: "CNC Vendors", domainKind: "provider", memberCount: 2, isSpof: false, members: [{ memberType: "entity", memberId: "ent-cnc-1", name: "Apex 5-Axis CNC Works" }] }],
+      },
+      spofAlerts: [],
+      clustersByCategory: {
+        role_group: [{ key: "rg::supply", label: "Supply & Fulfillment", unitKeys: ["entity:ent-cnc-1"], unitCount: 1, ideaCount: 1, spofCount: 0 }],
+        equivalence_class: [{ key: "eq::eq-cnc", label: "CNC Vendors", unitKeys: ["entity:ent-cnc-1"], unitCount: 1, ideaCount: 1, spofCount: 0 }],
+        capability_need: [{ key: "cap::manufacturing", label: "Provides: Manufacturing", unitKeys: ["entity:ent-cnc-1"], unitCount: 1, ideaCount: 1, spofCount: 0 }],
+        idea_stage: [{ key: "st::prototype", label: "Prototype", unitKeys: ["entity:ent-cnc-1"], unitCount: 1, ideaCount: 1, spofCount: 0 }],
+        reuse_tier: [{ key: "rt::single", label: "Single-Idea", unitKeys: ["entity:ent-cnc-1"], unitCount: 1, ideaCount: 1, spofCount: 0 }],
+        asset_domain: [{ key: "dom::financial", label: "Financial", unitKeys: ["resource:res-fin-1"], unitCount: 1, ideaCount: 1, spofCount: 0 }],
+      },
+      summaryKpis: { totalUnits: 2, participantsCount: 1, physicalAssetsCount: 0, financialAssetsCount: 1, digitalAssetsCount: 0, capabilitiesCount: 1, needsCount: 0, swapPoolsCount: 1, spofCount: 0, sharedUnitsCount: 0, benchUnitsCount: 0, multiStageAnchorsCount: 1, reuseMatchesCount: 1 },
+    };
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: [
+        { id: "opp-1", name: "Spindle Monitor", track: "Connected Hardware & IoT", oppStatus: "validating", whatItIs: "CNC monitor", buyer: "Job shops", econ: { sellPrice: 1200, landedBom: 300, capex: 2000, targetMonthlyUnits: 5 } },
+        { id: "opp-2", name: "Calibration Rig", track: "Connected Hardware & IoT", oppStatus: "exploring", whatItIs: "Sensor rig", buyer: "Labs", econ: { sellPrice: 1500, landedBom: 400, capex: 2500, targetMonthlyUnits: 4 } },
+      ],
+      thoughts: [{ id: "th-1", title: "Sensor spark", status: "raw", tags: ["hardware"] }],
+      ideaLinks: [],
+    });
+    ctx.resourceGraph = sampleGraph;
+
+    // 1) Render Unified Resources Hub + Standalone Unit Dossier
+    sb.VentureResources.renderResources(ctx, { selectedUnitKey: "entity:ent-cnc-1" });
+    const resHost = sb.document.getElementById("resourcesRoot");
+    assert.ok(resHost.querySelectorAll("[data-res-hub-tab]").length === 5, "Resources Hub must render all 5 tabs");
+    assert.ok(resHost.querySelector("#resDrilldownPanel"), "Standalone Unit Dossier must render when a unit is selected");
+    assert.match(resHost.textContent, /5-Axis CNC Machining/, "Dossier must show exhaustive capabilities");
+    assert.match(resHost.textContent, /2x stages in same idea/, "Dossier must highlight intra-idea multi-stage repeats");
+
+    // 2) Render Patterns View with default-on first-party Resources in Constellation + 6-category Clustering Studio
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patHost = sb.document.getElementById("patternsViewHost");
+    const svg = patHost.querySelector("svg.kg-svg");
+    assert.ok(svg, "Patterns Constellation SVG must render");
+    assert.ok(svg.querySelector('[data-kg-type="entity"]'), "Constellation must render first-party entity hexagon node by default");
+    assert.ok(svg.querySelector('[data-kg-type="resource"]'), "Constellation must render first-party resource square node by default");
+    assert.ok(patHost.querySelector("#kgToggleResourcesBtn"), "#kgToggleResourcesBtn must exist in Constellation controls");
+    const studio = patHost.querySelector("#patResourceClusterStudio");
+    assert.ok(studio, "#patResourceClusterStudio must render in Patterns");
+    assert.equal(studio.querySelectorAll("[data-pat-res-cat]").length, 6, "Resource Clustering Studio must expose all 6 clustering categories");
+  });
+
   console.log(JSON.stringify({
     ok: true,
     testsPassed: results.length,

@@ -24,7 +24,10 @@ Transform the founder's raw thoughts below into `1–2` sharp, realistic, eviden
 ## 3. Existing Active Opportunities (For Cross-Linking & Avoiding Duplicates)
 {{existing_opps_block}}
 
-## 4. Required Output (Fenced JSON `1.1` / `1.2`)
+### Known Workspace Participants & Swap Pools (Reuse Where Possible):
+{{known_resources_block}}
+
+## 4. Required Output (Fenced JSON `1.1` / `1.4`)
 ```json
 {
   "schema_version": "1.1",

@@ -164,7 +164,7 @@ class TestReleaseQualityAndCoverage(unittest.TestCase):
         assert disc is not None
         self.assertEqual(disc["result"]["protocolVersion"], "2026-07-28")
         self.assertIn("2026-07-28", disc["result"]["supportedProtocolVersions"])
-        self.assertEqual(len(disc["result"]["tools"]), 20)
+        self.assertEqual(len(disc["result"]["tools"]), 23)
 
         # HTTP POST /mcp dynamic MCP-Protocol-Version header echoing + 202 notification
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)

@@ -110,6 +110,8 @@ _MUTATING_MCP_TOOLS = frozenset({
     "aibo_fail_research_job",
     "aibo_upsert_evidence_or_bet",
     "aibo_ingest_research",
+    "aibo_upsert_resource_or_entity",
+    "aibo_swap_or_reuse_resource",
     "vos_log_belief_update",
     "vos_log_buyer_signal",
 })
@@ -422,7 +424,7 @@ _DOC_CATALOG: list[dict[str, str]] = [
     {"slug": "wiki", "title": "Complete Reference Manual & Wiki", "path": "WIKI.md", "badge": "MASTER WIKI"},
     {"slug": "how-to-use", "title": "60-Second Founder Quickstart", "path": "HOW_TO_USE.md", "badge": "START HERE"},
     {"slug": "spec", "title": "Product Architecture & Spec", "path": "SPEC.md", "badge": "SPEC"},
-    {"slug": "api", "title": "REST API, SQLite & 20-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
+    {"slug": "api", "title": "REST API, SQLite & 23-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
     {"slug": "recipes", "title": "10 End-to-End Use Cases & Recipes", "path": "docs/USE_CASES_AND_RECIPES.md", "badge": "PLAYBOOKS"},
     {"slug": "ops", "title": "Live Site Operations, Recovery & Deployment", "path": "docs/OPERATIONS_AND_DEPLOYMENT.md", "badge": "OPS & DEPLOY"},
     {"slug": "gemini-gem", "title": "Companion Gemini Gem Prompt", "path": "GEMINI_GEM_PROMPT.md", "badge": "GEMINI"},
@@ -806,6 +808,49 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/resources/graph":
+                filters = {
+                    "domain": str((qs.get("domain") or [""])[0] or "").strip(),
+                    "roleGroup": str((qs.get("roleGroup") or [""])[0] or "").strip(),
+                    "ideaId": str((qs.get("ideaId") or [""])[0] or "").strip(),
+                    "q": str((qs.get("q") or [""])[0] or "").strip(),
+                }
+                if not any(filters.values()):
+                    self._send_cached_json(
+                        "resources_graph",
+                        lambda: domain_service.get_resource_graph(None),
+                        force_refresh=force_refresh,
+                    )
+                else:
+                    self._send_json(domain_service.get_resource_graph(filters), cache_control="no-cache")
+                return
+
+            if path.startswith("/api/resources/units/") and path.count("/") == 5:
+                parts_u = path[len("/api/resources/units/") :].split("/")
+                utype = urllib.parse.unquote(parts_u[0]).strip()
+                uid = urllib.parse.unquote(parts_u[1]).strip()
+                try:
+                    self._send_json(domain_service.get_unit_dossier(utype, uid), cache_control="no-cache")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                return
+
+            if path == "/api/equivalence-classes":
+                dk = str((qs.get("domainKind") or [""])[0] or "").strip() or None
+                items = db.list_equivalence_classes()
+                if dk:
+                    items = [x for x in items if x.get("domainKind") == dk]
+                self._send_json({"ok": True, "equivalenceClasses": items, "count": len(items)}, cache_control="no-cache")
+                return
+
+            if path == "/api/stage-assignments":
+                iid = str((qs.get("ideaId") or [""])[0] or "").strip() or None
+                atype = str((qs.get("assigneeType") or [""])[0] or "").strip() or None
+                aid = str((qs.get("assigneeId") or [""])[0] or "").strip() or None
+                items = db.list_stage_assignments(idea_id=iid, assignee_type=atype, assignee_id=aid)
+                self._send_json({"ok": True, "stageAssignments": items, "count": len(items)}, cache_control="no-cache")
+                return
+
             if path == "/api/entities":
                 role_filter = str((qs.get("role") or [""])[0] or "").strip()
                 items = db.list_entities(role=role_filter or None)
@@ -1165,6 +1210,70 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
             )
             _invalidate_and_notify("add_note")
             self._send_json({"ok": True, "note": note})
+            return True
+
+        if path == "/api/resources":
+            res = domain_service.upsert_resource_asset(body, actor=actor)
+            _invalidate_and_notify("upsert_resource_asset")
+            self._send_json(res)
+            return True
+
+        if path == "/api/resources/reuse":
+            res = domain_service.reuse_unit_in_idea(body, actor=actor)
+            _invalidate_and_notify("reuse_resource_unit")
+            self._send_json(res)
+            return True
+
+        if path == "/api/equivalence-classes":
+            res = domain_service.upsert_equivalence_class(body, actor=actor)
+            _invalidate_and_notify("upsert_equivalence_class")
+            self._send_json(res)
+            return True
+
+        if path.startswith("/api/equivalence-classes/") and path.endswith("/members"):
+            ec_id = urllib.parse.unquote(path[len("/api/equivalence-classes/") : -len("/members")]).strip("/")
+            try:
+                saved = db.set_equivalence_member(
+                    ec_id,
+                    member_type=str(body.get("memberType") or body.get("member_type") or "entity"),
+                    member_id=str(body.get("memberId") or body.get("member_id") or ""),
+                    rank_order=int(body.get("rankOrder") or body.get("priorityRank") or body.get("priority_rank") or 0),
+                    fit_note=str(body.get("fitNote") or body.get("switchingCostNote") or body.get("switching_cost_note") or ""),
+                )
+                _invalidate_and_notify("set_equivalence_member")
+                self._send_json({"ok": True, "equivalenceClass": saved})
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path == "/api/stage-assignments":
+            res = domain_service.upsert_stage_assignment(body, actor=actor)
+            _invalidate_and_notify("upsert_stage_assignment")
+            self._send_json(res)
+            return True
+
+        if path.startswith("/api/stage-assignments/") and path.endswith("/swap"):
+            sa_id = urllib.parse.unquote(path[len("/api/stage-assignments/") : -len("/swap")]).strip("/")
+            try:
+                res = domain_service.swap_stage_assignment(
+                    sa_id,
+                    new_assignee_id=str(body.get("newAssigneeId") or body.get("new_assignee_id") or ""),
+                    new_assignee_type=str(body.get("newAssigneeType") or body.get("new_assignee_type") or "entity"),
+                    cascade_scope=str(body.get("cascadeScope") or body.get("cascade_scope") or "single"),
+                    note=str(body.get("note") or ""),
+                    actor=actor,
+                )
+                _invalidate_and_notify("swap_stage_assignment")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path.startswith("/api/entities/") and path.endswith("/capabilities"):
+            ent_id = urllib.parse.unquote(path[len("/api/entities/") : -len("/capabilities")]).strip("/")
+            res = domain_service.upsert_entity_capability(ent_id, body, actor=actor)
+            _invalidate_and_notify("upsert_entity_capability")
+            self._send_json(res)
             return True
 
         if path == "/api/belief-updates":
@@ -1751,6 +1860,37 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "idea": saved})
                 return
 
+            if path.startswith("/api/resources/"):
+                res_id = urllib.parse.unquote(path[len("/api/resources/") :]).strip("/")
+                res = domain_service.upsert_resource_asset({**body, "id": res_id}, actor=actor)
+                _invalidate_and_notify("update_resource_asset")
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/equivalence-classes/"):
+                ec_id = urllib.parse.unquote(path[len("/api/equivalence-classes/") :]).strip("/")
+                res = domain_service.upsert_equivalence_class({**body, "id": ec_id}, actor=actor)
+                _invalidate_and_notify("update_equivalence_class")
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/stage-assignments/"):
+                sa_id = urllib.parse.unquote(path[len("/api/stage-assignments/") :]).strip("/")
+                res = domain_service.upsert_stage_assignment({**body, "id": sa_id}, actor=actor)
+                _invalidate_and_notify("update_stage_assignment")
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/entities/") and "/capabilities/" in path:
+                rest = path[len("/api/entities/") :]
+                ent_part, cap_part = rest.split("/capabilities/", 1)
+                ent_id = urllib.parse.unquote(ent_part).strip("/")
+                cap_id = urllib.parse.unquote(cap_part).strip("/")
+                res = domain_service.upsert_entity_capability(ent_id, {**body, "id": cap_id}, actor=actor)
+                _invalidate_and_notify("update_entity_capability")
+                self._send_json(res)
+                return
+
             if path.startswith("/api/entities/"):
                 ent_id = urllib.parse.unquote(path[len("/api/entities/") :]).strip("/")
                 body["id"] = ent_id
@@ -1798,6 +1938,50 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 if ok:
                     _invalidate_and_notify("delete_idea")
                 self._send_json({"ok": ok, "deletedId": idea_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/resources/"):
+                res_id = urllib.parse.unquote(path[len("/api/resources/") :]).strip("/")
+                ok = domain_service.delete_resource_asset(res_id, actor="founder")
+                if ok:
+                    _invalidate_and_notify("delete_resource_asset")
+                self._send_json({"ok": ok, "deletedId": res_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/equivalence-classes/") and path.endswith("/members"):
+                ec_id = urllib.parse.unquote(path[len("/api/equivalence-classes/") : -len("/members")]).strip("/")
+                mtype = str((qs.get("memberType") or ["entity"])[0] or "entity").strip()
+                mid = str((qs.get("memberId") or [""])[0] or "").strip()
+                ok = db.remove_equivalence_member(ec_id, mtype, mid)
+                if ok:
+                    _invalidate_and_notify("remove_equivalence_member")
+                self._send_json({"ok": ok, "equivalenceClassId": ec_id, "memberType": mtype, "memberId": mid}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/equivalence-classes/"):
+                ec_id = urllib.parse.unquote(path[len("/api/equivalence-classes/") :]).strip("/")
+                ok = domain_service.delete_equivalence_class(ec_id, actor="founder")
+                if ok:
+                    _invalidate_and_notify("delete_equivalence_class")
+                self._send_json({"ok": ok, "deletedId": ec_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/stage-assignments/"):
+                sa_id = urllib.parse.unquote(path[len("/api/stage-assignments/") :]).strip("/")
+                ok = domain_service.delete_stage_assignment(sa_id, actor="founder")
+                if ok:
+                    _invalidate_and_notify("delete_stage_assignment")
+                self._send_json({"ok": ok, "deletedId": sa_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/entities/") and "/capabilities/" in path:
+                rest = path[len("/api/entities/") :]
+                _, cap_part = rest.split("/capabilities/", 1)
+                cap_id = urllib.parse.unquote(cap_part).strip("/")
+                ok = domain_service.delete_entity_capability(cap_id, actor="founder")
+                if ok:
+                    _invalidate_and_notify("delete_entity_capability")
+                self._send_json({"ok": ok, "deletedId": cap_id}, status=200 if ok else 404)
                 return
 
             if path.startswith("/api/entities/"):

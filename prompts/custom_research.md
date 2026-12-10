@@ -20,6 +20,9 @@ description: Compiles Founder Self-Graph, optional target opportunity context, c
 ## 2. Optional Target Opportunity Context
 {{target_opportunity_block}}
 
+### Known Workspace Participants & Swap Pools (Reuse IDs & Emit `discovered_entities`/`discovered_resources`/`equivalence_classes` in v1.4):
+{{known_resources_block}}
+
 ## 3. Research Mission (Founder Brief)
 {{research_brief}}
 

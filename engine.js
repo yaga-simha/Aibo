@@ -648,7 +648,49 @@
     "working-capital": "working_capital",
     inventory: "working_capital",
     workingcapital: "working_capital",
-    buffer: "working_capital"
+    buffer: "working_capital",
+    facility: "facility",
+    warehouse: "facility",
+    lab: "facility",
+    workshop: "facility",
+    space: "facility",
+    capital_facility: "capital_facility",
+    credit_line: "capital_facility",
+    loan: "capital_facility",
+    lease: "capital_facility",
+    financing: "capital_facility",
+    capital: "capital_facility",
+    grant_credit: "grant_credit",
+    grant: "grant_credit",
+    subsidy: "grant_credit",
+    cloud_credit: "grant_credit",
+    rebate: "grant_credit",
+    payment_rail: "payment_rail",
+    payment: "payment_rail",
+    escrow: "payment_rail",
+    billing: "payment_rail",
+    merchant: "payment_rail",
+    software_api: "software_api",
+    software: "software_api",
+    saas: "software_api",
+    api: "software_api",
+    sdk: "software_api",
+    cloud: "software_api",
+    dataset: "software_api",
+    tool: "software_api",
+    service_capability: "service_capability",
+    logistics: "service_capability",
+    "3pl": "service_capability",
+    fulfillment: "service_capability",
+    machining: "service_capability",
+    consulting: "service_capability",
+    certification: "certification",
+    cert: "certification",
+    audit: "certification",
+    compliance: "certification",
+    insurance: "certification",
+    baa: "certification",
+    license: "certification"
   };
 
   function sha1Hex(str) {
@@ -741,6 +783,40 @@
     const norm = raw.replace(/[\s-]+/g, "_");
     if (RESOURCE_CATEGORY_ALIASES[norm]) return RESOURCE_CATEGORY_ALIASES[norm];
     return defaultCat;
+  }
+
+  function inferResourceDomain(category, explicitDomain = "") {
+    const exp = String(explicitDomain || "").trim().toLowerCase();
+    if (["physical", "financial", "digital", "operational"].includes(exp)) return exp;
+    const cat = canonicalizeResourceCategory(category, "component");
+    if (["working_capital", "capital_facility", "grant_credit", "payment_rail"].includes(cat)) return "financial";
+    if (cat === "software_api") return "digital";
+    if (["service_capability", "certification"].includes(cat)) return "operational";
+    return "physical";
+  }
+
+  function classifyEntityRoleGroup(role, metaArg = null) {
+    const r = String(role || "").trim();
+    const m = metaArg || (typeof getMeta === "function" ? getMeta() : null);
+    const groups = m && m.ecosystemRules && m.ecosystemRules.roleGroups;
+    if (groups && typeof groups === "object") {
+      for (const gkey of ["demand", "finance", "supply_chain", "enabling", "supply"]) {
+        if (Array.isArray(groups[gkey]) && groups[gkey].includes(r)) return gkey;
+      }
+    }
+    const low = r.toLowerCase();
+    if (["buyer", "customer", "client"].includes(low)) return "demand";
+    if (["financial provider", "financial_provider", "lender", "investor"].includes(low)) return "finance";
+    if (["supply chain manager", "supply_chain_manager"].includes(low)) return "supply_chain";
+    if (["partner", "advisor", "auditor"].includes(low)) return "enabling";
+    return "supply";
+  }
+
+  function normalizeCapabilityKey(name, direction = "provides") {
+    const d = String(direction || "provides").trim().toLowerCase();
+    const cleanDir = d === "needs" ? "needs" : "provides";
+    const cleanName = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    return `${cleanDir}::${cleanName}`;
   }
 
   function normalizeResourceKey(name, category = "component") {
@@ -1152,10 +1228,55 @@
       }
     }
 
+    for (const entry of resourcesCatalog || []) {
+      if (!entry || typeof entry !== "object") continue;
+      const isStandalone = Boolean(entry.isStandalone || entry.is_standalone);
+      if (!isStandalone) continue;
+      const cat = canonicalizeResourceCategory(entry.category, "component");
+      const nkey = String(entry.normalizedKey || "").trim() || normalizeResourceKey(entry.name, cat);
+      if (repo.has(nkey)) {
+        const rec = repo.get(nkey);
+        rec.isStandalone = true;
+        if (entry.resourceDomain || entry.resource_domain) {
+          rec.resourceDomain = inferResourceDomain(cat, entry.resourceDomain || entry.resource_domain);
+        }
+        if (entry.equivalenceClassId || entry.equivalence_class_id) {
+          rec.equivalenceClassId = String(entry.equivalenceClassId || entry.equivalence_class_id || "");
+        }
+        if (Array.isArray(entry.tags) && entry.tags.length) rec.tags = [...entry.tags];
+        if (Array.isArray(entry.providerEntityIds) && entry.providerEntityIds.length) {
+          rec.providerEntityIds = [...entry.providerEntityIds];
+        }
+        continue;
+      }
+      const eid = String(entry.id || "").trim() || slugifyResourceId(entry.name || "Resource", cat);
+      repo.set(nkey, {
+        id: eid,
+        name: String(entry.name || "Unnamed Resource"),
+        normalizedKey: nkey,
+        category: cat,
+        resourceDomain: inferResourceDomain(cat, entry.resourceDomain || entry.resource_domain),
+        equivalenceClassId: String(entry.equivalenceClassId || entry.equivalence_class_id || ""),
+        isStandalone: true,
+        tags: Array.isArray(entry.tags) ? [...entry.tags] : [],
+        providerEntityIds: Array.isArray(entry.providerEntityIds) ? [...entry.providerEntityIds] : [],
+        spec: String(entry.spec || ""),
+        unit: String(entry.unit || "pcs"),
+        unitCost: Number(entry.unitCost ?? 0),
+        sourceUrl: String(entry.sourceUrl || ""),
+        supplierHint: String(entry.supplierHint || ""),
+        salvageable: entry.salvageable !== undefined ? Boolean(entry.salvageable) : true,
+        notes: String(entry.notes || ""),
+        _ideaIds: new Set(),
+        _groupIdeaIds: { capex: new Set(), bom: new Set(), working_capital: new Set() },
+        updatedAt: String(entry.updatedAt || "")
+      });
+    }
+
     const out = [];
     for (const rec of repo.values()) {
       const depIds = Array.from(rec._ideaIds).sort();
-      if (!depIds.length) continue;
+      if (!depIds.length && !rec.isStandalone) continue;
       const grp = rec._groupIdeaIds;
       const fam = canonicalizeResourceFamily(rec.name, rec.category);
       out.push({
@@ -1165,6 +1286,11 @@
         familyKey: fam.familyKey,
         familyName: fam.familyName,
         category: rec.category,
+        resourceDomain: rec.resourceDomain || inferResourceDomain(rec.category),
+        equivalenceClassId: rec.equivalenceClassId || "",
+        isStandalone: Boolean(rec.isStandalone),
+        tags: Array.isArray(rec.tags) ? rec.tags : [],
+        providerEntityIds: Array.isArray(rec.providerEntityIds) ? rec.providerEntityIds : [],
         spec: rec.spec,
         unit: rec.unit,
         unitCost: rec.unitCost,
@@ -2931,6 +3057,9 @@
     getMeta,
     getCurrencyConfig,
     canonicalizeResourceCategory,
+    inferResourceDomain,
+    classifyEntityRoleGroup,
+    normalizeCapabilityKey,
     canonicalizeResourceFamily,
     normalizeResourceKey,
     slugifyResourceId,

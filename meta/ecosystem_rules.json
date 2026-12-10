@@ -1,15 +1,93 @@
 {
-  "version": "1.0.0",
-  "description": "Generic ecosystem entity roles, relations, 5-scale scoring rubric, weight presets, integration sequence templates, and cluster rules.",
-  "validRoles": ["Supplier", "Vendor", "Distributor", "Buyer", "Integrator"],
-  "validRelations": ["supplier", "vendor", "distributor", "buyer", "integrator"],
+  "version": "2.0.0",
+  "description": "Generic ecosystem participant roles, resource domains, lifecycle stages, equivalence swap pools, 5-scale scoring rubric, weight presets, clustering categories, integration sequence templates, and cluster rules.",
+  "validRoles": [
+    "Supplier",
+    "Vendor",
+    "Seller",
+    "Distributor",
+    "Supply Chain Manager",
+    "Manufacturer",
+    "Service Provider",
+    "Integrator",
+    "Buyer",
+    "Customer",
+    "Client",
+    "Financial Provider",
+    "Partner"
+  ],
+  "validRelations": [
+    "supplier",
+    "vendor",
+    "seller",
+    "distributor",
+    "supply_chain_manager",
+    "manufacturer",
+    "service_provider",
+    "integrator",
+    "buyer",
+    "customer",
+    "client",
+    "financial_provider",
+    "partner"
+  ],
   "roleToDefaultRelation": {
     "Supplier": "supplier",
     "Vendor": "vendor",
+    "Seller": "seller",
     "Distributor": "distributor",
+    "Supply Chain Manager": "supply_chain_manager",
+    "Manufacturer": "manufacturer",
+    "Service Provider": "service_provider",
+    "Integrator": "integrator",
     "Buyer": "buyer",
-    "Integrator": "integrator"
+    "Customer": "customer",
+    "Client": "client",
+    "Financial Provider": "financial_provider",
+    "Partner": "partner"
   },
+  "roleGroups": {
+    "supply": ["Supplier", "Vendor", "Seller", "Distributor", "Manufacturer", "Service Provider"],
+    "supply_chain": ["Supply Chain Manager", "Distributor", "Integrator"],
+    "demand": ["Buyer", "Customer", "Client", "Integrator"],
+    "finance": ["Financial Provider"],
+    "enabling": ["Partner"]
+  },
+  "ideaStages": [
+    { "key": "discovery", "label": "Discovery & Validation", "shortLabel": "Discovery", "defaultStep": 1, "description": "Problem interviews, demand proof, and early market sizing." },
+    { "key": "sourcing", "label": "Sourcing & Procurement", "shortLabel": "Sourcing", "defaultStep": 1, "description": "Vendor quoting, raw materials, APIs, and component selection." },
+    { "key": "prototype", "label": "Prototyping & Tooling", "shortLabel": "Prototype", "defaultStep": 2, "description": "Bench prototypes, mockups, MVP builds, and calibration rigs." },
+    { "key": "build", "label": "Core Build & Assembly", "shortLabel": "Build", "defaultStep": 2, "description": "Core software/hardware build, integration, and packaging." },
+    { "key": "pilot", "label": "Pilot & QA Verification", "shortLabel": "Pilot", "defaultStep": 3, "description": "Controlled customer pilots, audits, and acceptance verification." },
+    { "key": "fulfillment", "label": "Fulfillment & Supply Chain", "shortLabel": "Fulfillment", "defaultStep": 4, "description": "Production runs, kitting, 3PL, logistics, and replenishment." },
+    { "key": "distribution", "label": "Distribution & Sales Channel", "shortLabel": "Distribution", "defaultStep": 4, "description": "Direct B2B sales, resellers, integrators, and customer acquisition." },
+    { "key": "finance", "label": "Capital, Credit & Billing", "shortLabel": "Finance", "defaultStep": 2, "description": "Working capital, equipment leasing, grants, and payment rails." },
+    { "key": "support", "label": "Support & Retention", "shortLabel": "Support", "defaultStep": 5, "description": "Ongoing SLA maintenance, spares, upgrades, and renewals." }
+  ],
+  "resourceDomains": ["physical", "financial", "digital", "operational"],
+  "resourceCategories": {
+    "physical": ["equipment", "raw_material", "component", "facility"],
+    "financial": ["working_capital", "capital_facility", "grant_credit", "payment_rail"],
+    "digital": ["software_api"],
+    "operational": ["service_capability", "certification"]
+  },
+  "equivalenceDomains": [
+    "provider",
+    "procurer",
+    "supply_chain",
+    "buyer_segment",
+    "physical_resource",
+    "financial_resource",
+    "capability"
+  ],
+  "clusteringCategories": [
+    { "key": "role_group", "label": "Role & Side (Supply · Demand · Finance · Physical)", "shortLabel": "Role & Side", "description": "Groups participants and assets by value-chain side." },
+    { "key": "equivalence_class", "label": "Equivalence Swap Pools", "shortLabel": "Swap Pools", "description": "Groups interchangeable providers, procurers, supply chain managers, and resources." },
+    { "key": "capability_need", "label": "Capability & Need Domain", "shortLabel": "Capability / Need", "description": "Clusters providers and buyers around shared capabilities and demand requirements." },
+    { "key": "idea_stage", "label": "Lifecycle Stage (Value Chain)", "shortLabel": "Lifecycle Stage", "description": "Groups resources and participants by where they repeat across idea stages." },
+    { "key": "reuse_tier", "label": "Reuse Tier (Hub · Shared · Single · Bench)", "shortLabel": "Reuse Tier", "description": "Separates multi-idea anchors from standalone bench resources ready for reuse." },
+    { "key": "asset_domain", "label": "Asset Domain (Physical · Financial · Digital · Ops)", "shortLabel": "Asset Domain", "description": "Clusters by physical, financial, digital, or operational nature." }
+  ],
   "entityScoreDimensions": [
     { "key": "priceValue", "short": "P", "label": "Price Value (1-5)", "min": 1, "max": 5, "default": 3 },
     { "key": "reliability", "short": "R", "label": "Reliability / SLA (1-5)", "min": 1, "max": 5, "default": 3 },

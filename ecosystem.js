@@ -466,13 +466,18 @@
             const checked = localState.compareIds.has(e.id) ? "checked" : "";
             const roleStr = e.role || "Supplier";
             const roleTone =
-              roleStr === "Supplier"
+              ["Supplier", "Vendor", "Manufacturer", "Seller", "Distributor", "Supply Chain Manager", "Service Provider"].includes(roleStr)
                 ? "tag-cyan"
-                : roleStr === "Buyer"
+                : ["Buyer", "Customer", "Client"].includes(roleStr)
                   ? "tag-emerald"
-                  : roleStr === "Integrator"
+                  : ["Integrator", "Financial Provider", "Partner"].includes(roleStr)
                     ? "tag-amber"
                     : "";
+            const capCnt = Array.isArray(e.capabilities) ? e.capabilities.length : 0;
+            const needCnt = Array.isArray(e.needs) ? e.needs.length : 0;
+            const capSummaryBadge = (capCnt || needCnt)
+              ? `<span class="mono-tag">${capCnt} cap · ${needCnt} need</span>`
+              : "";
             const linkedIds = e.linkedIdeaIds || [];
             const linkedCount = linkedIds.length;
             const leverageBadge = linkedCount >= 2
@@ -526,6 +531,7 @@
                   <div class="chip-grid">
                     <span class="mono-tag ${roleTone}">${ctx.escapeHtml(roleStr)}</span>
                     ${outreachBadge}
+                    ${capSummaryBadge}
                   </div>
                 </td>
                 <td data-label="Spec" class="task-title-cell">
@@ -547,6 +553,7 @@
                 </td>
                 <td data-label="Actions">
                   <div class="eco-act-row">
+                    <a class="btn btn-sm btn-ghost mono" href="#/resources/entity/${encodeURIComponent(e.id)}" title="Open Full Standalone Unit Dossier">Full Profile &rarr;</a>
                     <button type="button" class="btn btn-sm btn-ghost mono" data-eco-edit="${ctx.escapeHtml(e.id)}">Edit</button>
                     <button type="button" class="btn btn-sm btn-row-danger eco-del-btn" data-eco-del="${ctx.escapeHtml(e.id)}" aria-label="Delete ${ctx.escapeHtml(e.name)}" title="Click twice to delete entity">${_ico("trash", 13) || "Del"}</button>
                   </div>

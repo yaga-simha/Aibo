@@ -24,6 +24,14 @@
     "links": {
       "type": "array",
       "items": { "$ref": "#/$defs/link" }
+    },
+    "equivalenceClasses": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "standaloneResources": {
+      "type": "array",
+      "items": { "type": "object" }
     }
   },
   "$defs": {
@@ -39,8 +47,28 @@
         "name": { "type": "string", "minLength": 2 },
         "role": {
           "type": "string",
-          "enum": ["Supplier", "Vendor", "Distributor", "Buyer", "Integrator"]
+          "enum": [
+            "Supplier",
+            "Vendor",
+            "Seller",
+            "Distributor",
+            "Supply Chain Manager",
+            "Manufacturer",
+            "Service Provider",
+            "Integrator",
+            "Buyer",
+            "Customer",
+            "Client",
+            "Financial Provider",
+            "Partner"
+          ]
         },
+        "entityKind": { "type": "string", "default": "organization" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "capabilities": { "type": "array", "items": { "type": "object" } },
+        "needs": { "type": "array", "items": { "type": "object" } },
+        "equivalenceClassIds": { "type": "array", "items": { "type": "string" } },
+        "stageUsages": { "type": "array", "items": { "type": "object" } },
         "location": { "type": "string", "default": "Remote / Global" },
         "corridor": { "type": "string" },
         "productOrReq": { "type": "string", "description": "What this supplier offers or what this buyer/integrator needs." },
@@ -91,7 +119,21 @@
         "entityId": { "type": "string", "minLength": 1 },
         "relation": {
           "type": "string",
-          "enum": ["supplier", "vendor", "distributor", "buyer", "integrator"]
+          "enum": [
+            "supplier",
+            "vendor",
+            "seller",
+            "distributor",
+            "supply_chain_manager",
+            "manufacturer",
+            "service_provider",
+            "integrator",
+            "buyer",
+            "customer",
+            "client",
+            "financial_provider",
+            "partner"
+          ]
         },
         "sequenceStep": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1 },
         "roleNote": { "type": "string", "default": "" }

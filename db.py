@@ -228,6 +228,9 @@ CREATE TABLE IF NOT EXISTS entities (
     budget_signal REAL DEFAULT 0,
     mom_test_json TEXT DEFAULT '{"pastBehavior":false,"spendConfirmed":false,"concreteCommitment":false}',
     scores_json TEXT DEFAULT '{"priceValue":3,"reliability":3,"responsiveness":3,"moqFlex":3,"proximitySafety":3}',
+    entity_kind TEXT NOT NULL DEFAULT 'organization',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     notes TEXT DEFAULT '',
     updated_at TEXT NOT NULL
 );
@@ -281,6 +284,11 @@ CREATE TABLE IF NOT EXISTS resources (
     name TEXT NOT NULL,
     normalized_key TEXT NOT NULL UNIQUE,
     category TEXT NOT NULL DEFAULT 'component',
+    resource_domain TEXT NOT NULL DEFAULT 'physical',
+    equivalence_class_id TEXT NOT NULL DEFAULT '',
+    is_standalone INTEGER NOT NULL DEFAULT 0,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     spec TEXT DEFAULT '',
     unit TEXT DEFAULT 'pcs',
     unit_cost REAL NOT NULL DEFAULT 0,
@@ -297,6 +305,9 @@ CREATE TABLE IF NOT EXISTS idea_resources (
     resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
     expense_group TEXT NOT NULL,
     resource_type TEXT NOT NULL DEFAULT 'component',
+    stage TEXT NOT NULL DEFAULT 'build',
+    equivalence_class_id TEXT NOT NULL DEFAULT '',
+    provider_entity_id TEXT NOT NULL DEFAULT '',
     item_name TEXT NOT NULL DEFAULT '',
     spec TEXT DEFAULT '',
     qty REAL NOT NULL DEFAULT 1,
@@ -310,6 +321,85 @@ CREATE TABLE IF NOT EXISTS idea_resources (
     sort_order INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (idea_id, expense_group, sort_order)
 );
+
+CREATE TABLE IF NOT EXISTS equivalence_classes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    normalized_key TEXT NOT NULL UNIQUE,
+    domain_kind TEXT NOT NULL DEFAULT 'provider',
+    description TEXT NOT NULL DEFAULT '',
+    substitution_criteria TEXT NOT NULL DEFAULT '',
+    switching_cost TEXT NOT NULL DEFAULT 'medium',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS equivalence_members (
+    class_id TEXT NOT NULL REFERENCES equivalence_classes(id) ON DELETE CASCADE,
+    member_type TEXT NOT NULL DEFAULT 'entity',
+    member_id TEXT NOT NULL,
+    rank_order INTEGER NOT NULL DEFAULT 0,
+    fit_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (class_id, member_type, member_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_eq_members_member ON equivalence_members(member_type, member_id);
+
+CREATE TABLE IF NOT EXISTS entity_capabilities (
+    id TEXT PRIMARY KEY,
+    entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    direction TEXT NOT NULL DEFAULT 'provides',
+    name TEXT NOT NULL,
+    normalized_key TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'service_capability',
+    resource_domain TEXT NOT NULL DEFAULT 'operational',
+    resource_id TEXT NOT NULL DEFAULT '',
+    equivalence_class_id TEXT NOT NULL DEFAULT '',
+    specs TEXT NOT NULL DEFAULT '',
+    moq TEXT NOT NULL DEFAULT '',
+    price_band TEXT NOT NULL DEFAULT '',
+    lead_time_days REAL DEFAULT NULL,
+    urgency TEXT NOT NULL DEFAULT 'medium',
+    budget_signal REAL NOT NULL DEFAULT 0,
+    pain_quote TEXT NOT NULL DEFAULT '',
+    current_workaround TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0,
+    source_url TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_caps_ent ON entity_capabilities(entity_id, direction);
+CREATE INDEX IF NOT EXISTS idx_entity_caps_key ON entity_capabilities(normalized_key, direction);
+CREATE INDEX IF NOT EXISTS idx_entity_caps_eq ON entity_capabilities(equivalence_class_id);
+
+CREATE TABLE IF NOT EXISTS idea_stage_assignments (
+    id TEXT PRIMARY KEY,
+    idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL DEFAULT 'build',
+    sequence_step INTEGER NOT NULL DEFAULT 1,
+    assignee_type TEXT NOT NULL DEFAULT 'entity',
+    assignee_id TEXT NOT NULL,
+    role_in_stage TEXT NOT NULL DEFAULT '',
+    capability_id TEXT NOT NULL DEFAULT '',
+    equivalence_class_id TEXT NOT NULL DEFAULT '',
+    is_swappable INTEGER NOT NULL DEFAULT 1,
+    is_primary INTEGER NOT NULL DEFAULT 1,
+    quantity_or_scope TEXT NOT NULL DEFAULT '',
+    cost_estimate REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'planned',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stage_assign_idea ON idea_stage_assignments(idea_id, stage, sequence_step);
+CREATE INDEX IF NOT EXISTS idx_stage_assign_assignee ON idea_stage_assignments(assignee_type, assignee_id);
+CREATE INDEX IF NOT EXISTS idx_stage_assign_eq ON idea_stage_assignments(equivalence_class_id);
 
 CREATE INDEX IF NOT EXISTS idx_ideas_sort ON ideas(sort_order ASC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ideas_status ON ideas(opp_status, review_status);
@@ -659,6 +749,65 @@ def _get_active_profile_from_conn(conn: sqlite3.Connection, meta: dict[str, Any]
     return meta_loader.merge_profile(saved_profile, m)
 
 
+VALID_IDEA_STAGES = (
+    "discovery",
+    "sourcing",
+    "prototype",
+    "build",
+    "pilot",
+    "fulfillment",
+    "distribution",
+    "finance",
+    "support",
+)
+VALID_LINK_NODE_TYPES = ("idea", "thought", "entity", "resource", "equivalence_class")
+VALID_LINK_RELATIONS = (
+    "synergy",
+    "builds_on",
+    "variant_of",
+    "prerequisite",
+    "shared_buyer",
+    "shared_tech",
+    "conflicts_with",
+    "inspired_by",
+    "provides",
+    "needs",
+    "supplies_stage",
+    "buys_from",
+    "equivalent_to",
+    "substitutes_for",
+    "funds",
+    "manages_supply_for",
+    "reusable_for",
+)
+
+
+def _infer_stage_from_relation_and_step(relation: str, sequence_step: int = 1) -> str:
+    rel = str(relation or "").strip().lower()
+    if rel in ("buyer", "customer", "client"):
+        return "distribution" if sequence_step >= 4 else "discovery"
+    if rel == "financial_provider":
+        return "finance"
+    if rel == "supply_chain_manager":
+        return "fulfillment"
+    if rel == "integrator":
+        return "pilot" if sequence_step <= 3 else "distribution"
+    if sequence_step <= 1:
+        return "sourcing"
+    if sequence_step == 2:
+        return "build"
+    if sequence_step == 3:
+        return "pilot"
+    return "fulfillment"
+
+
+def _norm_idea_stage(stage: Any, default: str = "build") -> str:
+    s = str(stage or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if s in VALID_IDEA_STAGES:
+        return s
+    return default
+
+
 def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ideas)").fetchall()}
     added = False
@@ -709,6 +858,67 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> bool:
             if col_name not in rj_cols:
                 conn.execute(f"ALTER TABLE research_jobs ADD COLUMN {col_def}")
                 added = True
+    ent_cols = {r["name"] for r in conn.execute("PRAGMA table_info(entities)").fetchall()}
+    if ent_cols:
+        for col_def, col_name in (
+            ("entity_kind TEXT NOT NULL DEFAULT 'organization'", "entity_kind"),
+            ("tags_json TEXT NOT NULL DEFAULT '[]'", "tags_json"),
+            ("metadata_json TEXT NOT NULL DEFAULT '{}'", "metadata_json"),
+        ):
+            if col_name not in ent_cols:
+                conn.execute(f"ALTER TABLE entities ADD COLUMN {col_def}")
+                added = True
+    res_cols = {r["name"] for r in conn.execute("PRAGMA table_info(resources)").fetchall()}
+    if res_cols:
+        for col_def, col_name in (
+            ("resource_domain TEXT NOT NULL DEFAULT 'physical'", "resource_domain"),
+            ("equivalence_class_id TEXT NOT NULL DEFAULT ''", "equivalence_class_id"),
+            ("is_standalone INTEGER NOT NULL DEFAULT 0", "is_standalone"),
+            ("tags_json TEXT NOT NULL DEFAULT '[]'", "tags_json"),
+            ("metadata_json TEXT NOT NULL DEFAULT '{}'", "metadata_json"),
+        ):
+            if col_name not in res_cols:
+                conn.execute(f"ALTER TABLE resources ADD COLUMN {col_def}")
+                added = True
+    ir_cols = {r["name"] for r in conn.execute("PRAGMA table_info(idea_resources)").fetchall()}
+    if ir_cols:
+        for col_def, col_name in (
+            ("stage TEXT NOT NULL DEFAULT 'build'", "stage"),
+            ("equivalence_class_id TEXT NOT NULL DEFAULT ''", "equivalence_class_id"),
+            ("provider_entity_id TEXT NOT NULL DEFAULT ''", "provider_entity_id"),
+        ):
+            if col_name not in ir_cols:
+                conn.execute(f"ALTER TABLE idea_resources ADD COLUMN {col_def}")
+                added = True
+    # Idempotently backfill legacy idea_entities into idea_stage_assignments
+    tables = _existing_tables(conn)
+    if "idea_entities" in tables and "idea_stage_assignments" in tables:
+        now = utc_now_iso()
+        leg_rows = conn.execute(
+            "SELECT idea_id, entity_id, relation, sequence_step, role_note FROM idea_entities"
+        ).fetchall()
+        for lr in leg_rows:
+            iid = str(lr["idea_id"])
+            eid = str(lr["entity_id"])
+            rel = str(lr["relation"] or "supplier").lower()
+            step = int(lr["sequence_step"] or 1)
+            exists_sa = conn.execute(
+                "SELECT 1 FROM idea_stage_assignments WHERE idea_id = ? AND assignee_type = 'entity' AND assignee_id = ? LIMIT 1",
+                (iid, eid),
+            ).fetchone()
+            if exists_sa:
+                continue
+            stage = _infer_stage_from_relation_and_step(rel, step)
+            sa_id = f"sa-leg-{hashlib.sha1(f'{iid}|{eid}|{rel}'.encode()).hexdigest()[:10]}"
+            conn.execute(
+                """INSERT OR IGNORE INTO idea_stage_assignments (
+                    id, idea_id, stage, sequence_step, assignee_type, assignee_id,
+                    role_in_stage, capability_id, equivalence_class_id, is_swappable,
+                    is_primary, quantity_or_scope, cost_estimate, status, notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'entity', ?, ?, '', '', 1, 1, '', 0, 'active', ?, ?, ?)""",
+                (sa_id, iid, stage, step, eid, rel, str(lr["role_note"] or ""), now, now),
+            )
+            added = True
     return added
 
 
@@ -1045,13 +1255,21 @@ def _upsert_entity_row(
     price_band = ent.get("priceBand")
     min_up = ent.get("minUnitPrice")
     bud_sig = ent.get("budgetSignal")
+    ent_kind = str(ent.get("entityKind") or ent.get("entity_kind") or "organization").strip().lower()
+    if ent_kind not in ("organization", "person", "platform", "institution", "capital_source", "community"):
+        ent_kind = "organization"
+    raw_tags = ent.get("tags")
+    tags_list: list[Any] = raw_tags if isinstance(raw_tags, list) else []
+    tags_clean = sorted({str(t).strip().lower() for t in tags_list if str(t).strip()})
+    meta_obj = ent.get("metadata") if isinstance(ent.get("metadata"), dict) else {}
 
     conn.execute(
         """INSERT INTO entities (
             id, name, role, location, corridor, product_or_req, moq_qty, price_band,
             min_unit_price, lead_time_days, contact_info, url, channel, status,
-            pain_quote, budget_signal, mom_test_json, scores_json, notes, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            pain_quote, budget_signal, mom_test_json, scores_json,
+            entity_kind, tags_json, metadata_json, notes, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name=excluded.name,
             role=excluded.role,
@@ -1070,6 +1288,9 @@ def _upsert_entity_row(
             budget_signal=excluded.budget_signal,
             mom_test_json=excluded.mom_test_json,
             scores_json=excluded.scores_json,
+            entity_kind=excluded.entity_kind,
+            tags_json=CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE entities.tags_json END,
+            metadata_json=CASE WHEN excluded.metadata_json != '{}' THEN excluded.metadata_json ELSE entities.metadata_json END,
             notes=excluded.notes,
             updated_at=excluded.updated_at""",
         (
@@ -1086,11 +1307,14 @@ def _upsert_entity_row(
             str(ent.get("contactInfo") or ""),
             str(ent.get("url") or ""),
             str(ent.get("channel") or ""),
-            str(ent.get("status") or ("Not Sent" if role in ("Buyer", "Integrator") else "Active")),
+            str(ent.get("status") or ("Not Sent" if role in ("Buyer", "Customer", "Client", "Integrator") else "Active")),
             str(ent.get("painQuote") or ""),
             float(bud_sig or 0),
             json.dumps(_norm_mom(ent.get("momTest")), ensure_ascii=False),
             json.dumps(_norm_scores(ent.get("scores")), ensure_ascii=False),
+            ent_kind,
+            json.dumps(tags_clean, ensure_ascii=False),
+            json.dumps(meta_obj, ensure_ascii=False),
             str(ent.get("notes") or ""),
             str(ent.get("updatedAt") or ts[:10]),
         ),
@@ -1226,24 +1450,40 @@ def _upsert_resource_row(
     salv_pct_val = float(raw_salv_pct) if raw_salv_pct is not None else 50.0
     raw_salvg = res_obj.get("salvageable")
     salvageable = 1 if (bool(raw_salvg) if raw_salvg is not None else salv_pct_val > 0) else 0
-    raw_uc = res_obj.get("unitCost")
+    raw_uc = res_obj.get("unitCost") if res_obj.get("unitCost") is not None else res_obj.get("unit_cost")
     unit_cost = max(0.0, float(raw_uc) if raw_uc is not None else 0.0)
     spec = str(res_obj.get("spec") or "").strip()
     unit = str(res_obj.get("unit") or "pcs").strip() or "pcs"
-    source_url = str(res_obj.get("sourceUrl") or "").strip()
-    supplier_hint = str(res_obj.get("supplierHint") or "").strip()
+    source_url = str(res_obj.get("sourceUrl") or res_obj.get("source_url") or "").strip()
+    supplier_hint = str(res_obj.get("supplierHint") or res_obj.get("supplier_hint") or "").strip()
     notes = str(res_obj.get("notes") or "").strip()
+    resource_domain = meta_loader.infer_resource_domain(
+        category,
+        res_obj.get("resourceDomain") or res_obj.get("resource_domain") or "",
+    )
+    eq_class_id = str(res_obj.get("equivalenceClassId") or res_obj.get("equivalence_class_id") or "").strip()
+    is_standalone = 1 if bool(res_obj.get("isStandalone") or res_obj.get("is_standalone")) else 0
+    raw_rtags = res_obj.get("tags")
+    rtags_list: list[Any] = raw_rtags if isinstance(raw_rtags, list) else []
+    rtags_clean = sorted({str(t).strip().lower() for t in rtags_list if str(t).strip()})
+    rmeta = res_obj.get("metadata") if isinstance(res_obj.get("metadata"), dict) else {}
     created_at = str(res_obj.get("createdAt") or ts)
     updated_at = str(res_obj.get("updatedAt") or ts)
 
     conn.execute(
         """INSERT INTO resources (
-            id, name, normalized_key, category, spec, unit, unit_cost,
+            id, name, normalized_key, category, resource_domain, equivalence_class_id,
+            is_standalone, tags_json, metadata_json, spec, unit, unit_cost,
             source_url, supplier_hint, salvageable, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = CASE WHEN resources.name = '' THEN excluded.name ELSE resources.name END,
             category = excluded.category,
+            resource_domain = excluded.resource_domain,
+            equivalence_class_id = CASE WHEN excluded.equivalence_class_id != '' THEN excluded.equivalence_class_id ELSE resources.equivalence_class_id END,
+            is_standalone = CASE WHEN excluded.is_standalone = 1 THEN 1 ELSE resources.is_standalone END,
+            tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE resources.tags_json END,
+            metadata_json = CASE WHEN excluded.metadata_json != '{}' THEN excluded.metadata_json ELSE resources.metadata_json END,
             spec = CASE WHEN excluded.spec != '' THEN excluded.spec ELSE resources.spec END,
             unit = CASE WHEN excluded.unit != '' THEN excluded.unit ELSE resources.unit END,
             unit_cost = CASE WHEN excluded.unit_cost > 0 THEN excluded.unit_cost ELSE resources.unit_cost END,
@@ -1257,6 +1497,11 @@ def _upsert_resource_row(
             name,
             norm_key,
             category,
+            resource_domain,
+            eq_class_id,
+            is_standalone,
+            json.dumps(rtags_clean, ensure_ascii=False),
+            json.dumps(rmeta, ensure_ascii=False),
             spec,
             unit,
             unit_cost,
@@ -1332,8 +1577,16 @@ def _prune_orphan_resources(conn: sqlite3.Connection) -> int:
     tables = _existing_tables(conn)
     if "resources" not in tables or "idea_resources" not in tables:
         return 0
+    keep_clauses = ["SELECT DISTINCT resource_id FROM idea_resources"]
+    if "idea_stage_assignments" in tables:
+        keep_clauses.append("SELECT DISTINCT assignee_id FROM idea_stage_assignments WHERE assignee_type = 'resource'")
+    if "entity_capabilities" in tables:
+        keep_clauses.append("SELECT DISTINCT resource_id FROM entity_capabilities WHERE resource_id != ''")
+    if "equivalence_members" in tables:
+        keep_clauses.append("SELECT DISTINCT member_id FROM equivalence_members WHERE member_type = 'resource'")
+    union_sql = " UNION ".join(keep_clauses)
     cur = conn.execute(
-        "DELETE FROM resources WHERE id NOT IN (SELECT DISTINCT resource_id FROM idea_resources)"
+        f"DELETE FROM resources WHERE COALESCE(is_standalone, 0) = 0 AND id NOT IN ({union_sql})"
     )
     return int(cur.rowcount or 0)
 
@@ -1349,6 +1602,19 @@ def _list_resources_from_conn(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ).fetchall():
         idea_ids_by_res.setdefault(row["resource_id"], []).append(row["idea_id"])
 
+    providers_by_res: dict[str, set[str]] = {}
+    if "entity_capabilities" in tables:
+        for prow in conn.execute(
+            "SELECT DISTINCT resource_id, entity_id FROM entity_capabilities WHERE resource_id != '' AND direction = 'provides'"
+        ).fetchall():
+            providers_by_res.setdefault(str(prow["resource_id"]), set()).add(str(prow["entity_id"]))
+    ir_cols = {r["name"] for r in conn.execute("PRAGMA table_info(idea_resources)").fetchall()}
+    if "provider_entity_id" in ir_cols:
+        for prow in conn.execute(
+            "SELECT DISTINCT resource_id, provider_entity_id FROM idea_resources WHERE provider_entity_id != ''"
+        ).fetchall():
+            providers_by_res.setdefault(str(prow["resource_id"]), set()).add(str(prow["provider_entity_id"]))
+
     rows = conn.execute(
         """SELECT r.*,
                   COUNT(DISTINCT ir.idea_id) AS dependent_count,
@@ -1356,18 +1622,27 @@ def _list_resources_from_conn(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                   COUNT(DISTINCT CASE WHEN ir.expense_group = 'bom' THEN ir.idea_id END) AS bom_count,
                   COUNT(DISTINCT CASE WHEN ir.expense_group = 'working_capital' THEN ir.idea_id END) AS wc_count
            FROM resources r
-           JOIN idea_resources ir ON ir.resource_id = r.id
+           LEFT JOIN idea_resources ir ON ir.resource_id = r.id
            GROUP BY r.id
-           HAVING COUNT(DISTINCT ir.idea_id) > 0
+           HAVING COUNT(DISTINCT ir.idea_id) > 0 OR COALESCE(r.is_standalone, 0) = 1
            ORDER BY dependent_count DESC, LOWER(r.name) ASC, r.id ASC"""
     ).fetchall()
 
     out: list[dict[str, Any]] = []
     for r in rows:
         rid = r["id"]
+        r_keys = set(r.keys())
         dep_ids = idea_ids_by_res.get(rid, [])
         uc = float(r["unit_cost"]) if r["unit_cost"] is not None else 0.0
         fam_key, fam_name = meta_loader.canonicalize_resource_family(r["name"], r["category"])
+        try:
+            r_tags = json.loads(r["tags_json"] or "[]") if "tags_json" in r_keys else []
+        except json.JSONDecodeError:
+            r_tags = []
+        try:
+            r_meta = json.loads(r["metadata_json"] or "{}") if "metadata_json" in r_keys else {}
+        except json.JSONDecodeError:
+            r_meta = {}
         out.append({
             "id": rid,
             "name": r["name"],
@@ -1375,6 +1650,15 @@ def _list_resources_from_conn(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "familyKey": fam_key,
             "familyName": fam_name,
             "category": r["category"],
+            "resourceDomain": meta_loader.infer_resource_domain(
+                r["category"],
+                r["resource_domain"] if "resource_domain" in r_keys else "",
+            ),
+            "equivalenceClassId": str(r["equivalence_class_id"] or "") if "equivalence_class_id" in r_keys else "",
+            "isStandalone": bool(r["is_standalone"]) if "is_standalone" in r_keys else False,
+            "tags": r_tags if isinstance(r_tags, list) else [],
+            "metadata": r_meta if isinstance(r_meta, dict) else {},
+            "providerEntityIds": sorted(providers_by_res.get(rid, set())),
             "spec": r["spec"],
             "unit": r["unit"],
             "unitCost": int(uc) if uc.is_integer() else uc,
@@ -1516,6 +1800,38 @@ def _insert_seed_into_conn(conn: sqlite3.Connection, seed: dict, meta: dict[str,
     for lk in seed.get("ideaLinks") or []:
         if isinstance(lk, dict) and lk.get("sourceId") and lk.get("targetId"):
             _upsert_idea_link_row(conn, lk, now=now)
+    for eqc in seed.get("equivalenceClasses") or []:
+        if isinstance(eqc, dict) and str(eqc.get("name") or "").strip():
+            _upsert_equivalence_class_row(conn, eqc, now=now)
+    for res_item in seed.get("resources") or []:
+        if isinstance(res_item, dict) and str(res_item.get("name") or "").strip():
+            if res_item.get("isStandalone") or res_item.get("is_standalone"):
+                rid = _upsert_resource_row(conn, {**res_item, "isStandalone": True}, now=now)
+                eq_id = str(res_item.get("equivalenceClassId") or res_item.get("equivalence_class_id") or "").strip()
+                if eq_id:
+                    _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now)
+    for ent in [*(seed.get("ecosystemEntities") or []), *(seed.get("entities") or [])]:
+        if not isinstance(ent, dict):
+            continue
+        eid = str(ent.get("id") or "").strip()
+        if not eid:
+            continue
+        if eid not in seen_entity_ids:
+            seen_entity_ids.add(eid)
+            _upsert_entity_row(conn, ent, now=now, valid_roles=valid_roles)
+        for cap in ent.get("capabilities") or []:
+            if isinstance(cap, dict) and str(cap.get("name") or "").strip():
+                _upsert_entity_capability_row(conn, {**cap, "entityId": eid, "direction": "provides"}, now=now)
+        for nd in ent.get("needs") or []:
+            if isinstance(nd, dict) and str(nd.get("name") or "").strip():
+                _upsert_entity_capability_row(conn, {**nd, "entityId": eid, "direction": "needs"}, now=now)
+        for eq_id in ent.get("equivalenceClassIds") or []:
+            clean_eq = str(eq_id or "").strip()
+            if clean_eq:
+                _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now)
+    for sa in seed.get("stageAssignments") or []:
+        if isinstance(sa, dict) and sa.get("ideaId") and sa.get("assigneeId"):
+            _upsert_stage_assignment_row(conn, sa, now=now)
 
 
 def _resolve_entity_id_for_upsert(
@@ -1911,11 +2227,31 @@ def export_snapshot(conn: sqlite3.Connection | None = None, path: Path | None = 
         return target_path
 
 
-def _row_to_entity(row: sqlite3.Row, linked_ids: list[str] | None = None) -> dict:
+def _row_to_entity(
+    row: sqlite3.Row,
+    linked_ids: list[str] | None = None,
+    *,
+    capabilities: list[dict[str, Any]] | None = None,
+    needs: list[dict[str, Any]] | None = None,
+    equivalence_class_ids: list[str] | None = None,
+    stage_assignments: list[dict[str, Any]] | None = None,
+) -> dict:
+    r_keys = set(row.keys())
+    try:
+        tags = json.loads(row["tags_json"] or "[]") if "tags_json" in r_keys else []
+    except json.JSONDecodeError:
+        tags = []
+    try:
+        meta_obj = json.loads(row["metadata_json"] or "{}") if "metadata_json" in r_keys else {}
+    except json.JSONDecodeError:
+        meta_obj = {}
     return {
         "id": row["id"],
         "name": row["name"],
         "role": row["role"],
+        "entityKind": str(row["entity_kind"] or "organization") if "entity_kind" in r_keys else "organization",
+        "tags": tags if isinstance(tags, list) else [],
+        "metadata": meta_obj if isinstance(meta_obj, dict) else {},
         "location": row["location"],
         "corridor": row["corridor"],
         "productOrReq": row["product_or_req"],
@@ -1934,6 +2270,10 @@ def _row_to_entity(row: sqlite3.Row, linked_ids: list[str] | None = None) -> dic
         "notes": row["notes"],
         "updatedAt": row["updated_at"],
         "linkedIdeaIds": linked_ids if linked_ids is not None else [],
+        "capabilities": capabilities if capabilities is not None else [],
+        "needs": needs if needs is not None else [],
+        "equivalenceClassIds": equivalence_class_ids if equivalence_class_ids is not None else [],
+        "stageAssignments": stage_assignments if stage_assignments is not None else [],
     }
 
 
@@ -1976,6 +2316,11 @@ def get_stats() -> dict:
                 "validationBetsCount": int(conn.execute("SELECT COUNT(*) FROM validation_bets").fetchone()[0]) if has_bets else 0,
                 "thoughtsCount": int(conn.execute("SELECT COUNT(*) FROM thoughts").fetchone()[0]) if "thoughts" in tables else 0,
                 "ideaLinksCount": int(conn.execute("SELECT COUNT(*) FROM idea_links").fetchone()[0]) if "idea_links" in tables else 0,
+                "equivalenceClassesCount": int(conn.execute("SELECT COUNT(*) FROM equivalence_classes").fetchone()[0]) if "equivalence_classes" in tables else 0,
+                "capabilitiesCount": int(conn.execute("SELECT COUNT(*) FROM entity_capabilities WHERE direction = 'provides'").fetchone()[0]) if "entity_capabilities" in tables else 0,
+                "needsCount": int(conn.execute("SELECT COUNT(*) FROM entity_capabilities WHERE direction = 'needs'").fetchone()[0]) if "entity_capabilities" in tables else 0,
+                "stageAssignmentsCount": int(conn.execute("SELECT COUNT(*) FROM idea_stage_assignments").fetchone()[0]) if "idea_stage_assignments" in tables else 0,
+                "standaloneResourcesCount": int(conn.execute("SELECT COUNT(*) FROM resources WHERE COALESCE(is_standalone, 0) = 1").fetchone()[0]) if has_res else 0,
                 "killedOpportunitiesCount": killed_cnt,
                 "provenanceCounts": prov_counts,
                 **(_queue_counts_for_stats(conn) if "research_jobs" in tables else {
@@ -2222,8 +2567,39 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
             cand["resources"] = resources_by_idea[r["id"]]
         candidates.append(cand)
 
+    caps_by_entity: dict[str, list[dict[str, Any]]] = {}
+    needs_by_entity: dict[str, list[dict[str, Any]]] = {}
+    if "entity_capabilities" in tables:
+        for cap_item in _list_entity_capabilities_from_conn(conn):
+            if cap_item["direction"] == "needs":
+                needs_by_entity.setdefault(cap_item["entityId"], []).append(cap_item)
+            else:
+                caps_by_entity.setdefault(cap_item["entityId"], []).append(cap_item)
+
+    eq_classes = _list_equivalence_classes_from_conn(conn) if "equivalence_classes" in tables else []
+    eq_ids_by_entity: dict[str, list[str]] = {}
+    for eqc in eq_classes:
+        for eid in eqc.get("memberEntityIds") or []:
+            eq_ids_by_entity.setdefault(eid, []).append(eqc["id"])
+
+    stage_assignments = _list_stage_assignments_from_conn(conn) if "idea_stage_assignments" in tables else []
+    sa_by_entity: dict[str, list[dict[str, Any]]] = {}
+    for sa in stage_assignments:
+        if sa["assigneeType"] == "entity":
+            sa_by_entity.setdefault(sa["assigneeId"], []).append(sa)
+            idea_ids_by_entity.setdefault(sa["assigneeId"], [])
+            if sa["ideaId"] not in idea_ids_by_entity[sa["assigneeId"]]:
+                idea_ids_by_entity[sa["assigneeId"]].append(sa["ideaId"])
+
     entities = [
-        _row_to_entity(r, idea_ids_by_entity.get(r["id"], []))
+        _row_to_entity(
+            r,
+            idea_ids_by_entity.get(r["id"], []),
+            capabilities=caps_by_entity.get(r["id"], []),
+            needs=needs_by_entity.get(r["id"], []),
+            equivalence_class_ids=eq_ids_by_entity.get(r["id"], []),
+            stage_assignments=sa_by_entity.get(r["id"], []),
+        )
         for r in conn.execute("SELECT * FROM entities ORDER BY role ASC, name ASC").fetchall()
     ]
 
@@ -2349,6 +2725,8 @@ def _read_state_from_conn(conn: sqlite3.Connection, include_internal_meta: bool 
     state["candidates"] = candidates
     state["entities"] = entities
     state["resources"] = _list_resources_from_conn(conn) if has_res_tables else []
+    state["equivalenceClasses"] = eq_classes
+    state["stageAssignments"] = stage_assignments
     state["buyers"] = buyers
     state["ideaNotes"] = idea_notes
     state["experiments"] = experiments
@@ -2677,6 +3055,60 @@ def save_full_state(state: dict) -> str:
                 elif allow_bulk:
                     conn.execute("DELETE FROM idea_links")
 
+            if isinstance(state.get("equivalenceClasses"), list):
+                eq_ids: list[str] = []
+                for eqc in state["equivalenceClasses"]:
+                    if isinstance(eqc, dict) and str(eqc.get("name") or "").strip():
+                        saved_eq = _upsert_equivalence_class_row(conn, eqc, now=now)
+                        if saved_eq:
+                            eq_ids.append(saved_eq)
+                if eq_ids:
+                    q_marks = ",".join("?" for _ in eq_ids)
+                    conn.execute(f"DELETE FROM equivalence_classes WHERE id NOT IN ({q_marks})", eq_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM equivalence_classes")
+
+            if isinstance(state.get("resources"), list):
+                for r_item in state["resources"]:
+                    if isinstance(r_item, dict) and str(r_item.get("name") or "").strip():
+                        if r_item.get("isStandalone") or r_item.get("is_standalone"):
+                            rid = _upsert_resource_row(conn, {**r_item, "isStandalone": True}, now=now)
+                            eq_id = str(r_item.get("equivalenceClassId") or r_item.get("equivalence_class_id") or "").strip()
+                            if eq_id:
+                                _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now)
+
+            if isinstance(entities, list):
+                for ent in entities:
+                    eid = str(ent.get("id") or "").strip()
+                    if not eid:
+                        continue
+                    if isinstance(ent.get("capabilities"), list):
+                        for cap in ent["capabilities"]:
+                            if isinstance(cap, dict) and str(cap.get("name") or "").strip():
+                                _upsert_entity_capability_row(conn, {**cap, "entityId": eid, "direction": "provides"}, now=now)
+                    if isinstance(ent.get("needs"), list):
+                        for nd in ent["needs"]:
+                            if isinstance(nd, dict) and str(nd.get("name") or "").strip():
+                                _upsert_entity_capability_row(conn, {**nd, "entityId": eid, "direction": "needs"}, now=now)
+                    if isinstance(ent.get("equivalenceClassIds"), list):
+                        for eq_id in ent["equivalenceClassIds"]:
+                            clean_eq = str(eq_id or "").strip()
+                            if clean_eq:
+                                _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now)
+
+            if isinstance(state.get("stageAssignments"), list):
+                sa_ids: list[str] = []
+                for sa in state["stageAssignments"]:
+                    if isinstance(sa, dict) and sa.get("ideaId") and sa.get("assigneeId"):
+                        saved_sa = _upsert_stage_assignment_row(conn, sa, now=now)
+                        if saved_sa:
+                            sa_ids.append(saved_sa)
+                if sa_ids:
+                    q_marks = ",".join("?" for _ in sa_ids)
+                    conn.execute(f"DELETE FROM idea_stage_assignments WHERE id NOT IN ({q_marks})", sa_ids)
+                elif allow_bulk:
+                    conn.execute("DELETE FROM idea_stage_assignments")
+
             conn.commit()
             export_snapshot(conn)
         return now
@@ -2997,12 +3429,35 @@ def list_entities(role: str | None = None) -> list[dict]:
         init_db()
         clean_role = str(role or "").strip().lower()
         with get_connection() as conn:
+            tables = _existing_tables(conn)
             links_rows = conn.execute("SELECT idea_id, entity_id FROM idea_entities").fetchall()
             idea_ids_by_entity: dict[str, list[str]] = {}
             for lr in links_rows:
                 idea_ids_by_entity.setdefault(lr["entity_id"], [])
                 if lr["idea_id"] not in idea_ids_by_entity[lr["entity_id"]]:
                     idea_ids_by_entity[lr["entity_id"]].append(lr["idea_id"])
+            caps_by_entity: dict[str, list[dict[str, Any]]] = {}
+            needs_by_entity: dict[str, list[dict[str, Any]]] = {}
+            if "entity_capabilities" in tables:
+                for c in _list_entity_capabilities_from_conn(conn):
+                    if c["direction"] == "needs":
+                        needs_by_entity.setdefault(c["entityId"], []).append(c)
+                    else:
+                        caps_by_entity.setdefault(c["entityId"], []).append(c)
+            eq_ids_by_entity: dict[str, list[str]] = {}
+            if "equivalence_members" in tables:
+                for er in conn.execute(
+                    "SELECT class_id, member_id FROM equivalence_members WHERE member_type = 'entity' ORDER BY class_id ASC"
+                ).fetchall():
+                    eq_ids_by_entity.setdefault(str(er["member_id"]), []).append(str(er["class_id"]))
+            sa_by_entity: dict[str, list[dict[str, Any]]] = {}
+            if "idea_stage_assignments" in tables:
+                for sa in _list_stage_assignments_from_conn(conn):
+                    if sa["assigneeType"] == "entity":
+                        sa_by_entity.setdefault(sa["assigneeId"], []).append(sa)
+                        idea_ids_by_entity.setdefault(sa["assigneeId"], [])
+                        if sa["ideaId"] not in idea_ids_by_entity[sa["assigneeId"]]:
+                            idea_ids_by_entity[sa["assigneeId"]].append(sa["ideaId"])
             if clean_role:
                 rows = conn.execute(
                     "SELECT * FROM entities WHERE LOWER(role) = ? ORDER BY role ASC, name ASC",
@@ -3010,7 +3465,17 @@ def list_entities(role: str | None = None) -> list[dict]:
                 ).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM entities ORDER BY role ASC, name ASC").fetchall()
-            return [_row_to_entity(r, idea_ids_by_entity.get(r["id"], [])) for r in rows]
+            return [
+                _row_to_entity(
+                    r,
+                    idea_ids_by_entity.get(r["id"], []),
+                    capabilities=caps_by_entity.get(r["id"], []),
+                    needs=needs_by_entity.get(r["id"], []),
+                    equivalence_class_ids=eq_ids_by_entity.get(r["id"], []),
+                    stage_assignments=sa_by_entity.get(r["id"], []),
+                )
+                for r in rows
+            ]
 
 
 def upsert_entity(payload: dict) -> dict:
@@ -3018,6 +3483,7 @@ def upsert_entity(payload: dict) -> dict:
         init_db()
         meta = meta_loader.load_meta_bundle()
         valid_roles, valid_relations = _valid_roles_and_relations(meta)
+        role_to_rel = (meta.get("ecosystemRules") or {}).get("roleToDefaultRelation") or {}
         now = utc_now_iso()
         eid = str(payload.get("id") or "").strip() or f"ent-{uuid.uuid4().hex[:8]}"
         ent_data = dict(payload)
@@ -3025,7 +3491,7 @@ def upsert_entity(payload: dict) -> dict:
         raw_role = ent_data.get("role")
         role = str(raw_role) if isinstance(raw_role, str) and raw_role in valid_roles else "Supplier"
         ent_data["role"] = role
-        rel = role.lower()
+        rel = str(role_to_rel.get(role) or role.lower().replace(" ", "_")).lower()
         if rel not in valid_relations:
             rel = "supplier"
 
@@ -3036,17 +3502,52 @@ def upsert_entity(payload: dict) -> dict:
                 for iid in payload["linkedIdeaIds"]:
                     clean_iid = str(iid).strip()
                     if clean_iid:
-                        step = 4 if rel in ("buyer", "integrator") else 1 if rel == "distributor" else 2
+                        step = 4 if rel in ("buyer", "customer", "client", "integrator") else 1 if rel == "distributor" else 2
                         conn.execute(
                             """INSERT OR IGNORE INTO idea_entities (idea_id, entity_id, relation, sequence_step, role_note)
                                SELECT ?, ?, ?, ?, '' WHERE EXISTS (SELECT 1 FROM ideas WHERE id = ?)""",
                             (clean_iid, eid, rel, step, clean_iid),
                         )
+            if isinstance(payload.get("capabilities"), list):
+                if payload.get("_replaceCapabilities"):
+                    conn.execute("DELETE FROM entity_capabilities WHERE entity_id = ? AND direction = 'provides'", (eid,))
+                for cap in payload["capabilities"]:
+                    if isinstance(cap, dict) and str(cap.get("name") or "").strip():
+                        _upsert_entity_capability_row(conn, {**cap, "entityId": eid, "direction": "provides"}, now=now)
+            if isinstance(payload.get("needs"), list):
+                if payload.get("_replaceNeeds"):
+                    conn.execute("DELETE FROM entity_capabilities WHERE entity_id = ? AND direction = 'needs'", (eid,))
+                for nd in payload["needs"]:
+                    if isinstance(nd, dict) and str(nd.get("name") or "").strip():
+                        _upsert_entity_capability_row(conn, {**nd, "entityId": eid, "direction": "needs"}, now=now)
+            if isinstance(payload.get("equivalenceClassIds"), list):
+                conn.execute("DELETE FROM equivalence_members WHERE member_type = 'entity' AND member_id = ?", (eid,))
+                for eq_id in payload["equivalenceClassIds"]:
+                    clean_eq = str(eq_id or "").strip()
+                    if clean_eq:
+                        _upsert_equivalence_member_row(conn, clean_eq, "entity", eid, now=now)
+            if isinstance(payload.get("stageAssignments"), list):
+                for sa in payload["stageAssignments"]:
+                    if isinstance(sa, dict) and sa.get("ideaId"):
+                        _upsert_stage_assignment_row(conn, {**sa, "assigneeType": "entity", "assigneeId": eid}, now=now)
             conn.commit()
             export_snapshot(conn)
             row = conn.execute("SELECT * FROM entities WHERE id = ?", (eid,)).fetchone()
             linked = [r["idea_id"] for r in conn.execute("SELECT idea_id FROM idea_entities WHERE entity_id = ?", (eid,)).fetchall()]
-            return _row_to_entity(row, linked)
+            caps = _list_entity_capabilities_from_conn(conn, entity_id=eid, direction="provides")
+            needs = _list_entity_capabilities_from_conn(conn, entity_id=eid, direction="needs")
+            eq_ids = [
+                str(r["class_id"])
+                for r in conn.execute(
+                    "SELECT class_id FROM equivalence_members WHERE member_type = 'entity' AND member_id = ?",
+                    (eid,),
+                ).fetchall()
+            ]
+            sas = _list_stage_assignments_from_conn(conn, assignee_type="entity", assignee_id=eid)
+            for sa in sas:
+                if sa["ideaId"] not in linked:
+                    linked.append(sa["ideaId"])
+            return _row_to_entity(row, linked, capabilities=caps, needs=needs, equivalence_class_ids=eq_ids, stage_assignments=sas)
 
 
 def delete_entity(entity_id: str) -> bool:
@@ -4222,9 +4723,9 @@ def _upsert_idea_link_row(conn: sqlite3.Connection, lk: dict[str, Any], now: str
     ts = now or utc_now_iso()
     src_type = str(lk.get("sourceType") or lk.get("source_type") or "idea").strip().lower()
     tgt_type = str(lk.get("targetType") or lk.get("target_type") or "idea").strip().lower()
-    if src_type not in ("idea", "thought"):
+    if src_type not in VALID_LINK_NODE_TYPES:
         src_type = "idea"
-    if tgt_type not in ("idea", "thought"):
+    if tgt_type not in VALID_LINK_NODE_TYPES:
         tgt_type = "idea"
     src_id = str(lk.get("sourceId") or lk.get("source_id") or "").strip()
     tgt_id = str(lk.get("targetId") or lk.get("target_id") or "").strip()
@@ -4233,8 +4734,7 @@ def _upsert_idea_link_row(conn: sqlite3.Connection, lk: dict[str, Any], now: str
     if src_type == tgt_type and src_id == tgt_id:
         raise ValueError("Cannot link an item to itself.")
     relation = str(lk.get("relation") or "synergy").strip().lower()
-    valid_rels = ("synergy", "builds_on", "variant_of", "prerequisite", "shared_buyer", "shared_tech", "conflicts_with", "inspired_by")
-    if relation not in valid_rels:
+    if relation not in VALID_LINK_RELATIONS:
         relation = "synergy"
     try:
         strength = max(1, min(5, int(lk.get("strength", 3))))
@@ -4819,6 +5319,742 @@ def maybe_periodic_backup(min_interval_sec: int = 3600) -> dict | None:
         return backup_db()
 
 
+# ---------------------------------------------------------------------------
+# Standalone Resources, Exhaustive Capabilities/Needs, Equivalence Swap Pools &
+# Multi-Stage Assignments (v4 Resource Graph Persistence)
+# ---------------------------------------------------------------------------
+
+
+def _row_to_entity_capability(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        tags = json.loads(row["tags_json"] or "[]")
+    except json.JSONDecodeError:
+        tags = []
+    lt = row["lead_time_days"]
+    return {
+        "id": str(row["id"]),
+        "entityId": str(row["entity_id"]),
+        "direction": str(row["direction"] or "provides"),
+        "name": str(row["name"]),
+        "normalizedKey": str(row["normalized_key"]),
+        "category": str(row["category"] or "service_capability"),
+        "resourceDomain": str(row["resource_domain"] or "operational"),
+        "resourceId": str(row["resource_id"] or ""),
+        "equivalenceClassId": str(row["equivalence_class_id"] or ""),
+        "specs": str(row["specs"] or ""),
+        "moq": str(row["moq"] or ""),
+        "priceBand": str(row["price_band"] or ""),
+        "leadTimeDays": float(lt) if lt is not None else None,
+        "urgency": str(row["urgency"] or "medium"),
+        "budgetSignal": float(row["budget_signal"] or 0),
+        "painQuote": str(row["pain_quote"] or ""),
+        "currentWorkaround": str(row["current_workaround"] or ""),
+        "verified": bool(row["verified"]),
+        "sourceUrl": str(row["source_url"] or ""),
+        "tags": tags if isinstance(tags, list) else [],
+        "notes": str(row["notes"] or ""),
+        "createdAt": str(row["created_at"] or ""),
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+
+
+def _list_entity_capabilities_from_conn(
+    conn: sqlite3.Connection,
+    entity_id: str | None = None,
+    direction: str | None = None,
+) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "entity_capabilities" not in tables:
+        return []
+    clauses: list[str] = []
+    params: list[Any] = []
+    if entity_id:
+        clauses.append("entity_id = ?")
+        params.append(str(entity_id))
+    if direction:
+        clauses.append("direction = ?")
+        params.append("needs" if str(direction).strip().lower() == "needs" else "provides")
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM entity_capabilities {where_sql} ORDER BY verified DESC, LOWER(name) ASC, id ASC",
+        tuple(params),
+    ).fetchall()
+    return [_row_to_entity_capability(r) for r in rows]
+
+
+def _upsert_entity_capability_row(
+    conn: sqlite3.Connection,
+    cap: dict[str, Any],
+    now: str | None = None,
+) -> str:
+    ts = now or utc_now_iso()
+    entity_id = str(cap.get("entityId") or cap.get("entity_id") or "").strip()
+    if not entity_id:
+        raise ValueError("entityId is required for entity capability.")
+    name = str(cap.get("name") or "").strip()
+    if not name:
+        raise ValueError("Capability or need name is required.")
+    direction = "needs" if str(cap.get("direction") or "provides").strip().lower() == "needs" else "provides"
+    norm_key = meta_loader.normalize_capability_key(name, direction)
+    category = meta_loader.canonicalize_resource_category(
+        cap.get("category"),
+        default="service_capability",
+    )
+    res_domain = meta_loader.infer_resource_domain(
+        category,
+        cap.get("resourceDomain") or cap.get("resource_domain") or "",
+    )
+    resource_id = str(cap.get("resourceId") or cap.get("resource_id") or "").strip()
+    eq_id = str(cap.get("equivalenceClassId") or cap.get("equivalence_class_id") or "").strip()
+    raw_id = str(cap.get("id") or "").strip()
+    if not raw_id:
+        existing = conn.execute(
+            "SELECT id FROM entity_capabilities WHERE entity_id = ? AND direction = ? AND normalized_key = ? LIMIT 1",
+            (entity_id, direction, norm_key),
+        ).fetchone()
+        cid = str(existing["id"]) if existing else f"cap-{hashlib.sha1(f'{entity_id}|{direction}|{norm_key}'.encode()).hexdigest()[:10]}"
+    else:
+        cid = raw_id
+    urgency = str(cap.get("urgency") or "medium").strip().lower()
+    if urgency not in ("low", "medium", "high", "critical"):
+        urgency = "medium"
+    raw_lt = cap.get("leadTimeDays") if "leadTimeDays" in cap else cap.get("lead_time_days")
+    lead_time = float(raw_lt) if raw_lt is not None and str(raw_lt).strip() != "" else None
+    raw_tags = cap.get("tags")
+    tags_list: list[Any] = raw_tags if isinstance(raw_tags, list) else []
+    tags_clean = sorted({str(t).strip().lower() for t in tags_list if str(t).strip()})
+    conn.execute(
+        """INSERT INTO entity_capabilities (
+            id, entity_id, direction, name, normalized_key, category, resource_domain,
+            resource_id, equivalence_class_id, specs, moq, price_band, lead_time_days,
+            urgency, budget_signal, pain_quote, current_workaround, verified, source_url,
+            tags_json, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            normalized_key=excluded.normalized_key,
+            category=excluded.category,
+            resource_domain=excluded.resource_domain,
+            resource_id=CASE WHEN excluded.resource_id != '' THEN excluded.resource_id ELSE entity_capabilities.resource_id END,
+            equivalence_class_id=CASE WHEN excluded.equivalence_class_id != '' THEN excluded.equivalence_class_id ELSE entity_capabilities.equivalence_class_id END,
+            specs=CASE WHEN excluded.specs != '' THEN excluded.specs ELSE entity_capabilities.specs END,
+            moq=CASE WHEN excluded.moq != '' THEN excluded.moq ELSE entity_capabilities.moq END,
+            price_band=CASE WHEN excluded.price_band != '' THEN excluded.price_band ELSE entity_capabilities.price_band END,
+            lead_time_days=COALESCE(excluded.lead_time_days, entity_capabilities.lead_time_days),
+            urgency=excluded.urgency,
+            budget_signal=CASE WHEN excluded.budget_signal > 0 THEN excluded.budget_signal ELSE entity_capabilities.budget_signal END,
+            pain_quote=CASE WHEN excluded.pain_quote != '' THEN excluded.pain_quote ELSE entity_capabilities.pain_quote END,
+            current_workaround=CASE WHEN excluded.current_workaround != '' THEN excluded.current_workaround ELSE entity_capabilities.current_workaround END,
+            verified=CASE WHEN excluded.verified = 1 THEN 1 ELSE entity_capabilities.verified END,
+            source_url=CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE entity_capabilities.source_url END,
+            tags_json=CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE entity_capabilities.tags_json END,
+            notes=CASE WHEN excluded.notes != '' THEN excluded.notes ELSE entity_capabilities.notes END,
+            updated_at=excluded.updated_at""",
+        (
+            cid,
+            entity_id,
+            direction,
+            name,
+            norm_key,
+            category,
+            res_domain,
+            resource_id,
+            eq_id,
+            str(cap.get("specs") or "").strip(),
+            str(cap.get("moq") or "").strip(),
+            str(cap.get("priceBand") or cap.get("price_band") or "").strip(),
+            lead_time,
+            urgency,
+            max(0.0, float(cap.get("budgetSignal") or cap.get("budget_signal") or 0)),
+            str(cap.get("painQuote") or cap.get("pain_quote") or "").strip(),
+            str(cap.get("currentWorkaround") or cap.get("current_workaround") or "").strip(),
+            1 if cap.get("verified") else 0,
+            str(cap.get("sourceUrl") or cap.get("source_url") or "").strip(),
+            json.dumps(tags_clean, ensure_ascii=False),
+            str(cap.get("notes") or "").strip(),
+            str(cap.get("createdAt") or ts),
+            ts,
+        ),
+    )
+    if eq_id:
+        _upsert_equivalence_member_row(conn, eq_id, "entity", entity_id, now=ts)
+    return cid
+
+
+def list_entity_capabilities(entity_id: str | None = None, direction: str | None = None) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_entity_capabilities_from_conn(conn, entity_id=entity_id, direction=direction)
+
+
+def upsert_entity_capability(payload: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            cid = _upsert_entity_capability_row(conn, payload, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            row = conn.execute("SELECT * FROM entity_capabilities WHERE id = ?", (cid,)).fetchone()
+            return _row_to_entity_capability(row)
+
+
+def delete_entity_capability(cap_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM entity_capabilities WHERE id = ?", (cap_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def _upsert_equivalence_member_row(
+    conn: sqlite3.Connection,
+    class_id: str,
+    member_type: str,
+    member_id: str,
+    rank_order: int = 0,
+    fit_note: str = "",
+    now: str | None = None,
+) -> bool:
+    cid = str(class_id or "").strip()
+    mid = str(member_id or "").strip()
+    mtype = "resource" if str(member_type or "entity").strip().lower() == "resource" else "entity"
+    if not cid or not mid:
+        return False
+    exists_cls = conn.execute("SELECT 1 FROM equivalence_classes WHERE id = ?", (cid,)).fetchone()
+    if not exists_cls:
+        return False
+    ts = now or utc_now_iso()
+    conn.execute(
+        """INSERT INTO equivalence_members (class_id, member_type, member_id, rank_order, fit_note, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(class_id, member_type, member_id) DO UPDATE SET
+               rank_order=excluded.rank_order,
+               fit_note=CASE WHEN excluded.fit_note != '' THEN excluded.fit_note ELSE equivalence_members.fit_note END""",
+        (cid, mtype, mid, int(rank_order), str(fit_note or "").strip(), ts),
+    )
+    return True
+
+
+def _upsert_equivalence_class_row(
+    conn: sqlite3.Connection,
+    eq_obj: dict[str, Any],
+    now: str | None = None,
+) -> str:
+    ts = now or utc_now_iso()
+    name = str(eq_obj.get("name") or "").strip()
+    if not name:
+        raise ValueError("Equivalence class name is required.")
+    domain_kind = str(eq_obj.get("domainKind") or eq_obj.get("domain_kind") or "provider").strip().lower()
+    if domain_kind not in ("provider", "procurer", "supply_chain", "buyer_segment", "physical_resource", "financial_resource", "capability"):
+        domain_kind = "provider"
+    clean_slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48] or "pool"
+    norm_key = str(eq_obj.get("normalizedKey") or f"{domain_kind}::{clean_slug}").strip().lower()
+    existing = conn.execute("SELECT id FROM equivalence_classes WHERE normalized_key = ?", (norm_key,)).fetchone()
+    raw_id = str(eq_obj.get("id") or "").strip()
+    if existing:
+        cid = str(existing["id"])
+    elif raw_id:
+        cid = raw_id
+    else:
+        cid = f"eqc-{clean_slug}-{hashlib.sha1(norm_key.encode()).hexdigest()[:6]}"
+    switching_cost = str(eq_obj.get("switchingCost") or eq_obj.get("switching_cost") or "medium").strip().lower()
+    if switching_cost not in ("low", "medium", "high"):
+        switching_cost = "medium"
+    raw_tags = eq_obj.get("tags")
+    tags_list: list[Any] = raw_tags if isinstance(raw_tags, list) else []
+    tags_clean = sorted({str(t).strip().lower() for t in tags_list if str(t).strip()})
+    conn.execute(
+        """INSERT INTO equivalence_classes (
+            id, name, normalized_key, domain_kind, description,
+            substitution_criteria, switching_cost, tags_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            domain_kind=excluded.domain_kind,
+            description=CASE WHEN excluded.description != '' THEN excluded.description ELSE equivalence_classes.description END,
+            substitution_criteria=CASE WHEN excluded.substitution_criteria != '' THEN excluded.substitution_criteria ELSE equivalence_classes.substitution_criteria END,
+            switching_cost=excluded.switching_cost,
+            tags_json=CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE equivalence_classes.tags_json END,
+            updated_at=excluded.updated_at""",
+        (
+            cid,
+            name,
+            norm_key,
+            domain_kind,
+            str(eq_obj.get("description") or "").strip(),
+            str(eq_obj.get("substitutionCriteria") or eq_obj.get("substitution_criteria") or "").strip(),
+            switching_cost,
+            json.dumps(tags_clean, ensure_ascii=False),
+            str(eq_obj.get("createdAt") or ts),
+            ts,
+        ),
+    )
+    if isinstance(eq_obj.get("memberEntityIds") or eq_obj.get("member_entity_ids"), list):
+        m_eids = eq_obj.get("memberEntityIds") if isinstance(eq_obj.get("memberEntityIds"), list) else eq_obj.get("member_entity_ids")
+        if eq_obj.get("_replaceMembers"):
+            conn.execute("DELETE FROM equivalence_members WHERE class_id = ? AND member_type = 'entity'", (cid,))
+        for idx, mid in enumerate(m_eids or []):
+            _upsert_equivalence_member_row(conn, cid, "entity", str(mid), rank_order=idx, now=ts)
+    if isinstance(eq_obj.get("memberResourceIds") or eq_obj.get("member_resource_ids"), list):
+        m_rids = eq_obj.get("memberResourceIds") if isinstance(eq_obj.get("memberResourceIds"), list) else eq_obj.get("member_resource_ids")
+        if eq_obj.get("_replaceMembers"):
+            conn.execute("DELETE FROM equivalence_members WHERE class_id = ? AND member_type = 'resource'", (cid,))
+        for idx, mid in enumerate(m_rids or []):
+            _upsert_equivalence_member_row(conn, cid, "resource", str(mid), rank_order=idx, now=ts)
+    if isinstance(eq_obj.get("members"), list):
+        for idx, mem in enumerate(eq_obj["members"]):
+            if isinstance(mem, dict) and mem.get("memberId"):
+                _upsert_equivalence_member_row(
+                    conn,
+                    cid,
+                    str(mem.get("memberType") or "entity"),
+                    str(mem["memberId"]),
+                    rank_order=int(mem.get("rankOrder", idx)),
+                    fit_note=str(mem.get("fitNote") or ""),
+                    now=ts,
+                )
+    return cid
+
+
+def _list_equivalence_classes_from_conn(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "equivalence_classes" not in tables:
+        return []
+    members_by_cls: dict[str, list[dict[str, Any]]] = {}
+    if "equivalence_members" in tables:
+        for mr in conn.execute(
+            "SELECT * FROM equivalence_members ORDER BY class_id ASC, rank_order ASC, member_id ASC"
+        ).fetchall():
+            members_by_cls.setdefault(str(mr["class_id"]), []).append({
+                "memberType": str(mr["member_type"]),
+                "memberId": str(mr["member_id"]),
+                "rankOrder": int(mr["rank_order"] or 0),
+                "fitNote": str(mr["fit_note"] or ""),
+            })
+    out: list[dict[str, Any]] = []
+    for r in conn.execute("SELECT * FROM equivalence_classes ORDER BY LOWER(name) ASC, id ASC").fetchall():
+        cid = str(r["id"])
+        mems = members_by_cls.get(cid, [])
+        try:
+            tags = json.loads(r["tags_json"] or "[]")
+        except json.JSONDecodeError:
+            tags = []
+        out.append({
+            "id": cid,
+            "name": str(r["name"]),
+            "normalizedKey": str(r["normalized_key"]),
+            "domainKind": str(r["domain_kind"] or "provider"),
+            "description": str(r["description"] or ""),
+            "substitutionCriteria": str(r["substitution_criteria"] or ""),
+            "switchingCost": str(r["switching_cost"] or "medium"),
+            "tags": tags if isinstance(tags, list) else [],
+            "members": mems,
+            "memberEntityIds": [m["memberId"] for m in mems if m["memberType"] == "entity"],
+            "memberResourceIds": [m["memberId"] for m in mems if m["memberType"] == "resource"],
+            "createdAt": str(r["created_at"] or ""),
+            "updatedAt": str(r["updated_at"] or ""),
+        })
+    return out
+
+
+def list_equivalence_classes() -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_equivalence_classes_from_conn(conn)
+
+
+def upsert_equivalence_class(payload: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            cid = _upsert_equivalence_class_row(conn, payload, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            all_cls = _list_equivalence_classes_from_conn(conn)
+            return next(c for c in all_cls if c["id"] == cid)
+
+
+def delete_equivalence_class(class_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM equivalence_classes WHERE id = ?", (class_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def set_equivalence_member(
+    class_id: str,
+    member_type: str,
+    member_id: str,
+    rank_order: int = 0,
+    fit_note: str = "",
+) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            ok = _upsert_equivalence_member_row(conn, class_id, member_type, member_id, rank_order=rank_order, fit_note=fit_note, now=now)
+            if not ok:
+                raise KeyError(f"Equivalence class '{class_id}' not found.")
+            conn.commit()
+            export_snapshot(conn)
+            all_cls = _list_equivalence_classes_from_conn(conn)
+            return next(c for c in all_cls if c["id"] == class_id)
+
+
+def remove_equivalence_member(class_id: str, member_type: str, member_id: str) -> bool:
+    mtype = "resource" if str(member_type or "entity").strip().lower() == "resource" else "entity"
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM equivalence_members WHERE class_id = ? AND member_type = ? AND member_id = ?",
+                (class_id, mtype, member_id),
+            )
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def _row_to_stage_assignment(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "ideaId": str(row["idea_id"]),
+        "stage": str(row["stage"] or "build"),
+        "sequenceStep": int(row["sequence_step"] or 1),
+        "assigneeType": str(row["assignee_type"] or "entity"),
+        "assigneeId": str(row["assignee_id"]),
+        "roleInStage": str(row["role_in_stage"] or ""),
+        "capabilityId": str(row["capability_id"] or ""),
+        "equivalenceClassId": str(row["equivalence_class_id"] or ""),
+        "isSwappable": bool(row["is_swappable"]),
+        "isPrimary": bool(row["is_primary"]),
+        "quantityOrScope": str(row["quantity_or_scope"] or ""),
+        "costEstimate": float(row["cost_estimate"] or 0),
+        "status": str(row["status"] or "planned"),
+        "notes": str(row["notes"] or ""),
+        "createdAt": str(row["created_at"] or ""),
+        "updatedAt": str(row["updated_at"] or ""),
+    }
+
+
+def _list_stage_assignments_from_conn(
+    conn: sqlite3.Connection,
+    *,
+    idea_id: str | None = None,
+    assignee_type: str | None = None,
+    assignee_id: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    tables = _existing_tables(conn)
+    if "idea_stage_assignments" not in tables:
+        return []
+    clauses: list[str] = []
+    params: list[Any] = []
+    if idea_id:
+        clauses.append("idea_id = ?")
+        params.append(str(idea_id))
+    if assignee_type:
+        clauses.append("assignee_type = ?")
+        params.append(str(assignee_type).strip().lower())
+    if assignee_id:
+        clauses.append("assignee_id = ?")
+        params.append(str(assignee_id))
+    if stage:
+        clauses.append("stage = ?")
+        params.append(_norm_idea_stage(stage))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM idea_stage_assignments {where_sql} ORDER BY idea_id ASC, sequence_step ASC, stage ASC, id ASC",
+        tuple(params),
+    ).fetchall()
+    return [_row_to_stage_assignment(r) for r in rows]
+
+
+def _upsert_stage_assignment_row(
+    conn: sqlite3.Connection,
+    sa: dict[str, Any],
+    now: str | None = None,
+) -> str:
+    ts = now or utc_now_iso()
+    idea_id = str(sa.get("ideaId") or sa.get("idea_id") or sa.get("opportunityId") or sa.get("opportunity_id") or "").strip()
+    if not idea_id:
+        raise ValueError("ideaId is required for stage assignment.")
+    exists_idea = conn.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone()
+    if not exists_idea:
+        raise KeyError(f"Idea '{idea_id}' not found.")
+    a_type = str(sa.get("assigneeType") or sa.get("assignee_type") or "entity").strip().lower()
+    if a_type not in ("entity", "resource", "equivalence_class"):
+        a_type = "entity"
+    a_id = str(sa.get("assigneeId") or sa.get("assignee_id") or "").strip()
+    if not a_id:
+        raise ValueError("assigneeId is required for stage assignment.")
+    stage = _norm_idea_stage(sa.get("stage"), default="build")
+    seq_step = max(1, min(10, int(sa.get("sequenceStep") or sa.get("sequence_step") or 1)))
+    role_in_stage = str(sa.get("roleInStage") or sa.get("role_in_stage") or "").strip()
+    cap_id = str(sa.get("capabilityId") or sa.get("capability_id") or "").strip()
+    eq_id = str(sa.get("equivalenceClassId") or sa.get("equivalence_class_id") or "").strip()
+    if a_type == "equivalence_class" and not eq_id:
+        eq_id = a_id
+    raw_id = str(sa.get("id") or "").strip()
+    if raw_id:
+        sid = raw_id
+    else:
+        dedup = hashlib.sha1(f"{idea_id}|{stage}|{seq_step}|{a_type}|{a_id}|{role_in_stage.lower()}".encode()).hexdigest()[:10]
+        sid = f"sa-{dedup}"
+    status = str(sa.get("status") or "planned").strip().lower()
+    if status not in ("planned", "active", "verified", "backup", "replaced"):
+        status = "planned"
+
+    conn.execute(
+        """INSERT INTO idea_stage_assignments (
+            id, idea_id, stage, sequence_step, assignee_type, assignee_id,
+            role_in_stage, capability_id, equivalence_class_id, is_swappable,
+            is_primary, quantity_or_scope, cost_estimate, status, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            stage=excluded.stage,
+            sequence_step=excluded.sequence_step,
+            assignee_type=excluded.assignee_type,
+            assignee_id=excluded.assignee_id,
+            role_in_stage=excluded.role_in_stage,
+            capability_id=excluded.capability_id,
+            equivalence_class_id=excluded.equivalence_class_id,
+            is_swappable=excluded.is_swappable,
+            is_primary=excluded.is_primary,
+            quantity_or_scope=excluded.quantity_or_scope,
+            cost_estimate=excluded.cost_estimate,
+            status=excluded.status,
+            notes=excluded.notes,
+            updated_at=excluded.updated_at""",
+        (
+            sid,
+            idea_id,
+            stage,
+            seq_step,
+            a_type,
+            a_id,
+            role_in_stage,
+            cap_id,
+            eq_id,
+            1 if sa.get("isSwappable", sa.get("is_swappable", True)) else 0,
+            1 if sa.get("isPrimary", sa.get("is_primary", True)) else 0,
+            str(sa.get("quantityOrScope") or sa.get("quantity_or_scope") or "").strip(),
+            max(0.0, float(sa.get("costEstimate") or sa.get("cost_estimate") or 0)),
+            status,
+            str(sa.get("notes") or "").strip(),
+            str(sa.get("createdAt") or ts),
+            ts,
+        ),
+    )
+
+    # Keep legacy idea_entities summary table synchronized when assigning an entity
+    if a_type == "entity":
+        ent_row = conn.execute("SELECT role FROM entities WHERE id = ?", (a_id,)).fetchone()
+        if ent_row:
+            rel = str(sa.get("relation") or ent_row["role"] or "supplier").strip().lower().replace(" ", "_")
+            _, valid_rels = _valid_roles_and_relations()
+            if rel not in valid_rels:
+                rel = "supplier"
+            _upsert_link_row(conn, idea_id, a_id, rel, sequence_step=seq_step, role_note=role_in_stage, overwrite=False)
+    return sid
+
+
+def list_stage_assignments(
+    *,
+    idea_id: str | None = None,
+    assignee_type: str | None = None,
+    assignee_id: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            return _list_stage_assignments_from_conn(
+                conn,
+                idea_id=idea_id,
+                assignee_type=assignee_type,
+                assignee_id=assignee_id,
+                stage=stage,
+            )
+
+
+def upsert_stage_assignment(payload: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            sid = _upsert_stage_assignment_row(conn, payload, now=now)
+            conn.commit()
+            export_snapshot(conn)
+            row = conn.execute("SELECT * FROM idea_stage_assignments WHERE id = ?", (sid,)).fetchone()
+            return _row_to_stage_assignment(row)
+
+
+def delete_stage_assignment(assignment_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            cur = conn.execute("DELETE FROM idea_stage_assignments WHERE id = ?", (assignment_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
+def swap_stage_assignment(
+    assignment_id: str,
+    new_assignee_id: str,
+    new_assignee_type: str = "entity",
+    cascade_scope: str = "single",
+    note: str = "",
+) -> dict[str, Any]:
+    """Atomically swap an assigned entity/resource to an equivalent member (single, idea, or workspace scope)."""
+    clean_new_id = str(new_assignee_id or "").strip()
+    if not clean_new_id:
+        raise ValueError("new_assignee_id is required for swap.")
+    clean_new_type = "resource" if str(new_assignee_type or "entity").strip().lower() == "resource" else "entity"
+    scope = str(cascade_scope or "single").strip().lower()
+    if scope not in ("single", "idea", "workspace"):
+        scope = "single"
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM idea_stage_assignments WHERE id = ?", (assignment_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Stage assignment '{assignment_id}' not found.")
+                old_id = str(row["assignee_id"])
+                old_type = str(row["assignee_type"])
+                eq_id = str(row["equivalence_class_id"] or "")
+                idea_id = str(row["idea_id"])
+
+                if scope == "single":
+                    target_rows = [row]
+                elif scope == "idea" and eq_id:
+                    target_rows = conn.execute(
+                        "SELECT * FROM idea_stage_assignments WHERE idea_id = ? AND equivalence_class_id = ? AND assignee_id = ? AND assignee_type = ?",
+                        (idea_id, eq_id, old_id, old_type),
+                    ).fetchall()
+                elif scope == "workspace" and eq_id:
+                    target_rows = conn.execute(
+                        "SELECT * FROM idea_stage_assignments WHERE equivalence_class_id = ? AND assignee_id = ? AND assignee_type = ?",
+                        (eq_id, old_id, old_type),
+                    ).fetchall()
+                else:
+                    target_rows = [row]
+
+                swapped_ids: list[str] = []
+                affected_idea_ids: set[str] = set()
+                for tr in target_rows:
+                    tid = str(tr["id"])
+                    t_idea = str(tr["idea_id"])
+                    affected_idea_ids.add(t_idea)
+                    prev_notes = str(tr["notes"] or "").strip()
+                    swap_note = f"[Swapped from {old_id}] {note}".strip() if note else f"[Swapped from {old_id}]"
+                    merged_note = f"{prev_notes} | {swap_note}".strip(" |") if prev_notes else swap_note
+                    conn.execute(
+                        """UPDATE idea_stage_assignments
+                           SET assignee_type = ?, assignee_id = ?, notes = ?, updated_at = ?
+                           WHERE id = ?""",
+                        (clean_new_type, clean_new_id, merged_note, now, tid),
+                    )
+                    swapped_ids.append(tid)
+                    if clean_new_type == "entity":
+                        ent_row = conn.execute("SELECT role FROM entities WHERE id = ?", (clean_new_id,)).fetchone()
+                        if ent_row:
+                            rel = str(ent_row["role"] or "supplier").strip().lower().replace(" ", "_")
+                            _, valid_rels = _valid_roles_and_relations()
+                            if rel not in valid_rels:
+                                rel = "supplier"
+                            _upsert_link_row(conn, t_idea, clean_new_id, rel, sequence_step=int(tr["sequence_step"] or 1), role_note=str(tr["role_in_stage"] or ""), overwrite=False)
+
+                conn.commit()
+                export_snapshot(conn)
+                updated_rows = [
+                    _row_to_stage_assignment(r)
+                    for r in conn.execute(
+                        f"SELECT * FROM idea_stage_assignments WHERE id IN ({','.join('?' for _ in swapped_ids)})",
+                        swapped_ids,
+                    ).fetchall()
+                ]
+                return {
+                    "ok": True,
+                    "swappedCount": len(swapped_ids),
+                    "swappedIds": swapped_ids,
+                    "affectedIdeaIds": sorted(affected_idea_ids),
+                    "oldAssigneeId": old_id,
+                    "newAssigneeId": clean_new_id,
+                    "newAssigneeType": clean_new_type,
+                    "equivalenceClassId": eq_id,
+                    "assignments": updated_rows,
+                }
+            except Exception:
+                conn.rollback()
+                raise
+
+
+def upsert_standalone_resource(payload: dict[str, Any]) -> dict[str, Any]:
+    with _DB_LOCK:
+        init_db()
+        now = utc_now_iso()
+        data = dict(payload)
+        data["isStandalone"] = True
+        with get_connection() as conn:
+            rid = _upsert_resource_row(conn, data, now=now)
+            eq_id = str(data.get("equivalenceClassId") or data.get("equivalence_class_id") or "").strip()
+            if eq_id:
+                _upsert_equivalence_member_row(conn, eq_id, "resource", rid, now=now)
+            if isinstance(data.get("providerEntityIds"), list):
+                for peid in data["providerEntityIds"]:
+                    clean_peid = str(peid or "").strip()
+                    if clean_peid and conn.execute("SELECT 1 FROM entities WHERE id = ?", (clean_peid,)).fetchone():
+                        _upsert_entity_capability_row(
+                            conn,
+                            {
+                                "entityId": clean_peid,
+                                "direction": "provides",
+                                "name": str(data.get("name") or "Resource"),
+                                "category": str(data.get("category") or "component"),
+                                "resourceDomain": str(data.get("resourceDomain") or ""),
+                                "resourceId": rid,
+                                "equivalenceClassId": eq_id,
+                                "specs": str(data.get("spec") or ""),
+                            },
+                            now=now,
+                        )
+            conn.commit()
+            export_snapshot(conn)
+            all_res = _list_resources_from_conn(conn)
+            return next(r for r in all_res if r["id"] == rid)
+
+
+def delete_resource(resource_id: str) -> bool:
+    with _DB_LOCK:
+        init_db()
+        with get_connection() as conn:
+            conn.execute("DELETE FROM equivalence_members WHERE member_type = 'resource' AND member_id = ?", (resource_id,))
+            conn.execute("DELETE FROM idea_stage_assignments WHERE assignee_type = 'resource' AND assignee_id = ?", (resource_id,))
+            cur = conn.execute("DELETE FROM resources WHERE id = ?", (resource_id,))
+            conn.commit()
+            if cur.rowcount > 0:
+                export_snapshot(conn)
+            return cur.rowcount > 0
+
+
 def reset_to_seed() -> dict[str, Any]:
     with _DB_LOCK:
         reset_init_cache()
@@ -4830,6 +6066,10 @@ def reset_to_seed() -> dict[str, Any]:
                 "research_job_events",
                 "research_jobs",
                 "worker_heartbeats",
+                "idea_stage_assignments",
+                "entity_capabilities",
+                "equivalence_members",
+                "equivalence_classes",
                 "idea_links",
                 "thoughts",
                 "evidence_opportunity_links",

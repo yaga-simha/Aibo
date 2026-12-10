@@ -843,6 +843,70 @@
           </div>
         </details>
 
+        <!-- 1B. RESOURCES, PARTICIPANTS & MULTI-STAGE TIMELINE -->
+        ${(() => {
+          const rg = ctx.resourceGraph || null;
+          const allSAs = (rg?.stageAssignments || ctx.state?.stageAssignments || []).filter((sa) => sa.ideaId === c.id);
+          const poolMap = new Map(((rg?.correlations?.equivalenceSwapPools || []).map((p) => [p.id, p])));
+          const unitMap = new Map(((rg?.units || []).map((u) => [u.unitKey, u])));
+          const unitCountInIdea = new Map();
+          allSAs.forEach((sa) => {
+            const k = `${sa.assigneeType}:${sa.assigneeId}`;
+            unitCountInIdea.set(k, (unitCountInIdea.get(k) || 0) + 1);
+          });
+          const reusableMatches = [
+            ...((rg?.correlations?.reusableCapabilityMatches || []).filter((m) => m.targetIdeaId === c.id)),
+            ...((rg?.correlations?.buyerNeedMatches || []).filter((m) => m.targetIdeaId === c.id))
+          ];
+          return `
+        <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(drawerKey("resourcesStage"))}" ${isDrawerOpen("resourcesStage") ? "open" : ""}>
+          <summary>
+            <span>Resources, Participants &amp; Multi-Stage Timeline</span>
+            <span class="mono-pill tag-cyan">${allSAs.length} stage slot${allSAs.length === 1 ? "" : "s"}${reusableMatches.length ? ` · ${reusableMatches.length} reuse match${reusableMatches.length === 1 ? "" : "es"}` : ""}</span>
+          </summary>
+          <div class="dossier-drawer-body">
+            <div class="res-subfilter-bar">
+              <button type="button" class="btn btn-xs btn-primary mono" id="detAssignResourceBtn">+ Assign / Reuse Resource</button>
+              <a class="btn btn-xs btn-ghost mono" href="#/resources">Open Resources Hub &rarr;</a>
+            </div>
+            ${allSAs.length ? `
+              <div class="res-stage-list mt-8">
+                ${allSAs.map((sa) => {
+                  const uk = `${sa.assigneeType}:${sa.assigneeId}`;
+                  const u = unitMap.get(uk);
+                  const entFallback = sa.assigneeType === "entity" ? entityById.get(sa.assigneeId) : null;
+                  const label = u?.name || entFallback?.name || sa.assigneeId;
+                  const repeats = unitCountInIdea.get(uk) || 1;
+                  const pool = sa.equivalenceClassId ? poolMap.get(sa.equivalenceClassId) : null;
+                  const canSwap = Boolean(pool && pool.memberCount >= 2);
+                  return `
+                    <div class="res-stage-row">
+                      <span class="tag tag-cyan mono">S${sa.sequenceStep || 1} · ${ctx.escapeHtml(sa.stage || "build")}</span>
+                      <a href="#/resources/${ctx.escapeHtml(sa.assigneeType)}/${encodeURIComponent(sa.assigneeId)}"><strong>${ctx.escapeHtml(label)}</strong></a>
+                      ${repeats >= 2 ? `<span class="tag tag-violet mono">${repeats}x in this idea</span>` : ""}
+                      <span class="mono-dim">${ctx.escapeHtml(sa.roleInStage || "")}${sa.costEstimate ? ` · ${ctx.formatCurrency(sa.costEstimate)}` : ""}</span>
+                      ${canSwap ? `<button type="button" class="btn btn-xs btn-ghost mono" data-det-swap="${ctx.escapeHtml(`${sa.id}|${sa.equivalenceClassId}|${sa.assigneeId}`)}">Swap (${pool.memberCount - 1} equiv)</button>` : ""}
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : `<div class="mono-dim mt-8">No per-stage resource assignments yet. Assign vendors, buyers, supply-chain managers, or financial assets to specific stages.</div>`}
+
+            ${reusableMatches.length ? `
+              <div class="dossier-label mt-12">Available Workspace Capabilities &amp; Buyer Needs Matching This Idea</div>
+              <div class="res-stage-list mt-8">
+                ${reusableMatches.slice(0, 5).map((m) => `
+                  <div class="res-radar-row">
+                    <span><strong>${ctx.escapeHtml(m.entityName)}</strong> <span class="tag ${m.needName ? "tag-amber" : "tag-cyan"} mono">${ctx.escapeHtml(m.capabilityName || m.needName || "")}</span> <span class="mono-dim">${ctx.escapeHtml(m.reason || "")}</span></span>
+                    <button type="button" class="btn btn-xs btn-primary mono" data-det-reuse="${ctx.escapeHtml(`entity:${m.entityId}|${c.id}|${m.capabilityId || m.needId || ""}|${m.capabilityName || m.needName || ""}`)}">Pick Up &amp; Reuse</button>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+          </div>
+        </details>`;
+        })()}
+
         <!-- 2. KILL TREE & EVIDENCE LEDGER -->
         ${root.VentureDecisionUI ? `
         <details class="dossier-drawer" data-dossier-drawer="${ctx.escapeHtml(ktKey)}" ${ktOpen ? "open" : ""}>
@@ -1136,6 +1200,31 @@
     if (ktPanel && root.VentureDecisionUI && ctx.decisionCallbacks) {
       root.VentureDecisionUI.bindAssumptionKillTreeEvents(ktPanel, ctx, ctx.decisionCallbacks);
     }
+
+    document.getElementById("detAssignResourceBtn")?.addEventListener("click", () => {
+      if (ctx.openStageReuseModal) {
+        ctx.openStageReuseModal({ mode: "reuse", targetIdeaId: c.id });
+      }
+    });
+    host.querySelectorAll("[data-det-swap]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", () => {
+        const [assignmentId, eqId, curId] = (btn.dataset.detSwap || "").split("|");
+        if (ctx.openStageReuseModal) {
+          ctx.openStageReuseModal({ mode: "swap", assignmentId, equivalenceClassId: eqId, currentAssigneeId: curId });
+        }
+      });
+    });
+    host.querySelectorAll("[data-det-reuse]").forEach((btn) => {
+      if (!(btn instanceof HTMLElement)) return;
+      btn.addEventListener("click", () => {
+        const [uk, targetIdeaId, capId, roleInStage] = (btn.dataset.detReuse || "").split("|");
+        const [unitType, unitId] = (uk || "").split(":");
+        if (ctx.openStageReuseModal) {
+          ctx.openStageReuseModal({ mode: "reuse", unitType, unitId, targetIdeaId, capabilityId: capId, roleInStage });
+        }
+      });
+    });
   }
 
   root.VentureIdeaDetail = { renderIdeaDetail };

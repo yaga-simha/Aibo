@@ -8,7 +8,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1.0", "1.1", "1.2", "1.3"]
+      "enum": ["1.0", "1.1", "1.2", "1.3", "1.4"]
     },
     "job_id": {
       "type": ["string", "null"],
@@ -180,16 +180,215 @@
         "type": "object",
         "required": ["source_id", "target_id", "relation"],
         "properties": {
-          "source_type": { "type": "string", "enum": ["idea", "thought"], "default": "idea" },
+          "source_type": { "type": "string", "enum": ["idea", "thought", "entity", "resource", "equivalence_class"], "default": "idea" },
           "source_id": { "type": "string", "minLength": 1 },
-          "target_type": { "type": "string", "enum": ["idea", "thought"], "default": "idea" },
+          "target_type": { "type": "string", "enum": ["idea", "thought", "entity", "resource", "equivalence_class"], "default": "idea" },
           "target_id": { "type": "string", "minLength": 1 },
           "relation": {
             "type": "string",
-            "enum": ["synergy", "builds_on", "variant_of", "prerequisite", "shared_buyer", "shared_tech", "conflicts_with", "inspired_by"]
+            "enum": [
+              "synergy",
+              "builds_on",
+              "variant_of",
+              "prerequisite",
+              "shared_buyer",
+              "shared_tech",
+              "conflicts_with",
+              "inspired_by",
+              "provides",
+              "needs",
+              "supplies_stage",
+              "buys_from",
+              "equivalent_to",
+              "substitutes_for",
+              "funds",
+              "manages_supply_for",
+              "reusable_for"
+            ]
           },
           "note": { "type": "string" },
           "strength": { "type": "integer", "minimum": 1, "maximum": 5, "default": 3 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "discovered_entities": {
+      "type": "array",
+      "description": "Participants encountered during research (vendors, suppliers, sellers, buyers, customers, clients, supply chain managers, financial providers) with exhaustive capabilities, needs, equivalence classes, and stage usages.",
+      "items": {
+        "type": "object",
+        "required": ["name", "role"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string", "minLength": 2 },
+          "role": {
+            "type": "string",
+            "enum": [
+              "Supplier",
+              "Vendor",
+              "Seller",
+              "Distributor",
+              "Supply Chain Manager",
+              "Manufacturer",
+              "Service Provider",
+              "Integrator",
+              "Buyer",
+              "Customer",
+              "Client",
+              "Financial Provider",
+              "Partner"
+            ]
+          },
+          "entity_kind": { "type": "string", "enum": ["organization", "person", "platform", "institution", "capital_source", "community"] },
+          "location": { "type": "string" },
+          "corridor": { "type": "string" },
+          "product_or_req": { "type": "string" },
+          "moq_qty": { "type": "string" },
+          "price_band": { "type": "string" },
+          "min_unit_price": { "type": "number", "minimum": 0 },
+          "lead_time_days": { "type": "number", "minimum": 0 },
+          "contact_info": { "type": "string" },
+          "url": { "type": "string" },
+          "channel": { "type": "string" },
+          "status": { "type": "string" },
+          "pain_quote": { "type": "string" },
+          "budget_signal": { "type": "number", "minimum": 0 },
+          "scores": { "type": "object" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "equivalence_class_ids": { "type": "array", "items": { "type": "string" } },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string", "minLength": 2 },
+                "category": { "type": "string" },
+                "resource_domain": { "type": "string" },
+                "equivalence_class_id": { "type": "string" },
+                "resource_id": { "type": "string" },
+                "resource_name": { "type": "string" },
+                "specs": { "type": "string" },
+                "moq": { "type": "string" },
+                "price_band": { "type": "string" },
+                "lead_time_days": { "type": "number", "minimum": 0 },
+                "verified": { "type": "boolean" },
+                "source_url": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "notes": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string", "minLength": 2 },
+                "category": { "type": "string" },
+                "resource_domain": { "type": "string" },
+                "equivalence_class_id": { "type": "string" },
+                "urgency": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+                "budget_signal": { "type": "number", "minimum": 0 },
+                "pain_quote": { "type": "string" },
+                "current_workaround": { "type": "string" },
+                "verified": { "type": "boolean" },
+                "source_url": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "notes": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "stage_usages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["stage"],
+              "properties": {
+                "opportunity_id": { "type": "string" },
+                "stage": { "type": "string" },
+                "role_in_stage": { "type": "string" },
+                "relation": { "type": "string" },
+                "sequence_step": { "type": "integer", "minimum": 1, "maximum": 10 },
+                "capability_name": { "type": "string" },
+                "equivalence_class_id": { "type": "string" },
+                "is_swappable": { "type": "boolean" },
+                "quantity_or_scope": { "type": "string" },
+                "cost_estimate": { "type": "number", "minimum": 0 },
+                "notes": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "notes": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "discovered_resources": {
+      "type": "array",
+      "description": "Physical, financial, digital, or operational resources discovered during research.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string", "minLength": 2 },
+          "category": { "type": "string" },
+          "resource_domain": { "type": "string", "enum": ["physical", "financial", "digital", "operational"] },
+          "spec": { "type": "string" },
+          "unit": { "type": "string" },
+          "unit_cost": { "type": "number", "minimum": 0 },
+          "source_url": { "type": "string" },
+          "supplier_hint": { "type": "string" },
+          "provider_entity_ids": { "type": "array", "items": { "type": "string" } },
+          "equivalence_class_id": { "type": "string" },
+          "salvageable": { "type": "boolean" },
+          "is_standalone": { "type": "boolean" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "stage_usages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["stage"],
+              "properties": {
+                "opportunity_id": { "type": "string" },
+                "stage": { "type": "string" },
+                "expense_group": { "type": "string" },
+                "qty": { "type": "number", "minimum": 0 },
+                "unit_cost": { "type": "number", "minimum": 0 },
+                "is_swappable": { "type": "boolean" },
+                "notes": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "notes": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "equivalence_classes": {
+      "type": "array",
+      "description": "Swap pools grouping equivalent providers, procurers, supply chain managers, buyer segments, or physical/financial resources.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string", "minLength": 2 },
+          "domain_kind": { "type": "string", "enum": ["provider", "procurer", "supply_chain", "buyer_segment", "physical_resource", "financial_resource", "capability"] },
+          "description": { "type": "string" },
+          "substitution_criteria": { "type": "string" },
+          "switching_cost": { "type": "string", "enum": ["low", "medium", "high"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "member_entity_ids": { "type": "array", "items": { "type": "string" } },
+          "member_resource_ids": { "type": "array", "items": { "type": "string" } }
         },
         "additionalProperties": false
       }

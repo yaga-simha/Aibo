@@ -56,6 +56,7 @@
   let activeSeed = createEmptyStateShell();
   let state = createEmptyStateShell();
   let hygieneReport = null;
+  let resourceGraph = null;
   let hygieneIndex = {
     available: false,
     generatedAt: null,
@@ -1065,9 +1066,17 @@
       return { panelId: "ideas", navTab: "ideas", ideaId: null, resourceId: null };
     }
     if (root === "resources") {
+      const sub = (parts[1] || "").toLowerCase();
+      if (["all", "participants", "assets", "pools", "radar"].includes(sub)) {
+        return { panelId: "resources", navTab: "resources", ideaId: null, resourceId: null, resHubTab: sub, resUnitKey: null };
+      }
+      if ((sub === "entity" || sub === "resource") && parts[2]) {
+        const uid = decodeURIComponent(parts.slice(2).join("/"));
+        return { panelId: "resources", navTab: "resources", ideaId: null, resourceId: uid, resHubTab: null, resUnitKey: `${sub}:${uid}` };
+      }
       const pathResId = parts[1] ? decodeURIComponent(parts.slice(1).join("/")) : null;
       const queryHighlight = params.get("highlight");
-      return { panelId: "resources", navTab: "resources", ideaId: null, resourceId: pathResId || queryHighlight || null };
+      return { panelId: "resources", navTab: "resources", ideaId: null, resourceId: pathResId || queryHighlight || null, resHubTab: null, resUnitKey: null };
     }
     if (root === "thoughts") return { panelId: "thoughts", navTab: "thoughts", ideaId: null, resourceId: null };
     if (root === "patterns") return { panelId: "patterns", navTab: "patterns", ideaId: null, resourceId: null };
@@ -3120,9 +3129,10 @@ Regards,
       const rsHeaders = {};
       if (!force && opts.prevResEtag) rsHeaders["If-None-Match"] = opts.prevResEtag;
 
-      const [res, rRes] = await Promise.all([
+      const [res, rRes, rgRes] = await Promise.all([
         fetch(force ? "/api/state?refresh=1" : "/api/state", { cache: force ? "no-store" : "no-cache", headers: stHeaders }),
-        fetch(force ? "/api/resources?refresh=1" : "/api/resources", { cache: force ? "no-store" : "no-cache", headers: rsHeaders }).catch(() => null)
+        fetch(force ? "/api/resources?refresh=1" : "/api/resources", { cache: force ? "no-store" : "no-cache", headers: rsHeaders }).catch(() => null),
+        fetch(force ? "/api/resources/graph?refresh=1" : "/api/resources/graph", { cache: force ? "no-store" : "no-cache" }).catch(() => null)
       ]);
 
       let changed = false;
@@ -3151,6 +3161,12 @@ Regards,
           if (changed) markAllTabsDirty();
         }
       }
+      if (rgRes && rgRes.ok) {
+        const rgOut = await rgRes.json().catch(() => null);
+        if (rgOut && rgOut.ok && Array.isArray(rgOut.units)) {
+          resourceGraph = rgOut;
+        }
+      }
       if (!changed && !opts.background) {
         markAllTabsDirty();
       }
@@ -3168,6 +3184,22 @@ Regards,
     document.getElementById("entId").value = existing ? existing.id : "";
     document.getElementById("entName").value = existing ? existing.name : "";
     document.getElementById("entRole").value = existing ? existing.role : defaultRole;
+    const kindEl = document.getElementById("entKind");
+    if (kindEl) kindEl.value = existing?.entityKind || "organization";
+    const tagsEl = document.getElementById("entTags");
+    if (tagsEl) tagsEl.value = Array.isArray(existing?.tags) ? existing.tags.join(", ") : "";
+    const capsEl = document.getElementById("entInitialCaps");
+    if (capsEl) capsEl.value = Array.isArray(existing?.capabilities) ? existing.capabilities.map((c) => c.name).join("\n") : "";
+    const needsEl = document.getElementById("entInitialNeeds");
+    if (needsEl) needsEl.value = Array.isArray(existing?.needs) ? existing.needs.map((n) => n.name).join("\n") : "";
+    const eqChecks = document.getElementById("entEqClassChecks");
+    if (eqChecks) {
+      const pools = resourceGraph?.equivalenceClasses || state.equivalenceClasses || [];
+      const curEq = new Set(existing?.equivalenceClassIds || []);
+      eqChecks.innerHTML = pools.length
+        ? pools.map((p) => `<label class="toggle-pill"><input type="checkbox" name="entEqClass" value="${escapeHtml(p.id)}" ${curEq.has(p.id) ? "checked" : ""} /><span>${escapeHtml(p.name)}</span></label>`).join("")
+        : `<span class="mono-dim">No swap pools yet — create one in Resources &rarr; Swap Pools.</span>`;
+    }
     document.getElementById("entLocation").value = existing ? existing.location : "Remote / Global";
     document.getElementById("entCorridor").value = existing ? existing.corridor || "" : "";
     document.getElementById("entProductOrReq").value = existing ? existing.productOrReq || "" : "";
@@ -3203,6 +3235,145 @@ Regards,
       .join("");
 
     dlg.showModal();
+  }
+
+  function openResourceAssetModal(existingRes) {
+    const dlg = document.getElementById("resourceAssetDialog");
+    if (!dlg) return;
+    document.getElementById("resourceAssetForm")?.reset();
+    const res = existingRes && typeof existingRes === "object" ? existingRes : null;
+    document.getElementById("resourceAssetDialogTitle").textContent = res ? `Edit Asset · ${res.name}` : "Add Standalone Resource Asset";
+    document.getElementById("resAssetId").value = res?.id || "";
+    document.getElementById("resAssetName").value = res?.name || "";
+    document.getElementById("resAssetDomain").value = res?.resourceDomain || "physical";
+    document.getElementById("resAssetCategory").value = res?.category || "equipment";
+    document.getElementById("resAssetCost").value = String(res?.unitCost ?? 0);
+    document.getElementById("resAssetUnit").value = res?.unit || "unit";
+    document.getElementById("resAssetSpec").value = res?.spec || "";
+    document.getElementById("resAssetTags").value = Array.isArray(res?.tags) ? res.tags.join(", ") : "";
+    const eqSel = document.getElementById("resAssetEqClass");
+    if (eqSel) {
+      const pools = resourceGraph?.equivalenceClasses || state.equivalenceClasses || [];
+      eqSel.innerHTML = `<option value="">None / Unassigned</option>` + pools.map((p) => `<option value="${escapeHtml(p.id)}" ${res?.equivalenceClassId === p.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("");
+    }
+    const provBox = document.getElementById("resAssetProvidersChecklist");
+    if (provBox) {
+      const ents = state.entities || [];
+      provBox.innerHTML = ents.length
+        ? ents.slice(0, 60).map((e) => `<label class="toggle-pill"><input type="checkbox" name="resAssetProvider" value="${escapeHtml(e.id)}" /><span>${escapeHtml(e.name)} (${escapeHtml(e.role)})</span></label>`).join("")
+        : `<span class="mono-dim">No participants yet.</span>`;
+    }
+    dlg.showModal();
+  }
+
+  function openEquivalenceClassModal(existingPool) {
+    const dlg = document.getElementById("equivalenceClassDialog");
+    if (!dlg) return;
+    document.getElementById("equivalenceClassForm")?.reset();
+    const pool = existingPool && typeof existingPool === "object" ? existingPool : null;
+    document.getElementById("equivalenceClassDialogTitle").textContent = pool ? `Edit Swap Pool · ${pool.name}` : "Create Equivalence Swap Pool";
+    document.getElementById("eqClassId").value = pool?.id || "";
+    document.getElementById("eqClassName").value = pool?.name || "";
+    document.getElementById("eqClassDomain").value = pool?.domainKind || "provider";
+    document.getElementById("eqClassDesc").value = pool?.description || "";
+    document.getElementById("eqClassCriteria").value = pool?.switchingCriteria || "";
+    const memBox = document.getElementById("eqClassMembersChecklist");
+    if (memBox) {
+      const curSet = new Set((pool?.members || []).map((m) => `${m.memberType}:${m.memberId}`));
+      const ents = (state.entities || []).map((e) => ({ key: `entity:${e.id}`, label: `${e.name} (${e.role})` }));
+      const assets = (state.resources || []).filter((r) => r.isStandalone).map((r) => ({ key: `resource:${r.id}`, label: `Asset: ${r.name}` }));
+      const allMems = [...ents, ...assets];
+      memBox.innerHTML = allMems.length
+        ? allMems.slice(0, 80).map((m) => `<label class="toggle-pill"><input type="checkbox" name="eqMemberKey" value="${escapeHtml(m.key)}" ${curSet.has(m.key) ? "checked" : ""} /><span>${escapeHtml(m.label)}</span></label>`).join("")
+        : `<span class="mono-dim">Add participants or assets first to group them into a swap pool.</span>`;
+    }
+    dlg.showModal();
+  }
+
+  function openStageReuseModal(opts = {}) {
+    const dlg = document.getElementById("stageReuseDialog");
+    if (!dlg) return;
+    document.getElementById("stageReuseForm")?.reset();
+    const mode = opts.mode === "swap" ? "swap" : "reuse";
+    document.getElementById("srMode").value = mode;
+    document.getElementById("srAssignmentId").value = opts.assignmentId || "";
+    document.getElementById("srUnitType").value = opts.unitType || "entity";
+    document.getElementById("srUnitId").value = opts.unitId || "";
+    document.getElementById("srCapabilityId").value = opts.capabilityId || "";
+
+    const reuseFields = document.getElementById("srReuseFields");
+    const swapFields = document.getElementById("srSwapFields");
+    const detailFields = document.getElementById("srDetailFields");
+    const eqField = document.getElementById("srEqClassField");
+    reuseFields?.classList.toggle("hidden", mode === "swap");
+    detailFields?.classList.toggle("hidden", mode === "swap");
+    eqField?.classList.toggle("hidden", mode === "swap");
+    swapFields?.classList.toggle("hidden", mode !== "swap");
+
+    const titleEl = document.getElementById("stageReuseDialogTitle");
+    const subBtn = document.getElementById("srSubmitBtn");
+    const sumEl = document.getElementById("srContextSummary");
+    if (mode === "swap") {
+      if (titleEl) titleEl.textContent = "Swap Equivalent Member";
+      if (subBtn) subBtn.textContent = "Execute Atomic Swap";
+      const pool = (resourceGraph?.correlations?.equivalenceSwapPools || []).find((p) => p.id === opts.equivalenceClassId);
+      const peers = (pool?.members || []).filter((m) => m.memberId !== opts.currentAssigneeId);
+      const swapSel = document.getElementById("srSwapTarget");
+      if (swapSel) {
+        swapSel.innerHTML = peers.map((m) => `<option value="${escapeHtml(`${m.memberType}:${m.memberId}`)}">${escapeHtml(m.name || m.memberId)} (${escapeHtml(m.roleOrCategory || m.memberType)})</option>`).join("");
+      }
+      if (sumEl) sumEl.textContent = pool ? `Swapping within pool "${pool.name}" (${peers.length} equivalent peer(s)).` : "Select equivalent replacement.";
+    } else {
+      if (titleEl) titleEl.textContent = "Pick Up & Reuse Resource in Idea Stage";
+      if (subBtn) subBtn.textContent = "Confirm Stage Assignment";
+      const ideaSel = document.getElementById("srTargetIdea");
+      if (ideaSel) {
+        const cands = (state.candidates || []).filter((c) => c.oppStatus !== "killed");
+        ideaSel.innerHTML = cands.map((c) => `<option value="${escapeHtml(c.id)}" ${opts.targetIdeaId === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
+      }
+      const eqSel = document.getElementById("srEqClass");
+      if (eqSel) {
+        const pools = resourceGraph?.equivalenceClasses || state.equivalenceClasses || [];
+        eqSel.innerHTML = `<option value="">None (Fixed Assignment)</option>` + pools.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+      }
+      const roleIn = document.getElementById("srRoleInStage");
+      if (roleIn && opts.roleInStage) roleIn.value = opts.roleInStage;
+      if (sumEl) sumEl.textContent = opts.unitId ? `Assigning ${opts.unitType || "entity"}:${opts.unitId} to a specific idea stage.` : "Pick a target idea and stage for this resource assignment.";
+    }
+    dlg.showModal();
+  }
+
+  async function deleteEquivalenceClass(poolId) {
+    if (!poolId) return;
+    if (storageMode === "local-disk") {
+      await fetch(`/api/equivalence-classes/${encodeURIComponent(poolId)}`, { method: "DELETE" });
+      await syncStateFromDisk({ forceRefresh: true });
+      showVentureToast("Deleted equivalence swap pool.", "info");
+    }
+  }
+
+  async function saveEntityCapability(entityId, capPayload) {
+    if (!entityId || !capPayload?.name) return;
+    if (storageMode === "local-disk") {
+      const res = await fetch(`/api/entities/${encodeURIComponent(entityId)}/capabilities`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(capPayload)
+      });
+      if (res.ok) {
+        await syncStateFromDisk({ forceRefresh: true });
+        showVentureToast(`Saved ${capPayload.direction === "needs" ? "need" : "capability"} "${capPayload.name}".`, "ok");
+      }
+    }
+  }
+
+  async function deleteEntityCapability(entityId, capId) {
+    if (!entityId || !capId) return;
+    if (storageMode === "local-disk") {
+      await fetch(`/api/entities/${encodeURIComponent(entityId)}/capabilities/${encodeURIComponent(capId)}`, { method: "DELETE" });
+      await syncStateFromDisk({ forceRefresh: true });
+      showVentureToast("Removed capability atom.", "info");
+    }
   }
 
   function buildHygieneIndex(report) {
@@ -3974,6 +4145,14 @@ Regards,
       stateRevision,
       decisionCallbacks: getDecisionCallbacks(),
       resourceRepo: getCachedResourceRepo(),
+      resourceGraph,
+      openEntityModal: (ent) => openEntityModal(typeof ent === "string" ? ent : ent?.id || null),
+      openResourceAssetModal,
+      openEquivalenceClassModal,
+      openStageReuseModal,
+      deleteEquivalenceClass,
+      saveEntityCapability,
+      deleteEntityCapability,
       meta: activeMeta,
       hygieneReport,
       mergeAntiGoalAudit: (audit) => {
@@ -4951,6 +5130,7 @@ Regards,
     dlg.showModal();
   }
 
+
   function openExperimentModal(editId, prefillCandidateId) {
     const dlg = document.getElementById("experimentDialog");
     const form = document.getElementById("experimentForm");
@@ -4978,6 +5158,7 @@ Regards,
     document.getElementById("expOutcome").value = existing ? existing.outcomeNotes : "";
     dlg.showModal();
   }
+
 
   function openBuyerModal(editId) {
     const dlg = document.getElementById("buyerDialog");
@@ -5011,6 +5192,7 @@ Regards,
     document.getElementById("buyerNotes").value = existing ? existing.notes : "";
     dlg.showModal();
   }
+
 
   // ---------- MARKDOWN SNAPSHOT ----------
   function buildMarkdownSnapshot() {
@@ -5509,10 +5691,19 @@ Regards,
       const eid = document.getElementById("entId").value || "ent-" + Date.now();
       const role = document.getElementById("entRole").value;
       const linkedIdeaIds = Array.from(document.querySelectorAll('input[name="entLinkedIdea"]:checked')).map((el) => el.value);
+      const equivalenceClassIds = Array.from(document.querySelectorAll('input[name="entEqClass"]:checked')).map((el) => el.value);
+      const tagsRaw = (document.getElementById("entTags")?.value || "").split(",").map((t) => t.trim()).filter(Boolean);
+      const capLines = (document.getElementById("entInitialCaps")?.value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const needLines = (document.getElementById("entInitialNeeds")?.value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const payload = {
         id: eid,
         name: document.getElementById("entName").value.trim(),
         role,
+        entityKind: document.getElementById("entKind")?.value || "organization",
+        tags: tagsRaw,
+        equivalenceClassIds,
+        capabilities: capLines.map((nm) => ({ direction: "provides", name: nm, category: "general" })),
+        needs: needLines.map((nm) => ({ direction: "needs", name: nm, category: "general" })),
         location: document.getElementById("entLocation").value.trim(),
         corridor: document.getElementById("entCorridor").value.trim(),
         productOrReq: document.getElementById("entProductOrReq").value.trim(),
@@ -5555,6 +5746,122 @@ Regards,
       }
       document.getElementById("entityDialog").close("save");
       showVentureToast("Saved ecosystem entity.", "ok");
+    });
+
+    // Standalone Resource Asset submit
+    document.getElementById("resourceAssetForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const rid = document.getElementById("resAssetId").value.trim();
+      const payload = {
+        ...(rid ? { id: rid } : {}),
+        name: document.getElementById("resAssetName").value.trim(),
+        resourceDomain: document.getElementById("resAssetDomain").value,
+        category: document.getElementById("resAssetCategory").value,
+        unitCost: Number(document.getElementById("resAssetCost").value) || 0,
+        unit: document.getElementById("resAssetUnit").value.trim() || "unit",
+        spec: document.getElementById("resAssetSpec").value.trim(),
+        equivalenceClassId: document.getElementById("resAssetEqClass").value || "",
+        tags: (document.getElementById("resAssetTags").value || "").split(",").map((s) => s.trim()).filter(Boolean),
+        providerEntityIds: Array.from(document.querySelectorAll('input[name="resAssetProvider"]:checked')).map((el) => el.value),
+        isStandalone: true
+      };
+      if (storageMode === "local-disk") {
+        const res = await fetch(rid ? `/api/resources/${encodeURIComponent(rid)}` : "/api/resources", {
+          method: rid ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await syncStateFromDisk({ forceRefresh: true });
+      }
+      document.getElementById("resourceAssetDialog").close("save");
+      showVentureToast("Saved standalone resource asset.", "ok");
+    });
+
+    // Equivalence Swap Pool submit
+    document.getElementById("equivalenceClassForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      const ecId = document.getElementById("eqClassId").value.trim();
+      const members = Array.from(document.querySelectorAll('input[name="eqMemberKey"]:checked')).map((el, idx) => {
+        const [memberType, ...rest] = el.value.split(":");
+        return { memberType, memberId: rest.join(":"), rankOrder: idx + 1 };
+      });
+      const payload = {
+        ...(ecId ? { id: ecId } : {}),
+        name: document.getElementById("eqClassName").value.trim(),
+        domainKind: document.getElementById("eqClassDomain").value,
+        description: document.getElementById("eqClassDesc").value.trim(),
+        switchingCriteria: document.getElementById("eqClassCriteria").value.trim(),
+        members
+      };
+      if (storageMode === "local-disk") {
+        const res = await fetch(ecId ? `/api/equivalence-classes/${encodeURIComponent(ecId)}` : "/api/equivalence-classes", {
+          method: ecId ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await syncStateFromDisk({ forceRefresh: true });
+      }
+      document.getElementById("equivalenceClassDialog").close("save");
+      showVentureToast("Saved equivalence swap pool.", "ok");
+    });
+
+    // Pick Up & Reuse / Atomic Swap submit
+    document.getElementById("stageReuseForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const mode = document.getElementById("srMode").value;
+      if (storageMode === "local-disk") {
+        if (mode === "swap") {
+          const saId = document.getElementById("srAssignmentId").value;
+          const [newType, ...rest] = (document.getElementById("srSwapTarget").value || "entity:").split(":");
+          const res = await fetch(`/api/stage-assignments/${encodeURIComponent(saId)}/swap`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              newAssigneeType: newType,
+              newAssigneeId: rest.join(":"),
+              cascadeScope: document.getElementById("srCascadeScope").value || "single",
+              note: document.getElementById("srNote").value.trim()
+            })
+          });
+          if (res.ok) {
+            const out = await res.json();
+            await syncStateFromDisk({ forceRefresh: true });
+            showVentureToast(`Swapped across ${out.swappedCount || 1} stage assignment(s).`, "ok");
+          }
+        } else {
+          const res = await fetch("/api/resources/reuse", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              unitType: document.getElementById("srUnitType").value || "entity",
+              unitId: document.getElementById("srUnitId").value,
+              targetIdeaId: document.getElementById("srTargetIdea").value,
+              stage: document.getElementById("srStage").value || "sourcing",
+              sequenceStep: Number(document.getElementById("srSeqStep").value) || 2,
+              roleInStage: document.getElementById("srRoleInStage").value.trim(),
+              capabilityId: document.getElementById("srCapabilityId").value || "",
+              equivalenceClassId: document.getElementById("srEqClass").value || "",
+              costEstimate: Number(document.getElementById("srCostEstimate").value) || 0,
+              notes: document.getElementById("srNote").value.trim()
+            })
+          });
+          if (res.ok) {
+            await syncStateFromDisk({ forceRefresh: true });
+            showVentureToast("Assigned resource to idea stage.", "ok");
+          }
+        }
+      }
+      document.getElementById("stageReuseDialog").close("save");
     });
 
     // Simulator bindings
@@ -6326,8 +6633,11 @@ Regards,
     if (thCountEl) thCountEl.textContent = String((state.thoughts || []).filter((t) => t.status !== "archived").length);
     const lkCountEl = document.getElementById("navLinkCount");
     if (lkCountEl) lkCountEl.textContent = String((state.ideaLinks || []).length);
+    const resTotalCount = resourceGraph?.summaryKpis?.totalUnits ?? ((state.entities || []).length + getCachedResourceRepo().length);
     const resCountEl = document.getElementById("navResCount");
-    if (resCountEl) resCountEl.textContent = String(getCachedResourceRepo().length);
+    if (resCountEl) resCountEl.textContent = String(resTotalCount);
+    const resTabCountEl = document.getElementById("navResTabCount");
+    if (resTabCountEl) resTabCountEl.textContent = String(resTotalCount);
     const ecoCountEl = document.getElementById("navEcoCount");
     if (ecoCountEl) ecoCountEl.textContent = String((state.entities || []).length);
     const grvCountEl = document.getElementById("navGraveyardCount");
@@ -6385,7 +6695,11 @@ Regards,
       renderTelemetry();
     } else if (tab === "resources" && Resources) {
       dirtyTabs.delete("resources");
-      Resources.renderResources(buildUiCtx());
+      Resources.renderResources(buildUiCtx(), {
+        hubTab: route.resHubTab || undefined,
+        selectedUnitKey: route.resUnitKey || undefined,
+        highlightResourceId: route.resourceId || undefined
+      });
     } else if (tab === "ecosystem" && Ecosystem && dirtyTabs.has("ecosystem")) {
       dirtyTabs.delete("ecosystem");
       Ecosystem.renderEcosystem(buildUiCtx());
