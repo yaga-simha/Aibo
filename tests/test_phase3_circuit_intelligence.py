@@ -1026,6 +1026,51 @@ class Phase3CircuitIntelligenceTests(unittest.TestCase):
             t.join(timeout=20)
         self.assertEqual(errors, [], f"Concurrent WAL stress must have zero errors, got: {errors}")
 
+    def test_reverse_circuit_stopword_filtering_and_patterns_units(self) -> None:
+        """Reviewer P1 regressions: stopword/cross-domain filtering, humanized rationale, and patterns resourceIntelligence.units."""
+        sample_path = ROOT_DIR / "data" / "sample_decision_seed.json"
+        sample_state = json.loads(sample_path.read_text(encoding="utf-8"))
+        db.save_full_state(sample_state)
+
+        # 1. Reverse-Circuit Synthesizer on sample seed must eliminate CNC<->Dental EDI/SOC2 false positives & raw leaks
+        synth = domain_service.synthesize_reverse_circuits(limit=12, min_score=0)
+        self.assertTrue(synth["ok"])
+        bps = synth["blueprints"]
+        self.assertGreaterEqual(len(bps), 4)
+        for bp in bps:
+            title_low = str(bp.get("proposedTitle") or "").lower()
+            node_keys = list(bp.get("nodeKeys") or [])
+            has_cnc = (
+                "cnc" in title_low
+                or "anodizing" in title_low
+                or "kitting" in title_low
+                or "entity:ent-cnc-precision" in node_keys
+                or "entity:ent-cnc-backup" in node_keys
+            )
+            has_dental_or_soc2 = ("dental" in title_low or "edi 835" in title_low or "soc2" in title_low)
+            self.assertFalse(
+                has_cnc and has_dental_or_soc2,
+                f"False positive cross-domain pairing leaked: {bp.get('proposedTitle')} ({node_keys})",
+            )
+            rat = str(bp.get("rationale") or "")
+            self.assertNotIn("(entity:", rat)
+            self.assertNotIn("(resource:", rat)
+            self.assertNotIn("NO_CORE_BUILD", rat)
+            self.assertNotIn("NO_DEMAND_CHANNEL", rat)
+
+        self.assertTrue(
+            any("soc2" in str(bp.get("proposedTitle") or "").lower() for bp in bps),
+            "Genuine SOC2 attestation <-> SOC2 audit posture blueprint must appear",
+        )
+
+        # 2. Patterns payload must include resourceIntelligence.units matching totalUnits (never stale 0 Units)
+        pat_res = domain_service.build_patterns_payload()
+        pat = pat_res.get("patterns") or {}
+        ri = pat.get("resourceIntelligence") or {}
+        units = ri.get("units") or []
+        self.assertGreater(len(units), 0, "build_patterns_payload must include resourceIntelligence.units")
+        self.assertEqual(len(units), int((ri.get("summaryKpis") or {}).get("totalUnits", 0)))
+
 
 if __name__ == "__main__":
     unittest.main()

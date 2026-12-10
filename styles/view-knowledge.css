@@ -170,6 +170,8 @@
 }
 .kg-stage-viewport {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 540px;
   height: 100%;
@@ -177,9 +179,9 @@
 #kgCyContainer {
   position: relative;
   z-index: 2;
+  flex: 1 1 auto;
   width: 100%;
-  height: 540px;
-  min-height: 480px;
+  min-height: 496px;
   display: block;
 }
 .kg-semantic-mirror {
@@ -346,27 +348,27 @@
   font-size: var(--text-xs);
 }
 .kg-floating-pill-bar {
-  position: absolute;
-  left: 50%;
-  top: 10px;
-  bottom: auto;
-  transform: translateX(-50%);
+  position: relative;
   z-index: 8;
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  max-width: calc(100% - 16px);
-  padding: 5px 8px;
+  justify-content: flex-start;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 6px 10px;
   background: var(--kg-pill-bar-bg);
-  border: 1px solid var(--kg-pill-bar-border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
+  border: 0;
+  border-bottom: 1px solid var(--kg-pill-bar-border);
+  border-radius: 0;
+  box-shadow: var(--shadow-sm);
   backdrop-filter: blur(12px);
 }
-#kgCanvasStage[data-kg-mode="constellation"] .kg-floating-pill-bar {
-  top: 48px;
+.kg-floating-pill-bar .icon-close {
+  margin-inline-start: auto;
+  flex-shrink: 0;
 }
 .kg-floating-pill-bar[hidden] {
   display: none;
@@ -453,7 +455,7 @@
 }
 #kgWireFlowPopover {
   position: absolute;
-  top: 12px;
+  top: 52px;
   right: 12px;
   z-index: 12;
   width: min(360px, calc(100% - 24px));
@@ -1089,10 +1091,9 @@
     max-height: 360px;
   }
   .kg-floating-pill-bar {
-    position: static;
-    transform: none;
-    margin: 6px;
-    border-radius: var(--radius-sm);
+    position: relative;
+    margin: 0;
+    border-radius: 0;
   }
   .kg-wire-popover-grid {
     grid-template-columns: 1fr;

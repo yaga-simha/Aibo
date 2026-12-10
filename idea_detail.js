@@ -150,24 +150,24 @@
    */
   function buildCashCurveSvg(sim, ctx) {
     const curve = Array.isArray(sim?.dailyCashCurve) ? sim.dailyCashCurve : [];
-    const padL = 8;
-    const padR = 8;
-    const padTop = 10;
-    const padBot = 18;
-    const width = 360;
-    const height = 88;
+    const padL = 16;
+    const padR = 16;
+    const padTop = 14;
+    const padBot = 24;
+    const width = 840;
+    const height = 132;
     const plotW = width - padL - padR;
     const plotH = height - padTop - padBot;
 
     if (!curve.length) {
       const midY = padTop + plotH / 2;
       return `
-        <svg class="det-ccc-svg" viewBox="0 0 360 88" role="img" aria-label="90-day cumulative cash conversion curve">
+        <svg class="det-ccc-svg" viewBox="0 0 840 132" role="img" aria-label="90-day cumulative cash conversion curve">
           <line class="det-ccc-zero-line" x1="${padL}" y1="${midY.toFixed(1)}" x2="${width - padR}" y2="${midY.toFixed(1)}" stroke-dasharray="4 3" />
-          <text class="det-ccc-axis-lbl" x="${padL}" y="84">D0</text>
-          <text class="det-ccc-axis-lbl" x="122" y="84">D30</text>
-          <text class="det-ccc-axis-lbl" x="236" y="84">D60</text>
-          <text class="det-ccc-axis-lbl" x="${width - padR}" y="84" text-anchor="end">D90</text>
+          <text class="det-ccc-axis-lbl" x="${padL}" y="124">D0</text>
+          <text class="det-ccc-axis-lbl" x="${(padL + plotW / 3).toFixed(1)}" y="124" text-anchor="middle">D30</text>
+          <text class="det-ccc-axis-lbl" x="${(padL + (2 * plotW) / 3).toFixed(1)}" y="124" text-anchor="middle">D60</text>
+          <text class="det-ccc-axis-lbl" x="${width - padR}" y="124" text-anchor="end">D90</text>
         </svg>`;
     }
 
@@ -205,19 +205,20 @@
 
     const fmtVal = (v) => (typeof ctx?.formatCurrency === "function" ? ctx.formatCurrency(v) : `$${Math.round(Number(v || 0))}`);
     const tip = `Peak Draw: ${fmtVal(sim?.peakWorkingCapitalDrawUsd || 0)} @ D${peakDay} · Day-90: ${fmtVal(sim?.endingCashDay90Usd || 0)}`;
+    const dayTicks = [0, 15, 30, 45, 60, 75, 90];
 
     return `
-      <svg class="det-ccc-svg ${toneCls}" viewBox="0 0 360 88" role="img" aria-label="90-day cumulative cash conversion curve (${ctx.escapeHtml ? ctx.escapeHtml(tip) : tip})">
+      <svg class="det-ccc-svg ${toneCls}" viewBox="0 0 840 132" role="img" aria-label="90-day cumulative cash conversion curve (${ctx.escapeHtml ? ctx.escapeHtml(tip) : tip})">
         <title>${ctx.escapeHtml ? ctx.escapeHtml(tip) : tip}</title>
         <path class="det-ccc-area ${toneCls}" d="${areaPath}" />
         <line class="det-ccc-zero-line" x1="${padL}" y1="${zeroY.toFixed(2)}" x2="${width - padR}" y2="${zeroY.toFixed(2)}" stroke-dasharray="4 3" />
         <path class="det-ccc-curve ${toneCls}" d="${linePath}" fill="none" />
-        ${Number(sim?.peakWorkingCapitalDrawUsd || 0) > 0 ? `<circle class="det-ccc-peak-dot" cx="${peakCx}" cy="${peakCy}" r="3.2" />` : ""}
-        <circle class="det-ccc-end-dot ${toneCls}" cx="${endCx}" cy="${endCy}" r="3.2" />
-        <text class="det-ccc-axis-lbl" x="${padL}" y="84">D0</text>
-        <text class="det-ccc-axis-lbl" x="${xOf(30).toFixed(1)}" y="84" text-anchor="middle">D30</text>
-        <text class="det-ccc-axis-lbl" x="${xOf(60).toFixed(1)}" y="84" text-anchor="middle">D60</text>
-        <text class="det-ccc-axis-lbl" x="${width - padR}" y="84" text-anchor="end">D90</text>
+        ${Number(sim?.peakWorkingCapitalDrawUsd || 0) > 0 ? `<circle class="det-ccc-peak-dot" cx="${peakCx}" cy="${peakCy}" r="3.8" />` : ""}
+        <circle class="det-ccc-end-dot ${toneCls}" cx="${endCx}" cy="${endCy}" r="3.8" />
+        ${dayTicks.map((d) => {
+          const anchor = d === 0 ? "start" : (d === 90 ? "end" : "middle");
+          return `<text class="det-ccc-axis-lbl" x="${xOf(d).toFixed(1)}" y="124" text-anchor="${anchor}">D${d}</text>`;
+        }).join("")}
       </svg>`;
   }
 
@@ -1236,7 +1237,7 @@
                 <td><strong>Variable Cost / ${ctx.escapeHtml(econSchema.unitShort)}</strong></td>
                 <td class="mono">${ctx.formatCurrency(baseVarCmp)}</td>
                 <td class="mono"><strong>${ctx.formatCurrency(circuitEval.circuitVariableCost)}</strong></td>
-                <td class="mono">${fmtSignedDelta(Number(circuitEval.circuitVariableCost || 0) - Number(baseVarCmp || 0))} · Direct BoM ${ctx.formatCurrency(circuitEval.circuitDirectBom)}</td>
+                <td class="mono">${fmtSignedDelta(Number(circuitEval.circuitVariableCost || 0) - Number(baseVarCmp || 0))} · Direct ${ctx.escapeHtml(econSchema.bomShort || "BoM")} ${ctx.formatCurrency(circuitEval.circuitDirectBom)}</td>
               </tr>
               <tr>
                 <td><strong>Gross Margin %</strong></td>

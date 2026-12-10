@@ -4526,8 +4526,29 @@
 
   const CIRCUIT_STOPWORDS = new Set([
     "a", "an", "and", "or", "the", "for", "with", "of", "in", "to",
-    "on", "by", "per", "from", "into", "via", "is", "as"
+    "on", "by", "per", "from", "into", "via", "is", "as",
+    "capability", "capabilities", "service", "services", "digital", "physical",
+    "operational", "financial", "general", "system", "systems", "platform",
+    "solution", "solutions", "automated", "automation", "export", "exports",
+    "management", "provider", "providers", "vendor", "vendors", "supplier",
+    "suppliers", "buyer", "buyers", "client", "clients", "partner", "partners",
+    "need", "needs", "unit", "units", "process", "workflow", "workflows",
+    "data", "tool", "tools", "kit", "module", "portal", "equipment", "facility",
+    "component", "components", "custom", "standard", "support",
+    "type", "ii", "iii", "iv", "before", "after", "direct", "multi", "site",
+    "high", "low", "full", "core", "base", "tier", "grade", "level"
   ]);
+  const GENERIC_CIRCUIT_CATEGORIES = new Set(["", "general", "service_capability", "component", "other"]);
+  const OPPOSING_DOMAIN_PAIRS = new Set([
+    "physical|digital", "digital|physical",
+    "financial|physical", "physical|financial",
+    "financial|digital", "digital|financial"
+  ]);
+  const MISSING_HOP_LABELS = {
+    NO_SUPPLY_NODE: "Supply Node",
+    NO_CORE_BUILD: "Core Build",
+    NO_FINANCE_CHANNEL: "Finance / Channel"
+  };
   const VALID_BILLING_CADENCES = ["one_time", "monthly", "annual"];
   const CADENCE_TIE_RANK = { annual: 3, monthly: 2, one_time: 1 };
   const FINANCE_CHANNEL_ROLES = new Set(["Financial Provider", "Partner", "Distributor"]);
@@ -4646,16 +4667,29 @@
       return Array.from(set).sort(_cmpStr);
     }
     const parts = [];
-    for (const k of [
-      "text", "name", "capabilityName", "needName", "outputCapability",
-      "title", "specs", "spec", "productOrReq", "painQuote",
-      "currentWorkaround", "category", "domain", "resourceDomain",
-      "outputDomain", "notes", "whatItIs", "corridor"
-    ]) {
+    const hasExplicitCapOrNeed = ["capabilityName", "needName", "outputCapability"].some(
+      (k) => node[k] !== undefined && node[k] !== null && String(node[k]).trim() !== ""
+    );
+    const fieldKeys = hasExplicitCapOrNeed
+      ? [
+        "text", "capabilityName", "needName", "outputCapability",
+        "title", "specs", "spec", "productOrReq", "painQuote",
+        "currentWorkaround", "notes", "whatItIs"
+      ]
+      : [
+        "text", "name", "capabilityName", "needName", "outputCapability",
+        "title", "specs", "spec", "productOrReq", "painQuote",
+        "currentWorkaround", "notes", "whatItIs"
+      ];
+    for (const k of fieldKeys) {
       const v = node[k];
       if (v !== undefined && v !== null && String(v).trim()) {
         parts.push(String(v).trim());
       }
+    }
+    const rawCat = String(node.rawCategory || "").trim().toLowerCase();
+    if (rawCat && !GENERIC_CIRCUIT_CATEGORIES.has(rawCat)) {
+      parts.push(rawCat);
     }
     if (Array.isArray(node.tags) && node.tags.length) {
       parts.push(node.tags.filter((t) => t !== null && t !== undefined).map((t) => String(t)).join(" "));
@@ -4726,12 +4760,22 @@
     ).trim().toLowerCase();
     const sCat = String(sNode.category || "").trim().toLowerCase();
     const dCat = String(dNode.category || "").trim().toLowerCase();
+    const sRawCat = String(sNode.rawCategory || "").trim().toLowerCase();
+    const dRawCat = String(dNode.rawCategory || "").trim().toLowerCase();
     const sEq = String(sNode.equivalenceClassId || sNode.equivalence_class_id || "").trim();
     const dEq = String(dNode.equivalenceClassId || dNode.equivalence_class_id || "").trim();
 
+    const isOpposingDom = OPPOSING_DOMAIN_PAIRS.has(`${sDom}|${dDom}`);
     let domFit = 0;
-    if (sDom && dDom && sDom === dDom && sDom !== "general") domFit += 15;
-    if ((sCat && sCat === dCat) || (sEq && sEq === dEq)) domFit += 10;
+    if (!isOpposingDom) {
+      if (sDom && dDom && sDom === dDom && sDom !== "general") domFit += 15;
+      const specificCatMatch =
+        (Boolean(sRawCat) && sRawCat === dRawCat && !GENERIC_CIRCUIT_CATEGORIES.has(sRawCat)) ||
+        (Boolean(sCat) && sCat === dCat && !GENERIC_CIRCUIT_CATEGORIES.has(sCat));
+      if (specificCatMatch || (sEq && sEq === dEq)) domFit += 10;
+    } else if (sEq && sEq === dEq) {
+      domFit += 10;
+    }
     const domainCategoryFit = Math.min(25, domFit);
 
     const pVal = _firstFiniteFloat(
@@ -4948,6 +4992,7 @@
 
       for (const cap of mergedCaps) {
         const cname = String(cap.name || "").trim();
+        const rawCcat = String(cap.category || "").trim().toLowerCase();
         const ccat = canonicalizeResourceCategory(cap.category, "service_capability");
         const cdom = inferResourceDomain(ccat, cap.resourceDomain || cap.resource_domain || "");
         const ceq = String(cap.equivalenceClassId || cap.equivalence_class_id || "").trim();
@@ -4979,6 +5024,7 @@
             specs: String(cap.specs || ""),
             notes: String(cap.notes || ent.productOrReq || ""),
             category: ccat,
+            rawCategory: rawCcat,
             domain: cdom,
             equivalenceClassId: ceq,
             unitCost: _parseCapUnitCost(cap, ent),
@@ -5007,6 +5053,7 @@
             currentWorkaround: String(cap.currentWorkaround || cap.current_workaround || ""),
             notes: String(cap.notes || ent.productOrReq || ""),
             category: ccat,
+            rawCategory: rawCcat,
             domain: cdom,
             equivalenceClassId: ceq,
             budgetSignal: bud,
@@ -5182,7 +5229,10 @@
 
         const sc = scoreReverseCircuitMatch(sup, dem, ctx, m);
         if (sc.compatibilityScore < minScore) continue;
-        if (sc.matchedTokens.length < 1 && sc.domainCategoryFit < 15) continue;
+        const hasEqMatch = Boolean(sup.equivalenceClassId && sup.equivalenceClassId === dem.equivalenceClassId);
+        const isOpposingDom = OPPOSING_DOMAIN_PAIRS.has(`${String(sup.domain || "").toLowerCase()}|${String(dem.domain || "").toLowerCase()}`);
+        const minTokReq = isOpposingDom ? 2 : 1;
+        if (sc.matchedTokens.length < minTokReq && !hasEqMatch) continue;
 
         const entry = { supply: sup, demand: dem, score: sc };
         if (!matchesByDemand.has(dem.unitKey)) matchesByDemand.set(dem.unitKey, []);
@@ -5446,11 +5496,15 @@
       const proposedTitle = `${supLabel} for ${demLabel}`.slice(0, 120);
       const bpId = "bp-" + _sha1Hex(`${supKey}->${buyKey}`).slice(0, 12);
 
-      const tokPreview = sc.matchedTokens.length ? sc.matchedTokens.slice(0, 5).join(", ") : "domain/category fit";
-      const hopCodes = missingHops.length ? missingHops.map((h) => h.code).join(", ") : "none";
+      const tokPreview = sc.matchedTokens.length ? sc.matchedTokens.slice(0, 5).join(", ") : "equivalence pool fit";
+      const supOwner = String(sup.name || supLabel).trim();
+      const supDisplay = supOwner.toLowerCase() !== String(supLabel).toLowerCase() ? `${supOwner} — ${supLabel}` : supOwner;
+      const hopLabels = missingHops.length
+        ? missingHops.map((h) => MISSING_HOP_LABELS[h.code] || String(h.code || "").replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())).join(", ")
+        : "none";
       const rationale =
-        `Matched [${tokPreview}] linking ${supLabel} (${supKey}) to ${dem.name} need '${demLabel}' ` +
-        `(${sc.compatibilityScore}% fit, ${preWiredPct}% pre-wired; missing hops: ${hopCodes}).`;
+        `Matched [${tokPreview}] linking ${supDisplay} to ${dem.name} need '${demLabel}' ` +
+        `(${sc.compatibilityScore}% fit, ${preWiredPct}% pre-wired; missing: ${hopLabels}).`;
 
       blueprints.push({
         blueprintId: bpId,

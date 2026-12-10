@@ -72,7 +72,8 @@
     circuitTemplatesCache: null,
     zoom: 1,
     panX: 0,
-    panY: 0
+    panY: 0,
+    _wheelHintTimer: null
   };
 
   const STARTER_CIRCUIT_TEMPLATES = [
@@ -1227,9 +1228,9 @@
     if (keys.length >= 2) {
       return `
         <span class="kg-pill-selection-lbl">${keys.length} nodes selected</span>
-        <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="derive-from-selection">${_ico("layers", 12)} Derive Idea Circuit from Selection</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="group-swap-pool">${_ico("swap", 12)} Group into Swap Pool</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate-subgraph">${_ico("sparkle", 12)} Investigate Subgraph</button>
+        <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="derive-from-selection">${_ico("layers", 12)} Derive Circuit</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="group-swap-pool">${_ico("swap", 12)} Group Swap Pool</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate-subgraph">${_ico("sparkle", 12)} Investigate</button>
         <button type="button" class="icon-close mono" data-kg-act="clear-selection" aria-label="Clear selection">${_ico("x", 12)}</button>
       `;
     }
@@ -1241,14 +1242,14 @@
       btns = `
         <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="open-circuit">${_ico("compass", 12)} Open Circuit</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="use-sub-idea">${_ico("layers", 12)} Use as Sub-Idea</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="derive-idea">${_ico("arrow-right", 12)} Derive Downstream Idea</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate Open Wire</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="derive-idea">${_ico("arrow-right", 12)} Derive Idea</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="add-thought">${_ico("plus", 12)} Thought</button>
       `;
     } else if (node.type === "thought") {
       btns = `
         <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="promote-thought">${_ico("arrow-right", 12)} Promote to Idea</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="attach-resource">${_ico("link", 12)} Attach to Resource</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="attach-resource">${_ico("link", 12)} Attach Resource</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate</button>
       `;
     } else {
@@ -1257,7 +1258,7 @@
         <button type="button" class="btn btn-xs btn-primary mono" data-kg-act="derive-idea">${_ico("lightbulb", 12)} Derive Idea</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="investigate">${_ico("sparkle", 12)} Investigate</button>
         <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="wire-flow">${_ico("arrow-right", 12)} Wire Flow</button>
-        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="swap-equiv">${_ico("swap", 12)} Swap Equivalent</button>
+        <button type="button" class="btn btn-xs btn-ghost mono" data-kg-act="swap-equiv">${_ico("swap", 12)} Swap Peer</button>
       `;
     }
     return `
@@ -2206,9 +2207,11 @@
                 ${hops.length ? `
                   <div class="kg-synth-hops chip-grid mt-4">
                     ${hops.map((h) => {
+                      const hopLabels = { NO_SUPPLY_NODE: "Missing Supply Node", NO_CORE_BUILD: "Missing Core Build", NO_FINANCE_CHANNEL: "Missing Finance / Channel" };
                       const code = typeof h === "string" ? h : (h.code || "MISSING_HOP");
-                      const msg = typeof h === "string" ? _humanizeLabel(h) : (h.message || _humanizeLabel(code));
-                      return `<span class="mono-tag tag-crimson" title="${_esc(ctx, msg)}">${_esc(ctx, code)}</span>`;
+                      const label = hopLabels[code] || _humanizeLabel(code);
+                      const msg = typeof h === "string" ? label : (h.message || label);
+                      return `<span class="mono-tag tag-crimson" title="${_esc(ctx, msg)}">${_esc(ctx, label)}</span>`;
                     }).join("")}
                   </div>` : `<div class="chip-grid mt-4"><span class="mono-tag tag-emerald">Full Closed Path</span></div>`}
                 <div class="mono-dim micro-meta mt-4">${_esc(ctx, bp.rationale || "")}</div>
@@ -2351,6 +2354,7 @@
             <p class="panel-sub">Click a node for in-situ authoring &amp; wiring, Shift+Click to multi-select, drag to pin coordinates.</p>
           </div>
           <div class="chip-grid">
+            <button type="button" class="btn btn-xs btn-ghost mono" id="kgJumpSequencerBtn" title="Jump to Portfolio Launch Sequencer">${_ico("trending-up", 12)} Sequencer &darr;</button>
             ${model.mode === "constellation" ? `<button type="button" class="btn btn-sm ${patternUiState.constellationShowAll ? "btn-primary" : "btn-ghost"} mono" id="patConstellationToggleBtn">${patternUiState.constellationShowAll ? `All (${totalGraphNodes})` : "Top Linked (20)"}</button>` : ""}
             <span class="mono-tag tag-cyan">${totalGraphNodes} Nodes</span>
             <span class="mono-tag tag-emerald">${totalGraphEdges} Edges</span>
@@ -2508,6 +2512,7 @@
 
         <div class="kg-canvas-stage ${hasDrawer ? "has-node-drawer" : ""}" id="kgCanvasStage">
           <div class="kg-stage-viewport">
+            <div class="kg-floating-pill-bar" id="kgFloatingActionBar" ${pillBarHtml ? "" : "hidden"}>${pillBarHtml}</div>
             <div id="kgCyContainer" aria-label="Interactive Revenue Circuit &amp; Ecosystem Graph"></div>
             <div class="kg-canvas-overlays"></div>
             <div class="kg-semantic-mirror"></div>
@@ -2524,7 +2529,7 @@
             </details>
 
             <div class="kg-hud-inspector" id="kgInspectorBar">
-              <span class="mono-dim">Hover a node to inspect continuity, P&amp;L &amp; metrics</span>
+              <span class="mono-dim">Hover a node to inspect · &#8984;/Ctrl + Scroll to zoom</span>
             </div>
 
             <div class="kg-hud-zoom" aria-label="Zoom and layout controls">
@@ -2535,7 +2540,6 @@
               <button type="button" class="btn btn-sm btn-ghost mono" id="kgAutoLayoutResetBtn" title="Clear pinned coordinates &amp; re-run auto-layout">Auto-Layout Reset</button>
             </div>
 
-            <div class="kg-floating-pill-bar" id="kgFloatingActionBar" ${pillBarHtml ? "" : "hidden"}>${pillBarHtml}</div>
             <div id="kgWireFlowPopover" ${wirePopoverHtml ? "" : "hidden"}>${wirePopoverHtml}</div>
           </div>
 
@@ -2637,7 +2641,13 @@
         const clustersByCat = ri?.clustersByCategory || {};
         const activeCat = patternUiState.resourceClusterCat || "role_group";
         const buckets = clustersByCat[activeCat] || [];
-        const unitMap = new Map(((ri?.units || []).map((u) => [u.unitKey, u])));
+        const riUnits = (Array.isArray(ri?.units) && ri.units.length)
+          ? ri.units
+          : (Array.isArray(ctx.resourceGraph?.units) ? ctx.resourceGraph.units : []);
+        const unitMap = new Map(riUnits.map((u) => [u.unitKey, u]));
+        const totalUnitsCount = riUnits.length
+          || Number(ri?.summaryKpis?.totalUnits || 0)
+          || buckets.reduce((acc, b) => acc + Number(b.unitCount || 0), 0);
         const spofList = ri?.spofAlerts || [];
         const catTabs = [
           ["role_group", "Role Group"],
@@ -2655,7 +2665,7 @@
             <span class="mono-dim"> · Group participants, physical/financial assets &amp; swap pools across 6 categories</span>
           </div>
           <div class="chip-grid">
-            <span class="mono-tag tag-cyan">${(ri?.units || []).length} Units</span>
+            <span class="mono-tag tag-cyan">${totalUnitsCount} Units</span>
             ${spofList.length ? `<span class="mono-tag tag-crimson">${spofList.length} SPOF Alert${spofList.length === 1 ? "" : "s"}</span>` : ""}
           </div>
         </summary>
@@ -2776,6 +2786,15 @@
         cyController.cy.nodes().forEach((cn) => {
           cn.toggleClass("is-selected", selSet.has(cn.id()));
         });
+        if (typeof cyController.cy.resize === "function") {
+          const doResize = () => {
+            if (cyController?.cy && !cyController.cy.destroyed?.()) {
+              cyController.cy.resize();
+            }
+          };
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(doResize);
+          else doResize();
+        }
       }
       bindOverlayHandlers();
     };
@@ -3278,6 +3297,16 @@
         const vLabel = nodeObj.verdict ? ` · ${(CIRCUIT_VERDICT_META[nodeObj.verdict]?.label || nodeObj.verdict)}` : "";
         inspectorBar.innerHTML = `<strong>${_esc(ctx, nodeObj.label)}</strong> <span class="mono-dim">· ${_esc(ctx, _humanizeLabel(nodeObj.type))}${_esc(ctx, vLabel)} · ${nodeObj.degree || 0} links</span>`;
       },
+      onWheelScrollHint: () => {
+        if (!inspectorBar) return;
+        inspectorBar.innerHTML = `<span class="mono-dim">Scrolling page · hold <strong>&#8984;/Ctrl + Scroll</strong> to zoom canvas</span>`;
+        clearTimeout(patternUiState._wheelHintTimer);
+        patternUiState._wheelHintTimer = setTimeout(() => {
+          if (inspectorBar && document.body?.contains?.(inspectorBar)) {
+            inspectorBar.innerHTML = defaultInspectorHtml;
+          }
+        }, 2200);
+      },
       onToggleCompound: (compKey) => {
         if (patternUiState.collapsedCompounds.has(compKey)) patternUiState.collapsedCompounds.delete(compKey);
         else patternUiState.collapsedCompounds.add(compKey);
@@ -3465,6 +3494,14 @@
     document.getElementById("patConstellationToggleBtn")?.addEventListener("click", () => {
       patternUiState.constellationShowAll = !patternUiState.constellationShowAll;
       renderPatternsView(ctx, callbacks);
+    });
+    document.getElementById("kgJumpSequencerBtn")?.addEventListener("click", () => {
+      patternUiState.openSections.sequencePlanner = true;
+      const drawer = document.getElementById("patSequencePlannerDrawer");
+      if (drawer) {
+        /** @type {HTMLDetailsElement} */ (drawer).open = true;
+        drawer.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      }
     });
 
     const switchMode = (nextMode) => {

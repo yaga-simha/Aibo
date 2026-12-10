@@ -1329,71 +1329,220 @@
     return z;
   }
 
-  function _packDisconnectedComponentsLandscape(cy, pinnedNodes) {
-    if (!cy || cy.destroyed?.() || typeof cy.elements !== "function") return;
+  function _layoutCircuitLandscapeGrid(cy, model, pinnedNodes) {
+    if (!cy || cy.destroyed?.() || !model || !Array.isArray(model.nodes)) return false;
     const pinnedSet = new Set();
     if (pinnedNodes && typeof pinnedNodes.forEach === "function") {
       pinnedNodes.forEach((n) => pinnedSet.add(n.id()));
     }
-    const rawComps = cy.elements().components?.() || [];
-    if (rawComps.length <= 1) return;
+    const visibleNodes = (model.nodes || []).filter((n) => n && n.nodeKey && !pinnedSet.has(n.nodeKey));
+    const ideaNodes = visibleNodes.filter((n) => n.type === "idea");
+    if (!ideaNodes.length) return false;
 
-    const multiComps = [];
-    const singletons = [];
-    for (const comp of rawComps) {
-      const nodes = comp.nodes().filter((n) => !n.data("isCompound") && n.style("display") !== "none");
-      if (!nodes.length) continue;
-      let hasPinned = false;
-      nodes.forEach((n) => { if (pinnedSet.has(n.id())) hasPinned = true; });
-      if (hasPinned) continue;
-      const bb = nodes.boundingBox({ includeLabels: false, includeOverlays: false });
-      const item = { nodes, count: nodes.length, bb, w: Math.max(84, bb.w), h: Math.max(64, bb.h) };
-      if (nodes.length > 1) multiComps.push(item);
-      else singletons.push(item);
-    }
-    if (multiComps.length + singletons.length <= 1) return;
+    const edges = Array.isArray(model.edges) ? model.edges : [];
+    const ideaKeySet = new Set(ideaNodes.map((n) => n.nodeKey));
+    const nodeByKey = new Map(visibleNodes.map((n) => [n.nodeKey, n]));
 
-    multiComps.sort((a, b) => b.count - a.count || b.w - a.w);
-    const canvasW = typeof cy.width === "function" && cy.width() > 300 ? cy.width() : 1080;
-    const targetRowW = Math.max(920, canvasW * 1.15);
-    const gapX = 68;
-    const gapY = 64;
-
-    let curX = 0;
-    let curY = 0;
-    let rowH = 0;
-    for (const item of multiComps) {
-      if (curX > 0 && curX + item.w > targetRowW) {
-        curX = 0;
-        curY += rowH + gapY;
-        rowH = 0;
+    // Order ideas: active first (topologically upstream sub-ideas right before consumers), killed last
+    const parentDeps = new Map(ideaNodes.map((n) => [n.nodeKey, new Set()]));
+    for (const e of edges) {
+      if (ideaKeySet.has(e.sourceKey) && ideaKeySet.has(e.targetKey) && e.sourceKey !== e.targetKey) {
+        parentDeps.get(e.targetKey)?.add(e.sourceKey);
       }
-      const dx = curX - item.bb.x1;
-      const dy = curY - item.bb.y1;
-      item.nodes.forEach((n) => {
-        const p = n.position();
-        n.position({ x: p.x + dx, y: p.y + dy });
-      });
-      curX += item.w + gapX;
-      rowH = Math.max(rowH, item.h);
+    }
+    const orderedIdeas = [];
+    const placedIdeas = new Set();
+    const sortedBase = ideaNodes.slice().sort((a, b) => {
+      const aKill = a.status === "killed" ? 1 : 0;
+      const bKill = b.status === "killed" ? 1 : 0;
+      if (aKill !== bKill) return aKill - bKill;
+      const aOut = (parentDeps.get(a.nodeKey)?.size || 0);
+      const bOut = (parentDeps.get(b.nodeKey)?.size || 0);
+      if (aOut !== bOut) return aOut - bOut;
+      return String(a.label || a.id).localeCompare(String(b.label || b.id));
+    });
+    for (const cand of sortedBase) {
+      if (placedIdeas.has(cand.nodeKey)) continue;
+      // Place upstream sub-ideas first so composed pairs sit side-by-side left-to-right
+      for (const depKey of parentDeps.get(cand.nodeKey) || []) {
+        const depNode = nodeByKey.get(depKey);
+        if (depNode && !placedIdeas.has(depKey)) {
+          orderedIdeas.push(depNode);
+          placedIdeas.add(depKey);
+        }
+      }
+      orderedIdeas.push(cand);
+      placedIdeas.add(cand.nodeKey);
     }
 
-    if (singletons.length) {
-      let sx = 0;
-      const syStart = multiComps.length ? curY + rowH + 56 : 0;
-      let sy = syStart;
-      const cellW = 132;
-      const cellH = 82;
-      const maxCols = Math.max(4, Math.floor(targetRowW / cellW));
-      singletons.forEach((item, idx) => {
-        const col = idx % maxCols;
-        const row = Math.floor(idx / maxCols);
-        sx = col * cellW;
-        sy = syStart + row * cellH;
-        const n = item.nodes[0];
-        if (n) n.position({ x: sx + 40, y: sy + 30 });
+    // Assign every non-idea visible node to its primary anchor idea (upstream vs downstream)
+    const buckets = new Map(orderedIdeas.map((n) => [n.nodeKey, { idea: n, upstream: [], downstream: [] }]));
+    const assigned = new Set(orderedIdeas.map((n) => n.nodeKey));
+
+    for (const n of visibleNodes) {
+      if (assigned.has(n.nodeKey)) continue;
+      let bestIdeaKey = "";
+      let bestPriority = -1;
+      let isDownstream = false;
+      for (const e of edges) {
+        let ik = "";
+        let down = false;
+        if (e.sourceKey === n.nodeKey && ideaKeySet.has(e.targetKey)) {
+          ik = e.targetKey;
+          down = e.flowType === "revenue" || n.roleGroup === "demand";
+        } else if (e.targetKey === n.nodeKey && ideaKeySet.has(e.sourceKey)) {
+          ik = e.sourceKey;
+          down = true;
+        }
+        if (!ik) continue;
+        const pri = (e.isCircuitFlow ? 4 : (e.isStageEdge ? 3 : 1)) + (nodeByKey.get(ik)?.status !== "killed" ? 2 : 0);
+        if (pri > bestPriority) {
+          bestPriority = pri;
+          bestIdeaKey = ik;
+          isDownstream = down;
+        }
+      }
+      if (bestIdeaKey && buckets.has(bestIdeaKey)) {
+        const b = buckets.get(bestIdeaKey);
+        if (isDownstream) b.downstream.push(n);
+        else b.upstream.push(n);
+        assigned.add(n.nodeKey);
+      }
+    }
+
+    // Also attach 2nd-hop nodes (e.g., vendor -> swap_pool -> idea or provider -> asset -> idea) to their neighbor's bucket
+    let progressed = true;
+    let passes = 0;
+    while (progressed && passes < 2) {
+      progressed = false;
+      passes += 1;
+      for (const n of visibleNodes) {
+        if (assigned.has(n.nodeKey)) continue;
+        for (const e of edges) {
+          const peerKey = e.sourceKey === n.nodeKey ? e.targetKey : (e.targetKey === n.nodeKey ? e.sourceKey : "");
+          if (!peerKey || !assigned.has(peerKey)) continue;
+          let targetBucket = null;
+          for (const b of buckets.values()) {
+            if (b.upstream.some((x) => x.nodeKey === peerKey) || b.downstream.some((x) => x.nodeKey === peerKey)) {
+              targetBucket = b;
+              break;
+            }
+          }
+          if (targetBucket) {
+            if (n.roleGroup === "demand") targetBucket.downstream.push(n);
+            else targetBucket.upstream.push(n);
+            assigned.add(n.nodeKey);
+            progressed = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const unlinked = visibleNodes.filter((n) => !assigned.has(n.nodeKey));
+
+    // Layout each Idea cell compactly left-to-right (splitting >4 upstream nodes into 2 sub-columns)
+    const nodeGapY = 74;
+    const subColGapX = 142;
+    const mainColGapX = 166;
+    const cells = orderedIdeas.map((idea) => {
+      const b = buckets.get(idea.nodeKey);
+      const up = b.upstream;
+      const down = b.downstream;
+      const upCols = up.length > 4 ? 2 : (up.length > 0 ? 1 : 0);
+      const upRows = upCols === 2 ? Math.ceil(up.length / 2) : up.length;
+      const downRows = down.length;
+      const maxRows = Math.max(1, upRows, downRows);
+      const cellH = Math.max(110, (maxRows - 1) * nodeGapY + 72);
+      const midY = cellH / 2;
+
+      const positions = [];
+      let curX = 68;
+      if (upCols === 2) {
+        const leftCount = Math.ceil(up.length / 2);
+        const colA = up.slice(0, leftCount);
+        const colB = up.slice(leftCount);
+        colA.forEach((un, i) => {
+          const yOff = (i - (colA.length - 1) / 2) * nodeGapY;
+          positions.push({ key: un.nodeKey, x: curX, y: midY + yOff });
+        });
+        curX += subColGapX;
+        colB.forEach((un, i) => {
+          const yOff = (i - (colB.length - 1) / 2) * nodeGapY;
+          positions.push({ key: un.nodeKey, x: curX, y: midY + yOff });
+        });
+        curX += mainColGapX;
+      } else if (upCols === 1) {
+        up.forEach((un, i) => {
+          const yOff = (i - (up.length - 1) / 2) * nodeGapY;
+          positions.push({ key: un.nodeKey, x: curX, y: midY + yOff });
+        });
+        curX += mainColGapX;
+      }
+
+      positions.push({ key: idea.nodeKey, x: curX, y: midY });
+      let cellW = curX + 74;
+
+      if (down.length > 0) {
+        curX += mainColGapX;
+        down.forEach((dn, i) => {
+          const yOff = (i - (down.length - 1) / 2) * nodeGapY;
+          positions.push({ key: dn.nodeKey, x: curX, y: midY + yOff });
+        });
+        cellW = curX + 74;
+      }
+
+      return { w: cellW, h: cellH, positions };
+    });
+
+    // Arrange cells in a balanced 2-column landscape grid
+    const gridCols = cells.length >= 2 ? 2 : 1;
+    const colGap = 112;
+    const rowGap = 78;
+    const colWidths = new Array(gridCols).fill(0);
+    cells.forEach((cell, idx) => {
+      const c = idx % gridCols;
+      colWidths[c] = Math.max(colWidths[c], cell.w);
+    });
+    const colStartX = [];
+    let accX = 0;
+    for (let c = 0; c < gridCols; c++) {
+      colStartX.push(accX);
+      accX += colWidths[c] + colGap;
+    }
+    const totalGridW = Math.max(920, accX - colGap);
+
+    let curRowY = 0;
+    for (let rStart = 0; rStart < cells.length; rStart += gridCols) {
+      const rowCells = cells.slice(rStart, rStart + gridCols);
+      const rowH = Math.max(...rowCells.map((c) => c.h));
+      rowCells.forEach((cell, cIdx) => {
+        const ox = colStartX[cIdx];
+        const oy = curRowY + (rowH - cell.h) / 2;
+        for (const p of cell.positions) {
+          const cn = cy.getElementById(p.key);
+          if (cn && cn.length) cn.position({ x: ox + p.x, y: oy + p.y });
+        }
+      });
+      curRowY += rowH + rowGap;
+    }
+
+    // Place unlinked bench/thought nodes in a neat horizontal shelf row below the grid
+    if (unlinked.length) {
+      const shelfGapX = 136;
+      const shelfGapY = 74;
+      const maxPerRow = Math.max(5, Math.floor(totalGridW / shelfGapX));
+      const shelfY0 = curRowY + 18;
+      unlinked.forEach((un, idx) => {
+        const col = idx % maxPerRow;
+        const row = Math.floor(idx / maxPerRow);
+        const cn = cy.getElementById(un.nodeKey);
+        if (cn && cn.length) {
+          cn.position({ x: 68 + col * shelfGapX, y: shelfY0 + row * shelfGapY });
+        }
       });
     }
+    return true;
   }
 
   function _buildCytoscapeStylesheet(tok) {
@@ -1932,6 +2081,7 @@
     // Mount Cytoscape when available in browser
     let cy = null;
     let themeObserver = null;
+    let wheelCleanup = null;
     let layoutTimer = null;
     let zoomLevel = Number(cb.initialZoom || 1);
 
@@ -2055,8 +2205,41 @@
         layout: { name: "preset" },
         minZoom: 0.35,
         maxZoom: 3.2,
-        wheelSensitivity: 0.25
+        userZoomingEnabled: false
       });
+
+      // Allow bare mouse-wheel scrolling to scroll the page naturally; require ⌘/Ctrl + Scroll to zoom canvas
+      let lastWheelHintAt = 0;
+      const onWheel = (ev) => {
+        if (!cy || cy.destroyed?.()) return;
+        if (ev.ctrlKey || ev.metaKey) {
+          ev.preventDefault();
+          const factor = ev.deltaY < 0 ? 1.12 : (1 / 1.12);
+          const nextZoom = Math.max(0.35, Math.min(3.2, cy.zoom() * factor));
+          const rect = typeof cyHost.getBoundingClientRect === "function"
+            ? cyHost.getBoundingClientRect()
+            : { left: 0, top: 0, width: cy.width(), height: cy.height() };
+          cy.zoom({
+            level: nextZoom,
+            renderedPosition: {
+              x: ev.clientX - rect.left,
+              y: ev.clientY - rect.top
+            }
+          });
+          zoomLevel = _syncZoomClasses(cy);
+          if (typeof cb.onZoomChange === "function") cb.onZoomChange(zoomLevel);
+        } else if (typeof cb.onWheelScrollHint === "function") {
+          const now = Date.now();
+          if (now - lastWheelHintAt > 2400) {
+            lastWheelHintAt = now;
+            cb.onWheelScrollHint();
+          }
+        }
+      };
+      if (typeof cyHost.addEventListener === "function") {
+        cyHost.addEventListener("wheel", onWheel, { passive: false });
+        wheelCleanup = () => cyHost.removeEventListener("wheel", onWheel);
+      }
 
       const requestedInitialZoom = Number(cb.initialZoom);
       let pendingInitialZoom = Number.isFinite(requestedInitialZoom) && requestedInitialZoom !== 1
@@ -2081,8 +2264,14 @@
       layout.on("layoutstop", () => {
         if (pinnedNodes.length > 0) pinnedNodes.unlock();
         if (model.mode === "circuit" && !allPinned) {
-          _packDisconnectedComponentsLandscape(cy, pinnedNodes);
-          cy.fit(undefined, 44);
+          const packed = _layoutCircuitLandscapeGrid(cy, model, pinnedNodes);
+          if (packed) {
+            cy.fit(undefined, 36);
+            if (cy.zoom() > 1.15) {
+              cy.zoom({ level: 1.12, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+              cy.center();
+            }
+          }
         }
         if (pendingInitialZoom !== null) {
           const targetZoom = pendingInitialZoom;
@@ -2217,6 +2406,7 @@
       },
       destroy() {
         if (layoutTimer) clearTimeout(layoutTimer);
+        if (wheelCleanup) wheelCleanup();
         if (themeObserver) themeObserver.disconnect();
         if (cy && !cy.destroyed?.()) cy.destroy();
       }

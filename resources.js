@@ -1277,13 +1277,20 @@
     return [];
   }
 
+  const MISSING_HOP_HUMAN_LABELS = {
+    NO_SUPPLY_NODE: "Supply Node",
+    NO_CORE_BUILD: "Core Build",
+    NO_FINANCE_CHANNEL: "Finance / Channel"
+  };
+
   function _formatMissingHopText(hop) {
     if (!hop) return "";
-    if (typeof hop === "string") return hop;
+    if (typeof hop === "string") return MISSING_HOP_HUMAN_LABELS[hop] || hop.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
     const code = String(hop.code || "").trim();
+    const label = MISSING_HOP_HUMAN_LABELS[code] || (code ? code.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : "");
     const msg = String(hop.message || "").trim();
-    if (code && msg) return `${code}: ${msg}`;
-    return msg || code;
+    if (label && msg) return `${label}: ${msg}`;
+    return msg || label;
   }
 
   function renderReverseCircuitsPanel(ctx, graph) {

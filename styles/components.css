@@ -919,7 +919,8 @@ textarea {
 .det-ccc-svg {
   display: block;
   width: 100%;
-  height: 88px;
+  height: auto;
+  max-height: 152px;
   overflow: visible;
 }
 

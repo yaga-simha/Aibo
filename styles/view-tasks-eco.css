@@ -1234,9 +1234,9 @@ th[aria-sort="descending"] > button[command="--sort"]::after { content: "↓"; c
 }
 .res-idea-timeline-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
 }
 .res-unit-row.selected {
   background: color-mix(in oklab, var(--cyan) 10%, transparent);

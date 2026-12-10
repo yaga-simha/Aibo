@@ -1286,10 +1286,54 @@ seq_ctx = {
     "profile": profile, "meta": meta,
 }
 
+stopword_ctx = {
+    "candidates": [],
+    "entities": [
+        {
+            "id": "sw-cnc",
+            "name": "Apex 5-Axis CNC Works",
+            "role": "Manufacturer",
+            "capabilities": [{"id": "c-cnc", "name": "5-Axis CNC Aluminum Machining", "category": "service_capability", "resourceDomain": "physical"}],
+            "needs": [],
+        },
+        {
+            "id": "sw-dental",
+            "name": "Harbor Dental Group",
+            "role": "Buyer",
+            "capabilities": [],
+            "needs": [{"id": "n-edi", "name": "Automated EDI 835 Dental Insurance Denial Appeal Packets", "category": "service_capability", "resourceDomain": "digital"}],
+        },
+        {
+            "id": "sw-soc2-sup",
+            "name": "LedgerGuard Audit Automation",
+            "role": "Compliance Partner",
+            "capabilities": [{"id": "c-soc2", "name": "SOC2 Type II Attestation & Evidence Export", "category": "service_capability", "resourceDomain": "digital"}],
+            "needs": [],
+        },
+        {
+            "id": "sw-soc2-buy",
+            "name": "Northstar Cloud Infrastructure",
+            "role": "Buyer",
+            "capabilities": [],
+            "needs": [{"id": "n-soc2", "name": "Continuous SOC2 & Cloud Audit Posture", "category": "service_capability", "resourceDomain": "digital"}],
+        },
+    ],
+    "resources": [],
+    "equivalenceClasses": [],
+    "stageAssignments": [],
+    "circuitFlows": [],
+    "selfGraph": {"capitalCeiling": 25000, "weeklyHoursAvailable": 20, "paybackHorizonDays": 60},
+    "profile": profile,
+    "meta": meta,
+}
+
 print(json.dumps({
     "sampleCtx": sample_ctx,
+    "stopwordCtx": stopword_ctx,
     "p4DagCtx": p4_dag_ctx,
     "seqCtx": seq_ctx,
+    "sampleReverseSynth": meta_loader.synthesize_reverse_circuits_pure(sample_ctx, {"limit": 12, "minScore": 0}, meta),
+    "stopwordReverseSynth": meta_loader.synthesize_reverse_circuits_pure(stopword_ctx, {"limit": 12, "minScore": 0}, meta),
     "sampleShockCncFailover": meta_loader.simulate_node_shock("entity", "ent-cnc-precision", "offline", 0, True, sample_ctx),
     "sampleShockCncUnmit": meta_loader.simulate_node_shock("entity", "ent-cnc-precision", "offline", 0, False, sample_ctx),
     "sampleShockCostSpike": meta_loader.simulate_node_shock("entity", "ent-partner-cpa", "cost_spike", 40, False, sample_ctx),
@@ -1331,6 +1375,24 @@ print(json.dumps({
   assert.ok(jsSeqReinvest.sharedCapexAvoidedUsd >= 2000, "Shared bench CapEx avoidance must be >= $2,000");
   assert.ok(jsSeqReinvest.totalHorizonNetProfitUsd > jsSeqNoReinvest.totalHorizonNetProfitUsd, "Wave 1 reinvestment must increase horizon net profit");
   assert.ok(jsSeqReinvest.monthByMonthTimeline.every((m) => m.hoursUsed <= 15), "Every month must obey 15h/wk founder bandwidth cap");
+
+  // Reviewer Feedback Polish: Reverse-Circuit Stopword, Cross-Domain & Humanized Rationale Parity (maxDiff: 0)
+  const jsSampleRc = fromVm(Engine.synthesizeReverseCircuitsPure(p4.sampleCtx, { limit: 12, minScore: 0 }));
+  const jsStopwordRc = fromVm(Engine.synthesizeReverseCircuitsPure(p4.stopwordCtx, { limit: 12, minScore: 0 }));
+  assert.deepEqual(jsSampleRc, p4.sampleReverseSynth, "Sample seed reverse synthesis Python/JS parity");
+  assert.deepEqual(jsStopwordRc, p4.stopwordReverseSynth, "Stopword/cross-domain reverse synthesis Python/JS parity");
+  assert.equal(jsStopwordRc.length, 1, "Stopword/cross-domain test must emit only the valid SOC2↔SOC2 match");
+  assert.ok((jsStopwordRc[0].nodeKeys || []).includes("entity:sw-soc2-sup"));
+  assert.ok((jsStopwordRc[0].nodeKeys || []).includes("entity:sw-soc2-buy"));
+  for (const bp of [...jsSampleRc, ...jsStopwordRc]) {
+    assert.ok(!/\(entity:|\(resource:|\(idea:/.test(bp.rationale || ""), `Blueprint rationale must not leak raw node keys: ${bp.rationale}`);
+    assert.ok(!/NO_CORE_BUILD|NO_DEMAND_CHANNEL|NO_UPSTREAM_SUPPLY/.test(bp.rationale || ""), `Blueprint rationale must not leak raw enum codes: ${bp.rationale}`);
+    const titleLow = String(bp.proposedTitle || "").toLowerCase();
+    const nodes = bp.nodeKeys || [];
+    const hasCnc = /cnc|anodizing|kitting/.test(titleLow) || nodes.includes("entity:ent-cnc-precision") || nodes.includes("entity:ent-cnc-backup");
+    const hasDentalOrSoc2 = /dental|edi 835|soc2/.test(titleLow);
+    assert.ok(!(hasCnc && hasDentalOrSoc2), `Hardware/CNC must never match Dental EDI or SOC2: ${bp.proposedTitle}`);
+  }
 
   console.log(JSON.stringify({
     ok: true,

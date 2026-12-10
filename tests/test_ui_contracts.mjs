@@ -6019,6 +6019,90 @@ async function main() {
     await pendingRender;
   });
 
+  // --------------------------------------------------------------------------
+  // 43. Reviewer Feedback Polish Regressions (Clustering Units, CCC SVG & Track BoM, Docked Action Bar, Humanized Hops, Scroll UX)
+  // --------------------------------------------------------------------------
+  await runTest("43. Reviewer Feedback Polish: Clustering units, CCC SVG & track BoM, docked bar, humanized hops & scroll UX", () => {
+    const tasksCss = readAppFile("styles/view-tasks-eco.css");
+    const knowledgeCss = readAppFile("styles/view-knowledge.css");
+    const circuitGraphSrc = readAppFile("circuit_graph.js");
+
+    // 1) Unit Dossier stacks idea title vertically above multi-stage badge; action bar is non-wrapping docked strip
+    assert.match(tasksCss, /\.res-idea-timeline-head\s*\{[^}]*flex-direction:\s*column;/s, ".res-idea-timeline-head must stack vertically");
+    assert.match(knowledgeCss, /\.kg-floating-pill-bar\s*\{[^}]*flex-wrap:\s*nowrap;/s, ".kg-floating-pill-bar must enforce single-row nowrap");
+    assert.ok(circuitGraphSrc.includes("userZoomingEnabled: false"), "circuit_graph.js must disable bare-wheel zoom so page scrolls naturally");
+    assert.ok(circuitGraphSrc.includes("function _layoutCircuitLandscapeGrid"), "circuit_graph.js must implement landscape grid packer for Circuit Flow");
+
+    // 2) Load sample_decision_seed.json into DOM sandbox and test Patterns, Resources, and Idea Detail
+    const sampleSeed = JSON.parse(readAppFile("data/sample_decision_seed.json"));
+    const sb = createSandbox();
+    runScripts(sb, ["icons.js", "spline.js", "engine.js", "circuit_graph.js", "idea_detail.js", "decision_ui.js", "knowledge_ui.js", "resources.js"]);
+    sb.VentureEngine.configureMeta(meta);
+
+    const ctx = makeSampleDecisionContext(sb, {
+      candidates: sampleSeed.candidates,
+      entities: sampleSeed.entities,
+      resources: sampleSeed.resources,
+      equivalenceClasses: sampleSeed.equivalenceClasses,
+      stageAssignments: sampleSeed.stageAssignments,
+      circuitFlows: sampleSeed.circuitFlows,
+      thoughts: sampleSeed.thoughts || [],
+      selfGraph: sampleSeed.selfGraph,
+    });
+    const fullResGraph = sb.VentureEngine.buildResourceIntelligence(ctx.state);
+    ctx.resourceGraph = fullResGraph;
+    // Simulate older/partial patterns payload missing resourceIntelligence.units -> must still show 20 Units & clickable links via fallback!
+    ctx.patterns = {
+      ...(ctx.patterns || {}),
+      resourceIntelligence: {
+        summaryKpis: fullResGraph.summaryKpis,
+        clustersByCategory: fullResGraph.clustersByCategory,
+        spofAlerts: fullResGraph.spofAlerts,
+      },
+    };
+
+    sb.VentureKnowledgeUI.renderPatternsView(ctx, {});
+    const patHost = sb.document.getElementById("patternsViewHost");
+
+    // Clustering Studio badge & clickable unit links
+    const studioEl = patHost.querySelector("#patResourceClusterStudio");
+    assert.ok(studioEl, "Clustering Studio must render");
+    assert.ok(!studioEl.innerHTML.includes(">0 Units<"), "Clustering Studio must never display stale 0 Units");
+    assert.match(studioEl.innerHTML, new RegExp(`>${fullResGraph.units.length} Units<`), "Clustering Studio must show exact unit count");
+    assert.ok(studioEl.querySelectorAll('.res-pat-cluster-box a[href^="#/resources/"]').length >= 6, "Cluster cards must render clickable unit links");
+
+    // Docked #kgFloatingActionBar precedes #kgCyContainer in DOM order
+    const viewport = patHost.querySelector(".kg-stage-viewport");
+    const vpKids = Array.from(viewport.children);
+    const barIdx = vpKids.findIndex((el) => el.id === "kgFloatingActionBar");
+    const cyIdx = vpKids.findIndex((el) => el.id === "kgCyContainer");
+    assert.ok(barIdx >= 0 && cyIdx >= 0 && barIdx < cyIdx, "#kgFloatingActionBar must precede #kgCyContainer as docked top bar");
+
+    // Sequencer jump pill opens #patSequencePlannerDrawer
+    const seqJumpBtn = patHost.querySelector("#kgJumpSequencerBtn");
+    assert.ok(seqJumpBtn, "#/patterns must render #kgJumpSequencerBtn");
+    seqJumpBtn.click();
+    assert.equal(patHost.querySelector("#patSequencePlannerDrawer").open, true, "Clicking #kgJumpSequencerBtn must open #patSequencePlannerDrawer");
+
+    // 3) Idea Detail (SaaS/AI opp-dental-denials): Direct Infra/API label + full-width 840x132 CCC SVG
+    const dentalOpp = sampleSeed.candidates.find((c) => c.id === "opp-dental-denials");
+    assert.ok(dentalOpp, "Sample seed must contain opp-dental-denials");
+    sb.VentureIdeaDetail.renderIdeaDetail(ctx, dentalOpp.id, {});
+    const detHost = sb.document.getElementById("ideaDetailRoot");
+    assert.ok(detHost.innerHTML.includes("Direct Infra/API"), "SaaS/AI idea circuit table must use track-aware Direct Infra/API label");
+    assert.ok(!detHost.innerHTML.includes("Direct BoM"), "SaaS/AI idea must not display hardcoded Direct BoM");
+    const cccSvg = detHost.querySelector("svg.det-ccc-svg");
+    assert.ok(cccSvg, "Idea Detail must render svg.det-ccc-svg");
+    assert.equal(cccSvg.getAttribute("viewBox"), "0 0 840 132", "90-day CCC SVG must use full-width 840x132 viewBox");
+    assert.ok(cccSvg.innerHTML.includes("D15") && cccSvg.innerHTML.includes("D75"), "90-day CCC SVG must include 15-day axis ticks");
+
+    // 4) Resources Hub Reuse & Correlation Radar: zero raw enum codes or raw node keys
+    sb.VentureResources.renderResources(ctx, { subTab: "reuse" });
+    const resHost = sb.document.getElementById("resourcesRoot");
+    assert.ok(!resHost.innerHTML.includes("NO_CORE_BUILD"), "Resources Radar must humanize NO_CORE_BUILD");
+    assert.ok(!resHost.innerHTML.includes("(entity:"), "Resources Radar must not leak raw (entity:...) IDs");
+  });
+
   console.log(JSON.stringify({
     ok: true,
     testsPassed: results.length,

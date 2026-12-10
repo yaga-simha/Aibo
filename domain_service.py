@@ -2194,6 +2194,7 @@ def _build_pattern_summary(
         "blindSpotPatterns": blind_spots[:8],
         "resourceIntelligence": {
             "summaryKpis": res_intel["summaryKpis"],
+            "units": res_intel["units"],
             "clustersByCategory": res_intel["clustersByCategory"],
             "correlations": res_intel["correlations"],
             "swapPools": res_intel["correlations"]["equivalenceSwapPools"],

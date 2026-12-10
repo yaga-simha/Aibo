@@ -5257,6 +5257,27 @@ def simulate_circuit_swap(
 _CIRCUIT_STOPWORDS: set[str] = {
     "a", "an", "and", "or", "the", "for", "with", "of", "in", "to",
     "on", "by", "per", "from", "into", "via", "is", "as",
+    "capability", "capabilities", "service", "services", "digital", "physical",
+    "operational", "financial", "general", "system", "systems", "platform",
+    "solution", "solutions", "automated", "automation", "export", "exports",
+    "management", "provider", "providers", "vendor", "vendors", "supplier",
+    "suppliers", "buyer", "buyers", "client", "clients", "partner", "partners",
+    "need", "needs", "unit", "units", "process", "workflow", "workflows",
+    "data", "tool", "tools", "kit", "module", "portal", "equipment", "facility",
+    "component", "components", "custom", "standard", "support",
+    "type", "ii", "iii", "iv", "before", "after", "direct", "multi", "site",
+    "high", "low", "full", "core", "base", "tier", "grade", "level",
+}
+_GENERIC_CIRCUIT_CATEGORIES: set[str] = {"", "general", "service_capability", "component", "other"}
+_OPPOSING_DOMAIN_PAIRS: set[tuple[str, str]] = {
+    ("physical", "digital"), ("digital", "physical"),
+    ("financial", "physical"), ("physical", "financial"),
+    ("financial", "digital"), ("digital", "financial"),
+}
+_MISSING_HOP_LABELS: dict[str, str] = {
+    "NO_SUPPLY_NODE": "Supply Node",
+    "NO_CORE_BUILD": "Core Build",
+    "NO_FINANCE_CHANNEL": "Finance / Channel",
 }
 _VALID_BILLING_CADENCES: tuple[str, ...] = ("one_time", "monthly", "annual")
 _CADENCE_TIE_RANK: dict[str, int] = {"annual": 3, "monthly": 2, "one_time": 1}
@@ -5289,15 +5310,26 @@ def _extract_circuit_node_tokens(node: Any) -> list[str]:
             if len(str(t).strip()) >= 2 and str(t).strip().lower() not in _CIRCUIT_STOPWORDS
         })
     parts: list[str] = []
-    for k in (
+    has_explicit_cap_or_need = any(
+        node.get(k) is not None and str(node.get(k)).strip()
+        for k in ("capabilityName", "needName", "outputCapability")
+    )
+    field_keys = (
+        "text", "capabilityName", "needName", "outputCapability",
+        "title", "specs", "spec", "productOrReq", "painQuote",
+        "currentWorkaround", "notes", "whatItIs",
+    ) if has_explicit_cap_or_need else (
         "text", "name", "capabilityName", "needName", "outputCapability",
         "title", "specs", "spec", "productOrReq", "painQuote",
-        "currentWorkaround", "category", "domain", "resourceDomain",
-        "outputDomain", "notes", "whatItIs", "corridor",
-    ):
+        "currentWorkaround", "notes", "whatItIs",
+    )
+    for k in field_keys:
         v = node.get(k)
         if v is not None and str(v).strip():
             parts.append(str(v).strip())
+    raw_cat = str(node.get("rawCategory") or "").strip().lower()
+    if raw_cat and raw_cat not in _GENERIC_CIRCUIT_CATEGORIES:
+        parts.append(raw_cat)
     tags = node.get("tags")
     if isinstance(tags, list) and tags:
         parts.append(" ".join(str(t) for t in tags if t is not None))
@@ -5370,13 +5402,23 @@ def score_reverse_circuit_match(
     ).strip().lower()
     s_cat = str(s_node.get("category") or "").strip().lower()
     d_cat = str(d_node.get("category") or "").strip().lower()
+    s_raw_cat = str(s_node.get("rawCategory") or "").strip().lower()
+    d_raw_cat = str(d_node.get("rawCategory") or "").strip().lower()
     s_eq = str(s_node.get("equivalenceClassId") or s_node.get("equivalence_class_id") or "").strip()
     d_eq = str(d_node.get("equivalenceClassId") or d_node.get("equivalence_class_id") or "").strip()
 
+    is_opposing_dom = (s_dom, d_dom) in _OPPOSING_DOMAIN_PAIRS
     dom_fit = 0.0
-    if s_dom and d_dom and s_dom == d_dom and s_dom != "general":
-        dom_fit += 15.0
-    if (s_cat and s_cat == d_cat) or (s_eq and s_eq == d_eq):
+    if not is_opposing_dom:
+        if s_dom and d_dom and s_dom == d_dom and s_dom != "general":
+            dom_fit += 15.0
+        specific_cat_match = (
+            (bool(s_raw_cat) and s_raw_cat == d_raw_cat and s_raw_cat not in _GENERIC_CIRCUIT_CATEGORIES)
+            or (bool(s_cat) and s_cat == d_cat and s_cat not in _GENERIC_CIRCUIT_CATEGORIES)
+        )
+        if specific_cat_match or (s_eq and s_eq == d_eq):
+            dom_fit += 10.0
+    elif s_eq and s_eq == d_eq:
         dom_fit += 10.0
     domain_category_fit = min(25.0, dom_fit)
 
@@ -5590,6 +5632,7 @@ def synthesize_reverse_circuits_pure(
 
         for cap in merged_caps:
             cname = str(cap.get("name") or "").strip()
+            raw_ccat = str(cap.get("category") or "").strip().lower()
             ccat = canonicalize_resource_category(cap.get("category"), default="service_capability")
             cdom = infer_resource_domain(ccat, cap.get("resourceDomain") or cap.get("resource_domain") or "")
             ceq = str(cap.get("equivalenceClassId") or cap.get("equivalence_class_id") or "").strip()
@@ -5623,6 +5666,7 @@ def synthesize_reverse_circuits_pure(
                     "specs": str(cap.get("specs") or ""),
                     "notes": str(cap.get("notes") or ent.get("productOrReq") or ""),
                     "category": ccat,
+                    "rawCategory": raw_ccat,
                     "domain": cdom,
                     "equivalenceClassId": ceq,
                     "unitCost": _parse_cap_unit_cost(cap, ent),
@@ -5652,6 +5696,7 @@ def synthesize_reverse_circuits_pure(
                     "currentWorkaround": str(cap.get("currentWorkaround") or cap.get("current_workaround") or ""),
                     "notes": str(cap.get("notes") or ent.get("productOrReq") or ""),
                     "category": ccat,
+                    "rawCategory": raw_ccat,
                     "domain": cdom,
                     "equivalenceClassId": ceq,
                     "budgetSignal": bud,
@@ -5832,7 +5877,10 @@ def synthesize_reverse_circuits_pure(
             sc = score_reverse_circuit_match(sup, dem, ctx, m)
             if sc["compatibilityScore"] < min_score:
                 continue
-            if len(sc["matchedTokens"]) < 1 and sc["domainCategoryFit"] < 15.0:
+            has_eq_match = bool(sup.get("equivalenceClassId") and sup.get("equivalenceClassId") == dem.get("equivalenceClassId"))
+            is_opposing_dom = (str(sup.get("domain") or "").lower(), str(dem.get("domain") or "").lower()) in _OPPOSING_DOMAIN_PAIRS
+            min_tok_req = 2 if is_opposing_dom else 1
+            if len(sc["matchedTokens"]) < min_tok_req and not has_eq_match:
                 continue
 
             entry = {"supply": sup, "demand": dem, "score": sc}
@@ -6107,11 +6155,17 @@ def synthesize_reverse_circuits_pure(
         proposed_title = f"{sup_label} for {dem_label}"[:120]
         bp_id = "bp-" + hashlib.sha1(f"{sup_key}->{buy_key}".encode()).hexdigest()[:12]
 
-        tok_preview = ", ".join(sc["matchedTokens"][:5]) if sc["matchedTokens"] else "domain/category fit"
-        hop_codes = ", ".join(h["code"] for h in missing_hops) if missing_hops else "none"
+        tok_preview = ", ".join(sc["matchedTokens"][:5]) if sc["matchedTokens"] else "equivalence pool fit"
+        sup_owner = str(sup.get("name") or sup_label).strip()
+        sup_display = f"{sup_owner} — {sup_label}" if sup_owner.lower() != str(sup_label).lower() else sup_owner
+        hop_labels = (
+            ", ".join(_MISSING_HOP_LABELS.get(h["code"], h["code"].replace("_", " ").title()) for h in missing_hops)
+            if missing_hops
+            else "none"
+        )
         rationale = (
-            f"Matched [{tok_preview}] linking {sup_label} ({sup_key}) to {dem['name']} need '{dem_label}' "
-            f"({_clean_num(sc['compatibilityScore'])}% fit, {_clean_num(pre_wired_pct)}% pre-wired; missing hops: {hop_codes})."
+            f"Matched [{tok_preview}] linking {sup_display} to {dem['name']} need '{dem_label}' "
+            f"({_clean_num(sc['compatibilityScore'])}% fit, {_clean_num(pre_wired_pct)}% pre-wired; missing: {hop_labels})."
         )
 
         blueprints.append({
