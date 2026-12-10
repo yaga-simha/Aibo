@@ -48,6 +48,14 @@
     return s;
   }
 
+  const CIRCUIT_VERDICT_META = Object.freeze({
+    CLOSED_PROFITABLE: { label: "Closed · Profitable", cssClass: "is-closed-profitable" },
+    CLOSED_FRAGILE: { label: "Closed · Fragile", cssClass: "is-closed-fragile" },
+    CASH_STALLED: { label: "Cash Stalled", cssClass: "is-cash-stalled" },
+    OPEN_NO_SUPPLY: { label: "Open · No Supply", cssClass: "is-open-no-supply" },
+    OPEN_NO_DEMAND: { label: "Open · No Demand", cssClass: "is-open-no-demand" }
+  });
+
   function renderIdeaDetail(ctx, ideaId) {
     const host = document.getElementById("ideaDetailRoot");
     if (!host) return;
@@ -678,6 +686,74 @@
     const notesSummaryPill = `${notes.length} ${notes.length === 1 ? "Note" : "Notes"}`;
     const swotSummaryPill = `4 Quadrants · ${sources.length} ${sources.length === 1 ? "Source" : "Sources"}`;
 
+    const evalCircuitCtx = {
+      candidates: ctx.state?.candidates || [],
+      entities: ctx.state?.entities || [],
+      resources: ctx.state?.resources || [],
+      equivalenceClasses: ctx.state?.equivalenceClasses || [],
+      stageAssignments: ctx.state?.stageAssignments || [],
+      circuitFlows: ctx.state?.circuitFlows || [],
+      profile: ctx.state?.profile || {},
+      selfGraph: (typeof ctx.getEffectiveSelfGraph === "function" ? ctx.getEffectiveSelfGraph() : null) || ctx.state?.selfGraph || {},
+      meta: ctx.meta || {}
+    };
+    const circuitEval = (ctx.decisionState?.circuitEvaluations && ctx.decisionState.circuitEvaluations[c.id])
+      || (Engine && typeof Engine.evaluateIdeaCircuit === "function"
+        ? Engine.evaluateIdeaCircuit(c, evalCircuitCtx)
+        : null)
+      || {
+        ideaId: c.id,
+        verdict: "OPEN_NO_SUPPLY",
+        circuitDefects: { missingHops: [], spofFuses: [], highResistanceHops: [] },
+        circuitCapex: Number(econ.capex || 0),
+        circuitDirectBom: Number(econ.landedBom || 0),
+        circuitVariableCost: calc.variableCost,
+        circuitLeadTimeDays: Number(ev.timeToCashDays || 30),
+        amortizedCapexSavings: 0,
+        impliedContributionMargin: calc.contributionMargin,
+        impliedGrossMarginPct: calc.grossMarginPct,
+        impliedBreakEvenUnitsMo: calc.breakEvenUnitsMo,
+        circuitTotalCapitalAtRisk: calc.totalCapitalAtRisk,
+        baselineCapex: Number(econ.capex || 0),
+        baselineVariableCost: calc.variableCost,
+        baselineLeadTimeDays: Number(ev.timeToCashDays || 30),
+        baselineGrossMarginPct: calc.grossMarginPct,
+        baselineBreakEvenUnitsMo: calc.breakEvenUnitsMo,
+        subIdeaIds: [],
+        hasExplicitFlows: false,
+        flowCount: 0,
+        stageAssignmentCount: 0
+      };
+    const verdictInfo = CIRCUIT_VERDICT_META[circuitEval.verdict] || { label: humanizeToken(circuitEval.verdict), cssClass: "is-open-no-supply" };
+    const defects = circuitEval.circuitDefects || { missingHops: [], spofFuses: [], highResistanceHops: [] };
+    const missingHops = Array.isArray(defects.missingHops) ? defects.missingHops : [];
+    const spofFuses = Array.isArray(defects.spofFuses) ? defects.spofFuses : [];
+    const highResHops = Array.isArray(defects.highResistanceHops) ? defects.highResistanceHops : [];
+    const defectBadgesHtml = [
+      ...missingHops.map((mh) => {
+        const msg = typeof mh === "string" ? humanizeToken(mh) : (mh.message || humanizeToken(mh.code || "Missing Hop"));
+        return `<span class="mono-tag tag-crimson">${ctx.escapeHtml(msg)}</span>`;
+      }),
+      ...spofFuses.map((sf) => {
+        const lbl = `SPOF: ${sf.poolName || sf.poolId || sf.name || "Pool"} (${humanizeToken(sf.stage || "build")}, ${sf.memberCount ?? 1} member)`;
+        return `<span class="mono-tag tag-amber">${ctx.escapeHtml(lbl)}</span>`;
+      }),
+      ...highResHops.map((hr) => {
+        const msg = typeof hr === "string" ? hr : (hr.message || hr.reason || humanizeToken(hr.code || "High Resistance"));
+        return `<span class="mono-tag tag-amber">${ctx.escapeHtml(msg)}</span>`;
+      })
+    ].join("");
+    const candNameById = new Map((ctx.state?.candidates || []).map((x) => [x.id, x.name || x.id]));
+    const subIdeaChipsHtml = (circuitEval.subIdeaIds || []).map((sid) => {
+      const sName = candNameById.get(sid) || sid;
+      return `<a class="mono-tag tag-cyan" href="#/ideas/${encodeURIComponent(sid)}">${ico("layers", 11)} Sub-Idea: ${ctx.escapeHtml(sName)}</a>`;
+    }).join("");
+    const baseCapexCmp = circuitEval.baselineCapex ?? Number(econ.capex || 0);
+    const baseVarCmp = circuitEval.baselineVariableCost ?? calc.variableCost;
+    const baseGmCmp = circuitEval.baselineGrossMarginPct ?? calc.grossMarginPct;
+    const baseBeCmp = circuitEval.baselineBreakEvenUnitsMo !== undefined ? circuitEval.baselineBreakEvenUnitsMo : calc.breakEvenUnitsMo;
+    const baseLtCmp = circuitEval.baselineLeadTimeDays ?? (ev.timeToCashDays || 30);
+
     host.innerHTML = `
       <div class="section-head">
         <div>
@@ -796,6 +872,92 @@
         </div>
       </section>
 
+      <!-- CIRCUIT VS. BASELINE ECONOMICS & OUTPUT DECLARATIONS -->
+      <section class="panel mt-16" id="detCircuitEconPanel" aria-labelledby="circuitEconHeading">
+        <div class="panel-head">
+          <div>
+            <h2 id="circuitEconHeading">Circuit vs. Baseline Economics</h2>
+            <p class="panel-sub">Evaluated revenue circuit continuity, shared CapEx amortization, and recursive sub-idea cost rollup.</p>
+          </div>
+          <div class="head-actions">
+            <span class="kg-verdict-pill ${verdictInfo.cssClass}" id="detCircuitVerdictPill">${ctx.escapeHtml(verdictInfo.label)}</span>
+            <button type="button" class="btn btn-sm btn-ghost mono" id="detOpenCircuitCanvasBtn">${ico("compass", 13)} Open Circuit</button>
+            <button type="button" class="btn btn-sm btn-primary mono" id="detSyncCircuitEconBtn">${ico("refresh", 13)} Sync Circuit Costs → Idea Economics</button>
+          </div>
+        </div>
+
+        <div class="chip-grid mt-8" id="detCircuitDefectsRow">
+          ${defectBadgesHtml || `<span class="mono-tag tag-emerald">0 Circuit Defects · Clean Continuity</span>`}
+          <span class="mono-tag">${circuitEval.flowCount || 0} ${circuitEval.hasExplicitFlows ? "Explicit" : "Inferred"} Flows · ${circuitEval.stageAssignmentCount || 0} Stage Slots</span>
+          ${circuitEval.amortizedCapexSavings > 0 ? `<span class="mono-tag tag-emerald">Amortized Shared CapEx: -${ctx.formatCurrency(circuitEval.amortizedCapexSavings)}</span>` : ""}
+          ${subIdeaChipsHtml}
+        </div>
+
+        <div class="table-wrapper mt-12" tabindex="0" role="region" aria-label="Circuit vs Baseline Economics Comparison">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Metric</th>
+                <th scope="col">Baseline Economics</th>
+                <th scope="col">Evaluated Circuit</th>
+                <th scope="col">Delta / Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Upfront CapEx</strong></td>
+                <td class="mono">${ctx.formatCurrency(baseCapexCmp)}</td>
+                <td class="mono"><strong>${ctx.formatCurrency(circuitEval.circuitCapex)}</strong></td>
+                <td class="mono">${fmtSignedDelta(Number(circuitEval.circuitCapex || 0) - Number(baseCapexCmp || 0))}${circuitEval.amortizedCapexSavings > 0 ? ` · Shared -${ctx.formatCurrency(circuitEval.amortizedCapexSavings)}` : ""}</td>
+              </tr>
+              <tr>
+                <td><strong>Variable Cost / ${ctx.escapeHtml(econSchema.unitShort)}</strong></td>
+                <td class="mono">${ctx.formatCurrency(baseVarCmp)}</td>
+                <td class="mono"><strong>${ctx.formatCurrency(circuitEval.circuitVariableCost)}</strong></td>
+                <td class="mono">${fmtSignedDelta(Number(circuitEval.circuitVariableCost || 0) - Number(baseVarCmp || 0))} · Direct BoM ${ctx.formatCurrency(circuitEval.circuitDirectBom)}</td>
+              </tr>
+              <tr>
+                <td><strong>Gross Margin %</strong></td>
+                <td class="mono">${baseGmCmp}%</td>
+                <td class="mono"><strong style="color:${Number(circuitEval.impliedGrossMarginPct || 0) >= 45 ? "var(--emerald)" : Number(circuitEval.impliedGrossMarginPct || 0) >= 15 ? "var(--amber)" : "var(--crimson)"}">${circuitEval.impliedGrossMarginPct}%</strong></td>
+                <td class="mono">${ctx.formatCurrency(circuitEval.impliedContributionMargin)}/${ctx.escapeHtml(econSchema.unitShort)} contribution</td>
+              </tr>
+              <tr>
+                <td><strong>Op Break-Even</strong></td>
+                <td class="mono">${baseBeCmp ?? "—"} u/mo</td>
+                <td class="mono"><strong>${circuitEval.impliedBreakEvenUnitsMo ?? "—"} u/mo</strong></td>
+                <td class="mono">Capital at Risk: ${ctx.formatCurrency(circuitEval.circuitTotalCapitalAtRisk)}</td>
+              </tr>
+              <tr>
+                <td><strong>Circuit Lead Time</strong></td>
+                <td class="mono">${baseLtCmp}d</td>
+                <td class="mono"><strong>${circuitEval.circuitLeadTimeDays}d</strong></td>
+                <td class="mono">${Number(circuitEval.circuitLeadTimeDays || 0) > 14 ? "Watch (>14d)" : "Within 14d"}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <form id="detOutputDeclForm" class="inline-add-bar mt-12">
+          <label class="kg-ctrl-select"><span>Output Capability</span>
+            <input type="text" id="detOutputCapability" value="${ctx.escapeHtml(c.outputCapability || "")}" placeholder="e.g., Automated SOC2 Drift Evidence" aria-label="Reusable output capability" />
+          </label>
+          <label class="kg-ctrl-select"><span>Domain</span>
+            <select id="detOutputDomain" aria-label="Output capability domain">
+              <option value="" ${!c.outputDomain ? "selected" : ""}>Standalone</option>
+              <option value="digital" ${c.outputDomain === "digital" ? "selected" : ""}>Digital</option>
+              <option value="physical" ${c.outputDomain === "physical" ? "selected" : ""}>Physical</option>
+              <option value="operational" ${c.outputDomain === "operational" ? "selected" : ""}>Operational</option>
+              <option value="financial" ${c.outputDomain === "financial" ? "selected" : ""}>Financial</option>
+            </select>
+          </label>
+          <label class="kg-ctrl-select"><span>Marginal Unit Cost (${curSym})</span>
+            <input type="number" id="detOutputUnitCost" min="0" step="1" value="${c.outputUnitCost != null ? ctx.escapeHtml(String(c.outputUnitCost)) : ""}" placeholder="Auto (${ctx.escapeHtml(String(circuitEval.circuitVariableCost ?? 0))})" aria-label="Marginal unit cost override" style="max-width:120px" />
+          </label>
+          <button type="submit" class="btn btn-sm btn-ghost mono" id="detSaveOutputDeclBtn">Save Output Declaration</button>
+        </form>
+      </section>
+
       <!-- PROGRESSIVE DISCLOSURE DRAWERS -->
       <div class="collapsible-stack mt-16">
         <!-- 1. COST BREAKDOWN (CAPEX, UNIT BoM & WORKING CAPITAL) -->
@@ -875,14 +1037,22 @@
                   const uk = `${sa.assigneeType}:${sa.assigneeId}`;
                   const u = unitMap.get(uk);
                   const entFallback = sa.assigneeType === "entity" ? entityById.get(sa.assigneeId) : null;
-                  const label = u?.name || entFallback?.name || sa.assigneeId;
+                  const subIdeaFallback = sa.assigneeType === "idea" ? candNameById.get(sa.assigneeId) : null;
+                  const label = u?.name || entFallback?.name || subIdeaFallback || sa.assigneeId;
                   const repeats = unitCountInIdea.get(uk) || 1;
                   const pool = sa.equivalenceClassId ? poolMap.get(sa.equivalenceClassId) : null;
                   const canSwap = Boolean(pool && pool.memberCount >= 2);
+                  const normStage = Engine && typeof Engine.normalizeIdeaStage === "function"
+                    ? Engine.normalizeIdeaStage(sa.stage || "build", "build")
+                    : (sa.stage || "build");
+                  const unitHref = sa.assigneeType === "idea"
+                    ? `#/ideas/${encodeURIComponent(sa.assigneeId)}`
+                    : `#/resources/${ctx.escapeHtml(sa.assigneeType)}/${encodeURIComponent(sa.assigneeId)}`;
                   return `
                     <div class="res-stage-row">
-                      <span class="tag tag-cyan mono">S${sa.sequenceStep || 1} · ${ctx.escapeHtml(sa.stage || "build")}</span>
-                      <a href="#/resources/${ctx.escapeHtml(sa.assigneeType)}/${encodeURIComponent(sa.assigneeId)}"><strong>${ctx.escapeHtml(label)}</strong></a>
+                      <span class="tag tag-cyan mono">S${sa.sequenceStep || 1} · ${ctx.escapeHtml(normStage)}</span>
+                      <a href="${unitHref}"><strong>${ctx.escapeHtml(label)}</strong></a>
+                      ${sa.assigneeType === "idea" ? `<span class="tag tag-cyan mono">Sub-Idea</span>` : ""}
                       ${repeats >= 2 ? `<span class="tag tag-violet mono">${repeats}x in this idea</span>` : ""}
                       <span class="mono-dim">${ctx.escapeHtml(sa.roleInStage || "")}${sa.costEstimate ? ` · ${ctx.formatCurrency(sa.costEstimate)}` : ""}</span>
                       ${canSwap ? `<button type="button" class="btn btn-xs btn-ghost mono" data-det-swap="${ctx.escapeHtml(`${sa.id}|${sa.equivalenceClassId}|${sa.assigneeId}`)}">Swap (${pool.memberCount - 1} equiv)</button>` : ""}
@@ -1121,6 +1291,34 @@
       btn.addEventListener("click", () => ctx.onTriage(c.id, btn.dataset.detTriage));
     });
     document.getElementById("detSimBtn")?.addEventListener("click", () => ctx.onSimulate(c.id));
+    document.getElementById("detOpenCircuitCanvasBtn")?.addEventListener("click", () => {
+      if (typeof ctx.openIdeaCircuitFocus === "function") {
+        ctx.openIdeaCircuitFocus(c.id);
+      } else if (root.VentureKnowledgeUI && typeof root.VentureKnowledgeUI.setFocusIdea === "function") {
+        root.VentureKnowledgeUI.setFocusIdea(c.id);
+        root.VentureAppHooks?.().switchTab("patterns");
+      } else {
+        window.location.hash = "#/patterns";
+      }
+    });
+    document.getElementById("detSyncCircuitEconBtn")?.addEventListener("click", async () => {
+      if (typeof ctx.syncCircuitEcon === "function") {
+        await ctx.syncCircuitEcon(c.id);
+      }
+    });
+    document.getElementById("detOutputDeclForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const capEl = /** @type {HTMLInputElement | null} */ (document.getElementById("detOutputCapability"));
+      const domEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("detOutputDomain"));
+      const costEl = /** @type {HTMLInputElement | null} */ (document.getElementById("detOutputUnitCost"));
+      const outputCapability = (capEl?.value || "").trim();
+      const outputDomain = (domEl?.value || "").trim();
+      const rawCost = (costEl?.value || "").trim();
+      const outputUnitCost = rawCost === "" ? null : Math.max(0, Number(rawCost) || 0);
+      if (typeof ctx.saveIdeaOutputDecl === "function") {
+        await ctx.saveIdeaOutputDecl(c.id, { outputCapability, outputDomain, outputUnitCost });
+      }
+    });
     document.getElementById("detExpBtn")?.addEventListener("click", () => ctx.onKillTest(c.id));
     document.getElementById("detEditBtn")?.addEventListener("click", () => ctx.onEdit(c.id));
     document.getElementById("detCompleteDossierBtn")?.addEventListener("click", () => ctx.onEdit(c.id));

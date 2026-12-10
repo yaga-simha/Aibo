@@ -1285,6 +1285,30 @@
         <div class="rubric-inputs" id="candRubricInputs"></div>
       </fieldset>
 
+      <fieldset class="modal-fieldset">
+        <legend class="mono">Idea Output &amp; Capability Declaration (Composable Sub-Idea)</legend>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="candOutputCapability">Reusable Capability / Deliverable</label>
+            <input type="text" id="candOutputCapability" placeholder="e.g., Automated SOC2 Drift Evidence" />
+          </div>
+          <div class="field">
+            <label for="candOutputDomain">Output Domain</label>
+            <select id="candOutputDomain">
+              <option value="">Standalone (Not Composed)</option>
+              <option value="digital">Digital / Software / API</option>
+              <option value="physical">Physical / Hardware</option>
+              <option value="operational">Operational / Service</option>
+              <option value="financial">Financial / Capital</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="candOutputUnitCost">Marginal Unit Cost Override ($)</label>
+            <input type="number" id="candOutputUnitCost" min="0" step="1" placeholder="Auto from circuit" />
+          </div>
+        </div>
+      </fieldset>
+
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost mono" data-close-dialog="candidateDialog">Cancel</button>
         <button type="submit" class="btn btn-primary mono">Save Idea</button>
@@ -1881,7 +1905,7 @@
         <input type="text" id="eqClassCriteria" placeholder="e.g., ISO-9001, +/-0.05mm tolerance, <= 10 day lead time" />
       </div>
       <div class="field">
-        <label>Interchangeable Members (Participants &amp; Assets)</label>
+        <label>Interchangeable Members (Participants, Assets &amp; Sub-Ideas)</label>
         <div class="toggle-grid" id="eqClassMembersChecklist"></div>
       </div>
       <div class="dialog-actions">
@@ -1902,7 +1926,11 @@
       <input type="hidden" id="srUnitType" value="entity" />
       <input type="hidden" id="srUnitId" />
       <input type="hidden" id="srCapabilityId" />
-      <div class="mono-dim" id="srContextSummary">Assign an existing participant or asset to a specific idea stage.</div>
+      <div class="mono-dim" id="srContextSummary">Assign an existing participant, asset, or sub-idea to a specific idea stage.</div>
+      <div class="field hidden" id="srUnitPickerField">
+        <label for="srUnitSelect">Unit to Assign (Participant, Asset, or Sub-Idea)</label>
+        <select id="srUnitSelect"></select>
+      </div>
       <div class="form-grid-2" id="srReuseFields">
         <div class="field">
           <label for="srTargetIdea">Target Idea</label>
@@ -1911,31 +1939,37 @@
         <div class="field">
           <label for="srStage">Idea Stage</label>
           <select id="srStage">
-            <option value="discovery">Discovery</option>
-            <option value="validation">Validation</option>
-            <option value="sourcing">Sourcing</option>
-            <option value="prototype">Prototype</option>
-            <option value="build">Build / Mfg</option>
-            <option value="fulfillment">Fulfillment / 3PL</option>
-            <option value="sales">Sales / GTM</option>
-            <option value="support">Support</option>
-            <option value="finance">Finance / Capital</option>
+            <option value="discovery">Discovery &amp; Validation</option>
+            <option value="sourcing">Sourcing &amp; Procurement</option>
+            <option value="prototype">Prototyping &amp; Tooling</option>
+            <option value="build" selected>Core Build &amp; Assembly</option>
+            <option value="pilot">Pilot &amp; QA Verification</option>
+            <option value="fulfillment">Fulfillment &amp; Supply Chain</option>
+            <option value="distribution">Distribution &amp; Sales Channel</option>
+            <option value="finance">Capital, Credit &amp; Billing</option>
+            <option value="support">Support &amp; Retention</option>
           </select>
         </div>
       </div>
-      <div class="form-grid-2 hidden" id="srSwapFields">
-        <div class="field">
-          <label for="srSwapTarget">Replace With Equivalent Member</label>
-          <select id="srSwapTarget"></select>
+      <div id="srSwapFieldsWrap" class="hidden">
+        <div class="form-grid-2" id="srSwapFields">
+          <div class="field">
+            <label for="srSwapTarget">Replace With Equivalent Member</label>
+            <select id="srSwapTarget"></select>
+          </div>
+          <div class="field">
+            <label for="srCascadeScope">Swap Scope</label>
+            <select id="srCascadeScope">
+              <option value="single">This Stage Assignment Only</option>
+              <option value="idea">All Stages in This Idea</option>
+              <option value="workspace">All Matching Slots Across Workspace</option>
+            </select>
+          </div>
         </div>
-        <div class="field">
-          <label for="srCascadeScope">Swap Scope</label>
-          <select id="srCascadeScope">
-            <option value="single">This Stage Assignment Only</option>
-            <option value="idea">All Stages in This Idea</option>
-            <option value="workspace">All Matching Slots Across Workspace</option>
-          </select>
+        <div class="head-actions mt-8">
+          <button type="button" class="btn btn-sm btn-ghost mono" id="srPreviewSwapBtn">Preview Swap Impact</button>
         </div>
+        <div id="srSwapPreviewHost" class="mt-8"></div>
       </div>
       <div class="form-grid-3" id="srDetailFields">
         <div class="field">
@@ -2564,6 +2598,10 @@
   <script defer src="resources.js?v=20261210d"></script>
   <script defer src="ecosystem.js?v=20261210d"></script>
   <script defer src="decision_ui.js?v=20261210d"></script>
+  <script defer src="assets/vendor/cytoscape.min.js?v=20261210d"></script>
+  <script defer src="assets/vendor/dagre.min.js?v=20261210d"></script>
+  <script defer src="assets/vendor/cytoscape-dagre.js?v=20261210d"></script>
+  <script defer src="circuit_graph.js?v=20261210d"></script>
   <script defer src="knowledge_ui.js?v=20261210d"></script>
   <script defer src="queue_ui.js?v=20261210d"></script>
   <script defer src="wiki_ui.js?v=20261210d"></script>
