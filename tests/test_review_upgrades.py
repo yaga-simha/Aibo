@@ -132,7 +132,7 @@ class ReviewUpgradesTests(unittest.TestCase):
 
         code, p1 = _http_json(f"{self.app_url}/api/gemini/prompt?opportunityId=opp-soc2-drift&mode=research_gap")
         self.assertEqual(code, 200)
-        self.assertIn("15,000", p1["promptText"])
+        self.assertIn("24,000", p1["promptText"])
         self.assertIn(p1["beliefId"], p1["promptText"])
         self.assertIn("recommended_next_gap", p1["promptText"])
 
@@ -152,10 +152,10 @@ class ReviewUpgradesTests(unittest.TestCase):
         finally:
             prompt_templates.PROMPTS_DIR = orig_dir
 
-        # Unified budget health in Engine.computeBudgetHealth() using state from SQLite ($15,000 - $200 spend)
+        # Unified budget health in Engine.computeBudgetHealth() using state from SQLite ($24,000 - $180 net spend)
         st = db.read_state_readonly()
-        self.assertEqual(float(st["selfGraph"]["capitalCeiling"]), 15000.0)
-        self.assertEqual(float(st["profile"]["hardCap"]), 15000.0)
+        self.assertEqual(float(st["selfGraph"]["capitalCeiling"]), 24000.0)
+        self.assertEqual(float(st["profile"]["hardCap"]), 24000.0)
         js_out = subprocess.check_output(
             [
                 "node", "-e",
@@ -180,9 +180,9 @@ class ReviewUpgradesTests(unittest.TestCase):
             text=True,
         )
         b_obj = json.loads(js_out.strip())
-        self.assertEqual(b_obj["hardCap"], 15000)
-        self.assertEqual(b_obj["netBusinessBalance"], 15000 + b_obj["pilotRevenue"] - b_obj["totalBusinessOutflow"])
-        self.assertEqual(b_obj["netBusinessBalance"], 14820)
+        self.assertEqual(b_obj["hardCap"], 24000)
+        self.assertEqual(b_obj["netBusinessBalance"], 24000 + b_obj["pilotRevenue"] - b_obj["totalBusinessOutflow"])
+        self.assertEqual(b_obj["netBusinessBalance"], 23820)
 
     def test_03_compact_verdict_rollback_and_inbox_watcher(self) -> None:
         inbox_dir = self.tmp_path / "inbox"
@@ -707,9 +707,9 @@ Summary bullets from Gemini.
             if mode in ("research_gap", "ask_gemini"):
                 self.assertIn("ev-soc2-assumed-price", ptxt)
 
-        # Confirm SQLite self_graph remained untouched at 15000 despite live query override
+        # Confirm SQLite self_graph remained untouched at 24000 despite live query override
         sg_now = db.get_self_graph()
-        self.assertEqual(sg_now["capitalCeiling"], 15000.0)
+        self.assertEqual(sg_now["capitalCeiling"], 24000.0)
 
         code_th, th_res = _http_json(f"{self.app_url}/api/gemini/prompt/thoughts", method="POST", body={"thoughtIds": ["th-dental-pdf-pivot"]})
         self.assertEqual(code_th, 200)

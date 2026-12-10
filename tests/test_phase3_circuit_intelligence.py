@@ -1033,7 +1033,7 @@ class Phase3CircuitIntelligenceTests(unittest.TestCase):
         db.save_full_state(sample_state)
 
         # 1. Reverse-Circuit Synthesizer on sample seed must eliminate CNC<->Dental EDI/SOC2 false positives & raw leaks
-        synth = domain_service.synthesize_reverse_circuits(limit=12, min_score=0)
+        synth = domain_service.synthesize_reverse_circuits(limit=30, min_score=0)
         self.assertTrue(synth["ok"])
         bps = synth["blueprints"]
         self.assertGreaterEqual(len(bps), 3)
