@@ -8,7 +8,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1.0", "1.1", "1.2", "1.3", "1.4"]
+      "enum": ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]
     },
     "job_id": {
       "type": ["string", "null"],
@@ -99,6 +99,15 @@
           "source_thought_ids": {
             "type": "array",
             "items": { "type": "string" }
+          },
+          "output_capability": { "type": "string" },
+          "output_domain": {
+            "type": "string",
+            "enum": ["", "physical", "financial", "digital", "operational"]
+          },
+          "output_unit_cost": {
+            "type": ["number", "null"],
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -203,7 +212,10 @@
               "substitutes_for",
               "funds",
               "manages_supply_for",
-              "reusable_for"
+              "reusable_for",
+              "about_resource",
+              "composes_idea",
+              "flows_into"
             ]
           },
           "note": { "type": "string" },
@@ -388,7 +400,22 @@
           "switching_cost": { "type": "string", "enum": ["low", "medium", "high"] },
           "tags": { "type": "array", "items": { "type": "string" } },
           "member_entity_ids": { "type": "array", "items": { "type": "string" } },
-          "member_resource_ids": { "type": "array", "items": { "type": "string" } }
+          "member_resource_ids": { "type": "array", "items": { "type": "string" } },
+          "member_idea_ids": { "type": "array", "items": { "type": "string" } },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["member_id"],
+              "properties": {
+                "member_type": { "type": "string", "enum": ["entity", "resource", "idea"] },
+                "member_id": { "type": "string" },
+                "rank_order": { "type": "integer", "minimum": 0 },
+                "fit_note": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          }
         },
         "additionalProperties": false
       }
@@ -406,6 +433,50 @@
           "time_box_hours": { "type": "number", "minimum": 0.5, "default": 4 },
           "deadline_days": { "type": "integer", "minimum": 1, "default": 5 },
           "budget_usd": { "type": "number", "minimum": 0, "default": 0 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "circuit_flows": {
+      "type": "array",
+      "description": "Directed circuit flows connecting entities, resources, swap pools, and sub-ideas into a target idea circuit (schema 1.5).",
+      "items": {
+        "type": "object",
+        "required": ["from_node_type", "from_node_id", "to_node_type", "to_node_id"],
+        "properties": {
+          "id": { "type": "string" },
+          "idea_id": { "type": "string" },
+          "from_node_type": { "type": "string", "enum": ["entity", "resource", "equivalence_class", "idea", "thought"] },
+          "from_node_id": { "type": "string", "minLength": 1 },
+          "to_node_type": { "type": "string", "enum": ["entity", "resource", "equivalence_class", "idea", "thought"] },
+          "to_node_id": { "type": "string", "minLength": 1 },
+          "flow_type": { "type": "string", "enum": ["agency", "material", "data", "capital", "revenue"], "default": "material" },
+          "stage": { "type": "string" },
+          "label": { "type": "string" },
+          "unit_value_usd": { "type": "number", "minimum": 0, "default": 0 },
+          "latency_days": { "type": "number", "minimum": 0, "default": 0 },
+          "notes": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "idea_as_resource_assignments": {
+      "type": "array",
+      "description": "Recursive Idea-as-a-Resource stage assignments wiring an upstream sub-idea into a downstream target idea stage (schema 1.5).",
+      "items": {
+        "type": "object",
+        "required": ["sub_idea_id", "stage"],
+        "properties": {
+          "id": { "type": "string" },
+          "idea_id": { "type": "string" },
+          "sub_idea_id": { "type": "string", "minLength": 1 },
+          "stage": { "type": "string" },
+          "sequence_step": { "type": "integer", "minimum": 1, "maximum": 10 },
+          "role_in_stage": { "type": "string" },
+          "equivalence_class_id": { "type": "string" },
+          "is_swappable": { "type": "boolean" },
+          "cost_estimate": { "type": "number", "minimum": 0 },
+          "notes": { "type": "string" }
         },
         "additionalProperties": false
       }

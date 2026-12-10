@@ -1,7 +1,7 @@
 ---
 id: analyze_patterns
 title: Portfolio Pattern & Cross-Reference Synthesis
-version: 1.2
+version: 1.5
 button: Ask Gemini for Portfolio Patterns
 mode: patterns
 description: Mode C — Discovers cross-idea synergies, shared platforms, Graveyard guardrails, and missing suggested_links.
@@ -29,8 +29,11 @@ Analyze active opportunities, existing cross-links, recurring themes, and Gravey
 ### Known Workspace Participants, Capabilities & Equivalence Swap Pools:
 {{known_resources_block}}
 
-## 4. Required Output (End with ONE Fenced JSON Block — `1.4`)
-Include cross-idea `suggested_links[]` AND any newly identified `equivalence_classes[]`, reusable `discovered_entities[]`, or `discovered_resources[]`.
+### Circuit Continuity Verdicts & Open Wires Across Portfolio:
+{{circuit_continuity_block}}
+
+## 4. Required Output (End with ONE Fenced JSON Block — `1.5`)
+Include cross-idea `suggested_links[]` (`synergy`, `composes_idea`, `flows_into`, etc.) AND any newly identified `equivalence_classes[]` (including Build-vs.-Buy `member_idea_ids[]`), reusable `discovered_entities[]`, `discovered_resources[]`, `circuit_flows[]`, or `idea_as_resource_assignments[]`.
 ```json
 {{schema_block}}
 ```

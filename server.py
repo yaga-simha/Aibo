@@ -78,6 +78,7 @@ _ALLOWED_ROOT_STATIC = frozenset({
     "app.js",
     "atlas.js",
     "cache.js",
+    "circuit_graph.js",
     "decision_ui.js",
     "demo_tour.js",
     "ecosystem.js",
@@ -112,6 +113,8 @@ _MUTATING_MCP_TOOLS = frozenset({
     "aibo_ingest_research",
     "aibo_upsert_resource_or_entity",
     "aibo_swap_or_reuse_resource",
+    "aibo_wire_circuit_flow",
+    "aibo_derive_idea_from_resources",
     "vos_log_belief_update",
     "vos_log_buyer_signal",
 })
@@ -424,7 +427,7 @@ _DOC_CATALOG: list[dict[str, str]] = [
     {"slug": "wiki", "title": "Complete Reference Manual & Wiki", "path": "WIKI.md", "badge": "MASTER WIKI"},
     {"slug": "how-to-use", "title": "60-Second Founder Quickstart", "path": "HOW_TO_USE.md", "badge": "START HERE"},
     {"slug": "spec", "title": "Product Architecture & Spec", "path": "SPEC.md", "badge": "SPEC"},
-    {"slug": "api", "title": "REST API, SQLite & 23-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
+    {"slug": "api", "title": "REST API, SQLite & 26-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
     {"slug": "recipes", "title": "10 End-to-End Use Cases & Recipes", "path": "docs/USE_CASES_AND_RECIPES.md", "badge": "PLAYBOOKS"},
     {"slug": "ops", "title": "Live Site Operations, Recovery & Deployment", "path": "docs/OPERATIONS_AND_DEPLOYMENT.md", "badge": "OPS & DEPLOY"},
     {"slug": "gemini-gem", "title": "Companion Gemini Gem Prompt", "path": "GEMINI_GEM_PROMPT.md", "badge": "GEMINI"},
@@ -851,6 +854,20 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "stageAssignments": items, "count": len(items)}, cache_control="no-cache")
                 return
 
+            if path == "/api/circuit-flows":
+                iid = str((qs.get("ideaId") or qs.get("idea_id") or [""])[0] or "").strip() or None
+                try:
+                    items = domain_service.list_circuit_flows(idea_id=iid)
+                    self._send_json({"ok": True, "circuitFlows": items, "count": len(items)}, cache_control="no-cache")
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
+            if path == "/api/canvas-layout":
+                vk = str((qs.get("viewKey") or qs.get("view_key") or [""])[0] or "").strip() or None
+                self._send_json(domain_service.get_canvas_layouts(view_key=vk), cache_control="no-cache")
+                return
+
             if path == "/api/entities":
                 role_filter = str((qs.get("role") or [""])[0] or "").strip()
                 items = db.list_entities(role=role_filter or None)
@@ -1065,6 +1082,16 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            if path.startswith("/api/ideas/") and path.endswith("/circuit"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/circuit")]).strip("/")
+                try:
+                    self._send_json(domain_service.get_idea_circuit(idea_id), cache_control="no-cache")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
             if path.startswith("/api/ideas/") and path.endswith("/links"):
                 idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/links")]).strip("/")
                 state = db.read_state_readonly()
@@ -1219,15 +1246,21 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
             return True
 
         if path == "/api/resources/reuse":
-            res = domain_service.reuse_unit_in_idea(body, actor=actor)
-            _invalidate_and_notify("reuse_resource_unit")
-            self._send_json(res)
+            try:
+                res = domain_service.reuse_unit_in_idea(body, actor=actor)
+                _invalidate_and_notify("reuse_resource_unit")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
             return True
 
         if path == "/api/equivalence-classes":
-            res = domain_service.upsert_equivalence_class(body, actor=actor)
-            _invalidate_and_notify("upsert_equivalence_class")
-            self._send_json(res)
+            try:
+                res = domain_service.upsert_equivalence_class(body, actor=actor)
+                _invalidate_and_notify("upsert_equivalence_class")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
             return True
 
         if path.startswith("/api/equivalence-classes/") and path.endswith("/members"):
@@ -1247,9 +1280,21 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
             return True
 
         if path == "/api/stage-assignments":
-            res = domain_service.upsert_stage_assignment(body, actor=actor)
-            _invalidate_and_notify("upsert_stage_assignment")
-            self._send_json(res)
+            try:
+                res = domain_service.upsert_stage_assignment(body, actor=actor)
+                _invalidate_and_notify("upsert_stage_assignment")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path.startswith("/api/stage-assignments/") and path.endswith("/swap/preview"):
+            sa_id = urllib.parse.unquote(path[len("/api/stage-assignments/") : -len("/swap/preview")]).strip("/")
+            try:
+                res = domain_service.preview_circuit_swap(sa_id, body)
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
             return True
 
         if path.startswith("/api/stage-assignments/") and path.endswith("/swap"):
@@ -1264,6 +1309,34 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                     actor=actor,
                 )
                 _invalidate_and_notify("swap_stage_assignment")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path == "/api/circuit-flows":
+            try:
+                res = domain_service.upsert_circuit_flow(body, actor=actor)
+                _invalidate_and_notify("upsert_circuit_flow")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/sync-circuit-econ"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/sync-circuit-econ")]).strip("/")
+            try:
+                res = domain_service.sync_circuit_economics(idea_id, actor=actor)
+                _invalidate_and_notify("sync_circuit_econ")
+                self._send_json(res)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path == "/api/ideas/derive-from-nodes":
+            try:
+                res = domain_service.derive_idea_from_nodes(body, actor=actor)
+                _invalidate_and_notify("derive_idea_from_nodes")
                 self._send_json(res)
             except KeyError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
@@ -1614,6 +1687,8 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 actor=actor,
                 params=body.get("params") if isinstance(body.get("params"), dict) else None,
                 force=bool(body.get("force", False)),
+                focus_node_key=body.get("focusNodeKey") or body.get("focus_node_key"),
+                focus_subgraph_keys=body.get("focusSubgraphKeys") or body.get("focus_subgraph_keys"),
             )
             if enq.get("ok"):
                 _invalidate_and_notify("enqueue_research_job")
@@ -1846,8 +1921,14 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
 
             if path.startswith("/api/ideas/"):
                 idea_id = urllib.parse.unquote(path[len("/api/ideas/") :]).strip("/")
-                body["id"] = idea_id
-                saved = db.upsert_idea(body, prepend=False)
+                payload_idea = dict(body)
+                if "name" not in payload_idea and "title" not in payload_idea:
+                    prev_state = db.read_state_readonly()
+                    prev_cand = next((c for c in (prev_state.get("candidates") or []) if c.get("id") == idea_id), None)
+                    if prev_cand:
+                        payload_idea = {**prev_cand, **payload_idea}
+                payload_idea["id"] = idea_id
+                saved = db.upsert_idea(payload_idea, prepend=False)
                 db.record_agent_run(
                     actor=actor,
                     action="update_idea",
@@ -1858,6 +1939,19 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 )
                 _invalidate_and_notify("update_idea")
                 self._send_json({"ok": True, "idea": saved})
+                return
+
+            if path == "/api/canvas-layout":
+                res = domain_service.save_canvas_layout(body, actor=actor)
+                _invalidate_and_notify("save_canvas_layout")
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/circuit-flows/"):
+                cf_id = urllib.parse.unquote(path[len("/api/circuit-flows/") :]).strip("/")
+                res = domain_service.upsert_circuit_flow({**body, "id": cf_id}, actor=actor)
+                _invalidate_and_notify("update_circuit_flow")
+                self._send_json(res)
                 return
 
             if path.startswith("/api/resources/"):
@@ -1908,6 +2002,8 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             self._send_json({"ok": False, "error": f"Unknown PUT endpoint: {path}"}, status=404)
+        except KeyError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=404)
         except ValueError as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
@@ -1972,6 +2068,15 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 if ok:
                     _invalidate_and_notify("delete_stage_assignment")
                 self._send_json({"ok": ok, "deletedId": sa_id}, status=200 if ok else 404)
+                return
+
+            if path.startswith("/api/circuit-flows/"):
+                cf_id = urllib.parse.unquote(path[len("/api/circuit-flows/") :]).strip("/")
+                del_actor = self._actor_from_req(None, default="founder")
+                ok = domain_service.delete_circuit_flow(cf_id, actor=del_actor)
+                if ok:
+                    _invalidate_and_notify("delete_circuit_flow")
+                self._send_json({"ok": ok, "deletedId": cf_id}, status=200 if ok else 404)
                 return
 
             if path.startswith("/api/entities/") and "/capabilities/" in path:

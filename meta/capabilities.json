@@ -254,7 +254,77 @@
       "path": "/api/stage-assignments/<id>/swap",
       "purpose": "Atomically swap a stage assignment to an equivalent member from its Equivalence Swap Pool (single, idea, or workspace scope).",
       "mutates_db": true,
-      "payload_schema": { "body": { "newAssigneeId": "string", "newAssigneeType": "entity|resource", "cascadeScope": "single|idea|workspace" } }
+      "payload_schema": { "body": { "newAssigneeId": "string", "newAssigneeType": "entity|resource|idea", "cascadeScope": "single|idea|workspace" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/stage-assignments/<id>/swap/preview",
+      "purpose": "Read-only Before/After simulation of swapping a stage assignment (zero DB mutation, supports Build-vs.-Buy external entity <-> sub-idea).",
+      "mutates_db": false,
+      "payload_schema": { "body": { "newAssigneeId": "string", "newAssigneeType": "entity|resource|idea", "cascadeScope": "single|idea|workspace" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/ideas/<id>/circuit",
+      "purpose": "Evaluate an idea's directed revenue circuit, Continuity Verdict, circuit defects, CapEx amortization, implied P&L, circuit flows, and composed sub-ideas.",
+      "mutates_db": false,
+      "payload_schema": { "path": { "id": "idea id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ideas/<id>/sync-circuit-econ",
+      "purpose": "Sync evaluated circuitCapex and circuitDirectBom onto idea baseline economics while snapshotting pre-sync baseline values.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "idea id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ideas/derive-from-nodes",
+      "purpose": "Derive a new OpportunityNode directly from mixed nodeKeys (<type>:<id>), wiring stage assignments, circuit flows, links, and starter beliefs.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "nodeKeys": "array", "title": "optional string", "track": "optional string", "targetBuyer": "optional string" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/circuit-flows",
+      "purpose": "List explicit directed circuit flows across ideas (optional ?ideaId= filter).",
+      "mutates_db": false,
+      "payload_schema": { "query": { "ideaId": "optional idea id" } }
+    },
+    {
+      "method": "POST",
+      "path": "/api/circuit-flows",
+      "purpose": "Create or update a directed circuit flow (agency|material|data|capital|revenue), enforcing DAG cycle rejection.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "ideaId": "string", "fromNodeType": "string", "fromNodeId": "string", "toNodeType": "string", "toNodeId": "string", "flowType": "string", "stage": "string" } }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/circuit-flows/<id>",
+      "purpose": "Update an existing directed circuit flow with DAG cycle enforcement.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "flow id" } }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/circuit-flows/<id>",
+      "purpose": "Delete a directed circuit flow by ID.",
+      "mutates_db": true,
+      "payload_schema": { "path": { "id": "flow id" } }
+    },
+    {
+      "method": "GET",
+      "path": "/api/canvas-layout",
+      "purpose": "Fetch persisted user-pinned (x, y) coordinates for interactive Cytoscape canvas views.",
+      "mutates_db": false,
+      "payload_schema": { "query": { "viewKey": "optional view key" } }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/canvas-layout",
+      "purpose": "Persist or reset user-pinned (x, y) node coordinates for a canvas viewKey.",
+      "mutates_db": true,
+      "payload_schema": { "body": { "viewKey": "string", "positions": "array|object", "reset": "optional boolean" } }
     },
     {
       "method": "GET",
@@ -399,9 +469,9 @@
     {
       "method": "POST",
       "path": "/api/research/queue",
-      "purpose": "Enqueue a research job into SQLite + outbox/ mirror (defaults to gemini_app lane; optional runNow=true to trigger agy immediately).",
+      "purpose": "Enqueue a research job into SQLite + outbox/ mirror (defaults to gemini_app lane; optional focusNodeKey/focusSubgraphKeys and runNow=true).",
       "mutates_db": true,
-      "payload_schema": { "body": { "jobType": "research_gap|ask_gemini|log_validation_bet|synthesize_thoughts|analyze_patterns|gap_6d_shard|custom", "opportunityId": "optional", "evidenceId": "optional", "targetRunner": "gemini_app|antigravity|any", "runNow": "boolean" } }
+      "payload_schema": { "body": { "jobType": "research_gap|ask_gemini|log_validation_bet|synthesize_thoughts|analyze_patterns|gap_6d_shard|custom", "opportunityId": "optional", "evidenceId": "optional", "targetRunner": "gemini_app|antigravity|any", "focusNodeKey": "optional string", "focusSubgraphKeys": "optional array", "runNow": "boolean" } }
     },
     {
       "method": "POST",
@@ -441,7 +511,7 @@
     {
       "method": "POST",
       "path": "/mcp",
-      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 23 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
+      "purpose": "Streamable HTTP JSON-RPC 2.0 MCP endpoint exposing all 26 Aibo tools (optional AIBO_MCP_TOKEN Bearer auth).",
       "mutates_db": true,
       "payload_schema": { "body": { "jsonrpc": "2.0", "id": "number|string", "method": "initialize|ping|tools/list|tools/call", "params": "object" } }
     }
@@ -486,7 +556,7 @@
     {
       "name": "aibo_mcp",
       "path": "scripts/aibo_mcp.py",
-      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 20 traceable Aibo queue, consultation, and legacy tools (with SQLite fallback).",
+      "purpose": "Stdlib-only stdio JSON-RPC 2.0 MCP server exposing 26 traceable Aibo queue, consultation, resource, circuit, and legacy tools (with SQLite fallback).",
       "default_safety_mode": "stdio JSON-RPC 2.0 bridge (--self-test is read-only/isolated)",
       "mutates_db": false,
       "flags": ["--base-url URL", "--actor ACTOR", "--self-test"],
@@ -525,7 +595,13 @@
     { "name": "aibo_get_patterns_and_graveyard", "mutates_db": false, "purpose": "Mid-research consultation of Pattern Engine themes, Graveyard kill lessons, and optional 6D gaps." },
     { "name": "aibo_preview_research_findings", "mutates_db": false, "purpose": "Dry-run schema validation, contradiction detection, and MCDA delta preview before committing." },
     { "name": "aibo_upsert_evidence_or_bet", "mutates_db": true, "purpose": "Create or update an individual evidence atom, validation bet, cross-link, or note." },
-    { "name": "aibo_ingest_research", "mutates_db": true, "purpose": "Standalone atomic ingestion of a Schema v1.0-v1.3 research payload." },
+    { "name": "aibo_ingest_research", "mutates_db": true, "purpose": "Standalone atomic ingestion of a Schema v1.0-v1.5 research payload." },
+    { "name": "aibo_query_resources_and_entities", "mutates_db": false, "purpose": "Query the unified Resources & Ecosystem Graph: standalone participants, physical/financial/digital assets, capabilities & needs, equivalence swap pools, SPOF alerts, and clusters." },
+    { "name": "aibo_upsert_resource_or_entity", "mutates_db": true, "purpose": "Create or update a standalone participant entity, resource asset, capability/need, equivalence swap pool, or stage assignment." },
+    { "name": "aibo_swap_or_reuse_resource", "mutates_db": true, "purpose": "Reuse a participant/resource/sub-idea into a target idea & stage, or atomically swap a stage assignment within its Equivalence Swap Pool." },
+    { "name": "aibo_get_idea_circuit", "mutates_db": false, "purpose": "Evaluate an idea's directed revenue circuit, Continuity Verdict, circuit defects, CapEx amortization, implied P&L, circuit flows, and composed sub-ideas." },
+    { "name": "aibo_wire_circuit_flow", "mutates_db": true, "purpose": "Create or update a directed circuit flow (agency|material|data|capital|revenue) with DAG cycle rejection." },
+    { "name": "aibo_derive_idea_from_resources", "mutates_db": true, "purpose": "Derive a new OpportunityNode from mixed nodeKeys (<type>:<id>), wiring stage assignments, circuit flows, links, and starter beliefs." },
     { "name": "vos_get_capabilities", "mutates_db": false, "purpose": "Return live /api/capabilities manifest and DB stats." },
     { "name": "vos_query_ideas", "mutates_db": false, "purpose": "Filter ideas by limit_status, review_status, min_raw_score, search, and limit." },
     { "name": "vos_get_idea_dossier", "mutates_db": false, "purpose": "Fetch full Kill-Sheet, economics, provenance, linked entities, and audit notes for an idea." },

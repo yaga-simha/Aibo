@@ -350,8 +350,8 @@ class TestAutonomousResearchLoop(unittest.TestCase):
         self.assertIsNone(sub.get("chainedJob"), "Must not auto-chain when chain_depth >= maxChainDepth")
 
     def test_05_mcp_20_tools_stdio_and_streamable_http_with_auth(self):
-        # 1. Verify 20 tools via aibo_mcp dispatch
-        self.assertEqual(len(aibo_mcp.TOOLS), 23)
+        # 1. Verify 26 tools via aibo_mcp dispatch
+        self.assertEqual(len(aibo_mcp.TOOLS), 26)
         bridge = aibo_mcp.VentureOSBridge(use_http=False)
 
         # Enqueue an antigravity job and claim via MCP
@@ -459,7 +459,89 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             self.assertEqual(ctx_err.exception.code, 401)
             ctx_err.exception.close()
 
-            # Authorized POST /mcp -> 200 with 20 tools
+            # Exercise the 3 new Phase-2 circuit MCP tools (24..26)
+            ent_resp = aibo_mcp.handle_rpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 31,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_upsert_resource_or_entity",
+                        "arguments": {"record_type": "entity", "data": {"id": "ent-mcp-sup", "name": "MCP Test Supplier", "role": "Supplier"}},
+                    },
+                },
+                bridge,
+            )
+            assert ent_resp is not None and not ent_resp["result"].get("isError")
+
+            wire_resp = aibo_mcp.handle_rpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 32,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_wire_circuit_flow",
+                        "arguments": {
+                            "idea_id": "opp-alpha",
+                            "from_node_type": "entity",
+                            "from_node_id": "ent-mcp-sup",
+                            "to_node_type": "idea",
+                            "to_node_id": "opp-alpha",
+                            "flow_type": "material",
+                            "stage": "sourcing",
+                            "unit_value_usd": 25,
+                            "latency_days": 4,
+                            "job_id": jid,
+                        },
+                    },
+                },
+                bridge,
+            )
+            assert wire_resp is not None and not wire_resp["result"].get("isError")
+            wire_data = json.loads(wire_resp["result"]["content"][0]["text"])
+            self.assertTrue(wire_data["ok"])
+            self.assertEqual(wire_data["circuitFlow"]["flowType"], "material")
+
+            circ_resp = aibo_mcp.handle_rpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 33,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_get_idea_circuit",
+                        "arguments": {"opportunity_id": "opp-alpha", "job_id": jid},
+                    },
+                },
+                bridge,
+            )
+            assert circ_resp is not None and not circ_resp["result"].get("isError")
+            circ_data = json.loads(circ_resp["result"]["content"][0]["text"])
+            self.assertTrue(circ_data["ok"])
+            self.assertEqual(circ_data["ideaId"], "opp-alpha")
+            self.assertIn("verdict", circ_data["evaluation"])
+
+            drv_resp = aibo_mcp.handle_rpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 34,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aibo_derive_idea_from_resources",
+                        "arguments": {
+                            "node_keys": ["entity:ent-mcp-sup", "idea:opp-alpha"],
+                            "title": "Derived Alpha Circuit",
+                            "job_id": jid,
+                        },
+                    },
+                },
+                bridge,
+            )
+            assert drv_resp is not None and not drv_resp["result"].get("isError")
+            drv_data = json.loads(drv_resp["result"]["content"][0]["text"])
+            self.assertTrue(drv_data["ok"])
+            self.assertGreaterEqual(len(drv_data["circuitFlows"]), 2)
+
+            # Authorized POST /mcp -> 200 with 26 tools
             req_auth = Request(
                 f"http://127.0.0.1:{port}/mcp",
                 data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode("utf-8"),
@@ -472,7 +554,7 @@ class TestAutonomousResearchLoop(unittest.TestCase):
             with NO_PROXY_OPENER.open(req_auth, timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 body = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(len(body["result"]["tools"]), 23)
+                self.assertEqual(len(body["result"]["tools"]), 26)
 
             # GET /api/research/queue -> 200
             with NO_PROXY_OPENER.open(f"http://127.0.0.1:{port}/api/research/queue", timeout=5) as resp:
@@ -798,6 +880,163 @@ class TestAutonomousResearchLoop(unittest.TestCase):
                 self.assertTrue(wout["ok"])
                 self.assertIsInstance(wout.get("agyModels"), list)
                 self.assertIn("recommendedAgyModel", wout)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_10_phase2_circuit_api_schema_v15_and_subgraph_queue(self):
+        import gemini_bridge
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.AiboHTTPHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+
+        def _http_json(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            headers = {"Content-Type": "application/json", "X-Aibo-Actor": "founder"}
+            req = Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+            try:
+                with NO_PROXY_OPENER.open(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except HTTPError as err:
+                raw = err.read().decode("utf-8")
+                err.close()
+                return err.code, json.loads(raw)
+
+        try:
+            # 1. Create supply & demand entities + stage assignments + swap pool
+            st, _ = _http_json("POST", "/api/entities", {"id": "ent-sup-1", "name": "Precision Co", "role": "Supplier", "minUnitPrice": 40, "leadTimeDays": 5})
+            self.assertEqual(st, 200)
+            st, _ = _http_json("POST", "/api/entities", {"id": "ent-sup-2", "name": "Alt Precision Co", "role": "Supplier", "minUnitPrice": 25, "leadTimeDays": 4})
+            self.assertEqual(st, 200)
+            st, _ = _http_json("POST", "/api/entities", {"id": "ent-buy-1", "name": "Enterprise Buyer", "role": "Buyer", "budgetSignal": 500, "leadTimeDays": 3})
+            self.assertEqual(st, 200)
+            st, _ = _http_json("POST", "/api/equivalence-classes", {"id": "eq-sup-pool", "name": "Supply Pool", "domainKind": "provider", "memberEntityIds": ["ent-sup-1", "ent-sup-2"]})
+            self.assertEqual(st, 200)
+            st, sa_res = _http_json("POST", "/api/stage-assignments", {"ideaId": "opp-alpha", "stage": "sourcing", "assigneeType": "entity", "assigneeId": "ent-sup-1", "equivalenceClassId": "eq-sup-pool"})
+            self.assertEqual(st, 200)
+            sa_id = sa_res["assignment"]["id"]
+
+            # 2. Circuit flows CRUD & DAG cycle 400 rejection
+            st, cf1 = _http_json("POST", "/api/circuit-flows", {"ideaId": "opp-alpha", "fromNodeType": "entity", "fromNodeId": "ent-sup-1", "toNodeType": "idea", "toNodeId": "opp-alpha", "flowType": "material", "stage": "sourcing", "unitValueUsd": 40, "latencyDays": 5})
+            self.assertEqual(st, 200)
+            cf1_id = cf1["circuitFlow"]["id"]
+            st, _ = _http_json("POST", "/api/circuit-flows", {"ideaId": "opp-alpha", "fromNodeType": "idea", "fromNodeId": "opp-alpha", "toNodeType": "entity", "toNodeId": "ent-buy-1", "flowType": "revenue", "stage": "distribution", "unitValueUsd": 499, "latencyDays": 3})
+            self.assertEqual(st, 200)
+            st, cf_list = _http_json("GET", "/api/circuit-flows?ideaId=opp-alpha")
+            self.assertEqual(st, 200)
+            self.assertEqual(cf_list["count"], 2)
+            st, cf_upd = _http_json("PUT", f"/api/circuit-flows/{cf1_id}", {"ideaId": "opp-alpha", "fromNodeType": "entity", "fromNodeId": "ent-sup-1", "toNodeType": "idea", "toNodeId": "opp-alpha", "flowType": "material", "stage": "sourcing", "unitValueUsd": 38, "latencyDays": 5})
+            self.assertEqual(st, 200)
+            self.assertEqual(cf_upd["circuitFlow"]["unitValueUsd"], 38.0)
+
+            # 3. GET /api/ideas/<id>/circuit & POST /api/ideas/<id>/sync-circuit-econ
+            st, circ = _http_json("GET", "/api/ideas/opp-alpha/circuit")
+            self.assertEqual(st, 200)
+            self.assertIn(circ["evaluation"]["verdict"], ("CLOSED_PROFITABLE", "CLOSED_FRAGILE", "CASH_STALLED"))
+            st, synced = _http_json("POST", "/api/ideas/opp-alpha/sync-circuit-econ", {})
+            self.assertEqual(st, 200)
+            self.assertEqual(synced["econ"]["lastSyncedCircuitDirectBom"], synced["evaluation"]["circuitDirectBom"])
+
+            # 4. Zero-mutation swap preview
+            before_sas = db.list_stage_assignments(idea_id="opp-alpha")
+            st, prev = _http_json("POST", f"/api/stage-assignments/{sa_id}/swap/preview", {"newAssigneeId": "ent-sup-2", "newAssigneeType": "entity", "cascadeScope": "single"})
+            self.assertEqual(st, 200)
+            self.assertTrue(prev["ok"])
+            self.assertEqual(db.list_stage_assignments(idea_id="opp-alpha"), before_sas, "Swap preview must be 100% read-only")
+
+            # 5. Derive idea from mixed nodeKeys & test DAG cycle rejection (400)
+            st, th_res = _http_json("POST", "/api/thoughts", {"id": "th-res-link", "title": "Resource-backed spark", "linkedResourceKeys": ["entity:ent-sup-1"]})
+            self.assertEqual(st, 200)
+            self.assertEqual(th_res["thought"]["linkedResourceKeys"], ["entity:ent-sup-1"])
+
+            st, drv = _http_json("POST", "/api/ideas/derive-from-nodes", {"nodeKeys": ["entity:ent-sup-1", "entity:ent-buy-1", "idea:opp-alpha", "thought:th-res-link"], "title": "Derived Circuit Beta"})
+            self.assertEqual(st, 200)
+            beta_id = drv["idea"]["id"]
+            self.assertGreaterEqual(len(drv["circuitFlows"]), 3)
+
+            # Attempting circular composition beta -> alpha (since alpha -> beta already exists) must return 400
+            st_cyc, cyc_err = _http_json("POST", "/api/stage-assignments", {"ideaId": "opp-alpha", "stage": "build", "assigneeType": "idea", "assigneeId": beta_id})
+            self.assertEqual(st_cyc, 400)
+            self.assertIn("Circular idea composition rejected", cyc_err["error"])
+
+            # Thought promote inherits linkedResourceKeys
+            st, prom = _http_json("POST", "/api/thoughts/th-res-link/promote", {"title": "Promoted Resource Spark"})
+            self.assertEqual(st, 200)
+            self.assertGreaterEqual(len(prom["inheritedLinks"]), 1)
+            self.assertGreaterEqual(len(prom["inheritedStageAssignments"]), 1)
+
+            # 6. Canvas layout persistence + reset & GET /api/patterns
+            st, lay = _http_json("PUT", "/api/canvas-layout", {"viewKey": "circuit", "positions": [{"nodeKey": "idea:opp-alpha", "x": 120.5, "y": 240.0}]})
+            self.assertEqual(st, 200)
+            self.assertEqual(lay["count"], 1)
+            st, lay_get = _http_json("GET", "/api/canvas-layout?viewKey=circuit")
+            self.assertEqual(st, 200)
+            self.assertEqual(lay_get["layouts"]["idea:opp-alpha"]["x"], 120.5)
+            st, pat = _http_json("GET", "/api/patterns")
+            self.assertEqual(st, 200)
+            self.assertIn("opp-alpha", pat["circuitEvaluations"])
+            self.assertGreaterEqual(len(pat["circuitFlows"]), 2)
+            self.assertIn("circuit", pat["canvasLayouts"])
+
+            # 7. Subgraph focus queue dedup & prompt compilation (zero raw {{...}})
+            st, q1 = _http_json("POST", "/api/research/queue", {"jobType": "custom", "customBrief": "Investigate subgraph bottleneck", "focusNodeKey": "idea:opp-alpha", "focusSubgraphKeys": ["entity:ent-sup-1", "idea:opp-alpha"]})
+            st2, q2 = _http_json("POST", "/api/research/queue", {"jobType": "custom", "customBrief": "Investigate subgraph bottleneck", "focusNodeKey": f"idea:{beta_id}", "focusSubgraphKeys": [f"idea:{beta_id}", "entity:ent-buy-1"]})
+            self.assertEqual(st, 200)
+            self.assertEqual(st2, 200)
+            self.assertNotEqual(q1["job"]["id"], q2["job"]["id"], "Distinct subgraph jobs must not dedup-collide")
+            self.assertNotIn("{{circuit_continuity_block}}", q1["job"]["promptText"])
+            self.assertNotIn("{{focus_subgraph_block}}", q1["job"]["promptText"])
+
+            # 8. Gemini v1.5 schema validation, cycle rejection & atomic commit
+            bad_v15 = {
+                "schema_version": "1.5",
+                "target_opportunity_id": "opp-alpha",
+                "idea_as_resource_assignments": [{"idea_id": "opp-alpha", "sub_idea_id": beta_id, "stage": "build"}],
+            }
+            prev_bad = gemini_bridge.preview_gemini_ingestion(json.dumps(bad_v15))
+            self.assertFalse(prev_bad["ok"])
+            self.assertTrue(any("Circular idea composition rejected" in e for e in prev_bad["errors"]))
+
+            good_v15 = {
+                "schema_version": "1.5",
+                "new_opportunities": [{
+                    "id": "opp-gem-v15",
+                    "title": "Gemini v1.5 Circuit Idea",
+                    "problem_statement": "Automated circuit verification and sourcing layer.",
+                    "target_buyer": "Operations VPs ($750/mo)",
+                    "output_capability": "Automated QA Gate",
+                    "output_domain": "digital",
+                    "output_unit_cost": 18,
+                }],
+                "circuit_flows": [{
+                    "idea_id": "opp-gem-v15",
+                    "from_node_type": "idea",
+                    "from_node_id": "opp-alpha",
+                    "to_node_type": "idea",
+                    "to_node_id": "opp-gem-v15",
+                    "flow_type": "data",
+                    "stage": "build",
+                    "unit_value_usd": 15,
+                    "latency_days": 2,
+                }],
+                "idea_as_resource_assignments": [{
+                    "idea_id": "opp-gem-v15",
+                    "sub_idea_id": "opp-alpha",
+                    "stage": "build",
+                    "sequence_step": 2,
+                }],
+            }
+            com_v15 = gemini_bridge.commit_gemini_ingestion(good_v15, actor="gemini")
+            self.assertTrue(com_v15["ok"])
+            self.assertEqual(com_v15["commitSummary"]["circuitFlowsCount"], 1)
+            self.assertIn("opp-gem-v15", com_v15["commitSummary"]["createdOpportunityIds"])
+
+            # Delete circuit flow
+            st, del_cf = _http_json("DELETE", f"/api/circuit-flows/{cf1_id}")
+            self.assertEqual(st, 200)
+            self.assertTrue(del_cf["ok"])
         finally:
             httpd.shutdown()
             httpd.server_close()

@@ -1,7 +1,7 @@
 ---
 id: research_gap
 title: Research This Gap (Desk Adversarial Verification)
-version: 1.2
+version: 1.5
 button: RESEARCH THIS GAP
 mode: desk
 description: Compiles Self-Graph limits, focus belief_id, Kill Criteria, and strict JSON Schema for primary desk evidence.
@@ -51,11 +51,14 @@ If your findings refute an existing belief listed below, set `"verdict": "refute
 ### Target Unknown / Assumed / Contradicted Gaps to Resolve:
 {{gaps_block}}
 
-### Known Workspace Participants, Capabilities & Equivalence Swap Pools (Reuse IDs & Extract New Ones via v1.4):
+### Known Workspace Participants, Capabilities & Equivalence Swap Pools (Reuse IDs & Extract New Ones via v1.4/v1.5):
 {{known_resources_block}}
 
-## 4. Required Output Contract (Strict Fenced JSON — `1.2` / `1.4`)
-Keep prose concise (3–5 bullets) above the block, and **end with exactly ONE fenced ```json code block**. Whenever you encounter concrete vendors, suppliers, buyers, customers, clients, supply chain managers, financial providers, physical/financial resources, or swappable equivalence classes, also include `discovered_entities[]` (with exhaustive `capabilities[]` / `needs[]` / `stage_usages[]`), `discovered_resources[]`, and `equivalence_classes[]` (schema `1.4`).
+### Circuit Continuity Verdict & Open Wires (v1.5):
+{{circuit_continuity_block}}
+
+## 4. Required Output Contract (Strict Fenced JSON — `1.2` / `1.4` / `1.5`)
+Keep prose concise (3–5 bullets) above the block, and **end with exactly ONE fenced ```json code block**. Whenever you encounter concrete vendors, suppliers, buyers, customers, clients, supply chain managers, financial providers, physical/financial resources, swappable equivalence classes, or directed circuit flows (`circuit_flows[]` / `idea_as_resource_assignments[]`), also include `discovered_entities[]`, `discovered_resources[]`, `equivalence_classes[]`, `circuit_flows[]`, and `idea_as_resource_assignments[]` (schema `1.5`).
 You may return EITHER the compact Belief Verdict shape (`schema_version: "1.2"` shown below) OR the full `evidence_atoms[]` schema (full specification in [meta/schemas/gemini_research_response.schema.json](meta/schemas/gemini_research_response.schema.json)):
 
 ```json

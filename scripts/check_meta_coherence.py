@@ -14,8 +14,11 @@ from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 APP_DIR = SCRIPT_DIR.parent
-sys.path.insert(0, str(APP_DIR))
+for _p in (str(APP_DIR), str(SCRIPT_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+import aibo_mcp  # noqa: E402
 import db  # noqa: E402
 import meta_loader  # noqa: E402
 
@@ -108,6 +111,31 @@ def check_meta_coherence() -> dict[str, Any]:
                 if tv not in stage_key_set:
                     errors.append(f"ecosystemRules.stageAliases['{ak}'] target '{tv}' is not in ideaStages[].key")
 
+    # 7. Gemini Research Response Schema v1.5 check
+    gem_schema_path = APP_DIR / "meta" / "schemas" / "gemini_research_response.schema.json"
+    if not gem_schema_path.is_file():
+        errors.append("Missing meta/schemas/gemini_research_response.schema.json")
+    else:
+        gem_schema = json.loads(gem_schema_path.read_text(encoding="utf-8"))
+        gem_props = gem_schema.get("properties") or {}
+        sv_enum = (gem_props.get("schema_version") or {}).get("enum") or []
+        if "1.5" not in sv_enum:
+            errors.append(f"gemini_research_response.schema.json schema_version.enum missing '1.5': {sv_enum}")
+        for req_prop in ("circuit_flows", "idea_as_resource_assignments"):
+            if req_prop not in gem_props:
+                errors.append(f"gemini_research_response.schema.json missing property '{req_prop}'")
+
+    # 8. MCP tools count & capabilities.json parity (26 tools)
+    cap_mcp_tools = caps.get("mcpTools") or []
+    cap_mcp_names = [str(t.get("name") or "") for t in cap_mcp_tools if isinstance(t, dict)]
+    srv_mcp_names = [str(t.get("name") or "") for t in aibo_mcp.TOOLS]
+    if len(cap_mcp_names) != 26:
+        errors.append(f"capabilities.json mcpTools count expected 26, got {len(cap_mcp_names)}")
+    if len(srv_mcp_names) != 26:
+        errors.append(f"aibo_mcp.TOOLS count expected 26, got {len(srv_mcp_names)}")
+    if cap_mcp_names != srv_mcp_names:
+        errors.append(f"capabilities.json mcpTools mismatch vs aibo_mcp.TOOLS: cap={cap_mcp_names} vs srv={srv_mcp_names}")
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
@@ -116,6 +144,7 @@ def check_meta_coherence() -> dict[str, Any]:
         "lensesCount": len(tax.get("lenses") or []),
         "archetypesCount": len(tax.get("archetypes") or []),
         "geosCount": len(tax.get("geos") or []),
+        "mcpToolsCount": len(srv_mcp_names),
         "currency": meta_loader.get_currency_config(meta),
         "validActors": list(db.VALID_AGENT_ACTORS),
     }
