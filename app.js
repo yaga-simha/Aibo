@@ -59,6 +59,7 @@
   let state = createEmptyStateShell();
   let hygieneReport = null;
   let resourceGraph = null;
+  let decisionState = null;
   let hygieneIndex = {
     available: false,
     generatedAt: null,
@@ -628,9 +629,11 @@
       }
 
       try {
-        const [stRes, rsRes] = await Promise.all([
+        const [stRes, rsRes, rgRes, dsRes] = await Promise.all([
           fetch("/api/state", { cache: "no-cache" }),
-          fetch("/api/resources", { cache: "no-cache" }).catch(() => null)
+          fetch("/api/resources", { cache: "no-cache" }).catch(() => null),
+          fetch("/api/resources/graph", { cache: "no-cache" }).catch(() => null),
+          fetch("/api/decision/state", { cache: "no-cache" }).catch(() => null)
         ]);
         if (stRes && stRes.ok) {
           const payload = await stRes.json();
@@ -644,6 +647,18 @@
               if (rPayload && rPayload.ok) {
                 applyCachedResourcesPayload(rPayload);
                 if (CacheStore) CacheStore.set("resources_snapshot", rPayload, { etag: rsRes.headers.get("ETag"), source: "local-disk" });
+              }
+            }
+            if (rgRes && rgRes.ok) {
+              const rgOut = await rgRes.json().catch(() => null);
+              if (rgOut && rgOut.ok && Array.isArray(rgOut.units)) {
+                resourceGraph = rgOut;
+              }
+            }
+            if (dsRes && dsRes.ok) {
+              const dsOut = await dsRes.json().catch(() => null);
+              if (dsOut && dsOut.ok) {
+                decisionState = dsOut;
               }
             }
             setSyncPill("ok", `Live · SQLite (${state.candidates.length})`);
@@ -1063,7 +1078,7 @@
     const params = new URLSearchParams(queryPart);
     const parts = pathPart.split("/").filter(Boolean);
     const root = (parts[0] || "overview").toLowerCase();
-    if (root === "ideas" || root === "findings") {
+    if (root === "ideas" || root === "idea" || root === "findings") {
       if (parts[1]) {
         return { panelId: "idea-detail", navTab: "ideas", ideaId: decodeURIComponent(parts.slice(1).join("/")), resourceId: null };
       }
@@ -3133,10 +3148,11 @@ Regards,
       const rsHeaders = {};
       if (!force && opts.prevResEtag) rsHeaders["If-None-Match"] = opts.prevResEtag;
 
-      const [res, rRes, rgRes] = await Promise.all([
+      const [res, rRes, rgRes, dsRes] = await Promise.all([
         fetch(force ? "/api/state?refresh=1" : "/api/state", { cache: force ? "no-store" : "no-cache", headers: stHeaders }),
         fetch(force ? "/api/resources?refresh=1" : "/api/resources", { cache: force ? "no-store" : "no-cache", headers: rsHeaders }).catch(() => null),
-        fetch(force ? "/api/resources/graph?refresh=1" : "/api/resources/graph", { cache: force ? "no-store" : "no-cache" }).catch(() => null)
+        fetch(force ? "/api/resources/graph?refresh=1" : "/api/resources/graph", { cache: force ? "no-store" : "no-cache" }).catch(() => null),
+        fetch(force ? "/api/decision/state?refresh=1" : "/api/decision/state", { cache: force ? "no-store" : "no-cache" }).catch(() => null)
       ]);
 
       let changed = false;
@@ -3169,6 +3185,12 @@ Regards,
         const rgOut = await rgRes.json().catch(() => null);
         if (rgOut && rgOut.ok && Array.isArray(rgOut.units)) {
           resourceGraph = rgOut;
+        }
+      }
+      if (dsRes && dsRes.ok) {
+        const dsOut = await dsRes.json().catch(() => null);
+        if (dsOut && dsOut.ok) {
+          decisionState = dsOut;
         }
       }
       if (!changed && !opts.background) {
@@ -3588,6 +3610,16 @@ Regards,
   async function wireCircuitFlow(payload = {}) {
     const stage = Engine?.normalizeIdeaStage ? Engine.normalizeIdeaStage(payload.stage || "build", "build") : (payload.stage || "build");
     const body = { ...payload, stage };
+    if ("paymentTermsDays" in payload && payload.paymentTermsDays !== undefined && payload.paymentTermsDays !== "") {
+      body.paymentTermsDays = Math.max(0, Math.min(365, Math.round(Number(payload.paymentTermsDays) || 0)));
+    }
+    if ("upfrontDepositPct" in payload && payload.upfrontDepositPct !== undefined && payload.upfrontDepositPct !== "") {
+      body.upfrontDepositPct = Math.max(0, Math.min(100, Number(payload.upfrontDepositPct) || 0));
+    }
+    if ("billingCadence" in payload && payload.billingCadence !== undefined) {
+      const cad = String(payload.billingCadence || "").trim().toLowerCase();
+      body.billingCadence = ["one_time", "monthly", "annual"].includes(cad) ? cad : "one_time";
+    }
     if (storageMode !== "local-disk") {
       mutateState(() => {
         state.circuitFlows = state.circuitFlows || [];
@@ -3603,7 +3635,7 @@ Regards,
     const isEdit = Boolean(body.id);
     const res = await fetch(isEdit ? `/api/circuit-flows/${encodeURIComponent(body.id)}` : "/api/circuit-flows", {
       method: isEdit ? "PUT" : "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
       body: JSON.stringify(body)
     });
     const out = await res.json().catch(() => ({}));
@@ -3820,6 +3852,165 @@ Regards,
       KnowledgeUI.setFocusIdea(ideaId || "");
     }
     switchTab("patterns");
+  }
+
+  async function synthesizeReverseCircuits(opts = {}) {
+    if (storageMode !== "local-disk") {
+      if (Engine && typeof Engine.synthesizeReverseCircuitsPure === "function") {
+        const bps = Engine.synthesizeReverseCircuitsPure(
+          {
+            candidates: state.candidates || [],
+            entities: state.entities || [],
+            resources: state.resources || [],
+            stageAssignments: state.stageAssignments || [],
+            circuitFlows: state.circuitFlows || [],
+            meta: activeMeta
+          },
+          opts,
+          activeMeta
+        );
+        return { ok: true, count: bps.length, blueprints: bps, summary: {} };
+      }
+      return { ok: true, count: 0, blueprints: [], summary: {} };
+    }
+    const qs = new URLSearchParams();
+    if (opts.limit !== undefined && opts.limit !== null) qs.set("limit", String(opts.limit));
+    if (opts.includeBenchOnly) qs.set("includeBenchOnly", "1");
+    if (opts.minScore !== undefined && opts.minScore !== null) qs.set("minScore", String(opts.minScore));
+    if (opts.domain) qs.set("domain", String(opts.domain));
+    if (opts.category) qs.set("category", String(opts.category));
+    const queryStr = qs.toString();
+    const res = await fetch(queryStr ? `/api/resources/reverse-circuits?${queryStr}` : "/api/resources/reverse-circuits", {
+      cache: "no-store"
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to synthesize reverse circuits.", "error");
+      return { ok: false, count: 0, blueprints: [], error: out.error };
+    }
+    return out;
+  }
+
+  async function materializeReverseCircuit(blueprintId, opts = {}) {
+    if (!blueprintId && !opts.blueprint) return null;
+    if (storageMode !== "local-disk") {
+      showVentureToast("Materializing reverse-circuit blueprints requires local-disk SQLite mode.", "warn");
+      return null;
+    }
+    const askGemini = Boolean(opts.enqueueMissingHopsResearch || opts.askGeminiToCloseHops);
+    const res = await fetch("/api/resources/reverse-circuits/materialize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": String(opts.actor || "founder") },
+      body: JSON.stringify({
+        ...(blueprintId ? { blueprintId } : {}),
+        ...(opts.blueprint ? { blueprint: opts.blueprint } : {}),
+        ...(opts.title ? { title: opts.title } : {}),
+        ...(opts.targetBuyer ? { targetBuyer: opts.targetBuyer } : {}),
+        ...(opts.problemStatement ? { problemStatement: opts.problemStatement } : {}),
+        ...(opts.status ? { status: opts.status } : {}),
+        enqueueMissingHopsResearch: askGemini,
+        askGeminiToCloseHops: askGemini
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showVentureToast(out.error || "Unable to materialize reverse-circuit blueprint.", "error");
+      return null;
+    }
+    await syncStateFromDisk({ forceRefresh: true });
+    const titleLabel = out.opportunity?.name || out.ideaId || "New Idea";
+    setSyncPill("ok", `MATERIALIZED · ${out.ideaId || titleLabel}`);
+    showVentureToast(
+      out.researchJob
+        ? `Materialized "${titleLabel}" & queued Gemini hop-closing research.`
+        : `Materialized reverse-circuit idea "${titleLabel}".`,
+      "ok"
+    );
+    return out;
+  }
+
+  async function fetchIdeaCashCycle(ideaId, overrides = null) {
+    if (!ideaId) return null;
+    if (storageMode !== "local-disk") {
+      const cand = (state.candidates || []).find((c) => c.id === ideaId);
+      if (!cand || !Engine?.simulateCashConversionCycle) return null;
+      return Engine.simulateCashConversionCycle(
+        cand,
+        {
+          candidates: state.candidates,
+          entities: state.entities,
+          resources: state.resources,
+          stageAssignments: state.stageAssignments,
+          circuitFlows: state.circuitFlows,
+          equivalenceClasses: state.equivalenceClasses,
+          selfGraph: getEffectiveSelfGraph()
+        },
+        overrides || {},
+        activeMeta
+      );
+    }
+    const qs = new URLSearchParams();
+    if (overrides && typeof overrides === "object") {
+      for (const [k, v] of Object.entries(overrides)) {
+        if (v !== undefined && v !== null && String(v).trim() !== "") qs.set(k, String(v));
+      }
+    }
+    const queryStr = qs.toString();
+    const res = await fetch(
+      `/api/ideas/${encodeURIComponent(ideaId)}/cash-cycle${queryStr ? `?${queryStr}` : ""}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  }
+
+  async function simulateIdeaCashCycle(ideaId, overrides = null) {
+    if (!ideaId) return null;
+    if (storageMode !== "local-disk") {
+      const cand = (state.candidates || []).find((c) => c.id === ideaId);
+      if (!cand || !Engine?.simulateCashConversionCycle) return null;
+      return Engine.simulateCashConversionCycle(
+        cand,
+        {
+          candidates: state.candidates,
+          entities: state.entities,
+          resources: state.resources,
+          stageAssignments: state.stageAssignments,
+          circuitFlows: state.circuitFlows,
+          equivalenceClasses: state.equivalenceClasses,
+          selfGraph: getEffectiveSelfGraph()
+        },
+        overrides || {},
+        activeMeta
+      );
+    }
+    const res = await fetch(`/api/ideas/${encodeURIComponent(ideaId)}/cash-cycle/simulate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+      body: JSON.stringify({ overrides: overrides || {} })
+    });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  }
+
+  async function fetchPortfolioLeverage() {
+    if (storageMode !== "local-disk") {
+      return null;
+    }
+    const res = await fetch("/api/resources/portfolio-leverage", { cache: "no-store" });
+    if (!res.ok) return null;
+    const out = await res.json().catch(() => null);
+    if (out && out.ok && resourceGraph && typeof resourceGraph === "object") {
+      resourceGraph.portfolioLeverageSummary = {
+        agencyCount: out.agencyCount,
+        dualSidedCount: out.dualSidedCount,
+        moqPoolCount: out.moqPoolCount,
+        highConcentrationCount: out.highConcentrationCount,
+        agencies: out.agencies,
+        dualSidedEntities: out.dualSidedEntities
+      };
+    }
+    return out;
   }
 
   function buildHygieneIndex(report) {
@@ -4528,7 +4719,7 @@ Regards,
         if (storageMode === "local-disk") {
           const res = await fetch(`/api/decision/opportunities/${encodeURIComponent(oppId)}/kill`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
             body: JSON.stringify({ kill_reason: killReason, triggered_criteria: triggeredCriteria })
           });
           if (!res.ok) {
@@ -4537,11 +4728,15 @@ Regards,
             showVentureToast(msg, "error");
             throw new Error(msg);
           }
+          const out = await res.json().catch(() => ({}));
           await syncStateFromDisk({ forceRefresh: true });
-          renderAll();
+          const salvCnt = out?.salvageManifest?.recycledUnits?.length || 0;
           setSyncPill("warn", `KILLED → GRAVEYARD (${oppId})`);
-          showVentureToast("Moved idea to Graveyard.", "warn");
-          return;
+          showVentureToast(
+            salvCnt > 0 ? `Moved idea to Graveyard & salvaged ${salvCnt} unit(s) to Bench.` : "Moved idea to Graveyard.",
+            "warn"
+          );
+          return out;
         }
         mutateState(() => {
           const c = (state.candidates || []).find((x) => x.id === oppId);
@@ -4552,13 +4747,52 @@ Regards,
           }
         });
         showVentureToast("Moved idea to Graveyard.", "warn");
+        return null;
       },
-      onRestoreOpportunity: async (oppId) => {
+      onRecycleOpportunity: async (oppId, killReason = "") => {
+        if (!oppId) return null;
         if (storageMode === "local-disk") {
-          const res = await fetch("/api/decision/opportunities", {
+          const res = await fetch(`/api/decision/opportunities/${encodeURIComponent(oppId)}/recycle`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: oppId, status: "exploring", kill_reason: "" })
+            headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+            body: JSON.stringify(killReason ? { kill_reason: killReason } : {})
+          });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            const msg = errBody.error || `Failed to recycle assets (HTTP ${res.status}).`;
+            showVentureToast(msg, "error");
+            throw new Error(msg);
+          }
+          const out = await res.json();
+          await syncStateFromDisk({ forceRefresh: true });
+          const salvCnt = out?.salvageManifest?.recycledUnits?.length || 0;
+          setSyncPill("ok", `RECYCLED ${salvCnt} UNIT(S) (${oppId})`);
+          showVentureToast(`Recycled ${salvCnt} salvaged asset(s) & capabilities to Bench.`, "ok");
+          return out;
+        }
+        mutateState(() => {
+          for (const sa of state.stageAssignments || []) {
+            if (sa && sa.ideaId === oppId && sa.status !== "salvaged") {
+              sa.preSalvageStatus = sa.status || "planned";
+              sa.status = "salvaged";
+            }
+          }
+        });
+        showVentureToast("Recycled idea assignments to Bench.", "ok");
+        return null;
+      },
+      fetchSalvageManifest: async (oppId) => {
+        if (!oppId || storageMode !== "local-disk") return null;
+        const res = await fetch(`/api/decision/opportunities/${encodeURIComponent(oppId)}/salvage`, { cache: "no-store" });
+        if (!res.ok) return null;
+        return await res.json().catch(() => null);
+      },
+      onRestoreOpportunity: async (oppId, targetStatus = "exploring") => {
+        if (storageMode === "local-disk") {
+          const res = await fetch(`/api/decision/opportunities/${encodeURIComponent(oppId)}/restore`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Aibo-Actor": "founder" },
+            body: JSON.stringify({ target_status: targetStatus || "exploring" })
           });
           if (!res.ok) {
             const errBody = await res.json().catch(() => ({}));
@@ -4566,30 +4800,39 @@ Regards,
             showVentureToast(msg, "error");
             throw new Error(msg);
           }
+          const out = await res.json().catch(() => ({}));
           await syncStateFromDisk({ forceRefresh: true });
-          renderAll();
           setSyncPill("ok", `RESTORED ${oppId}`);
-          showVentureToast("Restored idea from Graveyard.", "ok");
-          return;
+          showVentureToast("Restored idea & stage assignments from Graveyard.", "ok");
+          return out;
         }
         mutateState(() => {
           const c = (state.candidates || []).find((x) => x.id === oppId);
           if (c) {
-            c.oppStatus = "exploring";
+            c.oppStatus = targetStatus || "exploring";
             c.reviewStatus = "inbox";
             c.killReason = "";
           }
+          for (const sa of state.stageAssignments || []) {
+            if (sa && sa.ideaId === oppId && sa.status === "salvaged") {
+              sa.status = sa.preSalvageStatus || "planned";
+              sa.preSalvageStatus = "";
+            }
+          }
         });
         showVentureToast("Restored idea from Graveyard.", "ok");
+        return null;
       }
     };
   }
 
   function buildUiCtx() {
+    const decisionCallbacks = getDecisionCallbacks();
     return {
       state,
       stateRevision,
-      decisionCallbacks: getDecisionCallbacks(),
+      decisionState,
+      decisionCallbacks,
       resourceRepo: getCachedResourceRepo(),
       resourceGraph,
       openEntityModal: (ent) => openEntityModal(typeof ent === "string" ? ent : ent?.id || null),
@@ -4610,6 +4853,15 @@ Regards,
       attachThoughtResources,
       saveIdeaOutputDecl,
       openIdeaCircuitFocus,
+      synthesizeReverseCircuits,
+      materializeReverseCircuit,
+      fetchIdeaCashCycle,
+      simulateIdeaCashCycle,
+      fetchPortfolioLeverage,
+      onRecycleOpportunity: decisionCallbacks.onRecycleOpportunity,
+      fetchSalvageManifest: decisionCallbacks.fetchSalvageManifest,
+      onRestoreOpportunity: decisionCallbacks.onRestoreOpportunity,
+      getEffectiveSelfGraph,
       meta: activeMeta,
       hygieneReport,
       mergeAntiGoalAudit: (audit) => {
@@ -4631,6 +4883,8 @@ Regards,
       currencySymbol: getCurrencyCfg().symbol,
       formatCurrency,
       formatCurrencyK,
+      fmtMoney: formatCurrency,
+      fmtCompact: formatCurrencyK,
       safeUrl,
       getCandidateEconSnapshot,
       onTriage: (ideaId, val) => {
@@ -7340,6 +7594,26 @@ Regards,
         prevStateEtag: initMeta.prevStateEtag,
         prevResEtag: initMeta.prevResEtag
       });
+    } else if (storageMode === "local-disk" && (!resourceGraph || !decisionState)) {
+      Promise.all([
+        !resourceGraph ? fetch("/api/resources/graph", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
+        !decisionState ? fetch("/api/decision/state", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null)
+      ]).then(([rgOut, dsOut]) => {
+        let updated = false;
+        if (rgOut && rgOut.ok && Array.isArray(rgOut.units)) {
+          resourceGraph = rgOut;
+          updated = true;
+        }
+        if (dsOut && dsOut.ok) {
+          decisionState = dsOut;
+          updated = true;
+        }
+        if (updated) {
+          updateNavCounts();
+          markAllTabsDirty();
+          renderActiveView(parseHashRoute());
+        }
+      }).catch(() => {});
     }
     refreshResearchCursor();
     connectLiveEvents();

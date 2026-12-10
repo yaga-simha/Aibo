@@ -338,6 +338,28 @@ def _parse_constraint_overrides_request(qs: dict[str, list[str]], body: dict[str
     return merged or None
 
 
+def _parse_cash_cycle_overrides(raw_map: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw_map, dict):
+        return None
+    overrides: dict[str, Any] = {}
+    for key in ("buyerDepositPct", "creditLineUsd", "creditAprPct", "monthlyUnitsOverride"):
+        if key in raw_map and raw_map[key] is not None and str(raw_map[key]).strip() != "":
+            overrides[key] = float(_num_clean(raw_map[key]))
+    for key in ("buyerPaymentTermsDays", "supplierTermsDays"):
+        if key in raw_map and raw_map[key] is not None and str(raw_map[key]).strip() != "":
+            if isinstance(raw_map[key], bool):
+                raise ValueError("boolean value is not numeric")
+            f = float(raw_map[key])
+            if not math.isfinite(f):
+                raise ValueError("non-finite numeric value")
+            overrides[key] = round(f)
+    if "billingCadenceOverride" in raw_map and raw_map["billingCadenceOverride"] is not None:
+        cad = str(raw_map["billingCadenceOverride"]).strip().lower()
+        if cad:
+            overrides["billingCadenceOverride"] = cad
+    return overrides or None
+
+
 def _sha1_etag(payload_bytes: bytes) -> str:
     return '"' + hashlib.sha1(payload_bytes).hexdigest()[:16] + '"'
 
@@ -427,7 +449,7 @@ _DOC_CATALOG: list[dict[str, str]] = [
     {"slug": "wiki", "title": "Complete Reference Manual & Wiki", "path": "WIKI.md", "badge": "MASTER WIKI"},
     {"slug": "how-to-use", "title": "60-Second Founder Quickstart", "path": "HOW_TO_USE.md", "badge": "START HERE"},
     {"slug": "spec", "title": "Product Architecture & Spec", "path": "SPEC.md", "badge": "SPEC"},
-    {"slug": "api", "title": "REST API, SQLite & 26-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
+    {"slug": "api", "title": "REST API, SQLite & 29-Tool MCP", "path": "docs/AGENT_AND_API_REFERENCE.md", "badge": "API & MCP"},
     {"slug": "recipes", "title": "10 End-to-End Use Cases & Recipes", "path": "docs/USE_CASES_AND_RECIPES.md", "badge": "PLAYBOOKS"},
     {"slug": "ops", "title": "Live Site Operations, Recovery & Deployment", "path": "docs/OPERATIONS_AND_DEPLOYMENT.md", "badge": "OPS & DEPLOY"},
     {"slug": "gemini-gem", "title": "Companion Gemini Gem Prompt", "path": "GEMINI_GEM_PROMPT.md", "badge": "GEMINI"},
@@ -818,14 +840,47 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                     "ideaId": str((qs.get("ideaId") or [""])[0] or "").strip(),
                     "q": str((qs.get("q") or [""])[0] or "").strip(),
                 }
-                if not any(filters.values()):
+                include_rev = str((qs.get("includeReverseCircuits") or qs.get("include_reverse_circuits") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                if not any(filters.values()) and not include_rev:
                     self._send_cached_json(
                         "resources_graph",
                         lambda: domain_service.get_resource_graph(None),
                         force_refresh=force_refresh,
                     )
                 else:
-                    self._send_json(domain_service.get_resource_graph(filters), cache_control="no-cache")
+                    graph = domain_service.get_resource_graph(filters if any(filters.values()) else None)
+                    if include_rev and "reverseCircuits" not in graph:
+                        synth = domain_service.synthesize_reverse_circuits(domain_filter=filters["domain"])
+                        graph["reverseCircuits"] = synth.get("blueprints") or []
+                    self._send_json(graph, cache_control="no-cache")
+                return
+
+            if path == "/api/resources/reverse-circuits":
+                try:
+                    limit_val = int((qs.get("limit") or ["10"])[0] or 10)
+                    include_bench = str((qs.get("includeBenchOnly") or qs.get("include_bench_only") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                    min_score_val = float((qs.get("minScore") or qs.get("min_score") or ["25.0"])[0] or 25.0)
+                    domain_val = str((qs.get("domain") or qs.get("domainFilter") or [""])[0] or "").strip()
+                    category_val = str((qs.get("category") or qs.get("categoryFilter") or [""])[0] or "").strip()
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"ok": False, "error": f"Invalid reverse-circuits query parameter: {exc}"}, status=400)
+                    return
+                res = domain_service.synthesize_reverse_circuits(
+                    limit=limit_val,
+                    include_bench_only=include_bench,
+                    min_score=min_score_val,
+                    domain_filter=domain_val,
+                    category_filter=category_val,
+                )
+                self._send_json(res, cache_control="no-cache")
+                return
+
+            if path == "/api/resources/portfolio-leverage":
+                self._send_cached_json(
+                    "portfolio_leverage",
+                    domain_service.compute_portfolio_agency_leverage,
+                    force_refresh=force_refresh,
+                )
                 return
 
             if path.startswith("/api/resources/units/") and path.count("/") == 5:
@@ -945,6 +1000,16 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     ds = domain_service.get_decision_state(constraint_overrides=overrides)
                     self._send_json(ds, cache_control="no-cache")
+                return
+
+            if path.startswith("/api/decision/opportunities/") and path.endswith("/salvage"):
+                opp_id = urllib.parse.unquote(path[len("/api/decision/opportunities/") : -len("/salvage")]).strip("/")
+                try:
+                    self._send_json(domain_service.get_opportunity_salvage_manifest(opp_id), cache_control="no-cache")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
 
             if path == "/api/events":
@@ -1089,6 +1154,18 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 except KeyError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=404)
                 except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+
+            if path.startswith("/api/ideas/") and path.endswith("/cash-cycle"):
+                idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/cash-cycle")]).strip("/")
+                try:
+                    raw_map = {k: vals[0] for k, vals in qs.items() if vals}
+                    cc_overrides = _parse_cash_cycle_overrides(raw_map)
+                    self._send_json(domain_service.get_idea_cash_cycle(idea_id, overrides=cc_overrides), cache_control="no-cache")
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                except (ValueError, TypeError) as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
 
@@ -1258,6 +1335,14 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
             return True
 
+        if path == "/api/resources/reverse-circuits/materialize":
+            res = domain_service.materialize_reverse_circuit(body, actor=actor)
+            _invalidate_and_notify("materialize_reverse_circuit")
+            mode_val = str(body.get("mode") or res.get("mode") or "").strip().lower()
+            status_code = 200 if mode_val == "fill_idea_gap" else 201
+            self._send_json(res, status=status_code)
+            return True
+
         if path == "/api/equivalence-classes":
             try:
                 res = domain_service.upsert_equivalence_class(body, actor=actor)
@@ -1335,6 +1420,16 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(res)
             except KeyError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
+            return True
+
+        if path.startswith("/api/ideas/") and path.endswith("/cash-cycle/simulate"):
+            idea_id = urllib.parse.unquote(path[len("/api/ideas/") : -len("/cash-cycle/simulate")]).strip("/")
+            if "overrides" in body and body["overrides"] is not None and not isinstance(body["overrides"], dict):
+                raise ValueError("'overrides' must be a JSON object.")
+            raw_ovr = body.get("overrides") if isinstance(body.get("overrides"), dict) else body
+            cc_overrides = _parse_cash_cycle_overrides(raw_ovr)
+            res = domain_service.simulate_idea_cash_cycle(idea_id, overrides=cc_overrides)
+            self._send_json(res)
             return True
 
         if path == "/api/ideas/derive-from-nodes":
@@ -1553,6 +1648,28 @@ class AiboHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
                 return True
             _invalidate_and_notify("kill_opportunity")
+            self._send_json(res)
+            return True
+
+        if path.startswith("/api/decision/opportunities/") and path.endswith("/recycle"):
+            opp_id = urllib.parse.unquote(path[len("/api/decision/opportunities/") : -len("/recycle")]).strip("/")
+            res = domain_service.recycle_opportunity(
+                opp_id=opp_id,
+                kill_reason=str(body.get("kill_reason") or body.get("killReason") or ""),
+                actor=actor,
+            )
+            _invalidate_and_notify("recycle_opportunity")
+            self._send_json(res)
+            return True
+
+        if path.startswith("/api/decision/opportunities/") and path.endswith("/restore"):
+            opp_id = urllib.parse.unquote(path[len("/api/decision/opportunities/") : -len("/restore")]).strip("/")
+            res = domain_service.restore_opportunity(
+                opp_id=opp_id,
+                target_status=str(body.get("target_status") or body.get("targetStatus") or "exploring"),
+                actor=actor,
+            )
+            _invalidate_and_notify("restore_opportunity")
             self._send_json(res)
             return True
 
